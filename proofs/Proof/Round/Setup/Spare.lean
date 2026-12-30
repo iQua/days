@@ -11,10 +11,10 @@ open Aeneas Aeneas.Std Result RustTime DispatchProof RoundProof RoundProof.Openi
 open DispatchProof.Start (imported placed Loose heldAt isTcpData)
 open DispatchProof.HostArm (kindOf)
 
-variable {H M : Type} {P : fel.PendingHeap H} {F : fel.TimerMap M} {HPCC SPRAY SWIFT : Bool} {im : image.SimulationImage} {last : DispatchProof.Accept.Notes} {d : Packet}
+variable {H M : Type} {P : fel.PendingHeap H} {F : fel.TimerMap M} {HPCC SPRAY SWIFT TRIM : Bool} {im : image.SimulationImage} {last : DispatchProof.Accept.Notes} {d : Packet}
 
 /-- Each switch state of the image belongs to an LP. -/
-theorem switch_node (a : Accept.Accepted HPCC SPRAY SWIFT im last) {i : Nat} {s : image.SwitchState} (at' : im.switch_states.val[i]? = some s) :
+theorem switch_node (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) {i : Nat} {s : image.SwitchState} (at' : im.switch_states.val[i]? = some s) :
     ∃ n ∈ im.nodes.val, n.kind = .Switch ∧ n.state_slot.val = i := by
   obtain ⟨_, V⟩ := a.passed
   have inside := (V.exact.2.2 i).mpr (List.getElem?_eq_some_iff.mp at').1
@@ -26,7 +26,7 @@ theorem switch_node (a : Accept.Accepted HPCC SPRAY SWIFT im last) {i : Nat} {s 
   | Host => rw [k] at kind; exact nomatch kind
 
 /-- **Why a packet is on a wire**: an arrival brings it, it waits at an LP, or an LP transmits it. -/
-theorem placed_cases (a : Accept.Accepted HPCC SPRAY SWIFT im last) {q : PacketId} (on : q ∈ placed im) :
+theorem placed_cases (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) {q : PacketId} (on : q ∈ placed im) :
     (∃ e ∈ im.initial_events.val, (e.kind = .RemoteArrival ∨ e.kind = .PacketArrival) ∧ e.payload = q) ∨ ∃ n ∈ im.nodes.val, q.val ∈ waitsAt im n ∨ q ∈ sendsAt im n := by
   unfold placed at on
   simp only [List.mem_append, List.mem_flatMap] at on
@@ -49,13 +49,13 @@ theorem placed_cases (a : Accept.Accepted HPCC SPRAY SWIFT im last) {q : PacketI
     simp only [kind, home_slot, slot, at', Option.elim_some]
     obtain ⟨u, port, wire⟩ := List.mem_flatMap.mp wire
     rcases List.mem_append.mp wire with waits | sends
-    · exact .inl (List.mem_flatMap.mpr ⟨u, port, List.mem_map_of_mem waits⟩)
+    · exact .inl (List.mem_flatMap.mpr ⟨u, port, List.mem_map_of_mem (List.mem_append_right _ waits)⟩)
     · refine .inr ?_
       simp only [Start.switchSends, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_filterMap]
       exact ⟨u, port, by simpa using sends⟩
 
 /-- **The loader pins each packet that goes nowhere.** `d` is a packet that the serial engine keeps for the whole run without using it. Then some LP pins it. -/
-theorem spare_pinned (a : Accept.Accepted HPCC SPRAY SWIFT im last) {mode : scalar.ObservationMode} {toks : Tokens} {lps : List (cpu.CpuLp H M)} (L : Complete P F im mode toks lps)
+theorem spare_pinned (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) {mode : scalar.ObservationMode} {toks : Tokens} {lps : List (cpu.CpuLp H M)} (L : Complete P F im mode toks lps)
     (mem : d ∈ imported im) (loose : Loose im d) : ∃ n ∈ im.nodes.val, pinOf lps n d.id.val := by
   obtain ⟨_, V⟩ := a.passed
   obtain ⟨_, names, listed⟩ := tokens_run L.tokens

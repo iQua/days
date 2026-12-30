@@ -213,9 +213,20 @@ theorem drain_refines {i : Option PfcIngressState} (inp : Input i t s) :
 abbrev Decision := core.result.Result QueueAdmissionAction ExecutionError
 
 def policyAction : QueueAdmissionAction → Aqm.Action
-  | .Enqueue => .enqueue
+  | .Enqueue | .High | .Trim => .enqueue
   | .Mark => .mark
   | .Drop => .drop
+
+/-- PFC is disjoint from the two-queue mode. Its policy can only yield
+an ordinary AQM action (or fail). Keep the actual answer in the contract. -/
+def raw : Aqm.Action → QueueAdmissionAction
+  | .enqueue => .Enqueue
+  | .mark => .Mark
+  | .drop => .Drop
+
+def Ordinary : Decision → Prop
+  | .Ok a => a = raw (policyAction a)
+  | .Err _ => True
 
 def decision : Decision → Except ExecutionError Aqm.Action
   | .Ok action => .ok (policyAction action)
@@ -227,14 +238,14 @@ def ArrivalView (i j : Option PfcIngressState) (p : Usize) (h : p.val < 8)
   match expected with
   | .error err => status = .Err err ∧ j = i
   | .ok result => ∃ choice actual, status = .Ok (choice, actual) ∧
-      choice.map policyAction = result.policy ∧ Output i j p h actual result.update
+      choice = result.policy.map raw ∧ Output i j p h actual result.update
 
 /-- The queue policy is arbitrary, including rejection and failure. Only a
 packet within the PFC byte limit needs a policy call. The callback need not
 even terminate in the veto case. -/
 theorem arrive_refines {i : Option PfcIngressState} (inp : Input i t s)
     {T : Type} (enqueue : core.ops.function.FnOnce T Unit Decision) (ctx : T) (choice : Decision)
-    (policy : (selected i t.priority inp.bound).any (fun m => overflow m s.bytes) = false →
+    (ordinary : Ordinary choice) (policy : (selected i t.priority inp.bound).any (fun m => overflow m s.bytes) = false →
       enqueue.call_once ctx () = ok choice) :
     ∃ status j, pfc.threshold.arrive enqueue i t ctx = ok (status, j) ∧
       ArrivalView i j t.priority inp.bound status
@@ -246,7 +257,7 @@ theorem arrive_refines {i : Option PfcIngressState} (inp : Input i t s)
       simp only [pfc.threshold.arrive, call, bind_ok, core.result.Result.Insts.CoreOpsTry.branch,
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
         core.convert.FromSame.from, bind_tc_ok]
-    · exact ⟨_, _, rfl, _, _, rfl, rfl, unchanged inp⟩
+    · exact ⟨_, _, rfl, _, _, rfl, congrArg some ordinary, unchanged inp⟩
     · exact ⟨_, _, rfl, rfl, rfl⟩
   | some i =>
     let m := monitor i t.priority inp.bound
@@ -267,7 +278,7 @@ theorem arrive_refines {i : Option PfcIngressState} (inp : Input i t s)
         simp only [arrive, selected, Option.map_some, Option.any_some, overflow,
           show (monitor i t.priority inp.bound).xoff = 0 from off, bne_self_eq_false,
           Bool.false_and, Bool.false_eq_true, ↓reduceIte, decision, Except.map, true_or]
-        exact ⟨_, _, rfl, rfl, unchanged inp⟩
+        exact ⟨_, _, rfl, congrArg some ordinary, unchanged inp⟩
       · refine ⟨_, _, rfl, ?_⟩
         simp [arrive, selected, overflow, show (monitor i t.priority inp.bound).xoff = 0 from off,
           decision, Except.map, ArrivalView]
@@ -316,7 +327,8 @@ theorem arrive_refines {i : Option PfcIngressState} (inp : Input i t s)
         obtain ⟨actual, j, run, out⟩ := change_refines inp .Admit depth off room
           (show m.occupancy ≤ depth.val by omega)
         rw [sum] at out
-        cases action <;>
+        cases action <;> try contradiction
+        all_goals
           simp only [call, bind_ok, core.result.Result.Insts.CoreOpsTry.branch, run, uncurry,
             decision, Except.map, selected, Option.map_some, policyAction,
             show (monitor i t.priority inp.bound).xoff ≠ 0 from off, false_or, ↓reduceIte]

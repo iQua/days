@@ -23,6 +23,7 @@ theorem stageKey_injective (hv : p.Valid) (hf : p.fits = true) (he : e ∈ edges
   have es := (step_bounds hv he).2.1
   have gs := (step_bounds hv hg).2.1
   simp only [stageKey, treePosition, scenario.compile.StageKey.Collective.injEq,
+    scenario.compile.rendezvous.StagePlace.Message.injEq,
     scenario.compile.CollectiveStagePosition.mk.injEq, true_and] at same
   obtain ⟨ph, ch, r, s⟩ := same
   refine position_injective hv he hg ?_ (narrow _ _ (by omega) (by omega) ch)
@@ -100,7 +101,7 @@ theorem record_fits (hi : IdsOk II ids known idf) (s : scenario.compile.Collecti
     (hk : ∀ k ∈ predKeys s.local ++ predKeys s.inbound, known k)
     (hm : ∀ ks, s.local = .Many ks ∨ s.inbound = .Many ks → ks.val ≠ []) (j : JoinTable)
     (room : j.val.length + (predKeys s.local).length + (predKeys s.inbound).length ≤ U32.max) :
-    ∃ ident deps out, scenario.compile.identities.record II ids s j = ok (.Ok (ident,deps),out) := by
+    ∃ ident deps out, scenario.compile.identities.record II ids s none j = ok (.Ok (ident,deps),out) := by
   have size : U32.max ≤ Usize.max := by scalar_tac
   obtain ⟨r1, j1, h1, v1, fits⟩ := resolve_spec II ids hi s.local
     (fun k h => hk k (List.mem_append_left _ h)) (fun ks e => hm ks (Or.inl e)) j (by omega)
@@ -135,7 +136,7 @@ emitted edge. Storage may already contain joins from unrelated groups. -/
 def Recorded (II : scenario.compile.identities.Ids T) (ids : T) (idf : SKey → Nat)
     (p : Profile) (stamp : Stamp) (ent : Entries) (e : Edge) (f : Flow) (j : JoinTable) : Prop :=
   ∃ s w ident deps out, f.collective = some s ∧ WaitsFor stamp p ent () e (.Ok w) ∧
-    scenario.compile.identities.record II ids s j = ok (.Ok (ident,deps),out) ∧
+    scenario.compile.identities.record II ids s none j = ok (.Ok (ident,deps),out) ∧
     Stored idf p stamp e w j out ident deps
 
 set_option maxHeartbeats 800000 in
@@ -167,11 +168,11 @@ theorem record_refines {c : U32} {bs : alloc.vec.Vec Branch} {f : Flow} {limit :
   have space : j.val.length + (predKeys s.local).length + (predKeys s.inbound).length ≤ U32.max := by
     rw [loc, ins, keys, keys]; omega
   obtain ⟨ident, deps, out, recd⟩ := record_fits hi s hk mn j space
-  obtain ⟨res, j', run, post⟩ := record_spec II ids hi s hk mn j (by scalar_tac)
+  obtain ⟨res, j', run, post⟩ := record_spec II ids hi s none hk mn j (by scalar_tac)
   rw [recd] at run
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective run)
   refine ⟨s, w, ident, deps, out, hs, hw, recd, ?_⟩
-  obtain ⟨h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12,h13,h14,h15,h16⟩ := post ident deps rfl
+  obtain ⟨-,h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12,h13,h14,h15,h16⟩ := post ident deps rfl
   rw [loc, ins, keys, keys] at h16
   unfold Stored
   rw [h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12,h13]

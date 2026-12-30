@@ -73,7 +73,7 @@ theorem Paces.swift {image : SimulationImage (family (Role Kept))} {timed : Nat 
 
 /-- **The drain timer is a turn with the plan `SwiftPaced`**, and it keeps what the run says of the host. These are the
     obligations of `turn_arm` for this call. -/
-theorem drain_step {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage}
+theorem drain_step {SPRAY : Bool} {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage}
     {timed : Nat → Option Content} {x y : Rust} {n : RustTime.image.NodeDescriptor} {a : Raw} {h : RustTime.image.HostState}
     {e : StoreSpec.Entry RustTime.image.PacketDescriptor} {blank out : Children}
     (real : Real (hostStorage sentBits) x) (owner : n.id = a.target)
@@ -83,7 +83,7 @@ theorem drain_step {image : SimulationImage (family (Role Kept))} {net : RustTim
     (kind : e.descriptor.kind = .SwiftDrainTimer)
     (ran : scalar.host.TransitionState.host_swift_drain_timer x n a e.descriptor blank = ok (.Ok (), y, out)) :
     ∃ h' b, (∀ p ∈ b.ids, ∀ e, packets y p = some e → Edges.Fits net (factsOf e.descriptor)) ∧
-      Turn false x y n.state_slot.val a h h' none b blank out ∧
+      Turn SPRAY x y n.state_slot.val a h h' none b blank out ∧
       SwiftPaced image timed (hostOf sentBits x n.state_slot.val h) a none b none ∧
       Renewed (rowOf sentBits x n.state_slot.val h).rest (tickPlan (hostOf sentBits x n.state_slot.val h) a none b).rest := by
   have bare : ¬Deferred (kindOf e.descriptor.kind) := by rw [kind]; simp [kindOf, Deferred]

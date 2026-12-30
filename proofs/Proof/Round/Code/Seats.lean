@@ -149,7 +149,7 @@ structure Seats (c : Containers H M A) (p : cpu.StaticPlacement) (w : cpu.rounds
   index : Valid w.index ∧ slots w.index = w.lps.val.length
 
 theorem holds_iff {w : cpu.rounds.Worker H M} {x pin} : Holds c p w x pin ↔ Seats c p w x pin ∧ Empty w.buffers ∧
-    ∀ b ∈ w.outgoing.batches.val ++ w.outgoing.spare.val, b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = [] :=
+    ∀ b ∈ w.outgoing.batches.val ++ w.outgoing.spare.val, b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = [] ∧ RoundProof.options b = [] :=
   ⟨fun h => ⟨⟨h.lps, h.index⟩, h.buffers, h.outgoing⟩, fun ⟨a, b, c⟩ => ⟨a.lps, a.index, b, c⟩⟩
 
 /-- Two slots have two LPs. -/

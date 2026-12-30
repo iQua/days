@@ -69,7 +69,7 @@ impl ProducerWitnesses {
             packet.flow.0,
             packet_kind_name(packet.kind),
             packet.size_bytes,
-            bit(packet.ecn_marked && packet.kind.is_data())
+            bit(packet.ecn_marked && packet.kind.travels_forward())
         )
         .unwrap();
         // Variant-specific fields are named, with absent fields empty (zero is a valid value).
@@ -152,8 +152,15 @@ impl ProducerWitnesses {
             CreditReturn(h) => writeln!(csv, ",,,,,,,{},{},", h.controlled_link.0, h.credits),
             Data | Feedback | RocePacingTimer | StageNotify | SwiftPacingTimer
             | SwiftDrainTimer | HpccPacingTimer => writeln!(csv, ",,,,,,,,,"),
-            // No engine makes these yet, so their fields have no columns.
-            RoceTrimmed(_) | RoceNsccAck(_) | TcpSackAck(_) => writeln!(csv, ",,,,,,,,,"),
+            // The side table carries the echoed size and ordered ranges by payload.
+            TcpSackAck(h) => writeln!(
+                csv,
+                ",,,{},,{},{},,,",
+                h.acknowledgment,
+                h.echoed_sent_time_ns,
+                if packet.ecn_marked { "1" } else { "" }
+            ),
+            RoceTrimmed(_) | RoceNsccAck(_) => writeln!(csv, ",,,,,,,,,"),
         }
         .unwrap();
     }
@@ -167,6 +174,9 @@ pub fn run_scalar_with_witnesses(
     exclusive_horizon_ns: Option<u64>,
 ) -> Result<(RunResult, ProducerWitnesses), CertificateCaptureError> {
     validate(image, Backend::Scalar).map_err(CertificateCaptureError::Validation)?;
+    if image.has_plb() {
+        return Err(CertificateCaptureError::PlbManifestUnsupported);
+    }
     let mut capture = Capture::new(image);
     let initial =
         crate::tcp_ledger::seed_image(image).map_err(crate::scalar::tcp_segment_conflict_error)?;
@@ -241,7 +251,7 @@ pub(super) fn hop(
         return None;
     }
     let flow = &image.flows[packet.flow.0 as usize];
-    let route = if packet.kind.is_data() {
+    let route = if packet.kind.travels_forward() {
         &flow.route
     } else {
         &flow.reverse_route
@@ -345,6 +355,7 @@ impl<'a> Capture<'a> {
                 ArrivalDisposition::Dropped => "dropped",
                 ArrivalDisposition::Delivered => "delivered",
                 ArrivalDisposition::Feedback => "feedback",
+                ArrivalDisposition::Trimmed => "trimmed",
             },
             None => "",
         };
@@ -353,7 +364,7 @@ impl<'a> Capture<'a> {
         } else {
             state
                 .observed_packet(event.payload)
-                .map(|p| u64::from(p.ecn_marked && p.kind.is_data()))
+                .map(|p| u64::from(p.ecn_marked && p.kind.travels_forward()))
         };
         let mut enqueued = Vec::new();
         let records = &state.capture_mechanisms()[self.mechanisms..];
@@ -384,6 +395,9 @@ impl<'a> Capture<'a> {
                     .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
                 let packet = state.packet_descriptor(id)?;
                 self.packets.insert(id, packet);
+                if let Some(row) = host.tcp_receivers.sack().and_then(|t| t.live.get(&id)) {
+                    self.out.transport.sack_ack(&at, node.id.0, id, row);
+                }
                 self.out.packet(&at, packet);
                 affected.insert(packet.flow);
                 if state.observed_packet(id).is_some() {

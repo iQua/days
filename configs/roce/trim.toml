@@ -1,0 +1,71 @@
+# Three simultaneous transfers contend for the last port to host 1.
+seed = 7
+edges = [[0, 1], [1, 2], [1, 3]]
+hosts = [0, 1, 2, 3]
+duration = 0.0001
+
+[switch]
+port_rate = 100000000000
+capacity = 1
+discipline = "FIFO"
+drop = "TailDrop"
+
+[switch.trim]
+trimmed_capacity_bytes = 4096
+
+[link]
+propagation_ns = 500
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 16384
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 4096, high = 4096 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+recovery = "selective"
+reorder_packets = 8
+retry_limit = 2
+retransmit_timeout_ns = 50000
+ack_size_bytes = 64
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[2, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 16384
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 4096, high = 4096 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+recovery = "selective"
+reorder_packets = 8
+retry_limit = 2
+retransmit_timeout_ns = 50000
+ack_size_bytes = 64
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[3, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 16384
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 4096, high = 4096 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+recovery = "selective"
+reorder_packets = 8
+retry_limit = 2
+retransmit_timeout_ns = 50000
+ack_size_bytes = 64

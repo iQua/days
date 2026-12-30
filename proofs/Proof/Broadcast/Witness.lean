@@ -39,7 +39,7 @@ structure Applied (x : Capture) (words : List Nat) : Prop where
   plan : PlanOk P depth
   groups : GroupsOk BroadcastGroups.table P P ordOf
   setup : Setup p key stamp (w64 p.total)
-  starts : ∃ xs, scenario.compile.plan.entry_hosts key = ok xs ∧
+  starts : ∃ xs, scenario.compile.plan.entry_hosts key none = ok xs ∧
     ulist xs.val = [1] ∧ group.starts = [1] ∧ xs.length = 1
   order : canonical.map idFn = List.range x.rows.length
   unique : canonical.Nodup
@@ -74,7 +74,7 @@ theorem apply_group : Applied captured [0,6] := by
   rw [edges_length valid] at number
   have length : after.val.length = p.count := by rw [sz,number]; exact Nat.zero_add _
   obtain ⟨out,chain,words⟩ := chained hw pairs (vec []) (by change 1 ≤ U32.max; scalar_tac)
-  exact ⟨rfl,declared,plan_ok,groups_ok,h,entry_hosts h group hk coll_ok.hosts,
+  exact ⟨rfl,declared,plan_ok,groups_ok,h,entry_hosts h rfl group hk coll_ok.hosts,
     ids_order,BroadcastGroups.keys_nodup,⟨R,rank⟩,
     ⟨count,check,number⟩,after,ent,out,run,hw,length,pairs,keys,chain,timed after length out words⟩
 

@@ -117,13 +117,20 @@ pub(super) fn check(
     hosts: &[u64],
     algorithm: Option<CollectiveAlgorithm>,
     names: &[String],
+    rendezvous: bool,
 ) -> Result<(), Unmet> {
     let (count, collective) = match algorithm {
-        Some(CollectiveAlgorithm::SendRecv) => (1, true),
+        Some(CollectiveAlgorithm::SendRecv) if !rendezvous => (1, true),
         Some(_) => (hosts.len(), true),
         None => (hosts.len(), false),
     };
-    dependent(lookup, (hosts, &hosts[..count]), names, collective)
+    dependent(
+        lookup,
+        (hosts, &hosts[..count]),
+        names,
+        collective,
+        rendezvous,
+    )
 }
 
 /// Checks one dependent's `after` list `names`. The dependent runs on `hosts` and starts at
@@ -133,6 +140,7 @@ fn dependent(
     (hosts, starts): (&[u64], &[u64]),
     names: &[String],
     collective: bool,
+    rendezvous: bool,
 ) -> Result<(), Unmet> {
     let mut follows_compute = false;
     // The sorted hosts of each listed group that does not run on exactly the dependent's hosts
@@ -166,7 +174,7 @@ fn dependent(
         index += 1;
     }
     // Every host where the dependent starts runs a listed group (an equal list covers all).
-    if !others.is_empty() && others.len() == names.len() {
+    if !rendezvous && !others.is_empty() && others.len() == names.len() {
         if let Some(start) = uncovered(lookup, &others, starts) {
             return Err(Unmet::Uncovered(start));
         }

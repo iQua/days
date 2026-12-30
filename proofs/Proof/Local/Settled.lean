@@ -46,8 +46,8 @@ theorem commit_picks {flow : event.FlowId} {p : event.PayloadId} {now : U64} (ta
   obtain ⟨rfl, missing, _⟩ | ⟨f, c, rfl, atF, -, -⟩ := flow_borrowed size lent
   · simp only [sprays, is, Option.any_some, (aimed aims _).1 missing, Option.any_none, Bool.and_false, Bool.false_eq_true] at needs
   obtain ⟨f', atF', aimF⟩ := (aimed aims _).2 f atF
-  have routed : f.routed = true := by
-    have eq : f'.routed = f.routed := (by simpa [aim] using aimF : _ ∧ _).1
+  have routed : Completion.usesPaths f = true := by
+    have eq : Completion.usesPaths f' = Completion.usesPaths f := (by simpa [aim] using aimF : _ ∧ _).1
     simp only [sprays, is, Option.any_some, atF', eq, Bool.and_eq_true] at needs
     exact needs.2
   have put : ∀ {v fl o' ps}, packet_store.PacketStore.insert choiceInst choiceCopy runtime.packets ⟨p, v⟩ = ok (o', ps) →
@@ -60,6 +60,7 @@ theorem commit_picks {flow : event.FlowId} {p : event.PayloadId} {now : U64} (ta
       m = ok (.Ok (), y) → picked y.spray p.val ≠ none by
     refine all ?_
     dsimp only [uncurry]
+    simp only [HostArm.routed_read, bind_ok]
     rw [routed, ite_eq_left rfl]
     unwind
     all_goals repeat' first

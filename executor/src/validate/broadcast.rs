@@ -4,8 +4,8 @@
 //! actually delivers to this sender.
 
 use super::{
-    BTreeMap, CollectivePartitionState, CollectivePosition, FlowIndex, SimulationImage,
-    ValidationError, collective_identity, flow, is_notify_generator, partitions::Summary,
+    BTreeMap, CollectivePartitionState, CollectivePosition, SimulationImage, ValidationError,
+    collective_identity, flow, is_notify_generator, partitions::Summary,
 };
 use crate::{
     CollectiveChannelPolicy as Policy, CollectiveChunkPolicy as Chunk, CollectivePhase as Phase,
@@ -68,7 +68,7 @@ fn bind(slot: &mut u64, value: u64) -> bool {
 
 pub(super) fn check(
     image: &SimulationImage,
-    index: &FlowIndex,
+    index: &super::rendezvous::Messages,
     positions: &BTreeMap<CollectivePosition, FlowId>,
     id: u64,
     state: &CollectivePartitionState,

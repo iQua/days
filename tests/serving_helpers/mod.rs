@@ -48,6 +48,7 @@ pub fn kv(src: u64, dst: u64, bytes: u64, stream: u32) -> Workload {
                     uniform_floor: false,
                     seeded: None,
                     issue_ordinal: Some(0),
+                    rendezvous: None,
                 }),
             },
             Operation {

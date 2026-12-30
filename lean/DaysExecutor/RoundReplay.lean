@@ -453,8 +453,13 @@ theorem strongMachineReplay_implies_provenance
       (image.nodes.flatMap fun n => project n (left.localState n)) =
         (image.nodes.flatMap fun n => project n (right.localState n)) :=
     congrArg List.flatten (List.map_congr_left fun n hn => congrArg (project n) (hreplay.1 n hn))
+  have hcopies : residentCopies image left = residentCopies image right := by
+    funext ds
+    unfold residentCopies
+    rw [hroles (fun n state => state.wireCopies.filter (image.headerAt n.id)),
+      hreplay.2.2.2.2.2.2.1]
   unfold projectRunResult
-  rw [flattenedStoreDescriptors_eq image left right hreplay.2.1,
+  rw [hcopies, flattenedStoreDescriptors_eq image left right hreplay.2.1,
     hroles (fun _ state => state.wireCopies), hroles (fun _ state => state.marked),
     hroles image.tcpSegments,
     hreplay.2.2.1,

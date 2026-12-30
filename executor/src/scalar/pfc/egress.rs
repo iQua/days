@@ -99,7 +99,9 @@ pub(in crate::scalar) fn arrive<K: order::Lane, C: reception::Controllers>(
         enqueue,
     )?;
     let (kept, mark) = match choice {
-        Some(QueueAdmissionAction::Enqueue) => (true, false),
+        Some(
+            QueueAdmissionAction::Enqueue | QueueAdmissionAction::High | QueueAdmissionAction::Trim,
+        ) => (true, false),
         Some(QueueAdmissionAction::Mark) => (true, true),
         Some(QueueAdmissionAction::Drop) | None => (false, false),
     };
@@ -113,10 +115,15 @@ pub(in crate::scalar) fn arrive<K: order::Lane, C: reception::Controllers>(
             *pending = true;
             token = Some(parent.payload);
         }
-        *buffer.bytes = buffer
-            .bytes
-            .checked_add(packet.size_bytes)
-            .ok_or(ExecutionError::CounterOverflow(parent.target))?;
+        if !matches!(
+            choice,
+            Some(QueueAdmissionAction::High | QueueAdmissionAction::Trim)
+        ) {
+            *buffer.bytes = buffer
+                .bytes
+                .checked_add(packet.size_bytes)
+                .ok_or(ExecutionError::CounterOverflow(parent.target))?;
+        }
         if let Some(order) = buffer.order {
             order.push(priority);
         }

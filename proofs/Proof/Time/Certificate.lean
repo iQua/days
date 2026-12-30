@@ -10,7 +10,7 @@ variable {s : Service} {before out : Children} {d a next last : U64} {S : StateF
 theorem service_channel_iff (sent : Sent s before d a next last out)
     (create : RustTime.image.RemoteChannel.for_packet_link_to s.link s.target minimum = ok (.Ok c))
     (image : SimulationImage S) (mark : Bool) (declared : link s.link ∈ image.links)
-    (source : s.link.source = s.parent.target) (bytes : image.payloadBytes s.payload.val = s.bytes.val)
+    (source : s.link.source = s.parent.target) (bytes : image.wireBytes (s.arrival a next).wire = s.bytes.val)
     (lane : (image.packetIdentity s.payload.val).kind.deliveryLane = some .service) :
     ChannelCarries image s.parent.target.val (s.arrival a next).wire (serviceChannel c) ∧
     (ChannelAdvance image (wire s.parent mark) (s.arrival a next).wire (serviceChannel c) ↔
@@ -31,7 +31,7 @@ theorem service_channel_iff (sent : Sent s before d a next last out)
     · intro bound
       have arrival := ((arrival_iff _ _ _ _).mp sent.1).2
       refine ⟨link s.link, declared, rfl, rfl, ?_, bound⟩
-      change linkDelayNs (link s.link) minimum.val ≤ linkDelayNs (link s.link) (image.payloadBytes s.payload.val)
+      change linkDelayNs (link s.link) minimum.val ≤ linkDelayNs (link s.link) (image.wireBytes (s.arrival a next).wire)
       rw [bytes]
       exact Nat.le_of_add_le_add_left (arrival ▸ bound)
 
@@ -41,7 +41,7 @@ theorem service_channel_iff (sent : Sent s before d a next last out)
 theorem remote_children (sent : Sent s before d a next last out)
     (create : RustTime.image.RemoteChannel.for_packet_link_to s.link s.target minimum = ok (.Ok c))
     (image : SimulationImage S) (mark : Bool) (declared : link s.link ∈ image.links)
-    (source : s.link.source = s.parent.target) (bytes : image.payloadBytes s.payload.val = s.bytes.val)
+    (source : s.link.source = s.parent.target) (bytes : image.wireBytes (s.arrival a next).wire = s.bytes.val)
     (lane : (image.packetIdentity s.payload.val).kind.deliveryLane = some .service)
     (present : serviceChannel c ∈ image.channels) (size : minimum.val ≤ s.bytes.val)
     (node : NodeDescriptor) (owner : node.id = s.parent.target.val)

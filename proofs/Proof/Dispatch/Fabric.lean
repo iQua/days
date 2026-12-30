@@ -12,7 +12,7 @@ of each flow. The second function is the extracted one. The first is not extract
 
 namespace DispatchProof.Completion
 
-open Aeneas Aeneas.Std Result RustTime SprayProof SpraySpec
+open Aeneas Aeneas.Std Result RustTime SprayProof SpraySpec HostArm
 
 /-- The place of an LP in the fabric: a host is its slot, a port is its physical switch. -/
 def placeOf (net : image.SimulationImage) (id : event.NodeId) : Option RailSpec.Node := do
@@ -57,25 +57,60 @@ structure Woven (net : image.SimulationImage) (plan : spray.SprayImage) : Prop w
   /-- The shipped check accepted each flow, for the time of the earliest pending event. -/
   flows : ∃ first, validate.spray.earliest net.initial_events.deref = ok first ∧ ∀ f ∈ plan.flows.val, ∃ empty gbn,
     validate.spray.validate_flow_spray_state plan.config plan.fabric f empty gbn first = ok true
-  /-- It got the flag of each Go-back-N pair. -/
+  /-- The flag belongs to this flow's own row. Static neighbours may
+      use Go-back-N while a different row uses labels. -/
   pairs : ∀ flow, GoBackN net flow → ∃ f empty first,
+    plan.flows.val[(UScalar.cast .Usize flow).val]? = some f ∧
     validate.spray.validate_flow_spray_state plan.config plan.fabric f empty true first = ok true
 
-/-- **A sprayed image has no Go-back-N pair**, because the check refuses each one. -/
-theorem Woven.selective {net : image.SimulationImage} {plan : spray.SprayImage} (woven : Woven net plan) {flow : event.FlowId} :
-    ¬GoBackN net flow := fun pair => by
-  obtain ⟨f, empty, first, run⟩ := woven.pairs flow pair
-  exact nomatch (validate_flow_spray_state_sound _ _ _ _ _ _ woven.joined.wired.params_match run).1
+theorem static_idle {f : spray.SprayFlowState} (row : StaticRow f) : usesPaths f = false := by
+  simp [usesPaths, row.1, row.2.1]
 
-/-- **Each choice of a sprayed flow of an accepted image leads to a path.** -/
+/-- A Go-back-N pair can only appear as an ordinary static neighbour. -/
+theorem Woven.neighbour {net : image.SimulationImage} {plan : spray.SprayImage} (woven : Woven net plan)
+    {flow : event.FlowId} (pair : GoBackN net flow) :
+    plan.config.mode = .Static ∧ ∃ f, plan.flows.val[(UScalar.cast .Usize flow).val]? = some f ∧
+      f.plb = none ∧ StaticRow f := by
+  obtain ⟨f, empty, first, at', run⟩ := woven.pairs flow pair
+  rcases validate_flow_spray_state_sound _ _ _ _ _ _ woven.joined.wired.params_match run with
+    ⟨mode, plain, idle⟩ | ⟨off, _⟩
+  · exact ⟨mode, f, at', plain, idle⟩
+  · cases off
+
+/-- Only pairs whose own row uses the path table exclude Go-back-N. -/
+theorem Woven.selective {net : image.SimulationImage} {plan : spray.SprayImage} (woven : Woven net plan)
+    {flow : event.FlowId} {f : spray.SprayFlowState}
+    (at' : plan.flows.val[(UScalar.cast .Usize flow).val]? = some f) (routed : usesPaths f = true) :
+    ¬GoBackN net flow := by
+  intro pair
+  obtain ⟨_, g, row, _, idle⟩ := woven.neighbour pair
+  obtain rfl := Option.some.inj (row.symm.trans at')
+  rw [static_idle idle] at routed
+  cases routed
+
+/-- The checked policy and slots of a choice row, ordinary or labelled. -/
+theorem checked_choice {plan : spray.SprayImage} {f : spray.SprayFlowState}
+    {empty gbn : Bool} {first : Option U64}
+    (shape : ParamsMatch plan.fabric.kind plan.fabric.param_a plan.fabric.param_b)
+    (run : validate.spray.validate_flow_spray_state plan.config plan.fabric f empty gbn first = ok true)
+    (routed : usesPaths f = true) :
+    f.src_slot.val < plan.fabric.host_switch.val.length ∧ f.dst_slot.val < plan.fabric.host_switch.val.length ∧
+      CheckedPolicy plan.config f first := by
+  rcases validate_flow_spray_state_sound _ _ _ _ _ _ shape run with ⟨_, _, idle⟩ | ⟨_, ok⟩
+  · rw [static_idle idle] at routed; cases routed
+  split at ok
+  · have off := ok.1
+    rw [routed_read, routed] at off
+    cases same off
+  · obtain ⟨_, src, dst, _, policy⟩ := ok
+    exact ⟨src, dst, policy⟩
+
 theorem Woven.charted {net : image.SimulationImage} {plan : spray.SprayImage} (woven : Woven net plan) : Charted plan where
   wired := ⟨_, woven.joined.wired⟩
   slots f mem routed := by
     obtain ⟨first, _, flows⟩ := woven.flows
     obtain ⟨empty, gbn, run⟩ := flows f mem
-    have sound := validate_flow_spray_state_sound _ _ _ _ _ _ woven.joined.wired.params_match run
-    cases empty with
-    | true => rw [sound.2.1] at routed; cases routed
-    | false => obtain ⟨_, _, src, dst, _⟩ := sound; exact ⟨src, dst⟩
+    obtain ⟨src, dst, _⟩ := checked_choice (plan := plan) woven.joined.wired.params_match run routed
+    exact ⟨src, dst⟩
 
 end DispatchProof.Completion

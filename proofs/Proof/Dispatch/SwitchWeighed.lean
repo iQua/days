@@ -52,13 +52,13 @@ structure Weighed (via : Option spray.DecodedPath) (x y : Rust) (node : image.No
       mid.tx_ready_pending = q.tx_ready_pending ∧ mid.queue = q.queue
   ranks : if o.kept then scalar.switch.rank mid packet parent.key.time_ns rate node.id = ok (.Ok (), q') else q' = mid
 
-theorem weighed_at {HPCC SPRAY : Bool} {via : Option spray.DecodedPath} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+theorem weighed_at {HPCC SPRAY TRIM : Bool} {via : Option spray.DecodedPath} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {packet : image.PacketDescriptor} {slot zero : Usize} {s : image.SwitchState} {q : image.SwitchQueueState}
     {p : image.PfcQueueState} {o : scalar.pfc.egress.Admission} (read : x.switch_states.val[slot.val]? = some s)
     (lone : s.queues.val = [q]) (first : zero.val = 0) (which : pfcOf q.pfc = some p) (known : Telemetric HPCC q.pfc)
-    (adm : QueueRole.Admitted q.drop_mark)
+    (adm : QueueRole.Admitted q.drop_mark) (whole : trimOf q.pfc = none)
     (ways : ∀ v, HostArm.decodes SPRAY x packet = ok v → v = via)
-    (run : scalar.switch.TransitionState.decide_arrival HPCC SPRAY x node parent packet slot zero = ok (.Ok o, y)) :
+    (run : scalar.switch.TransitionState.decide_arrival HPCC SPRAY TRIM x node parent packet slot zero = ok (.Ok o, y)) :
     ∃ s' mid q' p' f lane place rate b b' count v v',
       Weighed via x y node parent packet slot.val s s' q mid q' p p' f lane o place rate b b' count v v' := by
   unfold scalar.switch.TransitionState.decide_arrival at run
@@ -112,6 +112,15 @@ theorem weighed_at {HPCC SPRAY : Bool} {via : Option spray.DecodedPath} {x y : R
   obtain ⟨atBytes, writeBytes⟩ := slice_taken readBytes
   obtain ⟨⟨b, putByte⟩, readByte, run⟩ := bound run
   obtain ⟨atByte, writeByte⟩ := taken readByte
+  -- A port with PFC does not trim, so the call has the same steps with and without the flag.
+  cases TRIM
+  case' true =>
+    simp only [ite_true] at run
+    obtain ⟨_, look, run⟩ := bound run
+    cases same ((trim_read q).symm.trans look)
+    simp only [whole, core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ite_false] at run
+  case' false => simp only [Bool.false_eq_true, ite_false] at run
+  all_goals
   obtain ⟨⟨_, putPfc⟩, look, run⟩ := bound run
   obtain ⟨rfl, wrote⟩ := pfc_lent known which look
   obtain ⟨⟨ports, putPorts⟩, open', run⟩ := bound run

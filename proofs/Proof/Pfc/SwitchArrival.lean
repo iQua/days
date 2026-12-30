@@ -75,6 +75,7 @@ theorem arrive_refines (pre : BufferView contents b q cursor)
     (phase : e.key.phase.val = 0) (id : e.payload = v.2.id) (positive : 0 < v.2.size_bytes.val)
     (classes : v.1.priority.val < 8 ∧ v.1.feedback_priority.val < 8)
     (resolved : l = hop v.1 v.2.kind) (answer : Threshold.Decision)
+    (ordinary : Threshold.Ordinary answer)
     (action : ∀ p h, p.val = (traffic hop v).priority →
       (cell b.ingresses l p h).any (fun s => Threshold.overflow s v.2.size_bytes.val) = false →
         policy.call_once ctx () = ok answer) :
@@ -93,7 +94,7 @@ theorem arrive_refines (pre : BufferView contents b q cursor)
     rw [Traffic.trigger, source, ← eq]
     exact trigger_input pre.health e v.2 l p h
   obtain ⟨status, i, step, view⟩ :=
-    Threshold.arrive_refines input policy ctx answer (action p h eq)
+    Threshold.arrive_refines input policy ctx answer ordinary (action p h eq)
   let s := (traffic hop v).trigger (EventProof.wire e false)
   change Threshold.ArrivalView _ i p h status
     (Threshold.arrive s (cell b.ingresses l p h) (Threshold.decision answer)) at view

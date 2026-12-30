@@ -25,15 +25,27 @@ def before : RoleState (family (Role H)) .switch :=
   ⟨⟨false, 0, 3, [second], [first], kept⟩, [10], [0], []⟩
 
 theorem admitted (mem : switch ∈ image.nodes)
-    (plain : ∀ waiting seen, wakes kept waiting seen = waiting.head?) :
+    (plain : ∀ waiting seen, wakes kept waiting seen = waiting.head?)
+    (ordered : Egress.CompletionOrder image switch done false [10]
+      3#u64 true 10#u64) :
     ∃ rows r, Completes image (ports host) .SwitchTxComplete switch done false
       (before kept first second) 3#u64 rows none r := by
-  refine ⟨_, _, _, _, _, some 10#u64, _, mem, rfl, rfl, rfl, rfl, ?_, rfl, rfl, ?_, ?_, rfl, rfl,
+  refine ⟨_, _, _, _, _, some 10#u64, _, mem, rfl, rfl, rfl, rfl, ⟨?_, ordered⟩, rfl, rfl, ?_, ?_, rfl, rfl,
     rfl, rfl⟩
   · intro _; change 3 < U64.max; scalar_tac
   · exact ⟨List.nodup_singleton 10, by change 0 ∉ [10]; decide,
       List.nodup_nil, fun _ mem => absurd mem List.not_mem_nil⟩
   · simp [ports, switch, plain]
+
+/-- The original replay with the run model's default settings. -/
+theorem admitted_default (mem : switch ∈ image.nodes)
+    (plain : ∀ waiting seen, wakes kept waiting seen = waiting.head?) :
+    ∃ rows r, Completes { image with trimming := none } (ports host) .SwitchTxComplete switch done false
+      (before kept first second) 3#u64 rows none r := by
+  refine admitted { image with trimming := none } host kept first second mem plain ⟨?_, ?_, fun _ => ?_⟩
+  · simp [EventCopyValid, SimulationImage.cut]
+  · simp [SimulationImage.cut]
+  · exact WakeOrder.intact rfl (by simp [SimulationImage.headerAt, SimulationImage.cut])
 
 /-- **Every outcome the body admits is the observed one.** -/
 theorem observed {rows : List Recorded} {req : Option scalar.SupersededTimer}

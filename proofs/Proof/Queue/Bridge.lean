@@ -148,11 +148,10 @@ theorem ecn_action_spec (p : model.EcnRampPolicy)
       rw [← hu]; exact draw_product_fits wf u),
     decide_refines _ wf _ _ _ _ (by rw [← hu]; exact u.hBounds), answer_eq, sample_eq]
 
-/-- ECN-capable means plain, TCP, RoCE, Swift or HPCC data, as `switches.mdx` states, or trimmed
-RoCE data, which no accepted image has yet. -/
+/-- An already trimmed header keeps its old mark but cannot acquire another. -/
 theorem capable_iff (k : image.PacketKind) :
     data k = true ↔ k = .Data ∨ (∃ h, k = .TcpData h) ∨ (∃ h, k = .RoceData h) ∨
-      (∃ h, k = .SwiftData h) ∨ (∃ h, k = .HpccData h) ∨ ∃ h, k = .RoceTrimmed h := by
+      (∃ h, k = .SwiftData h) ∨ (∃ h, k = .HpccData h) := by
   cases k <;> simp [data, kindName, AqmEventLog.dataKind, pure, Except.pure]
 
 /-- The shipped tail drop, including the counter error and the byte limit. -/
@@ -179,7 +178,7 @@ theorem taildrop_spec (cap waiting depth bytes : U64) (node : event.NodeId) :
 specification's, with the row's own variate. -/
 theorem checker_spec (r : AqmEventLog.Row) (valid : r.config.wellFormed = true) :
     AqmEventLog.decision r = toAqm ((ramp r.config).decide r.isData r.queuedBytesBefore
-      r.packetSizeBytes (variate r.seed r.nodeId r.queueId r.payloadId)) := by
+      r.addedBytes (variate r.seed r.nodeId r.queueId r.payloadId)) := by
   unfold AqmEventLog.decision
   rw [decide_refines _ valid _ _ _ _ (by unfold Aqm.draw; exact mix_lt _)]
   rfl

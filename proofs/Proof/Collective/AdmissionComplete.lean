@@ -155,9 +155,9 @@ theorem key_ok (a : days_executor.image.CollectiveAlgorithm) (fc : U64)
     (src snk : alloc.vec.Vec U64) (p : U8) (t : scenario.compile.TrafficKey) (S : U64)
     (hS : t.termination = .Bytes S) (hAR : algOf a = .allReduce → fc.val ≤ S.val) :
     scenario.compile.admission.key (a, fc) (src, snk) p t =
-      ok (.Ok ⟨0#u32, a, fc, src, snk, p, t, none, none, none, .EqualRemainderLast⟩) := by
+      ok (.Ok (initialKey a fc src snk p t)) := by
   unfold scenario.compile.admission.key
-  cases a <;> simp [hS, algOf] at hAR ⊢
+  cases a <;> simp [hS, algOf, initialKey] at hAR ⊢
   exact hAR
 
 theorem policy_ok (a : days_executor.image.CollectiveAlgorithm)
@@ -607,8 +607,7 @@ theorem admission_complete {T : Type} (TI : scenario.compile.admission.Tools T) 
   refine ⟨hE, _, hK, ?_⟩
   -- Shaping.
   set k0 : scenario.compile.CollectiveKey :=
-    { (⟨0#u32, a, fc, vsrc, vsnk, p, t, none, none, none, .EqualRemainderLast⟩ :
-      scenario.compile.CollectiveKey) with issue_order := io, «name» := nm, after := af } with hk0
+    { initialKey a fc vsrc vsnk p t with issue_order := io, «name» := nm, after := af } with hk0
   have vlen : vsrc.val.length ≤ 2 ^ 31 := by
     cases hl : listOf sources with
     | none =>

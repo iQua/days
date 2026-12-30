@@ -27,25 +27,27 @@ def closed : Port (Role HostArm.Kept) where
   start _ kept _ _ _ := kept
 
 /-- The switch ports of a run. `host` is the host part of the port. -/
-noncomputable abbrev gated (HPCC : Bool) (values : Values) (host : Port (Role HostArm.Kept)) : Port (Role HostArm.Kept) :=
-  switchPort HPCC values.carried (pathsOf values.chosen) (disciplined (pathsOf values.chosen)) host
+noncomputable abbrev gated (HPCC TRIM : Bool) (values : Values) (host : Port (Role HostArm.Kept)) : Port (Role HostArm.Kept) :=
+  switchPort HPCC TRIM values.carried (pathsOf values.chosen) (disciplined (pathsOf values.chosen)) host
 
 /-- **The transmit port of a run**, at its hosts and its switches. -/
 noncomputable def Setting.port (r : Setting HeapT M A Y) : Port (Role HostArm.Kept) :=
-  HostArm.portOf r.HPCC r.values (gated r.HPCC r.values closed)
+  HostArm.portOf r.HPCC r.values (gated r.HPCC r.TRIM r.values closed)
 
 /-- The same port, with its two parts in the other order. -/
 theorem Setting.port_eq (r : Setting HeapT M A Y) :
-    r.port = gated r.HPCC r.values (HostArm.portOf r.HPCC r.values closed) := by
+    r.port = gated r.HPCC r.TRIM r.values (HostArm.portOf r.HPCC r.values closed) := by
   unfold Setting.port gated switchPort HostArm.portOf HostArm.hostPort
-  congr 1
+  congr 1 <;> (funext k; cases k <;> rfl)
 
 /-- **What `switch_tx_ready` still needs**, and the arrival with it. `ported` is what the arms of a switch
     assume of each port. -/
 structure Switching (r : Setting HeapT M A Y) : Prop where
   /-- The flag of the driver says whether the image has a sprayed fabric. -/
   sprayed : r.net.spray.isSome = r.SPRAY
-  ported : r.good = Ported r.HPCC r.image r.net
+  ported : r.good = Ported r.HPCC r.TRIM r.image r.net
+  /-- The image of the model marks at departure and cuts as the ports say. -/
+  tuned : Tuned r.image r.net r.TRIM
   /-- A control frame of a switch is an admitted packet. -/
   frames : ∀ flow h, r.fits ⟨64#u64, flow, .pfc h, none, false⟩
 
@@ -75,13 +77,13 @@ theorem stepped_eq (kept : Kept) (seen : List Seen) (parent : event.Event) :
   · exact .inl rfl
 
 /-- A completion keeps the link control of a port. -/
-theorem linked_stepped {HPCC : Bool} {image : SimulationImage Rows} {net : RustTime.image.SimulationImage} {kept : Kept}
-    {seen : List Seen} {parent : event.Event} (good : Linked HPCC image net kept) :
-    Linked HPCC image net (stepped kept seen parent) := by
+theorem linked_stepped {HPCC TRIM : Bool} {image : SimulationImage Rows} {net : RustTime.image.SimulationImage} {kept : Kept}
+    {seen : List Seen} {parent : event.Event} (good : Linked HPCC TRIM image net kept) :
+    Linked HPCC TRIM image net (stepped kept seen parent) := by
   rcases stepped_eq kept seen parent with same | ⟨q, wfq, after, queues, is, same⟩
   · rwa [same]
   · rw [same]
-    rcases good with (bare | ⟨port, watched⟩ | ⟨port, plain, watched⟩) | credit
+    rcases good with (bare | ⟨port, watched⟩ | ⟨port, plain, watched⟩) | ⟨off, credit⟩
     · refine .inl (.inl fun q' one => ?_)
       obtain rfl := List.singleton_inj.mp one
       exact bare q queues
@@ -93,14 +95,20 @@ theorem linked_stepped {HPCC : Bool} {image : SimulationImage Rows} {net : RustT
         obtain rfl := List.singleton_inj.mp one
       · exact ⟨(port q queues).1, by simpa only [servesHead, is] using (port q queues).2⟩
       · exact watched q p egress l queues
-    · refine .inr fun q' one => ?_
+    · refine .inr ⟨off, fun q' one => ?_⟩
       obtain rfl := List.singleton_inj.mp one
       exact credit q queues
 
 theorem Switching.remains (o : Switching r) {kept : Kept} {seen : List Seen} {parent : event.Event}
     (good : r.good kept) : r.good (stepped kept seen parent) := by
   rw [o.ported] at good ⊢
-  refine ⟨linked_stepped good.1, good.2.along fun q' one' => ?_⟩
+  obtain ⟨linked, firm, plain⟩ := good
+  refine ⟨linked_stepped linked, firm.along fun q' one' => ?_, fun q' one' => ?_⟩
+  swap
+  · rcases stepped_eq kept seen parent with same | ⟨q, wfq, after, queues, is, same⟩ <;> rw [same] at one'
+    · exact plain q' one'
+    · obtain rfl := List.singleton_inj.mp one'
+      exact fun trims => absurd is (plain q queues trims wfq)
   rcases stepped_eq kept seen parent with same | ⟨q, wfq, after, queues, is, same⟩ <;> rw [same] at one' ⊢
   · exact ⟨q', one', rfl, id, id, fun some => ⟨some, id⟩⟩
   · obtain rfl := List.singleton_inj.mp one'
@@ -112,6 +120,8 @@ structure Receiving (r : Setting HeapT M A Y) : Prop where
   classes : SwitchArrive.Classed r.net
   /-- The validator refuses a port with link control whose link starts at another LP. -/
   rooted : SwitchArrive.Rooted r.image r.net
+  /-- The size of a data packet of a selective pair follows from its place in the flow. -/
+  attempts : Edges.Attempts r.net r.fits
 
 /-- **`switch_tx_ready` is an arm of every run**: FIFO, static priority, WFQ, DRR and WRR,
     each without link control, with PFC and with credits. HPCC and per-packet spraying may
@@ -124,17 +134,18 @@ theorem switch_ready (m : Machine r) (s : MachineState Rows) (given : Accepted r
   refine .of_arm (Serves.protocol m.ids m.oracle) (Serves.lawful s) fun w run => ?_
   have still : ∀ {x s}, r.During x s → HostArm.Still r.net x := fun there => run.still there
   have moded : ∀ {x s}, r.During x s → x.spray.isSome = r.SPRAY := fun there => (still there).sprays.trans o.sprayed
-  have calls : Routes w.d .SwitchTxReady (SwitchReady.step r.HPCC r.SPRAY) := w.routed Into.switch_ready
+  have calls : Routes w.d .SwitchTxReady (SwitchReady.step r.HPCC r.SPRAY r.TRIM) := w.routed Into.switch_ready
   have wired := wired run
   have controls := o.controls given mapped
   have filled := fun {x s} (there : r.During x s) => given.filled (bits := r.values.sent) (still there)
   have ported := o.ported
+  have tuned := o.tuned
   rw [r.port_eq] at run ⊢
-  obtain ⟨c, d, image, net, HPCC, SPRAY, fits, good, course, x₀, events, log⟩ := r
-  change good = Ported HPCC image net at ported
+  obtain ⟨c, d, image, net, HPCC, SPRAY, TRIM, fits, good, course, x₀, events, log⟩ := r
+  change good = Ported HPCC TRIM image net at ported
   subst ported
   exact ported_arm (HostArm.portOf HPCC _ closed) m.owned m.ids m.oracle m.distinct calls wired listed
-    controls run filled moded w.buffer w.held w.rest
+    controls run tuned filled moded w.buffer w.held w.rest
 
 /-- **`switch_remote_arrival` is an arm of every run**: the five disciplines,
     each without link control, with PFC and with credits. HPCC and per-packet spraying may
@@ -145,7 +156,7 @@ theorem switch_arrival (m : Machine r) {choice : Choice Rows} (s : MachineState 
     Shares r choice .SwitchRemoteArrival (Lands r.image (SwitchArrive.landings (pathsOf r.values.chosen) r.values.content r.values.carried)) := by
   refine .of_arm (Lands.protocol m.ids m.oracle) (Lands.lawful s) fun w run => ?_
   have still : ∀ {x s}, r.During x s → HostArm.Still r.net x := fun there => run.still there
-  have calls : Routes w.d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival r.HPCC r.SPRAY) :=
+  have calls : Routes w.d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival r.HPCC r.SPRAY r.TRIM) :=
     w.routed Into.switch_arrival
   have controls := o.controls given mapped
   have filled := fun {x s} (there : r.During x s) => given.filled (bits := r.values.sent) (still there)
@@ -153,12 +164,14 @@ theorem switch_arrival (m : Machine r) {choice : Choice Rows} (s : MachineState 
       (r.image.packetIdentity p).kind ≠ .stageNotify ∧ (r.image.packetIdentity p).kind ≠ .rocePacingTimer :=
     fun _ mem switch p visits => Wiring.roads mapped.tabled m.ids mem switch (mapped.course ▸ visits)
   have ported := o.ported
+  have tuned := o.tuned
   have rooted := p.rooted
   have classes := p.classes
-  obtain ⟨c, d, image, net, HPCC, SPRAY, fits, good, course, x₀, events, log⟩ := r
-  change good = Ported HPCC image net at ported
+  have attempts := p.attempts
+  obtain ⟨c, d, image, net, HPCC, SPRAY, TRIM, fits, good, course, x₀, events, log⟩ := r
+  change good = Ported HPCC TRIM image net at ported
   subst ported
   exact SwitchArrive.remote_arm m.owned m.ids m.oracle m.distinct calls listed controls classes roads
-    rooted run filled w.buffer w.held w.rest
+    rooted tuned attempts run filled w.buffer w.held w.rest
 
 end DispatchProof.Assembly

@@ -1,5 +1,8 @@
 import Proof.Accept.Flags
-import Proof.Dispatch.WholeRun
+import Proof.Accept.PortRows
+import Proof.Dispatch.Lanes
+import Proof.Dispatch.Transmission
+import Proof.Dispatch.Ways
 
 /-! # What the validator says about the packets on the way
 
@@ -20,6 +23,19 @@ def Entering (im : Image) (via : Wiring.Choices) : Prop :=
   ∀ e ∈ im.initial_events.val, Brings e → ∃ q ∈ im.initial_packets.val, q.id = e.payload ∧
     (q.kind ≠ .StageNotify → (∀ h, kindOf q.kind ≠ .pfc h) → ∃ path terminal step, Way im (via q.id) q path terminal ∧
       validate.placement.onward im.links.deref path e.target terminal = ok (some step))
+
+/-- **`validate_events` found the origin of each other event at its target.** It treats a retransmission timer apart, because that one has no packet. -/
+def Local (im : Image) : Prop :=
+  ∀ e ∈ im.initial_events.val, e.kind ≠ .RemoteArrival → e.kind ≠ .RetransmissionTimeout →
+    event.NodeId.Insts.CoreCmpPartialEqNodeId.eq e.key.origin_node e.target = ok true
+
+/-- **`routed_arrival_link` found the link that each arrival crossed**: the link on which the route or the stored path leaves the origin leads straight to
+    the target. A stage notice and a control frame are on a lane of their own. -/
+def Crossed (im : Image) (via : Wiring.Choices) : Prop :=
+  ∀ e ∈ im.initial_events.val, e.kind = .RemoteArrival → ∀ q ∈ im.initial_packets.val, q.id = e.payload → q.kind ≠ .StageNotify →
+    (∀ h, kindOf q.kind ≠ .pfc h) → ∃ path terminal step, Way im (via q.id) q path terminal ∧
+      validate.placement.leaving im.links.deref path e.key.origin_node = ok (some step) ∧
+        validate.route.direct_target im.links.deref path step terminal = ok e.target
 
 /-- `LP` receives the frames about the link `id`: it sends on that link. -/
 def Controls (im : Image) (id : event.LinkId) (LP : event.NodeId) : Prop := ∃ l, linkOf im id = some l ∧ l.source = LP
@@ -49,6 +65,39 @@ def Lone (im : Image) : Prop :=
 def Serving (im : Image) : Prop :=
   ∀ e ∈ im.initial_events.val, e.kind = .TxComplete → ∀ q ∈ im.initial_packets.val, q.id = e.payload → validate.senders.served q = ok true
 
+/-- What the reader of `trim::check_port` says of the packet `id`: it finds the packet in the table of the image and calls `trim::waits`. -/
+def waiting (im : Image) (id : event.PayloadId) : Result (Option validate.trim.HighPacket) :=
+  match im.initial_packets.val.find? fun q => decide (q.id = id) with
+  | some q => validate.trim.waits q
+  | none => ok none
+
+/-- **`trim::high` accepted the headers and replies that wait at each port with trimming.** -/
+def Queued (im : Image) : Prop :=
+  ∀ s ∈ im.switch_states.val, ∀ u ∈ s.queues.val, ∀ port, image.SwitchQueueState.trim_state u = ok (some port) →
+    validate.trim.high (reader (waiting im)) port () = ok (.Ok ())
+
+/-- In an image without trimming there is nothing to check. -/
+theorem Queued.none (off : ∀ s ∈ im.switch_states.val, ∀ u ∈ s.queues.val, Trims.settings u = .none) : Queued im := by
+  intro s ms u mu port state
+  have := Trims.trim_state_run state
+  rw [off s ms u mu] at this
+  exact nomatch this
+
+/-- **No data waits there, and a cut packet has at most the trim size.** -/
+theorem Queued.raised (queued : Queued im) (ids : (im.initial_packets.val.map (·.id.val)).Nodup) :
+    Raised im ∧ ∀ t ∈ im.switch_states.val, ∀ u ∈ t.queues.val, ∀ c, Trims.settings u = some c → ∀ q ∈ im.initial_packets.val,
+      q.id ∈ Completion.high u.pfc → ∀ h, q.kind = .RoceTrimmed h → q.size_bytes.val ≤ c.size_bytes.val := by
+  refine PortRows.raised (call := reader (waiting im)) (s := ()) (fun id o run q mq is => ?_) queued
+  change waiting im id = ok o at run
+  unfold waiting at run
+  cases look : im.initial_packets.val.find? fun q => decide (q.id = id) with
+  | none => exact absurd is (by simpa using List.find?_eq_none.mp look q mq)
+  | some p =>
+    rw [look] at run
+    obtain rfl := List.inj_on_of_nodup_map ids (List.mem_of_find?_eq_some look) mq
+      (by rw [show p.id = id by simpa using List.find?_some look, is])
+    exact run
+
 /-- **The checks of the packets at an LP and of the events that bring one in.** `held` is `validate_payload_egress`, and the others are
     `validate_events` and the counts of `Origin`. -/
 structure Arrivals (im : Image) (via : Wiring.Choices) : Prop where
@@ -61,11 +110,49 @@ structure Arrivals (im : Image) (via : Wiring.Choices) : Prop where
     ∃ path terminal step, Way im (via q.id) q path terminal ∧
       validate.placement.leaving im.links.deref path d.id = ok (some step)
   entering : Entering im via
+  local' : Local im
+  crossed : Crossed im via
   framing : Framing im
   lone : Lone im
   serving : Serving im
+  queued : Queued im
 
 /-! ## What follows -/
+
+/-- A packet has one way. -/
+theorem way_once {v : Option spray.DecodedPath} {q : Packet} (flows : (im.flows.val.map (·.id)).Nodup) {path path' : Slice event.LinkId} {terminal terminal' : event.NodeId}
+    (a : Way im v q path terminal) (b : Way im v q path' terminal') : path'.val = path.val ∧ terminal' = terminal := by
+  obtain ⟨f, mf, id, last, route⟩ := a
+  obtain ⟨g, mg, id', last', route'⟩ := b
+  obtain rfl := List.inj_on_of_nodup_map flows mf mg (id.trans id'.symm)
+  refine ⟨?_, same (last'.symm.trans last)⟩
+  cases v with
+  | some p => exact route'.2.trans route.2.symm
+  | none => exact congrArg (·.val) (same (route'.symm.trans route))
+
+/-- **An event other than an arrival over a link is at the LP that made it.** -/
+theorem Local.own (own : Local im) : ∀ e ∈ im.initial_events.val, e.kind ≠ .RemoteArrival → e.kind ≠ .RetransmissionTimeout → e.key.origin_node = e.target := by
+  intro e me far timer
+  simpa [event.NodeId.Insts.CoreCmpPartialEqNodeId.eq] using own e me far timer
+
+/-- **A packet arrives from the LP before the target on its way.** -/
+theorem Crossed.between (crossed : Crossed im via) (flows : (im.flows.val.map (·.id)).Nodup) : ∀ e ∈ im.initial_events.val, e.kind = .RemoteArrival →
+    ∀ q ∈ im.initial_packets.val, q.id = e.payload → forward q.kind = true → ∀ path terminal, Way im (via q.id) q path terminal →
+      ∃ front back, Route.lps im.links.deref path.val terminal = front ++ e.key.origin_node :: e.target :: back := by
+  intro e me kind q mq id onward path terminal way
+  rw [HostArm.forward_kind] at onward
+  have data := of_decide_eq_true onward
+  obtain ⟨path', terminal', step, way', leaves, leads⟩ := crossed e me kind q mq id (fun is => by simp [is, kindOf] at data)
+    (fun h is => by simp [is] at data)
+  obtain ⟨eq, rfl⟩ := way_once flows way' way
+  have shape := Placed.leaving (terminal := terminal) leaves
+  have next := Route.direct leads
+  cases rest : Route.lps im.links.deref (path'.val.drop (step.val + 1)) terminal with
+  | nil => rw [rest] at next; cases next
+  | cons first back =>
+    rw [rest] at next shape
+    obtain rfl := Option.some.inj next
+    exact ⟨_, back, eq ▸ shape⟩
 
 theorem onward_sound {links : Slice image.LinkDescriptor} {path : Slice event.LinkId} {node terminal : event.NodeId} {step : Usize}
     (run : validate.placement.onward links path node terminal = ok (some step)) :
@@ -164,7 +251,8 @@ theorem Arrivals.lanes (a : Arrivals im via) (ids : (im.initial_packets.val.map 
   frames := a.framing.frames a.inputs ids
   tokens := a.entering.tokens ids
 
-theorem Arrivals.stands (a : Arrivals im via) : Stands im via where
+theorem Arrivals.stands (a : Arrivals im via) (ids : (im.initial_packets.val.map (·.id.val)).Nodup) : Stands im via where
+  raised := (a.queued.raised ids).1
   held := a.held
   brought := a.entering.brought
   framed := a.lone.framed
@@ -200,9 +288,9 @@ private theorem calm_rows (calm : ∀ q ∈ im.initial_packets.val, ∀ h, kindO
     | exact absurd rfl (calm _)
 
 /-- The checks, from the facts that the premises of `whole_run` state. -/
-theorem arrivals_of (lanes : Lanes im) (stands : Stands im via) (calm : ∀ q ∈ im.initial_packets.val, ∀ h, kindOf q.kind ≠ .pfc h) :
-    Arrivals im via :=
+theorem arrivals_of (lanes : Lanes im) (stands : Stands im via) (calm : ∀ q ∈ im.initial_packets.val, ∀ h, kindOf q.kind ≠ .pfc h)
+    (queued : Queued im) (local' : Local im) (crossed : Crossed im via) : Arrivals im via :=
   have ⟨framing, lone, serving⟩ := calm_rows calm
-  { lanes, stands with entering := entering_of lanes stands, framing, lone, serving }
+  { lanes, stands with entering := entering_of lanes stands, framing, lone, serving, queued, local', crossed }
 
 end DispatchProof.Accept

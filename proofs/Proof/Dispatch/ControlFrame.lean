@@ -82,7 +82,7 @@ def joined (parent : Raw) (table : StoreSpec.Map (StoreSpec.Entry image.PacketDe
 def Enters (before after : packet_store.PacketStore scalar.ResidentPacket) (id : event.PayloadId)
     (packet : image.PacketDescriptor) (time : U64) : Prop :=
   entries before id.val = none ∧ Stored after ∧
-    entries after = (entries before).put id.val ⟨packet, some time.val, ⟨0, false⟩⟩
+    entries after = (entries before).put id.val ⟨packet, some time.val, ⟨0, false⟩⟩ ∧ SwitchArm.saved after = SwitchArm.saved before
 
 /-- **A control packet that was sent**, from the steps of the shipped code: it makes the id,
     stores the packet and emits the arrival. -/
@@ -110,6 +110,7 @@ theorem sent_over {net : image.SimulationImage} {index : U32} {count cursor next
     · simp at read
     · cases same read; rfl
   have spec := StoreProof.shipped_enter_returned ps inv packet (some parent.key.time_ns) packet.flow enter
+  have lengths := SwitchArm.enter_saved inv enter
   unfold StoreSpec.enter at spec
   cases free : entries ps packet.id.val with
   | some e =>
@@ -124,7 +125,7 @@ theorem sent_over {net : image.SimulationImage} {index : U32} {count cursor next
   cases same (enter.symm.trans ran)
   obtain ⟨phase, named, wrote⟩ := emitted_one rfl emit
   obtain rfl : phase = 0#u16 := UScalar.eq_of_val_eq named
-  refine ⟨⟨arrivalOf channel parent cursor packet.id due, none, false⟩, ?_, rfl, wrote, free, kept, view⟩
+  refine ⟨⟨arrivalOf channel parent cursor packet.id due, none, false⟩, ?_, rfl, wrote, free, kept, view, lengths⟩
   simp [sentOver, at', count', made, add]
 
 /-- **A PFC frame that was sent.** -/

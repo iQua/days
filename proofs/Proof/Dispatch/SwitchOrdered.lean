@@ -206,11 +206,11 @@ theorem InOrder.finish {kept : Kept} {waiting : List Seen} {stamp : Option Nat} 
 
 /-- The completion step at the interface of the arm: `last` was in service, and `Clock` gives
     what `finish` asks. -/
-theorem InOrder.completed {kept : Kept} {ids : List Nat} {payload : Nat} {waiting : List Seen} {last : Seen}
-    {parent : event.Event} (order : InOrder kept waiting) (clock : Clock kept (ids ++ [payload]) (waiting ++ [last]))
+theorem InOrder.completed {kept : Kept} {ids : List Nat} {payload : Nat} {waiting rest : List Seen} {last : Seen}
+    {parent : event.Event} (order : InOrder kept rest) (less : rest.Sublist waiting) (clock : Clock kept (ids ++ [payload]) (waiting ++ [last]))
     (absent : payload ∉ ids)
     (time : ∀ wfq, wfqOf kept = some wfq → wfq.last_updated_ns.val ≤ parent.key.time_ns.val) :
-    InOrder (stepped kept [last] parent) waiting := by
+    InOrder (stepped kept [last] parent) rest := by
   have size : waiting.length = ids.length := by
     have := congrArg List.length clock.named; simpa using this
   have both := clock.named
@@ -225,6 +225,7 @@ theorem InOrder.completed {kept : Kept} {ids : List Nat} {payload : Nat} {waitin
   refine order.finish clock.valid time (fun _ is => clock.positive is mine) (fun wfq is => clock.tagged wfq is packet mine)
     fun d mem same => absent ?_
   obtain ⟨x, inside, eq⟩ := List.mem_filterMap.mp mem
+  have inside := less.subset inside
   have : some d.id.val ∈ waiting.map fun x => x.map fun y => y.2.id.val := by
     refine List.mem_map.mpr ⟨x, inside, ?_⟩
     cases x with

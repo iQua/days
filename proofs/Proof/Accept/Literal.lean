@@ -35,6 +35,9 @@ elab_rules : term <= ty
       elabTerm stx ty
     else elabTerm n ty
 
+private theorem lengthParts {α : Type} (xs ys : List α) :
+    (List.append xs ys).length = xs.length + ys.length := List.length_append
+
 open DispatchProof.Small (vec slice) in
 elab_rules : term <= ty
   | `(list![$rows,*]) => do
@@ -42,8 +45,19 @@ elab_rules : term <= ty
     let head := is.getAppFn.constName?.getD Name.anonymous
     let stx ←
       if head == ``Slice then `(slice [$rows,*])
+      else if head == ``image.TcpReceivers then `(.Plain (slice [$rows,*]))
       else if head == ``Aeneas.Std.Array then `(DispatchProof.Small.eight [$rows,*])
-      else if head == ``alloc.vec.Vec then `(vec [$rows,*])
+      else if head == ``alloc.vec.Vec then do
+        -- Large list literals introduce untyped local bindings. Keep the
+        -- element type available when the length proof is elaborated.
+        let items := rows.getElems
+        if items.size ≤ 32 then `(vec [$rows,*])
+        else
+          let mut values ← `([])
+          for start in [0:items.size:24] do
+            let chunk := items.extract start (start + 24)
+            values ← `(List.append $values [$chunk,*])
+          `(vec $values (by simp only [lengthParts]; decide))
       else if head == ``alloc.collections.vec_deque.VecDeque then `(⟨[$rows,*], 0⟩)
       else `(⟨[$rows,*]⟩)
     elabTerm stx ty
@@ -51,5 +65,18 @@ elab_rules : term <= ty
 elab_rules : term <= ty
   | `(#none) => do
     if (← wanted ty).isAppOf ``Option then elabTerm (← `(none)) ty else elabTerm (← `(.None)) ty
+
+/-- Initial SACK rows in the compiled image use the same empty rings as Rust. -/
+def emptyRanges : sack.ring.RangeRing := ⟨alloc.vec.Vec.new _, 0#usize, 0#usize⟩
+
+def freshSender : sack.SackSender := ⟨emptyRanges, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64⟩
+
+def freshReceiver : sack.SackReceiver := ⟨emptyRanges, emptyRanges⟩
+
+theorem freshSender_new : sack.SackSender.new = Result.ok freshSender := by
+  simp only [sack.SackSender.new, sack.ring.RangeRing.new, bind_ok, freshSender, emptyRanges]
+
+theorem freshReceiver_new : sack.SackReceiver.new = Result.ok freshReceiver := by
+  simp only [sack.SackReceiver.new, sack.ring.RangeRing.new, bind_ok, freshReceiver, emptyRanges]
 
 end DispatchProof.Accept

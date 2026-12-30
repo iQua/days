@@ -23,7 +23,7 @@ variable {p : Profile} {key : Key} {k : U32} {v : Slots} {S : U64} {stamp : Stam
 def stageKey (stamp : Stamp) (e : Edge) : SKey :=
   let pos := DependencySpec.recursivePosition e
   .Collective stamp.collective stamp.duplicate_ordinal
-    ⟨phaseOf pos.phase, u32 pos.channel, u32 pos.rank, u32 pos.step⟩
+    (.Message { phase := phaseOf pos.phase, channel := u32 pos.channel, rank := u32 pos.rank, step := u32 pos.step })
 
 theorem key_eq {actual : SKey}
     (h : KeyIs stamp actual (DependencySpec.recursivePosition e)) :

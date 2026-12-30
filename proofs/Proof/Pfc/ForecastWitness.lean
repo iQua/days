@@ -11,13 +11,14 @@ open RustTime.validate.pfc RustTime.validate.pfc.forecast
 def inventory : Forecast.Inventory where
   packets id := initial.filter fun d => d.flow == id
   live id := initial.any fun d => d.id == id
-  roceAck _ := 0#u64
+  maxReply _ := 0#u64
+  sack _ := false
 
 private def transport : Transport Unit where
   tcp_limit _ g t := tcp_ledger_limit items g.next_emission.status t (inventory.packets g.flow)
   live_tcp _ id := ok (inventory.liveTcp id)
   resident_roce _ id := ok (inventory.residentRoce id)
-  reply_size _ f := ok (inventory.roceAck f)
+  reply_size _ f := ok (inventory.maxReply f)
 
 private theorem supplied : Forecast.Supply items transport () inventory :=
   ⟨fun g _ _ h => ⟨_, enumeration (inventory.packets g.flow), h⟩,

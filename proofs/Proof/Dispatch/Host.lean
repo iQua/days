@@ -92,7 +92,7 @@ theorem service_batch {S : StateFamily} {s : Service} {before init out : Childre
     (create : RustTime.image.RemoteChannel.for_packet_link_to s.link s.target minimum =
       ok (.Ok channel))
     (image : SimulationImage S) (mark : Bool) (declared : link s.link ∈ image.links)
-    (source : s.link.source = s.parent.target) (bytes : image.payloadBytes s.payload.val = s.bytes.val)
+    (source : s.link.source = s.parent.target) (bytes : image.wireBytes (s.arrival a next).wire = s.bytes.val)
     (lane : (image.packetIdentity s.payload.val).kind.deliveryLane = some .service)
     (present : serviceChannel channel ∈ image.channels) (size : minimum.val ≤ s.bytes.val)
     (node : NodeDescriptor) (owner : node.id = s.parent.target.val)

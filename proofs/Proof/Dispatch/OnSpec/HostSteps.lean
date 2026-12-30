@@ -137,6 +137,18 @@ theorem made_grows {T : Type} {out : Option T} {next next' : U64} (made : match 
   | none => exact (congrArg UScalar.val made).ge
   | some _ => exact made ▸ Nat.le_succ _
 
+/-- The counter after the answer to a cut packet. -/
+theorem trimmed_grows {node : event.NodeId} {count : U64} {st next : image.HostState} {packet : image.PacketDescriptor} {header : image.RoceTrimmedHeader}
+    {r : roce_selective.RoceSelectiveReceiverState} {out : Option (image.PacketDescriptor × Bool)} (step : TrimmedReply node count st next packet header r out) :
+    st.next_payload_seq.val ≤ next.next_payload_seq.val := by
+  obtain ⟨reply, _, made⟩ := step default
+  cases reply <;> cases out
+  · exact (congrArg UScalar.val made.1).ge
+  · exact made.elim
+  · exact made.elim
+  · obtain ⟨_, _, _, fresh, _⟩ := made
+    exact fresh.2.1 ▸ Nat.le_succ _
+
 /-- **Feedback at a queue pair.** -/
 theorem PairPlans.steps (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (old : HostStands net input.privateState.rest)
     (quiet : Unheard content a input.privateState.rest) (does : PairPlans net content carried a input plan timer) :
@@ -172,7 +184,7 @@ theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.
     have mid : PlanSteps net a.target input.privateState.rest first := ⟨.quiet old senders stages records grows gates, away⟩
     exact .starts mid (arrived.feeds (hosted_after now one joined index senders stages) mid.stands.senders rfl)
   | tcpAck =>
-    obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, counts, starts, rfl⟩ := does
+    obtain ⟨packet, header, i, gs, note, first, b, ms, c, _, credits, counts, starts, rfl⟩ := does
     obtain ⟨path, stages, index, later, records, grows, away, gates⟩ : Path Sourced input.privateState.rest.state.generators.val
           first.rest.state.generators.val ∧
         first.rest.state.stages = input.privateState.rest.state.stages ∧ first.rest.index = some i ∧ first.join.later = [] ∧
@@ -197,6 +209,22 @@ theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.
         simp only [boardAfter, stages]
       rw [quiet]; exact mid
     · exact .starts mid (records ▸ ack_feeds now one joined all old credits counts starts last)
+  | sackAck =>
+    obtain ⟨packet, step, first, ⟨position, nodes, rows, next, o, kept, ready, _, _, _, pre, W, _, made, _⟩, how⟩ := sack_heard now one joined old does
+    have mid : PlanSteps net a.target input.privateState.rest first := by
+      subst made
+      refine ⟨.others old ?_ rfl rfl ((Nat.le_add_right _ _).trans W.advance.ge), issues_away⟩
+      change Path Sourced _ next.generators.val
+      rw [W.frame]
+      exact Path.at pre.position (.tcp (t := o.tcp) (by rw [W.generator]; rfl))
+    rcases how with ⟨_, rfl⟩ | ⟨_, i, c, ms, _, feeds, rfl⟩
+    · exact mid
+    · exact .starts mid (by rw [made] at feeds ⊢; exact feeds)
+  | header =>
+    obtain ⟨_, _, _, _, out, next, _, _, _, _, run, rfl, _⟩ := does
+    obtain ⟨_, _, _, _, _, step⟩ := trimmed_reply run
+    have grows := trimmed_grows step
+    exact ⟨.quiet old rfl rfl rfl grows, wakes_away⟩
   | roceData =>
     obtain ⟨_, _, _, _, _, _, _, _, _, answer, _, _, _, _, _, i, ms, c, _, _, _, _, _, _, _, _, _, _, _, _, respond, _, index, rfl, starts, rfl, _⟩ := does
     rw [own'] at starts
@@ -288,15 +316,22 @@ theorem paces_steps {image : SimulationImage Rows} {timed : Nat → Option Conte
   | message carries known notice does => exact ticks (fun _ => now.gated one (noticed carries _ known notice)) does
 
 /-- **The timeout of the TCP senders of a host.** -/
-theorem expiry_steps (old : HostStands net input.privateState.rest) (does : TcpTimeout.Timeouts input a plan) :
+theorem expiry_steps (now : OccursAt net slot input.privateState.rest) (old : HostStands net input.privateState.rest) (does : TcpTimeout.Timeouts input a plan) :
     PlanSteps net a.target input.privateState.rest plan := by
   cases does with
   | stale => exact ⟨.quiet old rfl rfl rfl le_rfl, by simp⟩
-  | due R =>
+  | due _ R =>
     refine ⟨.others old ?_ rfl rfl ((Nat.le_add_right _ _).trans (TcpMade.prepared R.prepares).1.used.ge), issues_away⟩
     have := Path.set (R := Sourced) R.sender (.tcp (tcp_prepared R.prepares).choose_spec)
     rw [← R.stores] at this
     exact (Path.expired_loop (fun due => .tcp (tcp_expired due).choose_spec) _ _ R.expires).trans this
+  | repairs R =>
+    obtain ⟨_, _, _, _, _, _, _, L⟩ := TcpTimeout.lapsed
+      (fun g s at' kind => ((TcpCounts.counted_tcp kind).mp (now.occurs.counted g (List.mem_of_getElem? at'))).1.valid.control) R.steps
+    have grows := L.used
+    obtain ⟨_, _, _, _, _, _, gens, rfl⟩ := L.frame
+    refine ⟨.others old ?_ rfl rfl ((Nat.le_succ _).trans grows.ge), issues_away⟩
+    exact gens ▸ Path.set L.sender (.tcp L.kind')
 
 /-- **The packet has the size of its source**, if this is a constant source without a stage. -/
 def Whole (k : HostArm.Kept) (d : image.PacketDescriptor) : Prop := ∀ {i : Nat} {g : image.FlowGeneratorState} {c},
@@ -371,12 +406,27 @@ theorem injects_steps {brings : Raw → Seen} {marks : Mark} {seq : Nat} (now : 
       refine ⟨target, ⟨_, le_rfl, (Nat.lt_succ_self _).trans_eq new.1.symm, ?_⟩, less⟩
       rw [token, ← size, Nat.add_comm, Nat.mul_comm]
       exact made new.2.1
-  | tcp _ _ at' first _ _ prepares _ stored =>
+  | tcp _ _ _ at' first _ _ prepares _ stored =>
     refine ⟨.others old ?_ rfl rfl ((Nat.le_add_right _ _).trans (TcpMade.prepared prepares).1.used.ge), .none' (emits_away issues_away)⟩
     have two := (Path.set (R := Sourced) at' (.tcp (first_tcp first).choose_spec)).trans
       (Path.set (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1) (.tcp (tcp_prepared prepares).choose_spec))
     rw [List.set_set] at two
     exact stored ▸ two
+  | @sack _ position g g1 _ _ charged _ _ _ _ _ _ at' first _ charges steps =>
+    have here : charged.val[position.val]? = some g1 := by rw [charges, List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1]
+    obtain ⟨one', _⟩ := TcpCounts.initial (now.occurs.counted _ (List.mem_of_getElem? at')) first
+    obtain ⟨_, k', _, _, _, zs, B⟩ := TcpTimeout.first_window (fun k s at2 kind => by
+      obtain rfl := Option.some.inj (at2.symm.trans here)
+      have := (TcpCounts.counted_tcp kind).mp one'
+      exact ⟨this.1.within, this.1.valid.mss⟩) steps
+    obtain rfl := Option.some.inj (B.sender.symm.trans here)
+    have grows := B.used
+    obtain ⟨_, _, _, _, _, _, gens, rfl⟩ := B.frame
+    refine ⟨.others old ?_ rfl rfl ((Nat.le_add_right _ _).trans grows.ge), .none' (emits_away issues_away)⟩
+    have two := (Path.set (R := Sourced) at' (.tcp (first_tcp first).choose_spec)).trans
+      (Path.set (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1) (.tcp B.kind'))
+    rw [← show charged.val = _ from charges, ← gens] at two
+    exact two
 
 /-! ## The whole call -/
 
@@ -500,7 +550,7 @@ theorem host_steps (now : OccursAt r.net slot input.privateState.rest) (one : On
   | HostRetransmissionTimeout =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact alarms_steps now one old (.inr call)
-    · exact (expiry_steps old call.does).call (queued_follows call)
+    · exact (expiry_steps now old call.does).call (queued_follows call)
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     exact (replies_steps now one joined all (heeds.told call.remote) (heeds.quiet call.remote) old call.remote (heeds.phase' call.remote) call.does).call (answered_follows call)
@@ -544,7 +594,7 @@ theorem swift_steps (now : OccursAt r.net slot input.privateState.rest) (one : O
   | HostRetransmissionTimeout =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact alarms_steps now one old (.inr call)
-    · exact (expiry_steps old call.does).call (queued_follows call)
+    · exact (expiry_steps now old call.does).call (queued_follows call)
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     exact (swift_replies_steps now one joined all (heeds.told call.remote) (heeds.quiet call.remote) old call.remote (heeds.phase' call.remote) call.does).call (answered_follows call)

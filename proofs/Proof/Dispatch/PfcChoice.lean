@@ -64,11 +64,51 @@ def Classes (kept : Kept) (cursor : Nat) (waiting : List Seen) : Prop :=
   ∀ q control, kept.queues = [q] → pfcOf q.pfc = some control →
     Lined kept.net kept.order cursor waiting
 
+/-- The SACK validator excludes simultaneous trim and pause or telemetry
+on one control. Changing the live tables preserves that choice. -/
+def Compatible : Option image.SwitchLinkControl → Prop
+  | some (.Sack ctl) => ctl.trim ≠ none → ctl.pfc = none ∧ ctl.int = none
+  | _ => True
+
+@[simp] theorem compatible_unrecorded (control : Option image.SwitchLinkControl) :
+    Compatible (unrecorded control) ↔ Compatible control := by
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | port) <;>
+    simp [unrecorded, Compatible]
+
+theorem no_high_pause {q : image.SwitchQueueState} {p : image.PfcQueueState}
+    (mix : Compatible q.pfc) (paused : pfcOf q.pfc = some p) : waitingPackets q = q.queue.contents := by
+  unfold waitingPackets
+  cases ctl : q.pfc with
+  | none => rfl
+  | some c =>
+    rw [ctl] at mix paused
+    cases c with
+    | Trim => cases paused
+    | Sack port =>
+      have plain : port.trim = none := by
+        by_contra present
+        have absent := (mix present).1
+        change port.pfc = some p at paused
+        rw [absent] at paused
+        cases paused
+      simp [high, plain]
+    | _ => rfl
+
+theorem no_high_credit {q : image.SwitchQueueState} {p : image.CreditQueueState}
+    (paid : creditOf q.pfc = some p) : waitingPackets q = q.queue.contents := by
+  unfold waitingPackets
+  cases ctl : q.pfc with
+  | none => rfl
+  | some c =>
+    rw [ctl] at paid
+    cases c <;> first | rfl | cases paid
+
 /-- **What the run knows of the order of one switch queue**: its class order under PFC, and
-    the service order of its discipline. -/
+    the service order of its discipline behind the high FIFO. -/
 structure Lines (kept : Kept) (cursor : Nat) (waiting : List Seen) : Prop where
   classes : Classes kept cursor waiting
-  order : InOrder kept waiting
+  order : InOrder kept (behind kept waiting)
+  controls : ∀ q, kept.queues = [q] → Compatible q.pfc
 
 /-- An arm that keeps the queue and its class order keeps `Classes`, whatever ids it uses. -/
 theorem Classes.later {kept kept' : Kept} {cursor : Nat} {later : U64} {waiting : List Seen}

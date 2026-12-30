@@ -68,12 +68,12 @@ Full writes three UTF-8 CSV files with a header even if there are no observation
 | Column | Meaning |
 | --- | --- |
 | `payload`, `time_ns` | Packet ID and arrival time after propagation. |
-| `disposition` | `admitted` to a switch queue, `dropped` at admission, `delivered` to the destination, or `feedback` received at the source. |
+| `disposition` | `admitted` to a switch queue, `trimmed` when a switch cuts a frame or its header reaches the receiver, `dropped` at admission, `delivered` to the destination, or `feedback` received at the source. |
 | `node`, `link` | Receiving logical process and incoming directed link IDs. |
 
 ### Packets
 
-`packets.csv` has one row per observed descriptor in packet ID order.
+`packets.csv` has one row per observed descriptor in packet ID order. With [trimming](/docs/configuration/switches#packet-trimming), a packet keeps its ID. The row retains the original data kind and size whenever seen, and combines all observed CE marks. A run resumed with only the header sees `roce_trimmed` and its wire size. Switch admission counts the bytes kept. A header contributes no delivery at the receiver.
 
 | Column | Meaning |
 | --- | --- |
@@ -159,17 +159,20 @@ If a trace contains DCTCP events, it appends nine columns. `ece` records the ech
 ### ECN marking and admission
 
 `aqm.csv` has one row per ECN ramp decision. Only data packets can acquire
-a congestion mark.
+a congestion mark. With `ecn_mark = "arrival"` (the default), decisions have
+`event_phase = 0`. With `"departure"`, only drops and trims write at arrival.
+An admitted packet writes when service starts, at `event_phase = 2`.
+A PFC veto writes no row.
 
 | Columns | Meaning |
 | --- | --- |
-| `packet_kind` | Packet type. Data types are `data`, `tcp_data` and `roce_data`. Other labels are `feedback`, `tcp_ack`, `pfc`, `roce_ack`, `roce_nack`, `roce_pacing_timer`, `stage_notify` and `credit_return`. |
-| `queued_bytes_before`, `packet_size_bytes` | Waiting bytes before admission and size of the arriving packet. |
+| `packet_kind` | Only `data`, `tcp_data`, `roce_data`, `swift_data` and `hpcc_data` can acquire a mark. A trim names the original `roce_data` packet. |
+| `queued_bytes_before`, `packet_size_bytes` | At arrival, bytes waiting before admission. At service, bytes left behind. The second field is the packet’s own size at the decision. |
 | `ecn_before`, `ecn_after` | Data CE before and after this decision. On a DCTCP ACK both fields preserve the incoming ECE bit. ACKs remain Not-ECT. |
 | `seed` | Scenario seed used for the marking draw. |
 | `capacity_bytes`, `kmin_bytes`, `kmax_bytes` | Buffer limit and lower and upper marking thresholds. |
 | `pmax_numerator`, `pmax_denominator` | Numerator and denominator of the maximum marking probability. |
-| `action` | `enqueue`, `mark` (mark and enqueue) or `drop`. |
+| `action` | `enqueue` (keep without adding a mark), `mark`, `trim` or `drop`. The high FIFO takes no marking decisions. |
 
 ### FIFO and switch delivery
 
@@ -182,7 +185,7 @@ Full runs do not produce those event keys.
 
 | Columns | Meaning |
 | --- | --- |
-| `kind` | FIFO queue declaration (`initial`), checkpoint packet (`initial_queued` or `initial_in_service`), or FIFO event (`enqueue`, `schedule`, `depart`). Other schedulers use `SP`, `WFQ`, `DRR` or `WRR` for the declaration and `select` for the chosen payload. Delivery rows are described below. |
+| `kind` | FIFO queue declaration (`initial` or `initial_trim` with its header limit in `size_bytes`), checkpoint packet (`initial_queued`, `initial_high` or `initial_in_service`), or FIFO event (`enqueue`, `trim`, `enqueue_high`, `schedule`, `depart`). Other schedulers use `SP`, `WFQ`, `DRR` or `WRR` for the declaration and `select` for the chosen payload. Delivery rows are described below. |
 | `rate_bps`, `egress_link` | Egress link rate and outgoing link ID. Use the declaration to map each node and queue to a link. |
 | `pfc_monitor`, `pfc_priority`, `paused_priorities` | Whether priority flow control (PFC) is monitored, packet priority and list of paused priorities. Unmonitored FIFO events use priority zero. |
 | `ready_time_ns`, `departure_time_ns` | Pending service selection time at initialization and scheduled or actual transmission completion time. |

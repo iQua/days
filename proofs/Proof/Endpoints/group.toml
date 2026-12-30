@@ -1,4 +1,5 @@
 crate = "days"
+types = "RawTypes"
 imports = ["Proof.Endpoints.FlowWitness", "Proof.Endpoints.GuardWitness"]
 checks = [
   { test = "endpoint_witness", expect = ["PASS 16 CUBIC endpoints"] },
@@ -39,6 +40,7 @@ results = [
   "FlowProof.append_refines",
   "FlowProof.explicit_refines",
   "FlowProof.initial_capacity_refines",
+  "FlowProof.TableModel.compare_kind",
   "FlowProof.TableModel.valid",
   "EndpointProof.structural_refines",
   "EndpointProof.Model.valid",
@@ -51,6 +53,13 @@ results = [
   "KeyProof.explicit_partial_cmp",
   "KeyProof.explicit_eq",
   "KeyProof.explicit_eq_iff",
+  "RankProof.rewrite_slots",
+  "KeyProof.rank_cmp",
+  "KeyProof.plb_cmp",
+  "KeyProof.plb_eq",
+  "KeyProof.swift_cmp",
+  "KeyProof.swift_eq",
+  "KeyProof.swift_words",
   "KeyProof.roce_cmp",
   "KeyProof.roce_partial_cmp",
   "KeyProof.roce_eq",

@@ -14,13 +14,18 @@ open TreeProof (JoinTable)
 open RecursiveCompiler (Identity Input Stored Rejected)
 
 def forImport (s : Identity) : HierarchyProof.Stage :=
-  ⟨s.collective_id, s.algorithm, s.channel, s.group_size, s.declared_total_bytes,
-    s.rank, s.phase, s.step, s.chunk_policy, s.channel_policy,
-    s.chunk_offset_bytes, s.chunk_bytes⟩
+  { collective_id := s.collective_id, algorithm := s.algorithm, channel := s.channel
+    group_size := s.group_size, declared_total_bytes := s.declared_total_bytes
+    rank := s.rank, phase := s.phase, step := s.step
+    chunk_policy := s.chunk_policy, channel_policy := s.channel_policy
+    chunk_offset_bytes := s.chunk_offset_bytes, chunk_bytes := s.chunk_bytes
+    rendezvous := s.rendezvous.map fun tag =>
+      { task := tag.task, slots := tag.slots, consumes := tag.consumes
+        connection := tag.connection, chunk := tag.chunk } }
 
 def Recorded {T : Type} (II : scenario.compile.identities.Ids T) (ids : T) (idf : SKey → Nat)
     (p : Profile) (width : Nat) (stamp : Stamp) (e : Edge) (s : Input) (w : Waits) (j : JoinTable) : Prop :=
-  ∃ i d out, scenario.compile.identities.record II ids s j = ok (.Ok (i,d),out) ∧
+  ∃ i d out, scenario.compile.identities.record II ids s none j = ok (.Ok (i,d),out) ∧
     forImport i = stageOf p width stamp.collective_id e ∧ Stored idf w j out d
 
 variable {P : Plan} {ord : String → U64} {depth : String → Nat} {q : Group}

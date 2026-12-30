@@ -1,4 +1,5 @@
 import Proof.Dispatch.Start
+import Proof.Dispatch.SavedWrites
 import Proof.Dispatch.Cloned
 import Proof.Tcp.Image
 
@@ -65,6 +66,7 @@ theorem carried {T E : Type} {r : core.result.Result T E} {b}
 structure Table' (packets : List Packet) (sends : List event.PayloadId) (t : Store) : Prop where
   inv : StoreInv payloadOf t
   view : specOf storeView t = initial packets sends
+  clean : ∀ p, SwitchArm.saved t p = 0#u32
   size : storeSize t ≤ packets.length
   distinct : (packets.map (·.id.val)).Nodup
   resident : ∀ p ∈ sends, p ∈ packets.map (·.id)
@@ -76,6 +78,7 @@ theorem lookup_iff {packets : List Packet} {sends : List event.PayloadId} {p : N
 theorem Table'.new : Table' [] [] (.Small (alloc.vec.Vec.new _)) where
   inv := by simp [StoreInv, Distinct]
   view := by funext p; simp [specOf, new_store.2, StoreSpec.Map.empty, initial]
+  clean := by intro p; simp [SwitchArm.saved, new_store.2, StoreSpec.Map.empty]
   size := by simp [storeSize]
   distinct := by simp
   resident := by simp
@@ -116,6 +119,7 @@ theorem Table'.start {packets : List Packet} {sends : List event.PayloadId} {t t
     Table' packets (sends ++ [payload]) t' := by
   have spec := shipped_start t h.inv node payload
   have size := size_start h.inv run
+  have clean := SwitchArm.start_saved h.inv run
   unfold StoreSpec.start at spec
   rw [h.view] at spec
   cases seen : initial packets sends payload.val with
@@ -136,7 +140,7 @@ theorem Table'.start {packets : List Packet} {sends : List event.PayloadId} {t t
           obtain ⟨d, inside, eq⟩ := List.mem_map.mp mem
           exact absent (List.mem_map.mpr ⟨d, inside, UScalar.eq_of_val_eq eq⟩)
         rw [none'] at seen; cases seen
-      refine ⟨inv, ?_, size ▸ h.size, h.distinct, ?_⟩
+      refine ⟨inv, ?_, clean ▸ h.clean, size ▸ h.size, h.distinct, ?_⟩
       · rw [view]
         funext p
         simp only [initial, Option.map_eq_some_iff] at seen
@@ -158,7 +162,8 @@ theorem Table'.load {packets : List Packet} {t t' : Store} {d : Packet} (h : Tab
   obtain ⟨⟨o, u⟩, put, run⟩ := bound run
   have fits := shipped_insert_room t h.inv _ put
   obtain ⟨u', ran, inv, view⟩ := packet_store_ops.insert t
-    { descriptor := d, source_time_ns := none, transmitters := 0#u64, terminal := false } h.inv fits
+    { descriptor := d, source_time_ns := none, transmitters := 0#u64, terminal := false,
+      before_trim := 0#u32 } h.inv fits
   have size := shipped_sized.insert t _ h.inv fits _ _ put
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (same (put.symm.trans ran))
   cases held : storeView t d.id.val with
@@ -169,7 +174,7 @@ theorem Table'.load {packets : List Packet} {t t' : Store} {d : Packet} (h : Tab
     have fresh : d.id.val ∉ packets.map (·.id.val) := by
       apply lookup_iff.mp
       rw [← h.view]; simp [specOf, held]
-    refine ⟨inv, ?_, ?_, ?_, by simp⟩
+    refine ⟨inv, ?_, ?_, ?_, ?_, by simp⟩
     · rw [spec_put t _ _ _ view, h.view]
       funext p
       by_cases eq : p = d.id.val
@@ -179,6 +184,10 @@ theorem Table'.load {packets : List Packet} {t t' : Store} {d : Packet} (h : Tab
             simpa using fun eq => fresh (List.mem_map.mpr ⟨e, mem, eq⟩)
         simp [StoreSpec.Map.put, initial, List.find?_append, this, entryOf]
       · simp [StoreSpec.Map.put, initial, List.find?_append, eq, Ne.symm eq]
+    · intro p
+      by_cases eq : p = d.id.val
+      · simp [SwitchArm.saved, view, StoreSpec.Map.put, eq]
+      · simpa [SwitchArm.saved, view, StoreSpec.Map.put, eq] using h.clean p
     · have := h.size; simp; omega
     · rw [List.map_append, List.nodup_append]
       exact ⟨h.distinct, by simp,
@@ -883,10 +892,8 @@ theorem for_scalar {plan : spray.SprayImage} {runtime : scalar.SprayRuntime}
   have aims : copy.val.map Completion.aim = plan.flows.val.map Completion.aim := by
     have each := copied_vec (R := fun a b => Completion.aim b = Completion.aim a) (fun a b run => by
       change spray.SprayFlowState.Insts.CoreCloneClone.clone a = ok b at run
-      unfold spray.SprayFlowState.Insts.CoreCloneClone.clone at run
-      simp only [lift, bind_ok] at run
-      obtain ⟨o, _, run⟩ := bound run
-      cases same run; rfl) clone
+      cases same ((Cloned.flows_copied a).symm.trans run)
+      rfl) clone
     generalize copy.val = l at each ⊢
     generalize plan.flows.val = m at each ⊢
     clear * - each
@@ -997,7 +1004,7 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
   have copies : List.Forall₂ HostCopy im.host_states.val hostTable.val := copied_vec (fun _ _ => host_copy) cloneHosts
   obtain ⟨_, _, rfl, tables⟩ := derived derive
   exact
-    { image := im', mode := mode', store := three.inv, table := three.view
+    { image := im', mode := mode', store := three.inv, table := three.view, clean := three.clean
       distinct := three.distinct, resident := three.resident
       unused := ⟨unused.timers, unused.departures, unused.arrivals, unused.tcp, unused.aqm,
         unused.mechanisms, unused.observed, unused.summary⟩
@@ -1147,7 +1154,7 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
     refine ⟨owner, ?_⟩
     rw [role]
     exact ⟨h, here, ⟨_, kept, host_copy clone⟩, noSwitches,
-      { image := im', mode := mode', store := two.inv, table := two.view
+      { image := im', mode := mode', store := two.inv, table := two.view, clean := two.clean
         distinct := two.distinct, resident := two.resident
         unused := ⟨unused.timers, unused.departures, unused.arrivals, unused.tcp, unused.aqm,
           unused.mechanisms, unused.observed, unused.summary⟩ }⟩
@@ -1186,7 +1193,7 @@ theorem new_local_starts {T : Type} {src : TcpProof.Bank.Next T Packet} {it : T}
     rw [role]
     exact ⟨h, here, noHosts,
       ⟨copy, by simp [alloc.slice.Slice.into_vec, Array.to_slice, alloc.vec.Vec.val], copied⟩,
-      { image := im', mode := mode', store := two.inv, table := two.view
+      { image := im', mode := mode', store := two.inv, table := two.view, clean := two.clean
         distinct := two.distinct, resident := two.resident
         unused := ⟨unused.timers, unused.departures, unused.arrivals, unused.tcp, unused.aqm,
           unused.mechanisms, unused.observed, unused.summary⟩ }⟩

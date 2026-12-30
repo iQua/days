@@ -14,7 +14,7 @@ variable {p : Profile} {stamp : Stamp} {E T : Type}
 def stageKey (stamp : Stamp) (p : Profile) (e : Edge) : SKey :=
   let pos := treePosition p e
   .Collective stamp.collective stamp.duplicate_ordinal
-    ⟨phaseOf pos.phase, u32 pos.channel, u32 pos.rank, u32 pos.step⟩
+    (.Message { phase := phaseOf pos.phase, channel := u32 pos.channel, rank := u32 pos.rank, step := u32 pos.step })
 
 theorem stageKey_spec (hn : stamp.group_size.val = p.ranks) (k r t : U32) (e : Edge)
     (hv : p.Valid) (he : e ∈ edges p) (hk : k.val = e.channel)
@@ -23,7 +23,8 @@ theorem stageKey_spec (hn : stamp.group_size.val = p.ranks) (k r t : U32) (e : E
   obtain ⟨⟨ph, ch, src, step⟩, hx, hph, hch, hsrc, hstep⟩ :=
     position_spec stamp.group_size k r t e hv he hn hk hr ht
   simp only at hph hch hsrc hstep
-  simp [scenario.compile.trees.key, hx, stageKey, hph, ← hch, ← hsrc, ← hstep, u32_of_val]
+  simp [scenario.compile.trees.key, scenario.compile.stages.Stamp.message,
+      scenario.compile.stages.Stamp.key, hx, stageKey, hph, ← hch, ← hsrc, ← hstep, u32_of_val]
 
 def checked (n : Nat) : Option Nat := if n < 2^64 then some n else none
 

@@ -17,25 +17,25 @@ variable {bits : SentBits} {im : Image} {c : Caches} {net : SimulationImage (fam
 
 /-- **The table of sent segments that `new` builds** has packets of the image, each at its own flow. -/
 theorem Starts.listed (start : Starts im mode x) : ∀ e ∈ x.tcp_sent_segments.entries, ∀ s ∈ e.2.entries,
-    ∃ q ∈ im.initial_packets.val, q.id = s.2.id ∧ q.flow = e.1 ∧ s.2.flow = e.1 ∧ s.2.ecn_marked = false := by
+    ∃ q ∈ im.initial_packets.val, q.id = s.2.id ∧ q.flow = e.1 ∧ s.2.flow = e.1 ∧ s.2.ecn_marked = false ∧ kindOf q.kind = .data ∧ kindOf s.2.kind = .data := by
   refine start.segmented (P := fun l => ∀ e ∈ l.entries, ∀ s ∈ e.2.entries, ∃ q ∈ im.initial_packets.val,
-    q.id = s.2.id ∧ q.flow = e.1 ∧ s.2.flow = e.1 ∧ s.2.ecn_marked = false) ?_ (fun l none' e mem => by rw [none'] at mem; cases mem) ?_
+    q.id = s.2.id ∧ q.flow = e.1 ∧ s.2.flow = e.1 ∧ s.2.ecn_marked = false ∧ kindOf q.kind = .data ∧ kindOf s.2.kind = .data) ?_ (fun l none' e mem => by rw [none'] at mem; cases mem) ?_
   · intro l l' flow ack r old run e mem s inside
     rcases TcpLedger.acknowledged_adds run e mem s inside with ⟨f, mf, same, t, it, id, flow', bit⟩ | ⟨p, none', _⟩
-    · obtain ⟨q, mq, id', at', own, clean⟩ := old f mf t it
-      exact ⟨q, mq, id'.trans id, at'.trans same, (flow'.symm.trans own).trans same, bit.symm.trans clean⟩
+    · obtain ⟨q, mq, id', at', own, clean, data, kind⟩ := old f mf t it
+      exact ⟨q, mq, id'.trans id, at'.trans same, (flow'.symm.trans own).trans same, bit.1.symm.trans clean, data, bit.2.symm.trans kind⟩
     · cases none'
   · intro p mp l l' r old run e mem s inside
     rcases TcpLedger.seeded_adds run e mem s inside with ⟨f, mf, same, t, it, id, flow', bit⟩ | ⟨q, mq, more⟩
-    · obtain ⟨q, mq, id', at', own, clean⟩ := old f mf t it
-      exact ⟨q, mq, id'.trans id, at'.trans same, (flow'.symm.trans own).trans same, bit.symm.trans clean⟩
+    · obtain ⟨q, mq, id', at', own, clean, data, kind⟩ := old f mf t it
+      exact ⟨q, mq, id'.trans id, at'.trans same, (flow'.symm.trans own).trans same, bit.1.symm.trans clean, data, bit.2.symm.trans kind⟩
     · obtain rfl := List.mem_singleton.mp mq
       exact ⟨q, mp, more⟩
 
 theorem Starts.once (start : Starts im mode x) (ids : (im.initial_packets.val.map (·.id.val)).Nodup) : HostArm.SentOnce x := by
   have same {p q : Packet} (mp : p ∈ im.initial_packets.val) (mq : q ∈ im.initial_packets.val) (id : p.id.val = q.id.val) : p = q :=
     List.inj_on_of_nodup_map ids mp mq id
-  refine ⟨fun e me s ms => (start.listed e me s ms).elim fun _ h => h.2.2.2, fun e me f mf s ms t mt id => ?_, fun e me s ms r stored => ?_⟩
+  refine ⟨fun e me s ms => (start.listed e me s ms).elim fun _ h => ⟨h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.2⟩, fun e me f mf s ms t mt id => ?_, fun e me s ms r stored => ?_⟩
   · obtain ⟨p, mp, idP, flowP, _⟩ := start.listed e me s ms
     obtain ⟨q, mq, idQ, flowQ, _⟩ := start.listed f mf t mt
     obtain rfl := same mp mq (congrArg UScalar.val (idP.trans (id.trans idQ.symm)))
@@ -44,6 +44,17 @@ theorem Starts.once (start : Starts im mode x) (ids : (im.initial_packets.val.ma
     obtain ⟨own, id, _⟩ := start.entry stored
     obtain rfl := same mp (image_packet own) ((congrArg UScalar.val idP).trans id.symm)
     exact flowP
+
+/-- **No header of the image is among the sent segments**, because a segment is data and each packet of the image has its own id. -/
+theorem Starts.unlisted (start : Starts im mode x) (ids : (im.initial_packets.val.map (·.id.val)).Nodup)
+    (loaded : ∀ q, net.cut q = some .imported → IsHeader x q) (p : Nat) (has : HostArm.SentHas x p) : net.cut p ≠ some .imported := by
+  obtain ⟨e, me, s, ms, rfl⟩ := has
+  intro cut
+  obtain ⟨q, mq, id, _, _, _, data, _⟩ := start.listed e me s ms
+  obtain ⟨r, stored, header⟩ := loaded _ cut
+  obtain ⟨own, id', _⟩ := start.entry stored
+  obtain rfl := List.inj_on_of_nodup_map ids mq (image_packet own) ((congrArg UScalar.val id).trans id'.symm)
+  rw [data] at header; cases header
 
 section Machine
 
@@ -59,7 +70,7 @@ variable (h : Imports bits im c net) (owned : ExactStateOwnership net) (one : On
 
 include h owned one positions claims outside single pairs ids targets in
 /-- **`Stage.start`'s `rests`**. -/
-theorem Starts.residing {SPRAY : Bool} {fits : SwitchArm.Facts → Prop} {cut : Option Nat} (start : Starts im mode x) :
+theorem Starts.residing {SPRAY : Bool} {fits : SwitchArm.Facts → Prop} {cut : Option Nat} (start : Starts im mode x) (raised : Raised im) :
     Residing net (reads SPRAY im fits HostArm.payloads) cut (Spare net (reads SPRAY im fits HostArm.payloads) x) x x
       (prepared net fallback) := by
   have there {q : Packet} (mem : q ∈ imported im) : content x q.id.val ≠ none := by
@@ -67,7 +78,7 @@ theorem Starts.residing {SPRAY : Bool} {fits : SwitchArm.Facts → Prop} {cut : 
     simp [content, stored, (start.entry stored).2.2]
   have held {d : image.NodeDescriptor} (md : d ∈ im.nodes.val) {p : Nat} {w : Bool} (own : (p, w) ∈ heldAt im d) : content x p ≠ none := by
     obtain ⟨q, mq, rfl⟩ := positions.known p (.inl ⟨d, md, w, own⟩)
-    exact there (placed_import mq (held_placed own))
+    exact there (held_import raised mq own)
   have state : ∀ m ∈ net.nodes, stateAt? net m = some ((prepared net fallback).localState m) := fun m declared =>
     (h.toProjects.opening (fallback := fallback) owned one declared).elim fun _ all => all.2.2.1
   have low : ∀ p, content x p ≠ none → Below net (counters HostArm.payloads) (prepared net fallback) p := by

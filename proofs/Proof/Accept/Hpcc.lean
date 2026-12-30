@@ -17,6 +17,7 @@ set_option maxHeartbeats 4000000
 
 list_premises
 extra_premises
+options_premise
 answered_premise
 table_premises 6#u64
 notes_premise
@@ -29,6 +30,6 @@ theorem hpcc_checked : OnSpec.HpccChecked compiled where
     look []
     compute
 /-- **The validator accepted the image.** -/
-theorem image_accepted : ∃ last, Accepted true false false compiled last := by accepted
+theorem image_accepted : ∃ last, Accepted true false false false compiled last := by accepted
 
 end DispatchProof.Accept.Hpcc

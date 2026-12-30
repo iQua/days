@@ -10,9 +10,8 @@ use days_executor::{CollectiveAlgorithm, CollectivePhase};
 use super::entries::{self, Overflow};
 use super::stages::{self, Entries, Stamp, Waits};
 use super::{
-    CollectiveKey, CollectiveShapeKey, CollectiveStagePosition, CompileError, ComputeStageInput,
-    FlowInput, FlowKey, PredecessorKeys, StageKey, Termination, TopologyProfile, TrafficKey,
-    TrafficKind,
+    CollectiveKey, CollectiveShapeKey, CollectiveStagePosition, CompileError, FlowInput, FlowKey,
+    PredecessorKeys, StageKey, TopologyProfile,
 };
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -152,7 +151,7 @@ fn key(stamp: Stamp, stage: CollectiveStagePosition) -> StageKey {
     StageKey::Collective {
         collective: stamp.collective,
         duplicate_ordinal: stamp.duplicate_ordinal,
-        stage,
+        stage: super::rendezvous::StagePlace::Message(stage),
     }
 }
 
@@ -182,33 +181,14 @@ fn reduction(
     let Some(inbound_predecessor_bytes) = bytes.checked_add(demand) else {
         return None;
     };
-    Some(FlowInput {
-        key: FlowKey::CollectiveStage {
-            collective: stamp.collective,
-            duplicate_ordinal: stamp.duplicate_ordinal,
-            stage: gather(s, s.head),
-        },
-        source: host,
-        target: host,
-        priority: 0,
-        traffic: TrafficKey {
-            initial_delay_ns: 0,
-            interval_ns: s.duration,
-            packet_size_bytes: 0,
-            termination: Termination::Bytes(0),
-            kind: TrafficKind::Constant,
-        },
-        collective: None,
-        compute: Some(Box::new(ComputeStageInput {
-            compute_id: (1_u64 << 62) + stamp.collective_id * (1_u64 << 32) + j as u64,
-            group_size: 1,
-            rank: 0,
-            duration_ns: s.duration,
-            local,
-            inbound: inputs(stamp, s, inbound),
-            inbound_predecessor_bytes,
-        })),
-    })
+    let key = FlowKey::CollectiveStage {
+        collective: stamp.collective,
+        duplicate_ordinal: stamp.duplicate_ordinal,
+        stage: super::rendezvous::StagePlace::Message(gather(s, s.head)),
+    };
+    let id = (1_u64 << 62) + stamp.collective_id * (1_u64 << 32) + j as u64;
+    let waits = (local, inputs(stamp, s, inbound), inbound_predecessor_bytes);
+    Some(entries::timer(key, host, (id, 1, 0), s.duration, waits))
 }
 
 fn collect<E>(

@@ -11,6 +11,8 @@ open DispatchProof.Small DispatchProof.Accept
 
 namespace DispatchProof.Accept.SprayTcp.Whole
 
+open PortChecks (links_ok untrimmed trimmed queued sacked labelled)
+
 attribute [local congr] lazy
 set_option maxHeartbeats 4000000
 
@@ -22,17 +24,18 @@ def written : Notes where
   required := (railHops false).reverse ++ (railHops true).reverse ++ (railHops false).reverse
 
 theorem noted_at : Noted compiled written := by
-  refine ⟨Unit, Unit, Unit, answers _ _ (.Ok ()), reads fun pair => ⟨lit (railHops pair.2)⟩, (), (), ?first, fun _ f mem back all is => by
+  refine ⟨Unit, Unit, Unit, answers _ _ (.Ok ()), reads fun pair => ⟨lit (railHops pair.2)⟩, (), (), ?first, written, none, fun _ f mem back all is => by
     cases Completion.same is
     rw [route_hops f mem]
-    cases back <;> exact congrArg some (lit_val _ (by decide)).symm, ?one, ?two⟩
+    cases back <;> exact congrArg some (lit_val _ (by decide)).symm, ?one, ?two, untrimmed, rfl⟩
   case one =>
-    compute [railHops, answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward, image.PacketKind.is_data,
-      reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt, imagePath, choices, StoreSpec.Map.empty]
+    compute [usesPaths, railHops, answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward,
+      HostArm.kindOf, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, HostArm.tcpRows,
+      no_links, noting, Notes.put, note, leastAt, imagePath, choices, StoreSpec.Map.empty]
     rfl
   case two =>
-    compute [railHops, reads, answers, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
-      Notes.put, note, leastAt, lit_max, lit_sum]
+    compute [usesPaths, railHops, reads, answers, replyBytes, hasData, HostArm.receiversOf, HostArm.tcpRows,
+      HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting, Notes.put, note, leastAt, lit_max, lit_sum]
     rfl
 
 theorem route_forth : validate.route.check compiled.links.deref compiled.nodes.deref compiled.switch_states.deref
@@ -54,8 +57,8 @@ theorem spray_hops : ∀ hop ∈ railHops false ++ railHops true,
   exact .sprayed (d := d) (by simpa [links_is, vec_val, slice_val] using found) (by simpa [nodes_is, vec_val, slice_val] using enters)
 
 theorem checks : Checks compiled written where
-  links := by compute
-  flows := by look []; all_goals compute
+  links := links_ok
+  flows := by look []; compute
   forth := by
     simp only [compiled, vec_val, flows, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
     exact route_forth
@@ -84,6 +87,6 @@ theorem checks : Checks compiled written where
   hosts := by look []
   switches := by look []
 
-theorem accepts : Accepted false true false compiled written := accepted_with noted_at image_paths sprayed
+theorem accepts : Accepted false true false false compiled written := accepted_with noted_at image_paths sprayed
 
 end DispatchProof.Accept.SprayTcp.Whole

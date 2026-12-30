@@ -34,6 +34,15 @@ The [trust boundary](../../THREAT_MODEL.md) applies.
   installed lanes. The [journal](ValidatedCheckpoint.lean) collects the
   imported assignments. [Headroom](ForecastAdmission.lean) uses the
   frame bound derived from the route and resident traffic.
+  [The forecast](ForecastSource.lean) assumes the transport lookup returns
+  the actual SACK mode and maximum reply length per flow (base TCP ACK plus
+  up to 36 option bytes with SACK). For cumulative TCP its data limit is the
+  extracted ledger scan. For SACK it is the lesser of SMSS and the remaining
+  bytes from SND.UNA. A repair may cross an old segment boundary.
+  For headroom the TCP reply premise accepts any byte count up to the
+  bound, including lengths outside the five wire sizes. This proves
+  coverage for a superset of the actual replies. Wire validation
+  separately checks the exact base and option length.
 - The ordinary image supplies both directional lists of consecutive
   crossings, current packet positions, source and receiver state,
   bounds on remaining transport work, and consistent service and
@@ -111,7 +120,11 @@ The [trust boundary](../../THREAT_MODEL.md) applies.
 - [Switch service](SwitchRole.lean) uses the actual queue-policy
   response, physical insertion or removal at the chosen position,
   scheduler choice among the eligible candidates, and ordinary link
-  timing. The switch determines the class, mask, ready opportunity,
+  timing. The monitor requires `Threshold.Ordinary` of the policy
+  response. A success is an enqueue, mark or drop. The queue proof
+  and the live arrival witness discharge this premise. High service and
+  cuts use a separate port mode, which cannot carry a PFC monitor.
+  The switch determines the class, mask, ready opportunity,
   waiting bytes, threshold edges and child order. [Accounting](SwitchAccounting.lean)
   starts from the checked monitors and the same queue. Drops, busy
   service and late errors have distinct effects. WFQ tags pass through

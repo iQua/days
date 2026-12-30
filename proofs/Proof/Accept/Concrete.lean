@@ -25,10 +25,10 @@ abbrev Pending := Queue L L
 def observer : core.ops.function.FnMut Unit (ObservationArgs State) Unit := ⟨⟨fun _ _ => ok ()⟩, fun y _ => ok ((), y)⟩
 
 /-- The shipped driver on the image, for the events before the horizon. -/
-def driver (SWIFT : Bool) (im : Image) (horizon : U64) (HPCC : Bool := false) (SPRAY : Bool := false) : Driver Unit State Unit where
+def driver (SWIFT : Bool) (im : Image) (horizon : U64) (HPCC : Bool := false) (SPRAY : Bool := false) (TRIM : Bool := false) : Driver Unit State Unit where
   hot := true
   copy := Lists.copy
-  ops := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT
+  ops := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM
   callback := observer
   nodes := im.nodes.deref
   stop := im.stop_time_ns
@@ -67,7 +67,7 @@ def records : Pending → Nat
   | .Small s => s.heap.length + s.timers.length
   | .Radix _ => 1000
 
-variable {HPCC SPRAY SWIFT : Bool} {im : Image} {horizon : U64} {marks : Mark}
+variable {HPCC SPRAY SWIFT TRIM : Bool} {im : Image} {horizon : U64} {marks : Mark}
 
 theorem drains {q out : Pending} {l : List Raw} (run : drained q l = ok out) : Drain (containers marks) q l out := by
   induction l generalizing q with
@@ -83,13 +83,13 @@ theorem drains {q out : Pending} {l : List Raw} (run : drained q l = ok out) : D
 
 /-- The driver runs from here to `last` and `final`, and the memory of each step is in order. -/
 def Ran (SWIFT : Bool) (im : Image) (horizon : U64) (marks : Mark) (q : Pending) (x : State) (old : Children) (ts : Timers)
-    (log : List (Visit L L State)) (last : Pending) (final : State) (HPCC : Bool := false) (SPRAY : Bool := false) : Prop :=
-  Calls (containers marks) (driver (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon) q x () old ts log last final ∧ ∀ visit ∈ log, StorageOK (containers marks) visit
+    (log : List (Visit L L State)) (last : Pending) (final : State) (HPCC : Bool := false) (SPRAY : Bool := false) (TRIM : Bool := false) : Prop :=
+  Calls (containers marks) (driver (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon) q x () old ts log last final ∧ ∀ visit ∈ log, StorageOK (containers marks) visit
 
 /-- No event is left before the horizon. -/
 theorem Ran.stop {q : Pending} {x : State} {old : Children} {ts : Timers} {t : Option U64}
     (peek : fel.ScalarFutureEvents.peek_min_time_ns heap timers storage q = ok t)
-    (over : t.any (fun n => within im.stop_time_ns.val (some horizon.val) n.val) = false) : Ran (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon marks q x old ts [] q x :=
+    (over : t.any (fun n => within im.stop_time_ns.val (some horizon.val) n.val) = false) : Ran (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon marks q x old ts [] q x :=
   ⟨.done ⟨t, peek, over⟩, by simp⟩
 
 /-- **One step of the driver**, from the returns of its calls. The step retires no timer. -/
@@ -99,12 +99,12 @@ theorem Ran.step {q popped out last : Pending} {x shown next final : State} {old
     (guard : t.any (fun n => within im.stop_time_ns.val (some horizon.val) n.val) = true)
     (pop : fel.ScalarFutureEvents.pop_hot heap timers storage q = ok (.Ok (some a), popped))
     (target : scalar.dispatch_target im.nodes.deref a = ok (.Ok (node, handler)))
-    (dispatch : scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.dispatch_into (HPCC := HPCC) (SPRAY := SPRAY) (SWIFT := SWIFT) x node handler a old =
+    (dispatch : scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.dispatch_into (HPCC := HPCC) (SPRAY := SPRAY) (SWIFT := SWIFT) (TRIM_OR_DEPARTURE := TRIM) x node handler a old =
       ok (.Ok (), shown, children))
-    (take : scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := HPCC) (SPRAY := SPRAY) (SWIFT := SWIFT) shown ts = ok (next, requests))
+    (take : scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := HPCC) (SPRAY := SPRAY) (SWIFT := SWIFT) (TRIM_OR_DEPARTURE := TRIM) shown ts = ok (next, requests))
     (none' : requests.val = []) (insert : drained popped children.val = ok out) (small : records popped + children.val.length ≤ 100)
-    (rest : Ran (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon marks out next children requests log last final) :
-    Ran (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon marks q x old ts (⟨q, popped, shown, a, children⟩ :: log) last final := by
+    (rest : Ran (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon marks out next children requests log last final) :
+    Ran (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon marks q x old ts (⟨q, popped, shown, a, children⟩ :: log) last final := by
   refine ⟨.step ⟨t, peek, guard⟩ pop target dispatch rfl take (by rw [none']; exact .nil _) (drains insert) rest.1,
     List.forall_mem_cons.mpr ⟨⟨fun layout view => ?_⟩, rest.2⟩⟩
   cases popped with
@@ -156,8 +156,8 @@ variable {x : State} {log : List (Visit L L State)} {last : Notes}
 
 /-- The marks of the run (`Driven.marks`). -/
 noncomputable def marking (im : Image) (x : State) (log : List (Visit L L State)) (HPCC : Bool := false) : Mark := (valuesAt HPCC (Edges.Fits im) im x log).marks
-noncomputable abbrev launch (SWIFT : Bool) (im : Image) (horizon : U64) (x : State) (log : List (Visit L L State)) (HPCC : Bool := false) (SPRAY : Bool := false) : Launch L L Unit Unit :=
-  Start.first HPCC SPRAY (containers (marking (HPCC := HPCC) im x log)) (driver (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon) (sides im) im x log
+noncomputable abbrev launch (SWIFT : Bool) (im : Image) (horizon : U64) (x : State) (log : List (Visit L L State)) (HPCC : Bool := false) (SPRAY : Bool := false) (TRIM : Bool := false) : Launch L L Unit Unit :=
+  Start.first HPCC SPRAY TRIM (containers (marking (HPCC := HPCC) im x log)) (driver (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon) (sides im) im x log
 
 /-- A node is found by its id. -/
 theorem found {l : List NodeDescriptor} (apart : l.Pairwise fun a b => a.id ≠ b.id) {n : NodeDescriptor} (mem : n ∈ l) :
@@ -177,17 +177,17 @@ variable (k : Checks im last)
 include k
 
 /-- No monitor claimed a lane, so the validator read no table for one. -/
-noncomputable def control : Control (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image im.links.deref im.channels.deref [] :=
+noncomputable def control : Control (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image im.links.deref im.channels.deref [] :=
   .pause (reads := unread) (sites := unread) (ports := unread) (l := ()) (s := ()) (u := ())
     (controllers := claiming _) (lanes := claiming _) (before := []) (after := []) (unused := []) (used := []) (monitors := [])
-    ⟨im.links.deref, fun id => (((launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image.nodes.find? fun n => n.id = id).map (placeOf (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image)).getD 0,
+    ⟨im.links.deref, fun id => (((launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image.nodes.find? fun n => n.id = id).map (placeOf (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image)).getD 0,
       fun _ => .Switch none false, by simp [unread], by simp [unread], by simp [unread]⟩ rfl (fun n mem => by
-      have := found (l := (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image.nodes) k.nodes mem
+      have := found (l := (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image.nodes) k.nodes mem
       dsimp only
       rw [this]
       rfl) (fresh _) (fresh _) (by simp) (.nil _ _)
 
-noncomputable def notices (ids : validate.structure.flow_ids im.flows.deref = ok (.Ok ())) : Notifies (driver (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon) (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image im.links.deref im.channels.deref [] where
+noncomputable def notices (ids : validate.structure.flow_ids im.flows.deref = ok (.Ok ())) : Notifies (driver (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon) (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image im.links.deref im.channels.deref [] where
   flows := im.flows.deref
   marked := marked im
   decoded := by
@@ -211,7 +211,7 @@ noncomputable def notices (ids : validate.structure.flow_ids im.flows.deref = ok
   ran := by simp [validate.channel.notify_lanes, core.slice.Slice.is_empty, lit_val]
   named := rfl
 
-noncomputable def channel (ids : validate.structure.flow_ids im.flows.deref = ok (.Ok ())) : ChannelTable (driver (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon) (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image im.links.deref where
+noncomputable def channel (ids : validate.structure.flow_ids im.flows.deref = ok (.Ok ())) : ChannelTable (driver (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon) (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image im.links.deref where
   channels := im.channels.deref
   control := []
   notify := []
@@ -235,14 +235,14 @@ noncomputable def channel (ids : validate.structure.flow_ids im.flows.deref = ok
     exact k.hops (l, t) m is
   ran := k.channels.choose_spec.1
 
-noncomputable def tables (a : Accepted HPCC SPRAY SWIFT im last) : Tables (driver (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon) (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image where
+noncomputable def tables (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Tables (driver (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon) (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image where
   links := im.links.deref
   linked := by rw [slice_val]; rfl
   ids := a.linkIds
   ends := k.links
   channels := k.channel a.flowIds
 
-theorem driven (a : Accepted HPCC SPRAY SWIFT im last) : Driven (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting (k.tables a) where
+theorem driven (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Start.Driven (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting (k.tables a) where
   nodes := rfl
   stop := rfl
   valid := ⟨⟨a.nodeIds, a.events.some⟩⟩
@@ -259,7 +259,7 @@ theorem driven (a : Accepted HPCC SPRAY SWIFT im last) : Driven (launch (HPCC :=
       · exact .inr (k.back f mem) }
   marks := rfl
 
-theorem agree (a : Accepted HPCC SPRAY SWIFT im last) : Tables' last (k.tables (HPCC := HPCC) (SPRAY := SPRAY) (horizon := horizon) (x := x) (log := log) a) where
+theorem agree (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Tables' last (k.tables (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) (horizon := horizon) (x := x) (log := log) a) where
   channels := rfl
   owners := .inl ⟨k.creditless, k.pauses.symm⟩
   marked := rfl
@@ -270,7 +270,7 @@ theorem agree (a : Accepted HPCC SPRAY SWIFT im last) : Tables' last (k.tables (
 
 /-- A state for the LPs that the image does not have. -/
 noncomputable def fallback (n : NodeDescriptor) : RoleState Assembly.Rows n.kind :=
-  ((launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image.stateArena n.kind).head (by
+  ((launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image.stateArena n.kind).head (by
     refine List.ne_nil_of_length_pos ?_
     change 0 < ((imageRows _ im _ n.kind).map _).length
     rw [List.length_map]
@@ -279,13 +279,13 @@ noncomputable def fallback (n : NodeDescriptor) : RoleState Assembly.Rows n.kind
     · exact (List.length_mapIdx (l := im.switch_states.val)).symm ▸ List.length_pos_of_ne_nil k.switches)
 
 /-- **An accepted image with these returns has a run**, and it meets each premise of `accepted_run` and of `accepted_rounds_exist`. -/
-theorem launched (a : Accepted HPCC SPRAY SWIFT im last) {q q' : Pending} {x' : State} (new : started im = ok x) (load : loaded im = ok q)
-    (run : ∀ marks, Ran (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon marks q x (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) log q' x') :
+theorem launched (a : Accepted HPCC SPRAY SWIFT TRIM im last) {q q' : Pending} {x' : State} (new : started im = ok x) (load : loaded im = ok q)
+    (run : ∀ marks, Ran (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon marks q x (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) log q' x') :
     Start.Starts im .Summary x ∧
-      (let r := (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting; Lawful r.image (HostArm.wakeChoice r.port) (Dispatched (ranBodies SWIFT r))) ∧
-      ∃ before frames after, InitialMachine (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image before ∧
-      Execution (containers (marking (HPCC := HPCC) im x log)) (driver (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon) (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image
-        (pinned (Dispatched (ranBodies SWIFT (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting)) origin) (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.shape
+      (let r := (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting; Lawful r.image (HostArm.wakeChoice r.port) (Dispatched (ranBodies SWIFT r))) ∧
+      ∃ before frames after, InitialMachine (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image before ∧
+      Execution (containers (marking (HPCC := HPCC) im x log)) (driver (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon) (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image
+        (pinned (Dispatched (ranBodies SWIFT (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting)) origin) (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.shape
         q before x () q' x' log frames after ∧
       Ledger.Sees HostArm.kindOf (Completion.ledger x') (observe after) := by
   have start : Start.Starts im .Summary x := by
@@ -294,7 +294,7 @@ theorem launched (a : Accepted HPCC SPRAY SWIFT im last) {q q' : Pending} {x' : 
     cases r with
     | Err => simp at same
     | Ok => cases ok_injective same; exact new_starts new
-  have startup : Startup (containers (marking (HPCC := HPCC) im x log)) (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image q := {
+  have startup : Startup (containers (marking (HPCC := HPCC) im x log)) (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image q := {
     events := im.initial_events.deref
     same := by
       rw [slice_val]
@@ -308,15 +308,15 @@ theorem launched (a : Accepted HPCC SPRAY SWIFT im last) {q q' : Pending} {x' : 
       | Ok => cases ok_injective same; exact load }
   obtain ⟨calls, memory⟩ := run (marking (HPCC := HPCC) im x log)
   let _ : Ord L := ⟨fun _ _ => .eq⟩
-  obtain ⟨before, init, lawful, frames, after, ran, sees⟩ := accepted_run a start (k.driven a) (k.agree a) rfl (k.fallback (HPCC := HPCC) (SPRAY := SPRAY) (SWIFT := SWIFT) (horizon := horizon) (x := x) (log := log)) startup calls memory
+  obtain ⟨before, init, lawful, frames, after, ran, sees⟩ := accepted_run a start (k.driven a) (k.agree a) rfl (k.fallback (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) (SWIFT := SWIFT) (horizon := horizon) (x := x) (log := log)) startup calls memory
   exact ⟨start, lawful, before, frames, after, init, ran, sees⟩
 
 /-- **An accepted image with these returns has a run**, and it meets each premise of `accepted_run`. -/
-theorem realized (a : Accepted HPCC SPRAY SWIFT im last) {q q' : Pending} {x' : State} (new : started im = ok x) (load : loaded im = ok q)
-    (run : ∀ marks, Ran (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon marks q x (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) log q' x') :
-    Start.Starts im .Summary x ∧ ∃ before frames after, InitialMachine (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image before ∧
-      Execution (containers (marking (HPCC := HPCC) im x log)) (driver (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon) (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.image
-        (pinned (Dispatched (ranBodies SWIFT (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting)) origin) (launch (HPCC := HPCC) (SPRAY := SPRAY) SWIFT im horizon x log).setting.shape
+theorem realized (a : Accepted HPCC SPRAY SWIFT TRIM im last) {q q' : Pending} {x' : State} (new : started im = ok x) (load : loaded im = ok q)
+    (run : ∀ marks, Ran (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon marks q x (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) log q' x') :
+    Start.Starts im .Summary x ∧ ∃ before frames after, InitialMachine (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image before ∧
+      Execution (containers (marking (HPCC := HPCC) im x log)) (driver (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon) (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image
+        (pinned (Dispatched (ranBodies SWIFT (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting)) origin) (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.shape
         q before x () q' x' log frames after ∧
       Ledger.Sees HostArm.kindOf (Completion.ledger x') (observe after) :=
   have ⟨start, _, run⟩ := k.launched a new load run
@@ -365,11 +365,11 @@ macro "driver_step " b:ident SWIFT:term:max HPCC:term:max sprays:(&" spraying")?
     evaluation $target := scalar.dispatch_target ($compiled).nodes.deref $event using [$event:ident]
     literal $node := (targetOf $target).1
     literal $handler := (targetOf $target).2
-    evaluation $shown := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.dispatch_into (HPCC := $HPCC) (SPRAY := $SPRAY) (SWIFT := $SWIFT)
+    evaluation $shown := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.dispatch_into (HPCC := $HPCC) (SPRAY := $SPRAY) (SWIFT := $SWIFT) (TRIM_OR_DEPARTURE := false)
       $x $node $handler $event $l using [$x:ident, $l:ident, $event:ident, $node:ident, $handler:ident]
     literal $(new `after) := $(shown).2.1
     literal $(new `children) := $(shown).2.2
-    evaluation $taken := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := $HPCC) (SPRAY := $SPRAY) (SWIFT := $SWIFT)
+    evaluation $taken := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := $HPCC) (SPRAY := $SPRAY) (SWIFT := $SWIFT) (TRIM_OR_DEPARTURE := false)
       $(new `after) $ts using [$(new `after):ident, $ts:ident]
     literal $(new `state) := $(taken).1
     literal $(new `requests) := $(taken).2
@@ -381,13 +381,13 @@ set_option hygiene false in
 /-- The validator left the notes `notes`, for an image without a spray plan. -/
 macro "notes_are" notes:ident : command => `(
 theorem noted_at : Noted compiled $notes := by
-  refine ⟨Unit, Unit, Unit, answers _ _ (.Ok ()), answers _ _ (alloc.vec.Vec.new _), (), (), ?first, by simp [compiled], ?one, ?two⟩
+  refine ⟨Unit, Unit, Unit, answers _ _ (.Ok ()), answers _ _ (alloc.vec.Vec.new _), (), (), ?first, _, none, by simp [compiled], ?one, ?two, untrimmed, rfl⟩
   case one =>
-    compute [answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, no_links, noting, Notes.put, note, leastAt,
+    compute [answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, HostArm.tcpRows, no_links, noting, Notes.put, note, leastAt,
       imagePath]
     rfl
   case two =>
-    compute [answers, reads, replyBytes, hasData, HostArm.receiversOf, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
+    compute [answers, reads, replyBytes, hasData, HostArm.receiversOf, HostArm.tcpRows, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,
       Notes.put, note, leastAt, lit_sat, lit_max, lit_sum]
     rfl)
 

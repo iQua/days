@@ -39,6 +39,10 @@ decided by M10's scope check over the stored graph.
 
 ## Premises at the boundary
 
+The capacity result `fits_iff` covers tail drop and arrival ramps.
+`Reservation.fits` rejects a departure ramp for every reservation.
+A credited port cannot also have a high FIFO for trimming.
+
 - **Caller bindings in `executor/src/scalar/{switch,host}.rs`.** The
   switch handlers are extracted, but no theorem here covers them. They must
   call the steps as stated: before `arrive`, the packet is at the

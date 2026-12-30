@@ -46,7 +46,7 @@ def event (kind : event.EventKind) (payload : Nat) : event.Event :=
 
 def host (p : Port) : image.HostState :=
   { egress_link := word 0, queue := ⟨p.queue.map word, 1⟩, in_service := p.busy.map word
-    tx_ready_pending := false, generators := .new _, stages := .new _, tcp_receivers := .new _
+    tx_ready_pending := false, generators := .new _, stages := .new _, tcp_receivers := .Plain (.new _)
     roce_receivers := none, roce_selective := none
     swift_receivers := none, pfc := none
     next_origin_seq := word p.cursor, next_payload_seq := word 0, sourced_packets := word 0

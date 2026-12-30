@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt::{Display, Write};
 
 use days_executor::collective_csv::{
-    chunk_policy, collective_algorithm, collective_phase, seeded_matrix,
+    chunk_policy, collective_algorithm, flow_phase, seeded_matrix,
 };
 
 use super::{
@@ -60,7 +60,7 @@ fn list<T: Display>(values: &[T]) -> String {
 
 fn transport(kind: TrafficKind) -> &'static str {
     match kind {
-        TrafficKind::Tcp(_) => "tcp",
+        TrafficKind::Tcp(..) => "tcp",
         TrafficKind::Roce(_) => "roce",
         _ => unreachable!("collectives require reliable transport"),
     }
@@ -75,6 +75,13 @@ pub(super) fn groups_csv(
     let mut out = String::from(
         "group_kind,group_id,name_hex,after_hex,hosts,sinks,channels,algorithm,chunk,transport,issue,stream,start_ns,duration_ns,total_bytes,mtu,seeded\n",
     );
+    let empty = if collectives.iter().any(|g| g.rendezvous.is_some()) {
+        out.pop();
+        out.push_str(",slots,chunk_bytes,cts_bytes,cts_priority,consume_ns\n");
+        ",,,,,"
+    } else {
+        ""
+    };
     let write_group = |out: &mut String,
                        kind: &str,
                        id: usize,
@@ -116,9 +123,16 @@ pub(super) fn groups_csv(
             .and_then(|name| streams.get(name))
             .copied()
             .unwrap_or(0);
+        let table = group.rendezvous.as_ref().map(|c| {
+            let priority = c.cts_priority.unwrap_or(group.priority);
+            format!(
+                ",{},{},{},{priority},{}",
+                c.slots, c.chunk_bytes, c.cts_bytes, c.consume_ns
+            )
+        });
         writeln!(
             out,
-            "{kind},{id},{},{},{},{},{channels},{},{},{},{issue},{stream},{},{duration},{total},{},{}",
+            "{kind},{id},{},{},{},{},{channels},{},{},{},{issue},{stream},{},{duration},{total},{},{}{}",
             group.name.as_deref().map(label).unwrap_or_default(),
             after(group.after.as_ref()),
             list(&group.sources),
@@ -128,7 +142,8 @@ pub(super) fn groups_csv(
             transport(group.traffic.kind),
             group.traffic.initial_delay_ns,
             group.traffic.packet_size_bytes,
-            group.seeded().map(seeded_matrix).unwrap_or_default()
+            group.seeded().map(seeded_matrix).unwrap_or_default(),
+            table.as_deref().unwrap_or(empty)
         ).unwrap();
     };
     for (id, group) in collectives.iter().enumerate() {
@@ -141,7 +156,7 @@ pub(super) fn groups_csv(
         }
         writeln!(
             out,
-            "compute,{id},{},{},{},,,,,compute,,{},0,{},0,0,",
+            "compute,{id},{},{},{},,,,,compute,,{},0,{},0,0,{empty}",
             label(&group.name),
             after(group.after.as_ref()),
             list(&group.hosts),
@@ -167,15 +182,18 @@ pub(super) fn stages_csv(flows: &[FlowInput], notify: &NotifyLowering) -> String
                 }
                 None => (transport(flow.traffic.kind), 0, 0),
             };
-            let p = stage.position;
+            let super::FlowKey::CollectiveStage { stage: key, .. } = flow.key else {
+                unreachable!()
+            };
+            let (phase, channel, rank, step) = key.seed_fields();
             writeln!(
                 out,
                 "{id},collective,{},{},{},{},{},{src},{dst},{carrier},{},{},{lead},{lane}",
                 stage.collective_id,
-                p.rank,
-                collective_phase(p.phase),
-                p.channel,
-                p.step,
+                rank,
+                flow_phase(phase),
+                channel,
+                step,
                 stage.chunk_offset_bytes,
                 stage.chunk_bytes
             )

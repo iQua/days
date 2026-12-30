@@ -86,13 +86,53 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 | `alltoall` | `AllToAll` only. The `[collective.alltoall]` table of a seeded, imbalanced all-to-all; see [Seeded all-to-all](#seeded-all-to-all). |
 | `issue_ordinal` | Optional. The collective's position in its workload's issue order. It orders the collective's flows ahead of the key's content, which decides the ECMP source ports of `SimAiEcmp`. The AICB adapter sets it; a TOML scenario can leave it out. Values above `4294967294` are refused. |
 | `priority` | Optional 802.1Q priority in `0..=7`; default `0`. |
+| `rendezvous` | Optional [receiver clear-to-send](#receiver-clear-to-send) table for routed messages. |
 | `traffic` | A byte `size`, and a constant `pkt_size_dist`, which sets the segment size (MSS) of every TCP stage or the MTU of every RoCE stage. `arr_dist` must be present but does not affect TCP or RoCE stages. `initial_delay` sets when the first stages start if the collective has no `after`. Duration-terminated traffic is rejected. |
-| `traffic.tcp` | TCP only. `cc_algorithm = "TCPReno"`, `"TCPCubic"` or `"DCTCP"`, with the same limits as a TCP [flow](/docs/configuration/flows#tcp). |
+| `traffic.tcp` | TCP only. `cc_algorithm = "TCPReno"`, `"TCPCubic"` or `"DCTCP"`, with the same limits as a TCP [flow](/docs/configuration/flows#tcp). Set `sack = true` to use [selective acknowledgements](/docs/configuration/flows#selective-acknowledgements) for every TCP stage. The default is `false`. |
 | `traffic.dcqcn`, `traffic.roce` | RoCE only. `traffic.roce` is required; `traffic.dcqcn` is required under its default `congestion_control = "dcqcn"` and refused with `congestion_control = "none"`. `congestion_control = "hpcc"` takes a `traffic.hpcc` table instead, and `"swift"` is refused. The same tables as a RoCE queue-pair [flow](/docs/configuration/flows), with the same defaults and limits. `retransmit_timeout_ns = 0` is accepted; see [RoCE stages](#roce-stages). |
 
 Lowering rejects `first_flow_id`, `routing`, a nonempty `graph` and a nonempty `paths`: flow identity comes from the collective stage key, and routes come from the topology. An empty `graph = []` or `paths = []` is accepted and has no effect.
 
 `[[collective_set]]` accepts all twelve algorithms. Each member lowers like an individual `[[collective]]`. Give a list of `sources` lists and, for a ring, a list of `sinks` lists. A broadcast set uses one `root_rank` for every member, with each member in source order. In an NVLS set the heads, chunk size and reduction duration apply to every member. A tree member uses two stripes. All members of a hierarchical set share the same `dimensions`. A set has no `name`, `after`, `stream`, `tree_channels`, `channels`, `chunk`, or `alltoall` key. Like every Days table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days accepts without reading are twelve root keys, listed on [Overview](/docs/configuration/overview#root-keys). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
+
+### Receiver clear-to-send
+
+Add `[collective.rendezvous]` to ask the receiver for a buffer before sending each chunk. An empty table selects the defaults. Omitting the table keeps the original messages. Use `[collective_set.rendezvous]` for every member of a set or `[workload.aicb.rendezvous]` for the network collectives left after local operations have been fused into delays.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `slots` | `4` | Buffers at **each end** of each connection, from 1 to 32. |
+| `chunk_bytes` | `1048576` | Maximum bytes of data per buffer. Must be positive. |
+| `cts_bytes` | `64` | Bytes in each clear-to-send (CTS) message. Must be positive. |
+| `cts_priority` | Data priority | Traffic class of a CTS, from 0 to 7. TCP acknowledgements use their flow’s class. RoCE keeps its configured feedback priority. |
+| `consume_ns` | `0` | Nanoseconds to empty one received chunk. A nonnegative integer. Zero adds no timer. |
+
+In `configs/collective_rendezvous.toml`, each rank sends four 3,000-byte messages. Each uses three chunks. With four slots, the receiver can grant the first three chunks and the first chunk of the next message on entry.
+
+```toml
+[collective.rendezvous]
+slots = 4
+chunk_bytes = 1000
+cts_bytes = 64
+cts_priority = 6
+consume_ns = 50
+```
+
+A connection joins one sender and one receiver on one channel of one collective. Chunk numbers start at zero and continue across messages. The last chunk of a message can be short. Each routed chunk uses two flows, a CTS in the reverse direction and the data in the original direction. Messages inside a server keep their original delay.
+
+The receiver posts its first grants when it enters the collective. It reuses a slot once it has consumed the earlier chunk in that slot. Consumption proceeds in chunk order, one timer at a time per connection. The sender waits for its grant, the original message’s prerequisites and the acknowledgement that frees its own slot. Out-of-order completions count only through the last contiguous chunk. A later group waits for consumption on the receiving side and acknowledgement on the sending side. If `retransmit_timeout_ns = 0`, a lost one-packet CTS can stop the collective.
+
+With this table an `after` list can gate just the receiver. Ranks outside the listed groups enter immediately. Each named group must still meet a rank where the collective starts, and at least one must be a compute group. A positive `initial_delay` together with `after` is rejected. Live serving fragments inserted into an existing run require compute roots covering both ends.
+
+Days rejects the table on `NvlsAllReduce`, on a single rank and on a collective with no network message. A collective may have at most 4,294,967,295 stages after expansion. Each inbound byte count must fit in 64 bits. Metal and CUDA reject a local join with more than 65,535 predecessors.
+
+#### Differences from NCCL
+
+- Each chunk has its own flow, path, recovery and rate or window. On a shared link, chunks with grants can interleave and arrive together. The next grants then leave in batches. Compared with NCCL’s usual single queue pair per connection, a message larger than the available buffers can take longer, especially on a long round trip. Rotating among queue pairs gives interleaving closer to Days.
+- Entry models registered user buffers. With internal buffers NCCL can post at host launch, up to one one-way delay earlier when both ranks enter together. Proxy work takes no simulated time. Among tasks released together at one host, grants precede data, in chunk order and then connection order.
+- Consumption costs a fixed time. NCCL can also wait for a free outgoing slot before emptying an incoming one. Days omits that extra wait. Slots are private to one collective. Use `after` to order operations that should share a connection.
+- Four 1 MiB slots match ring all-reduce, all-gather and reduce-scatter. For ring broadcast and trees set `slots = 8` and `chunk_bytes = 524288`. For point-to-point and all-to-all, NCCL can use up to eight slots of at most 128 KiB each.
+- The model omits grouped receives in one grant, LL and LL128 protocols, one-sided transfers, CollNet and transfers that split a chunk across devices.
 
 ### `[[compute]]` fields
 
@@ -108,11 +148,11 @@ Lowering rejects an unknown or duplicate name and a cycle of `after` references.
 
 ### Host-matched `after`
 
-`after` is resolved host by host. For each host `h` where the dependent group starts, and for each listed group `G` that runs on `h`, the dependent's stage at `h` waits for `G`'s completion at `h`. A `Broadcast` starts at its root, a `SendRecv` at its sender. Other collectives start on all ranks. When a listed group runs on exactly the dependent's hosts in the same order, rank `r` waits for rank `r`; otherwise the match is by host, and the two groups may have different sizes and orders.
+`after` is resolved host by host. For each host `h` where the dependent group starts, and for each listed group `G` that runs on `h`, the dependent's stage at `h` waits for `G`'s completion at `h`. Without rendezvous a `Broadcast` starts at its root and a `SendRecv` at its sender. With rendezvous both ends of a `SendRecv` and the root and routed receivers of a `Broadcast` take entry waits. Broadcast hops inside a server take no grant and no wait of their own. Other collectives start on all ranks. When a listed group runs on exactly the dependent's hosts in the same order, rank `r` waits for rank `r`; otherwise the match is by host, and the two groups may have different sizes and orders.
 
 Three rules bound the lists:
 
-- every host where the dependent starts must run at least one listed group, or lowering fails with "`{kind}` `x` rank r (host h) starts after no operation its `after` lists";
+- except for a collective with rendezvous, every host where the dependent starts must run at least one listed group, or lowering fails with "`{kind}` `x` rank r (host h) starts after no operation its `after` lists";
 - every listed group must run on at least one of those hosts ("collective `x` names stage group `y`, which runs on none of the hosts it starts at"; "compute `x` names stage group `y`, which runs on none of its hosts");
 - a collective's list must contain at least one compute group ("unsupported collective `x` dependency on collective `y` alone; a collective follows at least one compute group"). A collective with no `after` starts at its traffic's `initial_delay` and needs no compute group.
 
@@ -493,7 +533,7 @@ A step across the network therefore waits for the acknowledgement of the rank's 
 
 For a tree stripe, a non-root rank sends up after its local release and all its child reductions arrive. The root broadcasts after the same conditions hold there. Each relay forwards the result when its parent’s broadcast arrives. Sibling sends can start together.
 
-In a broadcast, only the root takes the entry waits. A relay forwards a stripe as soon as that stripe arrives. Other stripes can still be in flight. At a relay or a leaf, the broadcast can finish while a group in its `after` list is still running there. A later group that needs both must list both.
+In a broadcast without rendezvous, only the root takes the entry waits. A relay forwards a stripe as soon as that stripe arrives. Other stripes can still be in flight. At a relay or a leaf, the broadcast can finish while a group in its `after` list is still running there. A later group that needs both must list both.
 
 Trees and broadcasts are not pipelined. A rank forwards a stripe only when the whole stripe has arrived, and there is no smaller unit. NCCL cuts a stripe into chunks and passes each one on at once, which is much faster for large messages. In Days, a broadcast over one path of `n` ranks takes about `n - 1` times as long as sending the message once. With 8 ranks and 10 MB at 100 Gb/s, the double tree took 2.7 times as long as the ring. Do not use these times to decide whether a tree or a ring is faster in NCCL.
 
@@ -516,7 +556,7 @@ A group that lists a collective in its `after` waits, at each host, for the coll
 - **Recursive exchanges.** The last local send must finish and the final peer's message must arrive. The last phase is scatter for `RecursiveReduceScatter` and gather for the other two operations.
 - **Rings.** At rank `r`'s host: the acknowledgement that completes `r`'s final stage on each channel (local), and the delivery of the final stage that targets the host on each channel (inbound). With `c` channels that is `c + c` predecessors.
 - **All-to-all.** The acknowledgement of every message the rank sends (local) and the delivery of every message that targets the host (inbound). A seeded rank that sends nothing completes at the all-to-all's release at its host (the groups the all-to-all's own `after` names there) and the delivery of its arrivals; a group listed both by the all-to-all and by the dependent counts once.
-- **Send/receive.** At the sender, the acknowledgement of the message (local); at the receiver, its delivery (inbound). The receiver's next group lists the `SendRecv` as any other predecessor, and the coverage rules of [Host-matched `after`](#host-matched-after) apply at the sender only.
+- **Send/receive.** At the sender, the acknowledgement of the message (local); at the receiver, its delivery (inbound). The receiver's next group lists the `SendRecv` as any other predecessor, and the coverage rules of [Host-matched `after`](#host-matched-after) apply at the sender only unless rendezvous is enabled.
 
 Two limits of the zero-send case are recorded rather than fixed: in an all-to-all with no `after`, a rank that neither sends nor receives starts at time 0 rather than at `initial_delay`; and the `after` lists are not part of the LeanGuard certificate, so a certificate that consistently drops such a rank's gate is accepted (see [LeanGuard](/docs/verification/leanguard#coverage-by-mechanism)).
 

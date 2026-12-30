@@ -235,7 +235,7 @@ theorem token_known {bits : SentBits} {im : Image} {c : Caches} {net : Simulatio
     (net.packetIdentity p.val).kind = .rocePacingTimer ∧ (net.packetIdentity p.val).flow = g.flow.val := by
   obtain ⟨d, declared, id, flow, kind⟩ := tokens s host g mem p token
   rw [← id, h.packets d (token_imported declared kind), ← flow]
-  exact ⟨kind, rfl⟩
+  exact ⟨by rw [originalOf_intact (by rw [kind]; decide)]; exact kind, rfl⟩
 
 end Senders
 

@@ -13,7 +13,7 @@ namespace RoundProof
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live DispatchProof LocalProof
 
 variable {H M A Y : Type} {R : StateFamily} {c : Containers H M A} {d : Driver A State Y} {image : SimulationImage R} {body : Body R} {v : View R State}
-  {HPCC S F : Bool} {horizon : Nat}
+  {HPCC S F T : Bool} {horizon : Nat}
 
 /-! ## The replaced timer -/
 
@@ -71,11 +71,13 @@ theorem settle_commit {m : Mark} {before : MachineState R} {a : Raw} {b : Reply}
 
 /-! ## One step -/
 
-/-- **What the run of the serial engine knows of a step**: the model takes the same step, from the state `before` with the frame `f`. -/
-structure Backed (c : Containers H M A) (d : Driver A State Y) (image : SimulationImage R) (body : Body R) (v : View R State) (s : Step) (before : MachineState R)
+/-- **What the run of the serial engine knows of a step**: the model takes the same step, from the state `before` with the frame `f`. `I` is a further
+    fact about each state of the run. -/
+structure Backed (c : Containers H M A) (d : Driver A State Y) (image : SimulationImage R) (body : Body R) (v : View R State) (I : State → Prop) (s : Step) (before : MachineState R)
     (b : Reply) (f : Frame R) : Prop where
   queue : ∃ q, Represents c image q before
   sync : Synced image v s.before before
+  kept : I s.before
   pending : s.pending = before.pending
   least : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project c.marks s.parent) before.pending
   called : Called image body c.marks before s.parent b f
@@ -86,16 +88,16 @@ structure Backed (c : Containers H M A) (d : Driver A State Y) (image : Simulati
   next : s.next c.marks = (commit image before b f).pending
 
 /-- The driver enters the dispatcher that `Calls` names. -/
-def Runs (HPCC S F : Bool) (d : Driver A State Y) : Prop := Into.Enters d (if F then Into.swiftly else Into.shipped HPCC S)
+def Runs (HPCC S F T : Bool) (d : Driver A State Y) : Prop := Into.Enters d (if F then Into.swiftly S T else Into.shipped HPCC S T)
 
-theorem Runs.of (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC S F) : Runs HPCC S F d := by
+theorem Runs.of (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC S F T) : Runs HPCC S F T d := by
   cases F with
   | false => exact Into.enters ops
   | true => exact Into.enters_swift ops
 
-theorem Runs.calls (runs : Runs HPCC S F d) {x y : State} {n : Node} {h : model.TransitionHandler} {a : Raw} {old out : Children}
+theorem Runs.calls (runs : Runs HPCC S F T d) {x y : State} {n : Node} {h : model.TransitionHandler} {a : Raw} {old out : Children}
     (target : scalar.dispatch_target x.image.nodes.deref a = ok (.Ok (n, h))) (run : d.ops.dispatch_into x n h a old = ok (.Ok (), y, out)) :
-    Calls HPCC S F n a x y out.val := by
+    Calls HPCC S F T n a x y out.val := by
   rw [runs] at run
   refine ⟨h, out, target, ?_, rfl⟩
   cases F with
@@ -118,18 +120,21 @@ theorem late_of {stop : Nat} {cut : Option Nat} (within : ∀ t ∈ cut, horizon
 /-! ## The steps before a horizon -/
 
 /-- **The driver first handles the events before `horizon`.** From any point of its run: these calls are steps of `Serial`, each is a step of the model, and
-    from there the run goes on with the rest of the log. The horizon is not behind the end of the run. -/
-theorem steps_before (binding : Binding c d image body v) (runs : Runs HPCC S F d) (takes : Into.Takes d)
+    from there the run goes on with the rest of the log. The horizon is not behind the end of the run. Each call keeps the fact `I` (`keeps`). -/
+theorem steps_before {I : State → Prop}
+    (keeps : ∀ {x y : State} {s : MachineState R} {a : Raw} {b : Reply} {f : Frame R}, Synced image v x s → IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project c.marks a) s.pending →
+      Called image body c.marks s a b f → Synced image v y (commit image s b f) → v.tells x y f.parent f.result.observedPackets → I x → I y)
+    (binding : Binding c d image body v) (runs : Runs HPCC S F T d) (takes : Into.Takes d)
     (fixed : ∀ {x s}, Synced image v x s → x.image.nodes.deref = d.nodes) (within : ∀ t ∈ d.cut, horizon ≤ t) (stops : horizon ≤ image.stopTimeNs + 1)
     {q last : Queue H M} {x final : State} {y : Y} {old : Children} {ts : Timers} {log : List (Visit H M State)} {before : MachineState R}
     (calls : DispatchProof.Calls c d q x y old ts log last final) (memory : ∀ visit ∈ log, StorageOK c visit)
-    (start : Represents c image q before) (sync : Synced image v x before) :
-    ∃ done rest steps q' x' y' old' ts' after, log = done ++ rest ∧ Serial c.marks HPCC S F horizon x before.pending steps x' after.pending ∧
-      (∀ s ∈ steps, ∃ before b f, Backed c d image body v s before b f) ∧ DispatchProof.Calls c d q' x' y' old' ts' rest last final ∧
-      Represents c image q' after ∧ Synced image v x' after := by
+    (start : Represents c image q before) (sync : Synced image v x before) (now : I x) :
+    ∃ done rest steps q' x' y' old' ts' after, log = done ++ rest ∧ Serial c.marks HPCC S F T horizon x before.pending steps x' after.pending ∧
+      (∀ s ∈ steps, ∃ before b f, Backed c d image body v I s before b f) ∧ DispatchProof.Calls c d q' x' y' old' ts' rest last final ∧
+      Represents c image q' after ∧ Synced image v x' after ∧ I x' := by
   induction calls generalizing before with
   | @done q x y old ts guard =>
-    refine ⟨[], [], [], q, x, y, old, ts, before, rfl, .over fun e mem => ?_, by simp, .done guard, start, sync⟩
+    refine ⟨[], [], [], q, x, y, old, ts, before, rfl, .over fun e mem => ?_, by simp, .done guard, start, sync, now⟩
     rw [binding.stop] at guard
     exact late_of within stops (stopped c start.model start.size guard e mem)
   | @step q x y old ts a popped n h shown children y' next requests mid out rest last final guard pop select invoke observe take retire insert tail ih =>
@@ -138,7 +143,7 @@ theorem steps_before (binding : Binding c d image body v) (runs : Runs HPCC S F 
     obtain ⟨head, live, _⟩ := selected c start.model start.size guard' pop
     by_cases early : a.key.time_ns.val < horizon
     · have storage := memory _ List.mem_cons_self
-      obtain ⟨b, f, call, output, timers, valid, _⟩ :=
+      obtain ⟨b, f, call, output, timers, valid, _, told⟩ :=
         bind_handler binding.protocol binding.slots binding.nodes binding.handlers sync start.machine live select invoke take
       have removed := retire.one timers
       have effects := call.effects binding.protocol start guard' pop removed
@@ -146,8 +151,8 @@ theorem steps_before (binding : Binding c d image body v) (runs : Runs HPCC S F 
         ⟨guard', pop, call, effects, publication_space start guard' pop call effects removed (by rw [output]; exact storage.fits)⟩
       rw [← output] at insert
       have after := (iteration binding.protocol.laws start tick removed insert).2
-      obtain ⟨done, rest, steps, q', x', y'', old', ts', last', split, serial, backed, tail', start', sync'⟩ :=
-        ih (fun visit mem => memory visit (List.mem_cons_of_mem _ mem)) after valid
+      obtain ⟨done, rest, steps, q', x', y'', old', ts', last', split, serial, backed, tail', start', sync', now'⟩ :=
+        ih (fun visit mem => memory visit (List.mem_cons_of_mem _ mem)) after valid (keeps sync live call valid told now)
       rw [takes] at take
       obtain ⟨rfl, handed⟩ := Into.take take
       let s : Step := ⟨x, before.pending, a, shown, children.val⟩
@@ -157,10 +162,10 @@ theorem steps_before (binding : Binding c d image body v) (runs : Runs HPCC S F 
         rw [held, ← output]
         exact settle_commit call effects head
       refine ⟨_ :: done, rest, s :: steps, q', x', y'', old', ts', last', by rw [split]; rfl, ?_, List.forall_mem_cons.mpr ⟨⟨before, b, f, ?_⟩, backed⟩,
-        tail', start', sync'⟩
+        tail', start', sync', now'⟩
       · exact .step s n ⟨rfl, rfl⟩ (by rw [head]; rfl) early (runs.calls (by rw [fixed sync]; exact select) invoke) (pending ▸ serial)
-      · exact ⟨⟨q, start⟩, sync, rfl, live, call, output, held, effects, valid, pending⟩
-    · refine ⟨[], _, [], q, x, y, old, ts, before, rfl, .over fun e mem => ?_, by simp, .step guard pop select invoke observe take retire insert tail, start, sync⟩
+      · exact ⟨⟨q, start⟩, sync, now, rfl, live, call, output, held, effects, valid, pending⟩
+    · refine ⟨[], _, [], q, x, y, old, ts, before, rfl, .over fun e mem => ?_, by simp, .step guard pop select invoke observe take retire insert tail, start, sync, now⟩
       have least : (project c.marks a).key ≤ e.key := by
         have order := start.machine.1
         rw [head] at order mem

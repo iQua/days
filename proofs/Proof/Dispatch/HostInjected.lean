@@ -95,6 +95,10 @@ structure Left (SPRAY : Bool) (x y : Rust) (t : scalar.HostTables) (slot : Nat) 
     ∀ r ∈ rows, r.event.target = a.target ∧ r.marked = false ∧ (r.event.kind = .TxReady ∨
       r.event.kind = .RetransmissionTimeout ∨ r.event.kind = .PacketArrival ∧ r.event.payload.val ∈ b.later)
   inv : Inv y.packets
+  /-- No packet gets a length to remember. -/
+  lengths : saved y.packets = saved x.packets
+  /-- The SACK blocks of the queued acknowledgments stay. -/
+  options : optionsOf h'.tcp_receivers = optionsOf h.tcp_receivers
   distinct : b.ids.Nodup
   absent : ∀ p ∈ b.ids, packets x p = none ∧ p ≠ a.payload.val
   enters : ∀ p ∈ b.ids, ∃ (d : image.PacketDescriptor) (time : Option Nat), packets y p = some ⟨d, time, ⟨0, false⟩⟩ ∧
@@ -156,7 +160,7 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
     (data : kindOf e.descriptor.kind = .data)
     (run : scalar.host.TransitionState.host_packet_arrival SPRAY x node a before = ok (.Ok (), y, out)) :
     ∃ h h' b, Left SPRAY x y t node.state_slot.val a e h h' b before out := by
-  obtain ⟨e', w, stored', ⟨ps, rfl⟩, inv', count', entries', case⟩ := arrived inv whole table run
+  obtain ⟨e', w, stored', ⟨ps, rfl⟩, inv', count', lengths', entries', case⟩ := arrived inv whole table run
   obtain rfl := Option.some.inj (stored.symm.trans stored')
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id inv stored)
   have reads := TcpSend.reads_of inv'
@@ -268,7 +272,7 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
           (fun p mem ne => others _ fun eq => ne (UScalar.eq_of_val_eq eq)) here
         wake := pending, busy := rfl, departed := rfl, pfc := rfl
         sends := ev
-        inv := inv', distinct := List.nodup_nil, absent := by simp [Born.ids], enters := by simp [Born.ids], fresh := by simp, later := by simp
+        inv := inv', lengths := lengths', options := rfl, distinct := List.nodup_nil, absent := by simp [Born.ids], enters := by simp [Born.ids], fresh := by simp, later := by simp
         kept := fun p _ => congrFun entries' p
         grows := Nat.le_refl _, numbered := by simp [Born.ids] }⟩
   | constant position found kind run =>
@@ -276,7 +280,7 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
     obtain ⟨sprayer, rfl, draws⟩ := inject.draws
     obtain ⟨h, h', g, g', nodes, seq, sourced, port, hostAt, generatorAt, size, step, count, went, stored', states, rfl,
       set⟩ := constant_departed (x := { x with packets := ps }) whole table owner reads leave
-    obtain ⟨⟨ps', summary, observed, departures, mechanism, rfl⟩, books, inv2, table'⟩ := enter rfl inv'
+    obtain ⟨⟨ps', summary, observed, departures, mechanism, rfl⟩, books, inv2, lengths2, table'⟩ := enter rfl inv'
     obtain ⟨⟨generators, eq⟩, set'⟩ := stored'
     obtain ⟨i, indexAt, looked⟩ := found
     obtain ⟨issue, flow, _⟩ := minted step
@@ -355,7 +359,7 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
         sends := by
           obtain ⟨rows, last, batch, wires, cursor, more⟩ := ev
           exact ⟨rows, last, batch, wires, by rw [eq]; exact cursor, more⟩
-        inv := inv2
+        inv := inv2, lengths := lengths2.trans lengths', options := by rw [eq]
         distinct := by change (([] : List Nat) ++ (next.map (·.1.id.val)).toList).Nodup; cases next <;> simp
         absent := fun p mem => by
           obtain ⟨d, time, is, rfl⟩ := fresh p (ids p mem)

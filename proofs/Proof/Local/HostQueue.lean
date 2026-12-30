@@ -119,21 +119,35 @@ end place
   obtain ⟨_, _, _, _, rfl⟩ := SourceTick.recorded y
   exact ⟨_, _, _, _, _, _, _, _, rfl, rfl, { T with books := books (.inr (.inr (by obtain ⟨_, _, _, here, _⟩ := new.waits trivial; exact fun gone => nomatch here.symm.trans gone))) fun _ h => h }⟩
 
-/-- `record::arrival` writes the same record of a delivery or feedback. -/
-@[agree] theorem arrival_agree {at' : event.NodeId} {p : Packet} {key} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (mine : A p.id.val) (ends : d = .Delivered ∨ d = .Feedback) :
+/-- An arrival at a host is recorded as a delivery, as feedback, or as the header of a packet that a switch cut. -/
+abbrev Ends (d : scalar.ArrivalDisposition) : Prop := d = .Delivered ∨ d = .Feedback ∨ d = .Trimmed
+
+theorem noted_ends {x y : State} {at' : event.NodeId} {p : Packet} {key} {d : scalar.ArrivalDisposition} (ends : Ends d)
+    (run : scalar.record.arrival sink x at' p key d = ok (.Ok (), y)) : HostReply.Noted x y := by
+  obtain ⟨w, ⟨_, _, _, _, rfl⟩, rfl | ⟨_, last⟩⟩ := DispatchProof.Completion.arrival_recorded run
+  · exact .of ⟨_, _, _, _, rfl⟩
+  · unfold scalar.record.arrived at last
+    obtain ⟨z, push, last⟩ := bound last
+    simp only [scalar.TransitionState.Insts.Days_executorScalarRecordSink.arrived] at push
+    obtain ⟨rows, _, push⟩ := bound push
+    cases same push
+    rcases ends with rfl | rfl | rfl <;> (cases same last; exact ⟨rows, _, _, _, _, rfl⟩)
+
+/-- `record::arrival` writes the same record of a packet that ends here. -/
+@[agree] theorem arrival_agree {at' : event.NodeId} {p : Packet} {key} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (mine : A p.id.val) (ends : Ends d) :
     Agree (Step fun _ _ x y => ∃ a s b e m a' s' b' e' m',
       x = { g with arrivals := a, summary := s, observed_packets := b, departures := e, mechanism_transitions := m } ∧
       y = { l with arrivals := a', summary := s', observed_packets := b', departures := e', mechanism_transitions := m' } ∧ Twin n A o x y)
       (scalar.record.arrival sink g at' p key d) (scalar.record.arrival sink l at' p key d) := by
   rintro ⟨_, _⟩ ⟨_, _⟩ x y _ _ rfl rfl
   have books := T.books.wrote (.arrived (.refl p)) (Completion.arrival_wrote x) (Completion.arrival_wrote y)
-  obtain ⟨_, _, _, _, _, rfl⟩ := HostReply.noted ends x
-  obtain ⟨_, _, _, _, _, rfl⟩ := HostReply.noted ends y
+  obtain ⟨_, _, _, _, _, rfl⟩ := noted_ends ends x
+  obtain ⟨_, _, _, _, _, rfl⟩ := noted_ends ends y
   exact ⟨_, _, _, _, _, _, _, _, _, _, rfl, rfl, { T with books := books (.inl mine) fun _ h => h }⟩
 
 /-- A host records a delivery or feedback and gives up the packet, which arrived and does not wait. -/
 @[agree] theorem delivered_agree {S : Bool} {at' : event.NodeId} {parent : event.Event} {p : Packet} {d : scalar.ArrivalDisposition} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val)
-    (ends : d = .Delivered ∨ d = .Feedback) (out : p.id.val ∉ waiting l) (on : S = o.1.spray.isSome) :
+    (ends : Ends d) (out : p.id.val ∉ waiting l) (on : S = o.1.spray.isSome) :
     Agree (Step fun _ _ x y => Twin n A o x y) (scalar.host.TransitionState.deliver S g at' parent p d) (scalar.host.TransitionState.deliver S l at' parent p d) := by
   unfold scalar.host.TransitionState.deliver
   have := fun (g l : State) S p (T : Twin n A o g l) mine out => host_terminal_agree (S := S) (p := p) T mine out host

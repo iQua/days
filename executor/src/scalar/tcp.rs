@@ -51,13 +51,13 @@ pub(super) fn initial(
 }
 
 #[inline(always)]
-fn add(node: NodeId, n: u64, delta: u64) -> Result<u64, ExecutionError> {
+pub(super) fn add(node: NodeId, n: u64, delta: u64) -> Result<u64, ExecutionError> {
     n.checked_add(delta)
         .ok_or(ExecutionError::CounterOverflow(node))
 }
 
 #[inline(always)]
-fn store(generator: &mut FlowGeneratorState, sender: TcpGenerator) {
+pub(super) fn store(generator: &mut FlowGeneratorState, sender: TcpGenerator) {
     generator.feedback.outstanding_bytes = sender.bytes_in_flight;
     generator.feedback.unacknowledged_bytes = sender.bytes_in_flight;
     generator.kind = FlowGeneratorKind::Tcp(sender);
@@ -78,7 +78,11 @@ pub(super) fn receive(
 }
 
 #[inline(always)]
-fn allocate(node: NodeId, nodes: u64, cursor: &mut u64) -> Result<PayloadId, ExecutionError> {
+pub(super) fn allocate(
+    node: NodeId,
+    nodes: u64,
+    cursor: &mut u64,
+) -> Result<PayloadId, ExecutionError> {
     let id = allocate_payload_id(node, nodes, *cursor)
         .ok_or(ExecutionError::PayloadSequenceOverflow(node))?;
     *cursor = cursor
@@ -427,7 +431,7 @@ pub(super) struct Source {
 
 impl Source {
     #[inline(always)]
-    fn data(
+    pub(super) fn data(
         self,
         id: PayloadId,
         sequence: u64,
@@ -498,7 +502,7 @@ fn fill(
 }
 
 #[inline(always)]
-fn arm(
+pub(super) fn arm(
     source: Source,
     sender: &mut TcpGenerator,
     reserved: bool,

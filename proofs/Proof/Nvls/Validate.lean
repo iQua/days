@@ -334,7 +334,8 @@ def stageOf (p : Profile) (id : U64) (width : U32) (e : Action) : Stage :=
     group_size := word32 p.ranks, declared_total_bytes := word64 p.total
     rank := word32 (e.source p), phase := phaseOf e, step := word32 (stepOf p e)
     chunk_policy := .EqualRemainderLast, channel_policy := .Nvls
-    chunk_offset_bytes := word64 (p.range e.index).1, chunk_bytes := word64 (p.range e.index).2 }
+    chunk_offset_bytes := word64 (p.range e.index).1, chunk_bytes := word64 (p.range e.index).2
+    rendezvous := none }
 
 /-- The fields already fixed by common metadata and the position lookup.
 The step is one-based in the nonhead list in both directions. -/

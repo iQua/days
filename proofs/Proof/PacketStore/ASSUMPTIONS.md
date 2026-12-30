@@ -34,7 +34,13 @@ the residency steps are proved for every state reachable from `PacketStore::new`
   result as `StoreSpec.enter`, `start`, `finish`, `drop` and `handOver` with the executor error
   the specification names, for every store meeting `StoreOps`; `shipped_start`,
   `shipped_finish`, `shipped_terminal`, `shipped_hand_over` and `shipped_enter` are the
-  one-line transports to the shipped store.
+  transports to the shipped store. `finish_refines` projects the returned
+  descriptor through `sent`. A nonzero saved size on a trimmed header
+  identifies the upstream data still completing. `finish_descriptor`
+  returns the data once, clears that size and leaves the shortened
+  resident descriptor in place. `sent_plain` covers a zero saved size.
+  [Trim](../Trim/Adapter.lean) proves the reconstruction for a positive
+  data size below 2³² and an outstanding transmission.
 - **The record sink's resident lookup.** `Sink.lean`: the shipped store's `get_mut` meets
   Q1b's `QueueRecord.ResidentAt` on every store meeting `StoreInv` (`shipped_resident`), so the
   CE write holds for a sink over the shipped store (`shipped_decided_marked`,
@@ -43,9 +49,10 @@ the residency steps are proved for every state reachable from `PacketStore::new`
 
 ## Premises
 
-- A write through `get_mut` keeps the packet's payload. The callers (`residency::{start,
-  finish,terminal}`, `record::marked`, `TransitionState::set_source_time`) change only the
-  transmitter count, the terminal flag, the source time and the congestion bit (reviewed).
+- A write through `get_mut` keeps the packet's payload. Residency,
+  timestamp and CE updates preserve it. A cut can also replace the kind,
+  shorten the size and save the prior size. The caller must associate
+  the saved length with the correct outstanding completion.
 - An insertion of a new payload needs a store of fewer than `2^30` packets (`Room`), in the
   theorems that say that a call returns; `shipped_eq_reference` counts insertions. The code has
   the same limit: `Slab::grow` refuses to double an index of more than `2^30` buckets, so a store

@@ -133,11 +133,49 @@ theorem erase_put {α : Type} (m : StoreSpec.Map α) (k : Nat) (x : α) :
     (m.put k x).erase k = m.erase k := by
   funext q; simp only [StoreSpec.Map.erase, StoreSpec.Map.put]; split <;> simp_all
 
+/-- Only a completion that was pending when the packet was cut carries
+its saved size. Later completions carry the shortened descriptor. -/
+def sent (record : Option scalar.ResidentPacket) (x : image.PacketDescriptor) : image.PacketDescriptor :=
+  match record, x.kind with
+  | some r, .RoceTrimmed h =>
+    if r.before_trim = 0#u32 then x else
+      { x with
+        size_bytes := UScalar.cast .U64 r.before_trim
+        kind := .RoceData { psn := h.psn, sent_time_ns := h.sent_time_ns, retransmission := h.retransmission } }
+  | _, _ => x
+
+/-- Only the outstanding count and the pending original length change.
+The descriptor in the store is still the one on the downstream link. -/
+def finished (r : scalar.ResidentPacket) (z : U64) : scalar.ResidentPacket :=
+  { r with
+    transmitters := z
+    before_trim := match r.descriptor.kind with
+      | .RoceTrimmed _ => 0#u32
+      | _ => r.before_trim }
+
+theorem sent_plain (r : scalar.ResidentPacket) (zero : r.before_trim = 0#u32)
+    (p : image.PacketDescriptor) : sent (some r) p = p := by
+  unfold sent
+  cases p.kind <;> simp [zero]
+
+theorem finish_descriptor (r : scalar.ResidentPacket) (z : U64) :
+    (if r.before_trim != 0#u32 then do
+        let (d, r') ← scalar.residency.full_descriptor { r with transmitters := z }
+        ok (r', d)
+      else ok ({ r with transmitters := z }, r.descriptor)) =
+      ok (finished r z, sent (some r) r.descriptor) := by
+  by_cases h : r.before_trim = 0#u32
+  · rw [sent_plain r h]
+    unfold finished
+    cases r.descriptor.kind <;> simp [h]
+  · simp only [bne_iff_ne, scalar.residency.full_descriptor, sent, finished]
+    cases r.descriptor.kind <;> simp [h, lift]
+
 /-- `finish`: one fewer transmission and the descriptor it sent, released when none remains and the packet is terminal
 or the owner partitioned; or the unknown-packet or unexpected-completion error. -/
 theorem finish_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
     (node : event.NodeId) (payload : event.PayloadId) (partitioned : Bool) :
-    Refines view inv node payload t id
+    Refines view inv node payload t (sent (view t payload.val))
       (StoreSpec.finish (specOf view t) payload.val partitioned)
       (scalar.residency.finish ops t node payload partitioned) := by
   obtain ⟨back, gm, none_back, some_back⟩ := S.get_mut t payload it
@@ -166,11 +204,13 @@ theorem finish_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
       have nz : r.transmitters.val ≠ 0 := by simp at fit; omega
       simp only [nz, ite_false, Refines, StoreSpec.settle,
         QueueSpec.Resident.released]
-      obtain ⟨i, v⟩ := some_back { r with transmitters := z } (by simpa using key) (by simp [hv])
+      obtain ⟨i, v⟩ := some_back (finished r z) (by simpa [finished] using key) (by simp [hv])
       have put' := spec_put t payload.val _ _ v
       have zval : z.val = r.transmitters.val - 1 := by simpa using zv
+      simp only [gm, hv, hc, lift, bind_ok, uncurry, core.option.Option.ok_or,
+        core.result.Result.Insts.CoreOpsTry.branch, finish_descriptor]
       by_cases rel : z.val = 0 ∧ (r.terminal = true ∨ partitioned = true)
-      · obtain ⟨t', rm, i', v'⟩ := S.remove (back (some { r with transmitters := z })) payload i
+      · obtain ⟨t', rm, i', v'⟩ := S.remove (back (some (finished r z))) payload i
         have released : (decide (r.transmitters.val - 1 = 0) && (r.terminal || partitioned))
             = true := by
           simp only [← zval, rel.1, decide_true, Bool.true_and]
@@ -180,14 +220,14 @@ theorem finish_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
         · have z0 : z = 0#u64 := UScalar.eq_of_val_eq (by simpa using rel.1)
           subst z0
           rcases rel.2 with h | h
-          · simp only [h] at rm
-            simp [gm, hv, hc, lift, core.result.Result.Insts.CoreOpsTry.branch, h, rm]
+          · simp only [finished, h] at rm
+            simp [finished, h, rm]
           · by_cases ht : r.terminal = true
-            · simp only [ht] at rm
-              simp [gm, hv, hc, lift, core.result.Result.Insts.CoreOpsTry.branch, ht, rm]
+            · simp only [finished, ht] at rm
+              simp [finished, ht, rm]
             · simp only [Bool.not_eq_true] at ht
-              simp only [ht] at rm
-              simp [gm, hv, hc, lift, core.result.Result.Insts.CoreOpsTry.branch, ht, h, rm]
+              simp only [finished, ht] at rm
+              simp [finished, ht, h, rm]
         · rw [spec_erase _ payload.val t' v', put']
           exact erase_put _ _ _
       · have kept : (decide (r.transmitters.val - 1 = 0) && (r.terminal || partitioned))
@@ -205,11 +245,11 @@ theorem finish_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
           · have z0 : z = 0#u64 := UScalar.eq_of_val_eq (by simpa using h0)
             have : ¬ (r.terminal = true ∨ partitioned = true) := fun h => rel ⟨h0, h⟩
             simp only [not_or, Bool.not_eq_true] at this
-            simp [gm, hv, hc, lift, core.result.Result.Insts.CoreOpsTry.branch, z0, this.1,
+            simp [finished, z0, this.1,
               this.2]
           · have : z ≠ 0#u64 := fun e => h0 (by simp [e])
-            simp [gm, hv, hc, lift, core.result.Result.Insts.CoreOpsTry.branch, this]
-        · rw [put']; simp only [entryOf, zval]
+            simp [finished, this]
+        · rw [put']; simp only [entryOf, finished, zval]
 
 /-- `terminal`: the packet becomes terminal and is released when no transmission of it
 remains; or the unknown-packet error. It holds for either kind of owner. -/
@@ -264,7 +304,7 @@ theorem hand_over_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
     by_cases h0 : r.transmitters.val = 0
     · have z0 : r.transmitters = 0#u64 := UScalar.eq_of_val_eq (by simpa using h0)
       cases pinned with
-      | true => exact ⟨_, by simp [gm, hv, z0], i, by simpa [h0] using same⟩
+      | true => exact ⟨_, by simp [gm, hv], i, by simpa [h0] using same⟩
       | false =>
         obtain ⟨t', rm, i', v'⟩ := S.remove (back (some r)) payload i
         refine ⟨t', by simp [gm, hv, z0, rm], i', ?_⟩
@@ -290,7 +330,7 @@ theorem enter_refines (S : StoreOps ops view inv room) (t : T) (it : inv t)
   | none =>
     simp only [specOf, hv, Option.map_none, Except.map, Refines]
     obtain ⟨t', ins, i', v'⟩ := S.insert t
-      { descriptor := packet, source_time_ns := time, transmitters := 0#u64, terminal := false }
+      { descriptor := packet, source_time_ns := time, transmitters := 0#u64, before_trim := 0#u32, terminal := false }
       it (fun h => fits h)
     refine ⟨t', ?_, i', ?_⟩
     · simp [hc, hv, ins]

@@ -229,6 +229,7 @@ pub(super) fn key(
         name: None,
         after: None,
         shape: None,
+        rendezvous: None,
         chunk: CollectiveChunkPolicy::EqualRemainderLast,
     })
 }

@@ -34,7 +34,7 @@ theorem retransmission (m : Machine r) {choice : Choice Rows} (s : MachineState 
   have tokens := fun {x s p} (there : r.During x s) => start.token mapped run there (p := p)
   have calls : Routes w.d .HostRetransmissionTimeout
       (scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout r.HPCC r.SPRAY) := w.routed Into.timeout
-  exact host_timeouts m.owned m.ids m.oracle m.distinct given.count calls (fun there _ _ => tokens there) o.apart listed any_spares
+  exact host_timeouts m.owned m.ids m.oracle m.distinct given.count calls (fun there _ _ => tokens there) o.apart listed given.steady any_spares
     o.sprayer (fun there => has_table (still there).form) given.one
     given.small (fun there => given.filled (still there))
     (fun there => mapped.sender listed (still there)) o.sized run w.buffer w.held w.rest

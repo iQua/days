@@ -31,9 +31,14 @@ def Lists (s : fel.FutureEvents H M) (es : List Event) : Prop :=
     this for a heap with room. A push without room does not return. -/
 def Pushes : Prop := ∀ h a h', c.store.heap.push h a = ok h' → Pushed a (c.store.hs h) (c.store.hs h')
 
-/-- The path choices and the telemetry of a batch. -/
+/-- The path choices, the telemetry and the SACK blocks of a batch. -/
 def sprayed (b : cpu.rounds.Batch) : List (event.NodeId × spray.SprayPacketChoice) := b.side.elim [] (·.spray.val)
-def telemetry (b : cpu.rounds.Batch) : List scalar.hpcc.OutboundHpccInt := b.side.elim [] (·.hpcc.val)
+def telemetry (b : cpu.rounds.Batch) : List scalar.hpcc.OutboundHpccInt := b.side.elim [] fun s => match s.feedback with
+  | .Int records => records.val
+  | .WithSack (records, _) => records.val
+def options (b : cpu.rounds.Batch) : List (event.NodeId × event.PayloadId × image.SackReply) := b.side.elim [] fun s => match s.feedback with
+  | .Int _ => []
+  | .WithSack (_, replies) => replies.val
 
 /-- **What worker `w` has for its LPs**, between two calls: the state and the pending events `x n` of each, the packets that it pinned, and an
     index with the least time of each. Its buffers are empty. -/
@@ -43,13 +48,14 @@ structure Holds (w : cpu.rounds.Worker H M) (x : Node → Seat) (pin : Node → 
     (HorizonProof.entries w.index s.val).map (·.1.val) = (x lp.node).events.head?.map (·.key.timeNs)
   index : HorizonProof.Valid w.index ∧ HorizonProof.slots w.index = w.lps.val.length
   buffers : w.buffers.children.val = [] ∧ w.buffers.superseded.val = [] ∧ w.buffers.hpcc.val = []
-  outgoing : ∀ b ∈ w.outgoing.batches.val ++ w.outgoing.spare.val, b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = []
+  outgoing : ∀ b ∈ w.outgoing.batches.val ++ w.outgoing.spare.val, b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = [] ∧ options b = []
 
-/-- The batch carries these messages: the envelopes in this order, and the path choices and the records beside them in any order. Each record is for
-    the LP that gets its message. -/
+/-- The batch carries these messages: the envelopes in this order, and the path choices, the records and the SACK blocks beside them in any order.
+    Each record is for the LP that gets its message. -/
 def Carries (b : cpu.rounds.Batch) (fs : List Mail) : Prop :=
   b.envelopes.val = fs.map (fun f => ⟨f.event, f.packet⟩) ∧ ((telemetry b).Perm (fs.filterMap Mail.record) ∧ ∀ f ∈ fs, f.Addressed) ∧
-    (sprayed b).Perm (fs.filterMap fun f => f.choice.map fun e => (f.event.target, ⟨e.payload, e.value⟩))
+    (sprayed b).Perm (fs.filterMap fun f => f.choice.map fun e => (f.event.target, ⟨e.payload, e.value⟩)) ∧
+    (options b).Perm (fs.filterMap fun f => f.option.map fun o => (f.event.target, f.event.payload, o))
 
 /-! ## The channels -/
 
@@ -112,7 +118,7 @@ def RunRound (HPCC S : Bool) : Prop :=
     Pushes c → Links L out said → Holds c p w x pin → Suited HPCC S (w.lps.val.map (·.node)) x →
     cpu.rounds.run_round HPCC S c.store.heap c.store.map c.search.ops L w horizon p t = ok (.Ok (), w', t') →
     ∃ (z : Node → Seat) (fs : Node → List Mail) (bs : List (Usize × cpu.rounds.Batch)) (r : cpu.rounds.RoundReply),
-      (∀ lp ∈ w.lps.val, Turns c.marks HPCC S (flag S (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) (fs lp.node) (z lp.node)) ∧
+      (∀ lp ∈ w.lps.val, Turns c.marks HPCC S (flag HPCC (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) (fs lp.node) (z lp.node)) ∧
       Holds c p w' z pin ∧ out t' = out t ++ bs ∧ said t' = said t ++ [r] ∧ Told p w horizon fs z bs r ∧
       Stays w w' ∧ w'.past_ns = some horizon ∧ w'.round.val = w.round.val + 1 ∧ w'.merged = 0#u64 ∧ w'.command = none
 
@@ -122,7 +128,7 @@ def MergeBatch (HPCC S : Bool) : Prop :=
     {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop} {b : cpu.rounds.Batch} {fs : List Mail} {past : U64} {t t' : T},
     Pushes c → Links L out said → Holds c p w x pin → Carries b fs → (S = false → sprayed b = []) → (HPCC = false → telemetry b = []) →
     cpu.rounds.merge_batch HPCC S c.store.heap c.store.map c.search.ops L w b past p t = ok (.Ok (), w', t') →
-    ∃ z : Node → Seat, (∀ lp ∈ w.lps.val, Merge c.marks (fs.filter fun f => f.event.target = lp.node.id) (x lp.node) (z lp.node)) ∧
+    ∃ z : Node → Seat, (∀ lp ∈ w.lps.val, Merge c.marks lp.node (fs.filter fun f => f.event.target = lp.node.id) (x lp.node) (z lp.node)) ∧
       Holds c p w' z pin ∧ out t' = out t ∧ said t' = said t ∧ (∀ f ∈ fs, ∃ lp ∈ w.lps.val, lp.node.id = f.event.target) ∧
       Stays w w' ∧ w'.past_ns = w.past_ns ∧ w'.round = w.round ∧ w'.merged.val = w.merged.val + 1 ∧ w'.command = w.command
 

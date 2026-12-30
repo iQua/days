@@ -34,13 +34,13 @@ def rows₀ : event.FlowId × alloc.collections.btree.map.BTreeMap U64 image.Pac
 def rows₁ : event.FlowId × alloc.collections.btree.map.BTreeMap U64 image.PacketDescriptor alloc.alloc.Global :=
   (1#u64, ⟨[(0#u64, sent' 5#u64 1#u64 0#u64), (1000#u64, sent' 8#u64 1#u64 1000#u64)]⟩)
 
-def wait (id flow : U64) : scalar.ResidentPacket := ⟨sent' id flow 1000#u64, some 0#u64, 0#u64, false⟩
+def wait (id flow : U64) : scalar.ResidentPacket := ⟨sent' id flow 1000#u64, some 0#u64, 0#u64, 0#u32, false⟩
 
 def a : scalar.TransitionState := { state .Full none (.Table ⟨vec [source 0#u64 0#u64 9#u64, source 1#u64 9#u64 8#u64], vec [listed 0#u64, listed 1#u64]⟩) [switch 1#u64 none, switch 2#u64 none] [vec [0#u64], vec [0#u64]]
-  [⟨ack, some 0#u64, 1#u64, false⟩, wait 8#u64 1#u64, wait 9#u64 0#u64] (by decide) (by decide) (by decide) with tcp_sent_segments := ⟨[rows₀, rows₁]⟩ }
+  [⟨ack, some 0#u64, 1#u64, 0#u32, false⟩, wait 8#u64 1#u64, wait 9#u64 0#u64] (by decide) (by decide) (by decide) with tcp_sent_segments := ⟨[rows₀, rows₁]⟩ }
 def b₀ : scalar.TransitionState := { state .Full (some n₀) (.Local ⟨source 0#u64 0#u64 9#u64, listed 0#u64⟩) [] [] [wait 9#u64 0#u64] (by decide) (by decide) (by decide)
   with tcp_sent_segments := ⟨[rows₀]⟩ }
-def b₁ : scalar.TransitionState := { state .Full (some n₁) (.Local ⟨source 1#u64 9#u64 8#u64, listed 1#u64⟩) [] [] [⟨ack, none, 0#u64, false⟩, wait 8#u64 1#u64] (by decide) (by decide) (by decide)
+def b₁ : scalar.TransitionState := { state .Full (some n₁) (.Local ⟨source 1#u64 9#u64 8#u64, listed 1#u64⟩) [] [] [⟨ack, none, 0#u64, 0#u32, false⟩, wait 8#u64 1#u64] (by decide) (by decide) (by decide)
   with tcp_sent_segments := ⟨[rows₁]⟩ }
 
 def acks : event.Event := ⟨⟨5#u64, 0#u16, 3#u64, 4#u64⟩, 1#u64, .RemoteArrival, 7#u64⟩
@@ -93,8 +93,9 @@ theorem sender₀ : Part n₀ a b₀ where
   orders := nofun
   store := ack_store
   lstore := by stores [b₀, wait, sent', ack]
+  bare := uncut
   rests := nofun
-  held := each (gone (by decide)) (gone (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) fun p x y z => by
+  held := each (gone (by decide)) (gone (by decide)) (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) fun p x y z => by
     rw [show waiting b₀ = [9] from rfl]; simp only [a, b₀, logged]; simp [wait, sent', ack, Ne.symm x, Ne.symm y, Ne.symm z]; exact gone (by simpa using z)
 
 theorem sender₁ : Part n₁ a b₁ where
@@ -118,8 +119,9 @@ theorem sender₁ : Part n₁ a b₁ where
   orders := nofun
   store := ack_store
   lstore := by stores [b₁, wait, sent', ack]
+  bare := uncut
   rests := nofun
-  held := each (both ⟨⟨_, rfl, id⟩, Nat.zero_le _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) (gone (by decide)) fun p x y z => by
+  held := each (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.zero_le _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) (gone (by decide)) fun p x y z => by
     rw [show waiting b₁ = [8] from rfl]; simp only [a, b₁, logged]; simp [wait, sent', ack, Ne.symm x, Ne.symm y, Ne.symm z]; exact gone (by simpa using y)
 
 theorem ack_share (p : ℕ) : sent (packets b₀ p) + sent (packets b₁ p) ≤ sent (packets a p) := by
@@ -139,7 +141,7 @@ theorem ack_case : ∃ g' l' c, feedback a n₁ acks (vec []) = ok (.Ok (), g', 
   obtain ⟨g', c, serial⟩ := ack_serial
   obtain ⟨l', c', local'⟩ := ack_local
   obtain ⟨rfl, T⟩ := remote_arrival_same sender₁ rfl rfl usual (fun _ => acked) (by decide) (unpicked rfl) nofun serial local'
-  exact ⟨g', l', c, serial, local', T.part, remote_arrival_elsewhere sender₀ sender₁ rfl rfl usual ⟨by decide, fun _ => by simp [home, n₀, n₁]⟩ ack_share
+  exact ⟨g', l', c, serial, local', T.part, remote_arrival_elsewhere sender₀ sender₁ rfl rfl usual (lone uncut) ⟨by decide, fun _ => by simp [home, n₀, n₁]⟩ ack_share
     (fun y h => by simp only [b₀, logged] at h; cases h) (fun _ => acked) (by decide) (unpicked rfl) nofun serial local'⟩
 
 end LocalCase

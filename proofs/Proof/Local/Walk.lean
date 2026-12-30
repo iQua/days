@@ -456,7 +456,13 @@ def advance (goal : MVarId) : MetaM (Option (List MVarId)) := goal.withContext d
           return e.replace (if · == b then some d' else none)
         else return e
       let t := mkAppN (.const rel u) #[α, β, r, ← f x, ← f y]
-      let (vs, goal) ← (← goal.replaceTargetDefEq t).generalize #[{expr := d'}]
+      -- The link control of a port is a fact that a write of the port needs: its kind, and what comes back from a loan.
+      let back := (← whnfR (← inferType d')).app2? ``Prod |>.any fun (α, _) => α.isAppOfArity ``Option 1 && α.appArg!.isConstOf `RustTime.image.SwitchLinkControl
+      let control := back || match d' with
+        | .proj s i _ => s == `RustTime.image.SwitchQueueState && i == 4
+        | _ => d'.isAppOf `RustTime.image.SwitchQueueState.pfc
+      let fact? := if control then some `control else none
+      let (vs, goal) ← (← goal.replaceTargetDefEq t).generalize #[{expr := d', hName? := fact?}]
       return some ((← goal.cases vs[0]!).toList.map (·.mvarId))
   -- A condition on what only one of the two states has. Its error branch ends here.
   let apart := fun (left : Bool) => do

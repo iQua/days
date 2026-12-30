@@ -24,19 +24,22 @@ def Drained (im : Image) : Prop :=
     ∃ d ∈ im.initial_packets.val, d.id = r.drain_timer_payload ∧ d.kind = .SwiftDrainTimer
 
 /-- **The packet of each drain timer of the image is a timer packet.** -/
-theorem Drained.known {via : Wiring.Choices} (drained : Drained l.im) (p : Passed l.im via) (start : Starts l.im mode l.x) :
+theorem Drained.known {via : Wiring.Choices} (drained : Drained l.im) (p : Passed l.im via) (start : Starts l.im mode l.x)
+    (whole : ∀ t : SwitchArm.Facts, l.fits t → t.kind ≠ .roceTrimmed) :
     ∀ h ∈ l.im.host_states.val, ∀ r ∈ (receiversOf h).swift,
       (l.setting.image.packetIdentity r.drain_timer_payload.val).kind = .rocePacingTimer := by
   intro h host r mem
   obtain ⟨d, declared, id, kind⟩ := drained h host r mem
   have ticks : kindOf d.kind = .rocePacingTimer := by rw [kind]; rfl
-  have known := (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log)).packets d
+  have known := (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start whole (log := l.log)).packets d
     (Senders.token_imported declared ticks)
   rw [← id]
+  rw [originalOf_intact (by rw [ticks]; decide)] at known
   exact (congrArg DaysExecutor.PacketIdentity.kind known).trans ticks
 
 /-- **`DrainTokens` of the run.** No call changes the packet that a receiver has for its timer. -/
 theorem Passed.drain_tokens {via : Wiring.Choices} (p : Passed l.im via) (start : Starts l.im mode l.x) (drained : Drained l.im)
+    (whole : ∀ t : SwitchArm.Facts, l.fits t → t.kind ≠ .roceTrimmed)
     {reached : Reached HostArm.Kept} (still : ∀ {x m}, reached x m → HostArm.Still l.im x) :
     DrainTokens l.setting.image reached := by
   intro x m slot s there host r mem
@@ -47,7 +50,7 @@ theorem Passed.drain_tokens {via : Wiring.Choices} (p : Passed l.im via) (start 
     congrArg Prod.snd eq
   obtain ⟨r0, inside, eq'⟩ := List.mem_map.mp (eq ▸ List.mem_map_of_mem mem :
     r.drain_timer_payload ∈ (receiversOf s0).swift.map (·.drain_timer_payload))
-  exact eq' ▸ drained.known p start s0 (List.mem_of_getElem? first) r0 inside
+  exact eq' ▸ drained.known p start whole s0 (List.mem_of_getElem? first) r0 inside
 
 /-- The packets that carry a timer in a run with Swift: the tokens of a RoCE and of a Swift
     pair, and the packet of a drain timer. -/

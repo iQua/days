@@ -45,7 +45,7 @@ def ReadRole (II : scenario.compile.identities.Ids T) (ids : T) (f : Flow)
   (∃ c, f.compute = some c ∧ TimerWritten II ids c j out d ∧
     kind = .timer c.compute_id c.rank c.group_size c.duration_ns) ∨
   (∃ s i, f.collective = some s ∧
-    scenario.compile.identities.record II ids s j = ok (.Ok (i,d),out) ∧ kind = .wire (forImport i))
+    scenario.compile.identities.record II ids s none j = ok (.Ok (i,d),out) ∧ kind = .wire (forImport i))
 
 theorem Written.read_role (run : Written II ids p a stamp e f w j out d) :
     ∃ kind, ReadRole II ids f j out d kind ∧

@@ -56,7 +56,9 @@ fn the_stock_queue_cap_holds_a_full_switch_buffer_of_full_packets() {
         .iter()
         .flat_map(|state| &state.queues)
         .map(|queue| match &queue.drop_mark {
-            DropMarkPolicy::EcnRamp(policy) => policy.capacity_bytes / PACKET_BYTES,
+            DropMarkPolicy::EcnRamp(policy) | DropMarkPolicy::EcnRampAtDeparture(policy) => {
+                policy.capacity_bytes / PACKET_BYTES
+            }
             DropMarkPolicy::TailDrop => queue.queue_capacity_packets,
         })
         .max();

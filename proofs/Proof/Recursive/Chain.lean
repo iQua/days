@@ -59,7 +59,7 @@ def RecordedRow (x : RecursiveWitness.Capture) (p : Profile) (stamp : Stamp)
   known (stageKey stamp e) ∧ ids.id () (stageKey stamp e) = ok (idOf (stageKey stamp e)) ∧
     f.key = flowKey (stageKey stamp e) ∧
     ∃ s i d mid, f.collective = some s ∧
-      scenario.compile.identities.record ids () s j = ok (.Ok (i,d),out) ∧
+      scenario.compile.identities.record ids () s none j = ok (.Ok (i,d),out) ∧
       forImport i = stageOf p stamp.collective_id e ∧
       Scanned d.local j.val.length mid ∧ Scanned d.inbound mid out.val.length ∧
       ∀ suffix, x.rows[n]? = some (rowOf n f i d (fvals out.val ++ suffix))

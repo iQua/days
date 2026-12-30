@@ -73,7 +73,7 @@ theorem Mapped.still (o : Mapped r t) (listed : Listed r.image r.values.identity
     {d : Driver A Rust Y} (run : InRun d r.image r.facts r.course r.values arm body r.During) {x : Rust} {s : MachineState Rows}
     (there : r.During x s) {p : Nat} {e : StoreSpec.Entry RustTime.image.PacketDescriptor} (stored : packets x p = some e)
     (token : kindOf e.descriptor.kind = .rocePacingTimer) : r.course p = [] := by
-  have is := listed.packet (run.known there p (factsOf e.descriptor) (by change (packets x p).map _ = _; rw [stored]; rfl))
+  have is := listed.packet (run.known there p (factsOf e.descriptor) (identity_whole stored (by rw [token]; decide)))
   have kind : (r.image.packetIdentity p).kind = .rocePacingTimer := by rw [is]; exact token
   rw [o.course]; unfold Wiring.courseOf; rw [kind]
 

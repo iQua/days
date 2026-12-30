@@ -27,7 +27,7 @@ open LocalProof hiding vec slice
 def fabric : spray.SprayFabric :=
   { kind := .Rail, param_a := 2#u32, param_b := 2#u32, host_switch := vec [0#u32, 1#u32], host_uplink := vec [0#u64, 1#u64], host_downlink := vec [2#u64, 3#u64]
     link_a := vec [4#u64, 5#u64, 6#u64, 7#u64], link_b := vec [8#u64, 9#u64, 10#u64, 11#u64], link_c := vec [], link_d := vec [] }
-def path (key : U64) (src dst : U32) (sent : U64) : spray.SprayFlowState := ⟨key, true, src, dst, sent, none⟩
+def path (key : U64) (src dst : U32) (sent : U64) : spray.SprayFlowState := ⟨key, src, dst, sent, none, none⟩
 def plan : spray.SprayImage := ⟨⟨.Random, 0#u32, 0#u8, 0#u64⟩, fabric, vec [path 10#u64 0#u32 1#u32 0#u64, path 11#u64 0#u32 1#u32 0#u64, path 12#u64 1#u32 0#u32 0#u64], vec []⟩
 
 def link (id src dst : U64) : image.LinkDescriptor := ⟨id, src, dst, 8000000000#u64, 500#u64⟩
@@ -55,7 +55,7 @@ def u₁ : image.HostState := { host 1#u64 [] none 3#u64 with
   generators := vec [source' 2#u64 11#u64 (.Constant ⟨13000#u64, 8000#u64, 1000#u64, .Bytes 3000#u64⟩) 0#u64 0#u64] }
 
 /-- A data packet. -/
-def data (id flow : U64) (time : Option U64) : scalar.ResidentPacket := ⟨⟨id, flow, 1000#u64, false, .Data⟩, time, 0#u64, false⟩
+def data (id flow : U64) (time : Option U64) : scalar.ResidentPacket := ⟨⟨id, flow, 1000#u64, false, .Data⟩, time, 0#u64, 0#u32, false⟩
 
 abbrev fresh : spray.SprayEpochCache := ⟨0#u64, 0#u32, false, false⟩
 def chosen (flows : scalar.SprayFlowStore) (es : List scalar.SprayPacketEntry) (h : es.length ≤ 4294967295 := by decide) : Option scalar.SprayRuntime := some ⟨flows, .Small (vec es h), vec []⟩
@@ -99,7 +99,7 @@ def lines (x : scalar.TransitionState) (i : ℕ) : Option (List (List ℕ)) := (
 
 scoped notation "starting'" => scalar.host.TransitionState.host_packet_arrival true
 scoped notation "service'" => scalar.host.TransitionState.host_tx_ready false true
-scoped notation "crossing'" => scalar.switch.TransitionState.switch_remote_arrival false true
+scoped notation "crossing'" => scalar.switch.TransitionState.switch_remote_arrival false true false
 scoped notation "landing'" => scalar.host.TransitionState.host_remote_arrival false true
 
 macro "looks" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
@@ -108,7 +108,8 @@ macro "looks" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
 theorem cross_local : ∃ s c, crossing' v₂ n₂ crosses (vec []) = ok (.Ok (), s, c) ∧ told c = [(.TxReady, 13000, 8)] ∧ lines s 0 = some [[], [], [8]] := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by simp [lines, vlit]⟩
 theorem cross_serial : ∃ s c, crossing' v n₂ crosses (vec []) = ok (.Ok (), s, c) ∧ told c = [(.TxReady, 13000, 8)] ∧ lines s 0 = some [[], [], [8]] := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by simp [lines, vlit]⟩
 theorem serve_local : ∃ s c, service' v₀ n₀ serves (vec []) none = ok (.Ok (), s, c, none) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14500, 9)] := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit]⟩
-theorem serve_serial : ∃ s c, service' v n₀ serves (vec []) none = ok (.Ok (), s, c, none) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14500, 9)] := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit]⟩
+theorem serve_serial : ∃ s c, service' v n₀ serves (vec []) none = ok (.Ok (), s, c, none) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14500, 9)] ∧ ¬Tabled s :=
+  ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by simp [Tabled, HostArm.states, vlit]⟩
 theorem land_local : ∃ s c, landing' v₁ n₁ lands (vec []) = ok (.Ok (), s, c) ∧ told c = [] ∧ choice s 10 = none := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by looks [choice, vlit]⟩
 theorem land_serial : ∃ s c, landing' v n₁ lands (vec []) = ok (.Ok (), s, c) ∧ told c = [] ∧ choice s 10 = none := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by looks [choice, vlit]⟩
 theorem wake_local : ∃ s c, starting' v₁ n₁ wakes (vec []) = ok (.Ok (), s, c) ∧ told c = [(.PacketArrival, 21000, 19), (.TxReady, 13000, 11)] ∧ choice s 11 = some 0 := ⟨_, _, by runs [mixed, crossed], by simp [told, vlit], by looks [choice, vlit]⟩
@@ -212,8 +213,9 @@ theorem part₀ : Part n₀ v v₀ where
   orders := nofun
   store := store
   lstore := by stores [v₀, data]
+  bare := uncut
   rests := nofun
-  held := five (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) (gone (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩)
+  held := five (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) (gone (by decide)) (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩)
     (gone (by decide)) (gone (by decide)) fun p a b c d e => by
       rw [show waiting v₀ = [9] from rfl]; nowhere [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e]; exact gone (by simpa using c)
 
@@ -238,9 +240,10 @@ theorem part₁ : Part n₁ v v₁ where
   orders := nofun
   store := store
   lstore := by stores [v₁, data]
+  bare := uncut
   rests := nofun
-  held := five (gone (by decide)) (gone (by decide)) (gone (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide))
-    (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) fun p a b c d e => by
+  held := five (gone (by decide)) (gone (by decide)) (gone (by decide)) (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide))
+    (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) fun p a b c d e => by
       rw [show waiting v₁ = [] from rfl]; nowhere [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e]; exact gone (by simp)
 
 theorem calm (p : ℕ) : p ∉ waiting v₂ := by rw [show waiting v₂ = [] from rfl]; simp
@@ -264,8 +267,9 @@ theorem part₂ : Part n₂ v v₂ where
   orders := fun _ _ => rfl
   store := store
   lstore := by stores [v₂, data]
+  bare := uncut
   rests := nofun
-  held := five (gone (calm _)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (calm _)) (gone (calm _)) (gone (calm _)) (gone (calm _)) fun p a b c d e => by
+  held := five (gone (calm _)) (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (calm _)) (gone (calm _)) (gone (calm _)) (gone (calm _)) fun p a b c d e => by
     have out := calm p
     revert out; generalize waiting v₂ = ps; intro out; nowhere [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e]; exact gone out
 
@@ -306,16 +310,15 @@ theorem ready₂ : Ready n₂ (arrival crosses.payload) (v, v₂) := fun p y h _
 theorem needed : HostArm.sprays web (data 9#u64 1#u64 none).descriptor = true ∧ HostArm.sprays web (data 8#u64 0#u64 none).descriptor = true := by
   have zero := small 0 rfl
   have one := small 1 rfl
-  constructor <;> simp [HostArm.sprays, HostArm.needsChoice, HostArm.forward_kind, show HostArm.kindOf .Data = .data from rfl, data, web, plan, path, zero, one, vec_val]
+  constructor <;> simp [HostArm.sprays, HostArm.needsChoice, DispatchProof.Completion.usesPaths, HostArm.forward_kind, show HostArm.kindOf .Data = .data from rfl, data, web, plan, path, zero, one, vec_val]
 
-/-- The flows of the image are dense, and host 1 has no receiver of go-back-N. -/
-theorem hears : Hears n₁ v .Data where
+/-- The flows of the image are dense, and the packet is not one of go-back-N. -/
+theorem hears : Hears n₁ v (data 10#u64 1#u64 none).descriptor where
   dense := fun i f h => by
     match i with
     | 0 | 1 | 2 => simp [v, web, flow, vec_val] at h; subst h; rfl
     | k + 3 => simp [v, web, flow, vec_val] at h
-  deaf := fun s h => by cases (show (HostArm.states v.hosts)[1]? = some _ from rfl).symm.trans h; rfl
-  other := rfl
+  bare := fun is => is.elim
 
 /-! ## The cases
 
@@ -333,16 +336,18 @@ theorem begin_case : ∃ g' l' c, starting' v n₀ begins (vec []) = ok (.Ok (),
     cases (show packets v₀ 7 = some _ from rfl).symm.trans h; exact fun _ => owned.1
   obtain ⟨rfl, T⟩ := host_packet_arrival_same (S := true) part₀ rfl fresh starts serial local'
   exact ⟨g', l', c, serial, local', by rw [told]; simp, ⟨rfl, after, after'⟩, T.part,
-    host_packet_arrival_elsewhere (S := true) part₂ part₀ rfl (apart (by decide) nofun) (fun p => by rw [(idle p).1.2, (idle p).2.2]; exact Nat.zero_le _) rfl fresh starts serial local'⟩
+    host_packet_arrival_elsewhere (S := true) part₂ part₀ rfl (apart (by decide) nofun) (fun p => by rw [(idle p).1.2, (idle p).2.2]; exact Nat.zero_le _) rfl (lone uncut) fresh starts serial local'⟩
 
 /-- Packet 9 of host 0 goes to the link with its choice. -/
 theorem serve_case : ∃ g' l' c, service' v n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ service' v₀ n₀ serves (vec []) none = ok (.Ok (), l', c, none) ∧ told c ≠ [] ∧
     Part n₀ g' l' ∧ Part n₁ g' v₁ := by
-  obtain ⟨g', c, serial, told⟩ := serve_serial
+  obtain ⟨g', c, serial, told, plain⟩ := serve_serial
   obtain ⟨l', c', local', _⟩ := serve_local
-  obtain ⟨rfl, T⟩ := host_tx_ready_same part₀ rfl (by decide) roots₀ ready₀ (fun _ => steered) serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part,
-    host_tx_ready_elsewhere part₁ part₀ (apart (by decide) fun _ => by decide) rfl (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (by decide) roots₀ ready₀ (fun _ => steered) serial local'⟩
+  obtain ⟨rfl, z, moved, T⟩ := host_tx_ready_same part₀ rfl (by decide) uncut roots₀ ready₀ (fun _ => steered) serial local'
+  cases (moved.handed T.whole).bare plain
+  obtain ⟨z, moved, P⟩ := host_tx_ready_elsewhere part₁ part₀ (apart (by decide) fun _ => by decide) rfl (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (by decide) uncut roots₀ ready₀ (fun _ => steered) serial local'
+  cases (moved.handed P.whole).bare plain
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, P⟩
 
 /-- Packet 8 arrives at switch 2, and its choice sends it to the third port. -/
 theorem cross_case : ∃ g' l' c, crossing' v n₂ crosses (vec []) = ok (.Ok (), g', c) ∧ crossing' v₂ n₂ crosses (vec []) = ok (.Ok (), l', c) ∧ lines g' 0 = some [[], [], [8]] ∧
@@ -351,9 +356,15 @@ theorem cross_case : ∃ g' l' c, crossing' v n₂ crosses (vec []) = ok (.Ok ()
   obtain ⟨l', c', local', _⟩ := cross_local
   have fresh : ∀ y, packets v₂ crosses.payload.val = some y → y.resident.transmitters = 0 := fun _ h => still (idle _).2.2 h
   have plain : Plain v v₂ crosses.payload := fun y h pause => by cases (show packets v₂ 8 = some _ from rfl).symm.trans h; cases pause
-  obtain ⟨rfl, T⟩ := switch_remote_arrival_same part₂ rfl rfl fresh nofun ready₂ plain serial local'
+  have sole : Sole v₂ := fun s h u mem => by
+    cases (show LocalProof.vec v₂.switch_states 0 = some (hub 2#u64 2#u64 4#u64 5#u64) from rfl).symm.trans h
+    simp only [hub, vec_val, List.mem_cons, List.not_mem_nil, or_false] at mem
+    rcases mem with rfl | rfl | rfl <;> exact trivial
+  have small : ∀ y, packets v₂ crosses.payload.val = some y → Small v.image y.descriptor := fun y h _ is _ => by
+    cases (show packets v₂ 8 = some _ from rfl).symm.trans h; cases is
+  obtain ⟨rfl, T⟩ := switch_remote_arrival_same part₂ rfl rfl sole small fresh nofun ready₂ plain serial local'
   exact ⟨g', l', c, serial, local', queues, T.part,
-    switch_remote_arrival_elsewhere part₀ part₂ rfl (apart (by decide) nofun) rfl fresh nofun ready₂ plain (fun p => by rw [(idle p).1.2, (idle p).2.2]; exact Nat.zero_le _) (fun _ h => by cases h) serial local'⟩
+    switch_remote_arrival_elsewhere part₀ part₂ rfl (apart (by decide) nofun) rfl sole small fresh nofun ready₂ plain (lone uncut) (fun p => by rw [(idle p).1.2, (idle p).2.2]; exact Nat.zero_le _) (fun _ h => by cases h) serial local'⟩
 
 /-- Packet 10 arrives at host 1. -/
 theorem land_case : ∃ g' l' c, landing' v n₁ lands (vec []) = ok (.Ok (), g', c) ∧ landing' v₁ n₁ lands (vec []) = ok (.Ok (), l', c) ∧
@@ -362,11 +373,11 @@ theorem land_case : ∃ g' l' c, landing' v n₁ lands (vec []) = ok (.Ok (), g'
   obtain ⟨l', c', local', _, after'⟩ := land_local
   have fresh : ∀ y, packets v₁ lands.payload.val = some y → y.resident.transmitters = 0 := fun _ h => still (idle _).2.1 h
   have plain : Plain v v₁ lands.payload := fun y h pause => by cases (show packets v₁ 10 = some _ from rfl).symm.trans h; cases pause
-  have hears' : true = true → ∀ y, packets v₁ lands.payload.val = some y → Hears n₁ v y.descriptor.kind := fun _ y h => by
+  have hears' : true = true → ∀ y, packets v₁ lands.payload.val = some y → Hears n₁ v y.descriptor := fun _ y h => by
     cases (show packets v₁ 10 = some _ from rfl).symm.trans h; exact hears
   obtain ⟨rfl, T⟩ := remote_arrival_same part₁ rfl rfl usual fresh (by decide) plain hears' serial local'
   exact ⟨g', l', c, serial, local', ⟨rfl, after, after'⟩, T.part,
-    remote_arrival_elsewhere part₀ part₁ rfl rfl usual (apart (by decide) fun _ => by decide) (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (fun _ h => by cases h) fresh (by decide) plain hears' serial local'⟩
+    remote_arrival_elsewhere part₀ part₁ rfl rfl usual (lone uncut) (apart (by decide) fun _ => by decide) (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (fun _ h => by cases h) fresh (by decide) plain hears' serial local'⟩
 
 /-- Packet 11 starts at host 1. It gets a path choice, schedules the next packet and wakes the idle link. -/
 theorem wake_case : ∃ g' l' c, starting' v n₁ wakes (vec []) = ok (.Ok (), g', c) ∧ starting' v₁ n₁ wakes (vec []) = ok (.Ok (), l', c) ∧
@@ -380,6 +391,6 @@ theorem wake_case : ∃ g' l' c, starting' v n₁ wakes (vec []) = ok (.Ok (), g
   obtain ⟨rfl, T⟩ := host_packet_arrival_same (S := true) part₁ rfl fresh starts serial local'
   exact ⟨g', l', c, serial, local', told, ⟨rfl, after, after'⟩, T.part,
     host_packet_arrival_elsewhere (S := true) part₀ part₁ rfl (apart (by decide) fun _ => by decide)
-      (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) rfl fresh starts serial local'⟩
+      (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) rfl (lone uncut) fresh starts serial local'⟩
 
 end LocalCase.Spray

@@ -54,9 +54,12 @@ theorem stages_lent {x : Rust} {node : image.NodeDescriptor} {v : scalar.HostVie
   have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
   simp only [stage_index.HostStageSlot.parts_mut, stage_index.ProbedTable.new, lift, bind_ok, uncurry,
     image.TcpReceivers.Insts.CoreOpsDerefDerefMutSliceTcpReceiverState.deref_mut] at run
+  obtain ⟨⟨rows, putRows⟩, table, run⟩ := bound run
+  have table : putRows rows = s.tcp_receivers := by
+    cases form : s.tcp_receivers <;> rw [form] at table <;> cases same table <;> rfl
   cases same run
   exact ⟨s, i, at' ▸ E.state, at' ▸ E.index, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ _ _ _ =>
-    ⟨_, rfl, at' ▸ E.stored _ _, at' ▸ E.indexed _ _, E.formed _ _⟩⟩
+    ⟨_, by dsimp only; rw [table]; rfl, at' ▸ E.stored _ _, at' ▸ E.indexed _ _, E.formed _ _⟩⟩
 
 /-! ## The trace -/
 

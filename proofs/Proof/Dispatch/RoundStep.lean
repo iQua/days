@@ -1,4 +1,5 @@
 import Proof.Dispatch.Results
+import Proof.Dispatch.Wire
 
 /-! # A step of the serial model is a step of a round
 
@@ -69,15 +70,57 @@ theorem store_turn {store : List PacketStoreEntry} {held gone new final : List O
 
 /-- The envelope that an LP builds for an event of another LP. -/
 def envelope (image : SimulationImage S) (source : NodeId) (e : Event) : RemoteEnvelope :=
-  ⟨source, e, (image.packetIdentity e.payload).toDescriptor e.ecnMarked⟩
+  ⟨source, e, (image.wirePacket e).toDescriptor e.ecnMarked⟩
 
-private theorem envelope_ref (source : NodeId) (e : Event) :
-    ownedEnvelopeReference (envelope image source e) = ownedEnvelopeEventReference image source e := rfl
+/-- The physical message, including its service mark, is published unchanged.
+Only the hold accounting uses a projection back to the original key. -/
+private theorem ledger_map (vs : List RemoteEnvelope) :
+    ledgerEnvelopes image vs = vs.map (RemoteEnvelope.forLedger image) := by
+  cases ht : image.trimming
+  · simp only [ledgerEnvelopes, ht]
+    induction vs with
+    | nil => rfl
+    | cons v vs ih => simp only [List.map_cons, ih.symm, RemoteEnvelope.forLedger, ht]
+  · simp only [ledgerEnvelopes, ht]
+
+@[local simp] private theorem ledger_event (v : RemoteEnvelope) :
+    (v.forLedger image).event = v.event := by
+  unfold RemoteEnvelope.forLedger
+  split <;> rfl
+
+@[local simp] private theorem ledger_source (v : RemoteEnvelope) :
+    (v.forLedger image).source = v.source := by
+  unfold RemoteEnvelope.forLedger
+  split <;> rfl
+
+private theorem ledger_append (vs ws : List RemoteEnvelope) :
+    ledgerEnvelopes image (vs ++ ws) = ledgerEnvelopes image vs ++ ledgerEnvelopes image ws := by
+  simp only [ledger_map, List.map_append]
+
+private theorem ledger_packet {v : RemoteEnvelope} (same : v.Coherent image) :
+    (v.forLedger image).packet.identity = image.packetIdentity v.event.payload := by
+  cases ht : image.trimming
+  · unfold RemoteEnvelope.Coherent at same
+    simp [RemoteEnvelope.forLedger, ht, same, SimulationImage.wirePacket, SimulationImage.copyAt]
+  · simp [RemoteEnvelope.forLedger, ht]
 
 private theorem coherent_ref {v : RemoteEnvelope} (same : v.Coherent image) :
-    ownedEnvelopeReference v = ownedEnvelopeEventReference image v.source v.event := by
-  unfold RemoteEnvelope.Coherent at same
-  simp [ownedEnvelopeReference, ownedEnvelopeEventReference, same]
+    ownedEnvelopeReference (v.forLedger image) = ownedEnvelopeEventReference image v.source v.event := by
+  simp [ownedEnvelopeReference, ownedEnvelopeEventReference, ledger_packet same]
+
+private theorem envelope_ref (source : NodeId) (e : Event) :
+    ownedEnvelopeReference ((envelope image source e).forLedger image) = ownedEnvelopeEventReference image source e :=
+  coherent_ref (v := envelope image source e) rfl
+
+private theorem genuine_out {vs : List RemoteEnvelope} (oracle : DescriptorOracleWellFormed image)
+    (same : ∀ v ∈ vs, v.Coherent image) :
+    ∀ x ∈ (ledgerEnvelopes image vs).map ownedEnvelopeReference, Genuine image x := by
+  rw [ledger_map]
+  intro x inside
+  obtain ⟨v, there, rfl⟩ := List.mem_map.mp inside
+  obtain ⟨w, mem, rfl⟩ := List.mem_map.mp there
+  rw [coherent_ref (same w mem)]
+  simp [Genuine, ownedEnvelopeEventReference, (oracle w.event.payload).1]
 
 private theorem envelopes_built (oracle : DescriptorOracleWellFormed image) {source : NodeId} {store : List PacketStoreEntry}
     {events : List Event} (held : ∀ e ∈ events, 0 < ownedReferenceCount (ownedEnvelopeEventReference image source e) store) :
@@ -85,7 +128,10 @@ private theorem envelopes_built (oracle : DescriptorOracleWellFormed image) {sou
   induction events with
   | nil => trivial
   | cons e rest ih =>
-    exact ⟨rfl, rfl, held e List.mem_cons_self, (oracle e.payload).1, rfl, ih fun o mem => held o (List.mem_cons_of_mem _ mem)⟩
+    refine ⟨rfl, rfl, ?_, wire_id (oracle e.payload).1, rfl,
+      ih fun o mem => held o (List.mem_cons_of_mem _ mem)⟩
+    rw [envelope_ref]
+    exact held e List.mem_cons_self
 
 private theorem owners_apart {n : NodeDescriptor} {pending : List Event} {role : RoleState S n.kind} {out : List RemoteEnvelope}
     (canonical : CanonicalPending pending) (once : (ownedRoleStateReferences image n role).Nodup)
@@ -227,21 +273,22 @@ theorem Shadow.next (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFo
       exact List.mem_append_right _ (List.mem_map_of_mem (List.mem_flatMap.mpr ⟨n, node, inside⟩))
   let P := pendingOwnedReferencesFor image n.id cpu.machine.pending
   let R := ownedRoleStateReferences image n (cpu.machine.localState n)
-  let O := (cpu.outboxes n.id).map ownedEnvelopeReference
+  let O := (ledgerEnvelopes image (cpu.outboxes n.id)).map ownedEnvelopeReference
   let final := (pendingOwnedReferencesFor image n.id queue ++ ownedRoleStateReferences image n r.nextState) ++
-    (cpu.outboxes n.id ++ sent).map ownedEnvelopeReference
+    (ledgerEnvelopes image (cpu.outboxes n.id ++ sent)).map ownedEnvelopeReference
   have onceRole : (ownedRoleStateReferences image n r.nextState).Nodup := by
     have := machineOwnedReferencesFor_nodup image s' wf' n node oracle
     unfold machineOwnedReferencesFor at this
     rw [state'] at this
     exact (List.nodup_append.mp this).2.1
-  have onceFinal : final.Nodup := owners_apart canonical' onceRole outKeys
+  have onceFinal : final.Nodup := owners_apart canonical' onceRole (by
+    simpa [ledger_map, Function.comp_def] using outKeys)
   have splitP := pendingOwnedReferencesFor_split image n.id cpu.machine.pending e here at'
   have queueRefs := pendingOwnedReferencesFor_insertEvents image n.id (dispatchResidue e r.supersededTimer cpu.machine.pending) stay
   rw [pendingOwnedReferencesFor_dispatchResidue] at queueRefs
   have kids := children_split (image := image) fun child inside away => (far child inside away).2
-  have sentRefs : sent.map ownedEnvelopeReference = away.map (ownedEnvelopeEventReference image n.id) := by
-    simp [sent, envelope_ref, Function.comp_def]
+  have sentRefs : (ledgerEnvelopes image sent).map ownedEnvelopeReference = away.map (ownedEnvelopeEventReference image n.id) := by
+    simp [ledger_map, sent, envelope_ref, Function.comp_def]
   have gone' := gone.1
   have new' := new
   unfold ReferenceIncrementsValid at new'
@@ -257,7 +304,7 @@ theorem Shadow.next (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFo
     have g := gone'.count_eq x
     have k := new'.count_eq x
     simp only [stateReferenceConsumptions, stateReferenceIncrements, List.count_append, count_listBagDifference, stay] at a b c g k
-    simp only [final, queue, stay, away, P, R, O, List.map_append, sentRefs, List.count_append, count_listBagDifference]
+    simp only [final, queue, stay, away, P, R, O, ledger_append, List.map_append, sentRefs, List.count_append, count_listBagDifference]
     omega
   have heldHere : PacketReferencesHeld r.packetReferenceConsumptions (cpu.machine.packetStore n) :=
     held_of_match (h.held n node) fun x => (counts x).2.1
@@ -270,9 +317,7 @@ theorem Shadow.next (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFo
     (h.held n node) (fun x inside => by
       rcases List.mem_append.mp inside with inside | inside
       · exact machineOwnedReferencesFor_oracle image oracle cpu.machine n x inside
-      · obtain ⟨v, there, rfl⟩ := List.mem_map.mp inside
-        rw [coherent_ref (h.out n node v there).2.1]
-        simp [Genuine, ownedEnvelopeEventReference, (oracle v.event.payload).1])
+      · exact genuine_out oracle (fun v there => (h.out n node v there).2.1) x inside)
     genuineGone (fun x inside => (List.mem_append.mp inside).elim (genuineNew x) (genuineKids x)) heldHere
     (List.perm_iff_count.mpr fun x => (counts x).1.trans List.count_append.symm) onceFinal
   have store' : cpu'.machine.packetStore n =
@@ -325,7 +370,7 @@ theorem Shadow.next (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFo
     · refine envelopes_built oracle fun child inside => ?_
       have inside' : ownedEnvelopeEventReference image n.id child ∈ final := by
         refine List.mem_append_right _ ?_
-        rw [List.map_append, sentRefs]
+        rw [ledger_append, List.map_append, sentRefs]
         exact List.mem_append_right _ (List.mem_map_of_mem inside)
       rw [← turned.2.1 _ inside']
       exact List.count_pos_iff.mpr inside'
@@ -417,7 +462,8 @@ theorem Shadow.exchange (ids : UniqueNodeIds image) (oracle : DescriptorOracleWe
     simpa [events, List.map_map, Function.comp_def] using (perm.map fun v => v.event.key).nodup_iff.mp h.outKeys
   let finish : RoundState S :=
     { machine := { cpu.machine with
-        packetStore := fun t => installRemoteEnvelopesFor t.id ordered (consumeRemoteEnvelopesFor t.id ordered (cpu.machine.packetStore t))
+        packetStore := fun t => installRemoteEnvelopesFor t.id (ledgerEnvelopes image ordered)
+          (consumeRemoteEnvelopesFor t.id (ledgerEnvelopes image ordered) (cpu.machine.packetStore t))
         pending := insertEvents events cpu.machine.pending }
       outboxes := fun _ => []
       cancelled := cpu.cancelled }
@@ -433,36 +479,35 @@ theorem Shadow.exchange (ids : UniqueNodeIds image) (oracle : DescriptorOracleWe
       exact or_congr_right (perm.map _).mem_iff.symm
   have stores : ∀ n ∈ image.nodes, DescriptorStoreCoherent image (finish.machine.packetStore n) ∧
       OwnedReferencesMatchStore (machineOwnedReferencesFor image finish.machine n) (finish.machine.packetStore n) ∧
-      PacketReferencesHeld ((ordered.filter fun v => v.source = n.id).map ownedEnvelopeReference) (cpu.machine.packetStore n) := by
+      PacketReferencesHeld (((ledgerEnvelopes image ordered).filter fun v => v.source = n.id).map ownedEnvelopeReference) (cpu.machine.packetStore n) := by
     intro n node
-    let sent := (ordered.filter fun v => decide (v.source = n.id)).map ownedEnvelopeReference
-    let got := (ordered.filter fun v => decide (v.event.target = n.id)).map
+    let sent := ((ledgerEnvelopes image ordered).filter fun v => decide (v.source = n.id)).map ownedEnvelopeReference
+    let got := ((ledgerEnvelopes image ordered).filter fun v => decide (v.event.target = n.id)).map
       fun v => ({ descriptor := v.packet.identity, owner := .pendingEvent v.event.key } : OwnedPacketReference)
-    have sent' : sent.Perm ((cpu.outboxes n.id).map ownedEnvelopeReference) := by
-      have := (perm.symm.filter fun v => decide (v.source = n.id)).map ownedEnvelopeReference
-      unfold flattenedOutboxes at this
-      rwa [from_source ids (fun m mem v inside => (h.out m mem v inside).1) node] at this
+    have sent' : sent.Perm ((ledgerEnvelopes image (cpu.outboxes n.id)).map ownedEnvelopeReference) := by
+      have p := perm.symm.filter fun v => decide (v.source = n.id)
+      unfold flattenedOutboxes at p
+      rw [from_source ids (fun m mem v inside => (h.out m mem v inside).1) node] at p
+      simpa only [sent, ledger_map, List.filter_map, Function.comp_def, ledger_source] using
+        (p.map (RemoteEnvelope.forLedger image)).map ownedEnvelopeReference
     have got' : got = pendingOwnedReferencesFor image n.id events := by
       have : ∀ vs : List RemoteEnvelope, (∀ v ∈ vs, v.Coherent image ∧ v.event.kind ≠ .retransmissionTimeout) →
-          (vs.filter fun v => decide (v.event.target = n.id)).map
+          ((ledgerEnvelopes image vs).filter fun v => decide (v.event.target = n.id)).map
             (fun v => ({ descriptor := v.packet.identity, owner := .pendingEvent v.event.key } : OwnedPacketReference)) =
           pendingOwnedReferencesFor image n.id (vs.map RemoteEnvelope.event) := by
         intro vs all
         induction vs with
-        | nil => rfl
+        | nil => simp [ledger_map, pendingOwnedReferencesFor]
         | cons v rest ih =>
           have ih := ih fun o mem => all o (List.mem_cons_of_mem _ mem)
           obtain ⟨same, packet⟩ := all v List.mem_cons_self
-          unfold RemoteEnvelope.Coherent at same
           unfold pendingOwnedReferencesFor at ih ⊢
-          by_cases here : v.event.target = n.id <;> simp [here, packet, same, ownedEventReference] at ih ⊢ <;> exact ih
+          by_cases here : v.event.target = n.id <;>
+            simp [ledger_map, here, packet, ledger_packet same, ownedEventReference] at ih ⊢ <;> exact ih
       refine this ordered fun v inside => ⟨coherent v inside, ?_⟩
       obtain ⟨m, node, inside⟩ := facts v inside
       exact (h.out m node v inside).2.2.2
-    have genuineSent : ∀ x ∈ (cpu.outboxes n.id).map ownedEnvelopeReference, Genuine image x := fun x inside => by
-      obtain ⟨v, there, rfl⟩ := List.mem_map.mp inside
-      rw [coherent_ref (h.out n node v there).2.1]
-      simp [Genuine, ownedEnvelopeEventReference, (oracle v.event.payload).1]
+    have genuineSent := genuine_out oracle (fun v there => (h.out n node v there).2.1)
     have heldSent : PacketReferencesHeld sent (cpu.machine.packetStore n) := held_of_match (h.held n node) fun x => by
       rw [sent'.count_eq, List.count_append]; omega
     have role : finish.machine.localState n = s.localState n := roles n node
@@ -504,11 +549,11 @@ theorem Shadow.exchange (ids : UniqueNodeIds image) (oracle : DescriptorOracleWe
     · rw [pending]
       show ∀ o ∈ s.pending, o.key ∈ cpu.machine.allocatedKeys ∧ _
       rw [allocated]; exact wf.2.2.2.1
-    · show DescriptorListCoherent image cpu.machine.observedPackets
+    · show ObservedListCoherent image cpu.machine.observedPackets
       rw [packets]; exact wf.2.2.2.2.2.2
   have empty : AllOutboxesEmpty image finish := fun _ _ => rfl
   have held : RoundReferencesHeld image finish := fun n node => by
-    simpa [finish] using (stores n node).2.1
+    simpa [finish, ledger_map] using (stores n node).2.1
   exact ⟨finish, ⟨ordered, perm, sorted, coherent, fun n node => (stores n node).2.2, fun _ _ => ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     held, empty⟩, empty, formed, held⟩
 

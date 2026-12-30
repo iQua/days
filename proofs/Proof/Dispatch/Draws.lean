@@ -76,7 +76,7 @@ theorem Draws.injects {SPRAY : Bool} {x y : scalar.TransitionState} {d : image.P
     sprayer alone. The timer of a Go-back-N queue pair has the second form. -/
 def DrawsEach : scalar.TransitionState → scalar.TransitionState → List image.PacketDescriptor → Prop
   | x, y, [] => y.image = x.image ∧ y.spray = x.spray
-  | x, y, d :: ps => ∃ z, (Draws true x z d ∨ (∀ f, entryNow x d.flow = some f → f.routed ≠ true) ∧ z.image = x.image ∧ z.spray = x.spray) ∧
+  | x, y, d :: ps => ∃ z, (Draws true x z d ∨ (∀ f, entryNow x d.flow = some f → usesPaths f ≠ true) ∧ z.image = x.image ∧ z.spray = x.spray) ∧
       DrawsEach z y ps
 
 theorem DrawsAll.each {ps : List image.PacketDescriptor} : ∀ {x y : scalar.TransitionState}, DrawsAll x y ps → DrawsEach x y ps := by

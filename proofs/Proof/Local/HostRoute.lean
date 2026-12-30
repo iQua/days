@@ -1,5 +1,7 @@
 import Proof.Local.HostArrival
-import Proof.Local.Selective
+import Proof.Local.SackArrival
+import Proof.Dispatch.Reaction
+import Proof.Dispatch.StageReceive
 
 /-! # A packet arrives at a host
 
@@ -12,8 +14,6 @@ open Aeneas Aeneas.Std Result RustTime DispatchProof
 open DispatchProof.SwitchArm (packets)
 open DispatchProof.Completion (bound same)
 open StoreProof (StoreInv payloadOf)
-
-abbrev Out := (core.result.Result Unit scalar.ExecutionError) × State × (alloc.vec.Vec event.Event)
 
 /-- A packet without a transport of its own. -/
 def plainly (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (flow : image.FlowDescriptor) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out := do
@@ -37,12 +37,8 @@ def ending (at' : event.NodeId) (flow : image.FlowDescriptor) (n : Node) (x : St
   | .Err e => ok (.Err e, x, children)
   | .Ok _ => handler
 
-/-- The handler for each kind of packet. -/
-def arrive (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out := do
-  let r ← scalar.TransitionState.flow x p.flow
-  match r with
-  | .Err e => ok (.Err e, x, children)
-  | .Ok flow =>
+/-- The handler for each kind of packet, at a host that leaves the packet to it. -/
+def sorted (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (flow : image.FlowDescriptor) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out := do
     match p.kind with
     | .TcpData header =>
       let r ← scalar.tcp.arrival_profile n.id flow.target flow.id flow.dctcp
@@ -62,13 +58,25 @@ def arrive (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (p : Pac
     | .StageNotify => scalar.host.TransitionState.host_notify_arrival SPRAY x n parent p children
     | _ => plainly SPRAY x n parent flow p children
 
-/-- An error passes `?` as it is. -/
-theorem passed {α : Type} {e : scalar.ExecutionError} :
-    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual α (core.convert.FromSame scalar.ExecutionError) (.Err e) = ok (.Err e) := by
-  simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
+/-- A host with SACK takes the packets of its flows with SACK first. `K` handles the others. -/
+def sacked (K : State → image.FlowDescriptor → alloc.vec.Vec event.Event → Result Out) (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out := do
+  let r ← scalar.TransitionState.flow x p.flow
+  match r with
+  | .Err e => ok (.Err e, x, children)
+  | .Ok flow =>
+    let r ← scalar.sack.TransitionState.sack_host x n
+    match r with
+    | .Err e => ok (.Err e, x, children)
+    | .Ok false => K x flow children
+    | .Ok true =>
+      let (r, y, c) ← scalar.host.TransitionState.try_sack_arrival SPRAY x n parent p children
+      match r with
+      | .Err e => ok (.Err e, y, c)
+      | .Ok true => ok (.Ok (), y, c)
+      | .Ok false => K y flow c
 
-/-- The forms of one Rust program: `?` on a value, and an error on its way out. -/
-macro "forms" l:(Lean.Parser.Tactic.location)? : tactic => `(tactic| simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, passed, bind_ok, Bool.false_eq_true, ite_false, ite_true, true_and, false_and] $(l)?)
+def arrive (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out :=
+  sacked (fun x flow c => sorted SPRAY x n parent flow p c) SPRAY x n parent p children
 
 /-- Two forms of one program take the same steps. -/
 macro "peel" : tactic => `(tactic| repeat' first
@@ -78,6 +86,18 @@ macro "peel" : tactic => `(tactic| repeat' first
      all_goals try forms)
   | split
   | simp_all)
+
+/-- The way from the flow of the packet to its handler. -/
+macro "peels" l:ident* : tactic => `(tactic| (
+  unfold $l* sacked
+  refine congrArg (Std.bind _) (funext fun r => ?_)
+  obtain _ | _ := r <;> forms
+  refine congrArg (Std.bind _) (funext fun r => ?_)
+  obtain (_ | _) | _ := r <;> forms
+  · cases ‹image.PacketKind› <;> peel
+  · refine congrArg (Std.bind _) (funext fun x => ?_)
+    obtain ⟨(_ | _) | _, _, _⟩ := x <;> forms
+    cases ‹image.PacketKind› <;> peel))
 
 /-- **The dispatcher of arrivals at a host**, without HPCC. -/
 theorem arrival_eq {SPRAY : Bool} {x : State} {n : Node} {parent children} : scalar.host.TransitionState.host_remote_arrival false SPRAY x n parent children = (do
@@ -97,14 +117,18 @@ theorem arrival_eq {SPRAY : Bool} {x : State} {n : Node} {parent children} : sca
   obtain ⟨⟨id, flow, size, ecn, kind⟩⟩ | e := r
   swap
   · forms
-  forms
-  split
-  · refine congrArg (Std.bind _) (funext fun x => ?_)
+  change Std.bind (ok (core.ops.control_flow.ControlFlow.Continue _)) _ = _
+  rw [bind_ok]
+  change (if x.has_selective_roce = true then _ else _) = (if x.has_selective_roce = true then _ else _)
+  by_cases on : x.has_selective_roce = true
+  · rw [ite_eq_left on, ite_eq_left on]
+    refine congrArg (Std.bind _) (funext fun x => ?_)
     obtain ⟨r, y, c⟩ := x
     rcases r with (_ | _) | e
     all_goals forms
-    unfold arrive plainly ending; cases kind <;> peel
-  · unfold arrive plainly ending; cases kind <;> peel
+    peels arrive sorted plainly ending
+  · rw [ite_eq_right on, ite_eq_right on]
+    peels arrive sorted plainly ending
 
 variable {n : Node} {A : Owned} {o : State × State} {g l : State} {p : Packet} {S : Bool} {parent : event.Event} {children : alloc.vec.Vec event.Event}
 
@@ -118,12 +142,23 @@ def returned : image.PacketKind → Bool
 /-- Flow `i` is at place `i`. -/
 def Dense (net : image.SimulationImage) : Prop := ∀ (i : Nat) (f : image.FlowDescriptor), net.flows.deref.val[i]? = some f → f.id.val = i
 
-/-- **What a run with spraying says about an arrival at host `n`.** The table of flows is dense. Nothing here belongs to a pair with
-    go-back-N, for which the handlers would release the packet as in a run without spraying. -/
-structure Hears (n : Node) (g : State) (kind : image.PacketKind) : Prop where
+/-- The search of host `n` for the sender of the flow finds a queue pair. -/
+def Paired (g : State) (n : Node) (flow : event.FlowId) : Prop := ∃ s i position v,
+  (HostArm.states g.hosts)[n.state_slot.val]? = some s ∧ (HostArm.indices g.hosts)[n.state_slot.val]? = some i ∧
+    stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index) ∧ s.generators.val[position.val]? = some v ∧ ∃ r, v.kind = .Roce r
+
+/-- The packet belongs to a pair of go-back-N that has an end at host `n`: a reply of go-back-N for a sender of the host, or data for a receiver of the
+    host. A pair with selective recovery has other kinds of replies. -/
+def Cumulates (n : Node) (g : State) (p : Packet) : Prop := match p.kind with
+  | .RoceAck _ | .RoceNack _ => Paired g n p.flow
+  | .RoceData _ => ∃ s, (HostArm.states g.hosts)[n.state_slot.val]? = some s ∧ ∃ r ∈ (HostArm.receiversOf s).roce, r.flow = p.flow
+  | _ => False
+
+/-- **What a run with spraying says about the packet `p` that arrives at host `n`.** The table of flows is dense. A packet of a pair with
+    go-back-N has no choice of a path: its handlers release it as in a run without spraying. -/
+structure Hears (n : Node) (g : State) (p : Packet) : Prop where
   dense : Dense g.image
-  deaf : ∀ s, (HostArm.states g.hosts)[n.state_slot.val]? = some s → (HostArm.receiversOf s).roce = []
-  other : returned kind = false
+  bare : Cumulates n g p → picked g.spray p.id.val = none
 
 /-- The flow that the engine finds starts at the host that is its source. -/
 theorem flow_owned {f : event.FlowId} {w : image.FlowDescriptor} (host : n.kind = .Host) (dense : Dense g.image)
@@ -154,10 +189,9 @@ theorem profile_eq {a b : event.NodeId} {f d e} (run : scalar.tcp.arrival_profil
   · assumption
   · cases same run
 
-/-- A host without a go-back-N receiver refuses go-back-N data. -/
-theorem deaf_data {header y c} (whole : g.local_node = none) (deaf : ∀ s, (HostArm.states g.hosts)[n.state_slot.val]? = some s → (HostArm.receiversOf s).roce = []) :
-    scalar.host.TransitionState.host_roce_data_arrival g n parent p header children ≠ ok (.Ok (), y, c) := by
-  intro run
+/-- A host takes go-back-N data only if it has a receiver of go-back-N for the flow. -/
+theorem heard_data {header y c} (whole : g.local_node = none) (run : scalar.host.TransitionState.host_roce_data_arrival g n parent p header children = ok (.Ok (), y, c)) :
+    ∃ s, (HostArm.states g.hosts)[n.state_slot.val]? = some s ∧ ∃ r ∈ (HostArm.receiversOf s).roce, r.flow = p.flow := by
   unfold scalar.host.TransitionState.host_roce_data_arrival at run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨_, _, run⟩ := bound run
@@ -166,8 +200,6 @@ theorem deaf_data {header y c} (whole : g.local_node = none) (deaf : ∀ s, (Hos
   swap
   · cases same run
   obtain ⟨s, _, here, _, _, _, _, _, eq, _⟩ := HostArm.receiver_parts whole lend
-  have none' := deaf s here
-  simp only [HostArm.receiversOf] at none'
   obtain ⟨⟨_ | r, _⟩, look, run⟩ := bound run
   · cases same run
   rw [eq] at look
@@ -175,12 +207,43 @@ theorem deaf_data {header y c} (whole : g.local_node = none) (deaf : ∀ s, (Hos
   cases has : s.roce_receivers with
   | none => rw [has] at look; cases same look
   | some rs =>
-    rw [has] at look none'
+    rw [has] at look
     obtain ⟨_ | at', found, look⟩ := bound look
     · cases same look
-    obtain ⟨_, there, _⟩ := HostArm.position_flow found
-    simp only [Option.map_some, Option.getD_some] at none'
-    simp [none'] at there
+    obtain ⟨row, there, flow⟩ := HostArm.position_flow found
+    refine ⟨s, here, row, ?_, Result.ok_injective flow⟩
+    simp only [HostArm.receiversOf, has, Option.map_some, Option.getD_some]
+    exact List.mem_of_getElem? there
+
+/-- A host takes a reply of go-back-N only if it has the sender of the flow. -/
+theorem returned_pair {header nack y c} (whole : g.local_node = none) (inv : StoreInv payloadOf g.packets)
+    (run : scalar.host.TransitionState.host_roce_feedback_arrival g n parent p header nack children = ok (.Ok (), y, c)) : Paired g n p.flow := by
+  unfold scalar.host.TransitionState.host_roce_feedback_arrival at run
+  obtain ⟨⟨_ | _, z⟩, ends, run⟩ := bound run <;> forms at run
+  swap
+  · cases same run
+  obtain ⟨⟨_ | _, u, _, _⟩, heard, run⟩ := bound run <;> forms at run
+  swap
+  · cases same run
+  clear run
+  have C := HostArm.consumed inv ends
+  unfold scalar.host.TransitionState.roce_feedback at heard
+  obtain ⟨w | _, look, heard⟩ := bound heard <;> forms at heard
+  swap
+  · cases same heard
+  obtain ⟨_, _, heard⟩ := bound heard
+  split at heard
+  · cases same heard
+  obtain ⟨_, _, heard⟩ := bound heard
+  obtain ⟨⟨(_ | ⟨position, v⟩) | _, back⟩, lend, heard⟩ := bound heard <;> forms at heard
+  · cases same heard
+  swap
+  · cases same heard
+  obtain ⟨s, i, v', L, rfl⟩ := HostArm.lent (C.whole.trans whole) lend
+  refine ⟨s, i, position, v', by rw [← C.hosts]; exact L.state, by rw [← C.hosts]; exact L.index, L.first, L.generator, ?_⟩
+  cases kind : v'.kind with
+  | Roce r => exact ⟨r, rfl⟩
+  | _ => simp only [SourceTick.view, kind] at heard; cases same heard
 
 /-- An acknowledgment of selective repeat succeeds only at the source of its flow. -/
 theorem feedback_owned {echo y c} (host : n.kind = .Host) (dense : Dense g.image) (inv : StoreInv payloadOf g.packets)
@@ -242,9 +305,11 @@ theorem feedback_of {k : image.PacketKind} (run : image.PacketKind.Insts.CoreCmp
     | exact ‹p.kind = _ → S = false ∨ _› (feedback_of (‹_ ∧ _›.1 ▸ ‹_ = ok _›))
     | exact fun gone => here (Eq.trans (congrArg (fun t => StoreProof.specOf StoreProof.storeView t p.id.val) ‹scalar.TransitionState.packets _ = _›.symm) gone)
 
-theorem arrive_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l) (key : p.id = parent.payload)
-    (on : S = o.1.spray.isSome) (hears : S = true → Hears n g p.kind) (bare : control p.kind = true → picked g.spray p.id.val = none) :
-    Agree (Step fun _ _ x y => Alongside n A o x y) (arrive S g n parent p children) (arrive S l n parent p children) := by
+/-- The handler for the kind of the packet does the same in both engines. -/
+theorem sorted_agree {w : image.FlowDescriptor} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l) (key : p.id = parent.payload)
+    (on : S = o.1.spray.isSome) (hears : S = true → Hears n g p) (bare : control p.kind = true → picked g.spray p.id.val = none)
+    (look : scalar.TransitionState.flow g p.flow = ok (.Ok w)) :
+    Agree (Step fun _ _ x y => Alongside n A o x y) (sorted S g n parent w p children) (sorted S l n parent w p children) := by
   have mine' : A parent.payload.val := key ▸ mine
   have out' : parent.payload.val ∉ waiting l := key ▸ out
   have bare' : control p.kind = true → picked g.spray parent.payload.val = none := key ▸ bare
@@ -252,31 +317,29 @@ theorem arrive_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id
     cases S with
     | false => exact .inl rfl
     | true => exact .inr (T.still.1 ▸ flow_owned host (hears rfl).dense look ends)
+  have unsprayed : S = false → picked g.spray p.id.val = none := fun off => by
+    have none' : g.spray = none := by have := T.steered.on.trans (on.symm.trans off); cases h : g.spray <;> simp_all
+    rw [none']; rfl
   have data : ∀ {header}, p.kind = .RoceData header → Agree (Step fun _ _ x y => Alongside n A o x y)
-      (scalar.host.TransitionState.host_roce_data_arrival g n parent p header children) (scalar.host.TransitionState.host_roce_data_arrival l n parent p header children) := fun _ => by
+      (scalar.host.TransitionState.host_roce_data_arrival g n parent p header children) (scalar.host.TransitionState.host_roce_data_arrival l n parent p header children) := fun is => by
+    rintro ⟨_, _, _⟩ _ one two _ _ e f
+    cases e
+    refine roce_arrival_agree T host mine out ?_ _ _ one two _ _ rfl f
     cases S with
-    | false => exact roce_arrival_agree T host mine out on
-    | true =>
-      rintro ⟨_, _, _⟩ _ one _ _ _ e _
-      cases e
-      exact absurd one (deaf_data T.whole (hears rfl).deaf)
+    | false => exact unsprayed rfl
+    | true => exact (hears rfl).bare (by unfold Cumulates; rw [is]; exact heard_data T.whole one)
   have back : ∀ {header nack}, returned p.kind = true → Agree (Step fun _ _ x y => Alongside n A o x y)
       (scalar.host.TransitionState.host_roce_feedback_arrival g n parent p header nack children) (scalar.host.TransitionState.host_roce_feedback_arrival l n parent p header nack children) := fun is => by
+    rintro ⟨_, _, _⟩ _ one two _ _ e f
+    cases e
+    refine roce_feedback_agree T host mine out ?_ _ _ one two _ _ rfl f
     cases S with
-    | false => exact roce_feedback_agree T host mine out on
-    | true => exact absurd is (by simp [(hears rfl).other])
-  have flows : Agree (fun a b => a = b ∧ scalar.TransitionState.flow g p.flow = ok a) (scalar.TransitionState.flow g p.flow) (scalar.TransitionState.flow l p.flow) := fun a b one two => by
-    unfold scalar.TransitionState.flow at *
-    rw [T.net] at two
-    exact ⟨Result.ok_injective (one.symm.trans two), one⟩
-  obtain ⟨id, flow, size, ecn, kind⟩ := p
-  unfold arrive ending
-  refine Agree.call flows ?_
-  rintro (w | e) _ ⟨rfl, look⟩
-  swap
-  · exact .left fun _ => .left
+    | false => exact unsprayed rfl
+    | true => exact (hears rfl).bare (by have sent := returned_pair T.whole T.store one; unfold Cumulates; revert is; cases p.kind <;> first | exact fun _ => sent | exact nofun)
   have start := starts w look
-  clear flows look starts
+  clear look starts
+  obtain ⟨id, flow, size, ecn, kind⟩ := p
+  unfold sorted ending
   cases kind
   all_goals simp only [control, returned, forall_const, reduceCtorEq, false_implies, Bool.false_eq_true] at bare bare' data back
   all_goals walk
@@ -284,22 +347,62 @@ theorem arrive_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id
     | exact ‹_ → S = false ∨ _› ‹_›
     | exact ‹_ → S = false ∨ _› (profile_eq ‹_›)
 
+/-- If `K` does the same in both engines, then so does the way to `K`. -/
+theorem sacked_agree {K : State → image.FlowDescriptor → alloc.vec.Vec event.Event → Result Out} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val)
+    (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l) (on : S = o.1.spray.isSome)
+    (usual : ∀ w, scalar.TransitionState.flow g p.flow = ok (.Ok w) → Agree (Step fun _ _ x y => Alongside n A o x y) (K g w children) (K l w children)) :
+    Agree (Step fun _ _ x y => Alongside n A o x y) (sacked K S g n parent p children) (sacked K S l n parent p children) := by
+  have flows : Agree (fun a b => a = b ∧ scalar.TransitionState.flow g p.flow = ok a) (scalar.TransitionState.flow g p.flow) (scalar.TransitionState.flow l p.flow) := fun a b one two => by
+    unfold scalar.TransitionState.flow at *
+    rw [T.net] at two
+    exact ⟨Result.ok_injective (one.symm.trans two), one⟩
+  unfold sacked
+  refine Agree.call flows ?_
+  rintro (w | e) _ ⟨rfl, look⟩
+  swap
+  · exact .left fun _ => .left
+  have usual := usual w look
+  clear flows look
+  refine Agree.call (sack_host_agree T) ?_
+  rintro ((_ | _) | e) ((_ | _) | e') same'
+  all_goals first | exact .left fun _ => .left | exact .right fun _ => .right | skip
+  all_goals cases same' _ _ rfl rfl
+  · exact usual
+  refine Agree.call (try_sack_agree (S := S) (parent := parent) (children := children) T host mine here out on) ?_
+  rintro ⟨_ | _, x, c⟩ ⟨_ | _, y, c'⟩ both
+  rotate_left
+  · exact .right fun _ => .right
+  · exact .left fun _ => .left
+  · exact .left fun _ => .left
+  obtain ⟨rfl, ⟨rfl, T⟩ | ⟨rfl, x, y⟩⟩ := both _ _ rfl rfl
+  · exact .ret fun _ _ _ _ => T
+  · cases x; cases y; exact usual
+
+theorem arrive_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l) (key : p.id = parent.payload)
+    (on : S = o.1.spray.isSome) (hears : S = true → Hears n g p) (bare : control p.kind = true → picked g.spray p.id.val = none) :
+    Agree (Step fun _ _ x y => Alongside n A o x y) (arrive S g n parent p children) (arrive S l n parent p children) :=
+  sacked_agree T host mine here out on fun _ look => sorted_agree T host mine here out key on hears bare look
+
+/-- An acknowledgment or a refusal of selective repeat arrives at a host. -/
+@[agree] theorem reply_arrival_agree {echo} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
+    (on : S = o.1.spray.isSome) (dense : S = true → Dense o.1.image) :
+    Agree (Step fun _ _ x y => Alongside n A o x y)
+      (scalar.host.TransitionState.host_roce_selective_feedback_arrival S g n parent p echo children) (scalar.host.TransitionState.host_roce_selective_feedback_arrival S l n parent p echo children) := by
+  cases S with
+  | false => exact selective_arrival_agree T host mine here out on (.inl rfl)
+  | true =>
+    rintro ⟨_, _, _⟩ _ one two _ _ e f
+    cases e
+    exact selective_arrival_agree T host mine here out on (.inr (T.still.1 ▸ feedback_owned host (T.still.1.symm ▸ dense rfl) T.store one)) _ _ one two _ _ rfl f
+
 @[agree] theorem maybe_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
-    (on : S = o.1.spray.isSome) (dense : S = true → Dense g.image) :
+    (on : S = o.1.spray.isSome) (dense : S = true → Dense o.1.image) :
     Agree (Step fun a b x y => a = b ∧ (a = true ∧ Alongside n A o x y ∨ a = false ∧ x = (g, children) ∧ y = (l, children)))
       (scalar.host.TransitionState.host_remote_arrival_maybe_selective S g n parent p children) (scalar.host.TransitionState.host_remote_arrival_maybe_selective S l n parent p children) := by
-  have acks : ∀ {echo}, Agree (Step fun _ _ x y => Alongside n A o x y)
-      (scalar.host.TransitionState.host_roce_selective_feedback_arrival S g n parent p echo children) (scalar.host.TransitionState.host_roce_selective_feedback_arrival S l n parent p echo children) := by
-    intro echo
-    cases S with
-    | false => exact selective_arrival_agree T host mine here out on (.inl rfl)
-    | true =>
-      rintro ⟨_, _, _⟩ _ one two _ _ e f
-      cases e
-      exact selective_arrival_agree T host mine here out on (.inr (T.still.1 ▸ feedback_owned host (dense rfl) T.store one)) _ _ one two _ _ rfl f
   obtain ⟨id, flow, size, ecn, kind⟩ := p
   unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective
-  cases kind <;> walk
+  cases kind <;> walk <;> first | exact dense ‹_› | exact ‹∀ q, q ∉ waiting _ → q ∉ waiting _› _ out |
+    exact fun gone => here (Eq.trans (congrArg (fun t => StoreProof.specOf StoreProof.storeView t _) ‹scalar.TransitionState.packets _ = _›.symm) gone)
 
 /-- The packet that arrived is the same in both engines. -/
 theorem Twin.arrived (T : Twin n A o g l) {id : event.PayloadId} (mine : A id.val) {y} (here : packets l id.val = some y) :
@@ -328,7 +431,7 @@ structure Chosen (n : Node) (g : State) : Prop where
 
 /-- **A packet arrives at a host.** -/
 @[agree] theorem remote_arrival_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l) (which : Chosen n g)
-    (on : S = o.1.spray.isSome) (plain : Plain g l parent.payload) (hears : S = true → ∀ y, packets l parent.payload.val = some y → Hears n g y.descriptor.kind) :
+    (on : S = o.1.spray.isSome) (plain : Plain g l parent.payload) (hears : S = true → ∀ y, packets l parent.payload.val = some y → Hears n g y.descriptor) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
       (scalar.host.TransitionState.host_remote_arrival false S g n parent children) (scalar.host.TransitionState.host_remote_arrival false S l n parent children) := by
   rw [arrival_eq, arrival_eq]
@@ -347,7 +450,7 @@ structure Chosen (n : Node) (g : State) : Prop where
   have here' : packets l y.descriptor.id.val ≠ none := by rw [key]; exact fun gone => nomatch here.symm.trans gone
   have flag := T.selective
   have usual := @arrive_agree n A o g l y.descriptor S parent children T host mine' here' out' key on (fun is => hears is y here) (key ▸ plain y here)
-  have first := @maybe_agree n A o g l y.descriptor S parent children T host mine' here' out' on fun is => (hears is y here).dense
+  have first := @maybe_agree n A o g l y.descriptor S parent children T host mine' here' out' on fun is => T.still.1 ▸ (hears is y here).dense
   clear two alike
   generalize y.descriptor = p at *
   cases here : selects g.image n <;> rw [here] at flag <;> simp only [flag, Bool.false_eq_true, ite_false, ite_true]
@@ -375,7 +478,7 @@ structure Chosen (n : Node) (g : State) : Prop where
     packet with the count 0. `out`: a packet that arrives does not wait at the host. -/
 theorem remote_arrival_same {c c' : alloc.vec.Vec event.Event} {g' l' : State} (P : Part n g l) (host : n.kind = .Host) (on : S = g.spray.isSome) (which : Chosen n g)
     (fresh : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0) (out : parent.payload.val ∉ waiting l)
-    (plain : Plain g l parent.payload) (hears : S = true → ∀ y, packets l parent.payload.val = some y → Hears n g y.descriptor.kind)
+    (plain : Plain g l parent.payload) (hears : S = true → ∀ y, packets l parent.payload.val = some y → Hears n g y.descriptor)
     (serial : scalar.host.TransitionState.host_remote_arrival false S g n parent children = ok (.Ok (), g', c))
     (local' : scalar.host.TransitionState.host_remote_arrival false S l n parent children = ok (.Ok (), l', c')) :
     c = c' ∧ Twin n (arrival parent.payload) (g, l) g' l' :=
@@ -383,13 +486,13 @@ theorem remote_arrival_same {c c' : alloc.vec.Vec event.Event} {g' l' : State} (
 
 /-- **A packet that arrives at another host keeps the part of `n`.** -/
 theorem remote_arrival_elsewhere {m : Node} {k k' : State} {c c' : alloc.vec.Vec event.Event} {g' : State} (P : Part n g l) (Q : Part m g k)
-    (host : m.kind = .Host) (on : S = g.spray.isSome) (which : Chosen m g) (apart : Apart m n) (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
+    (host : m.kind = .Host) (on : S = g.spray.isSome) (which : Chosen m g) (single : ∀ p, SwitchArm.saved g.packets p ≠ 0#u32 → sent (packets g p) = 1) (apart : Apart m n) (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (away : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters ≠ 0)
     (fresh : ∀ y, packets k parent.payload.val = some y → y.resident.transmitters = 0) (out : parent.payload.val ∉ waiting k)
-    (plain : Plain g k parent.payload) (hears : S = true → ∀ y, packets k parent.payload.val = some y → Hears m g y.descriptor.kind)
+    (plain : Plain g k parent.payload) (hears : S = true → ∀ y, packets k parent.payload.val = some y → Hears m g y.descriptor)
     (serial : scalar.host.TransitionState.host_remote_arrival false S g m parent children = ok (.Ok (), g', c))
     (local' : scalar.host.TransitionState.host_remote_arrival false S k m parent children = ok (.Ok (), k', c')) :
     Part n g' l :=
-  (remote_arrival_same Q host on which fresh out plain hears serial local').2.keeps P apart share (fun _ h => h ▸ away) fun _ h => h.elim
+  (remote_arrival_same Q host on which fresh out plain hears serial local').2.keeps P apart share (fun _ h => h ▸ away) (fun _ h => h.elim) single
 
 end LocalProof

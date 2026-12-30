@@ -83,7 +83,7 @@ noncomputable def armedTimers (node : NodeDescriptor) (st : RoleState (family (R
   armedAt st
 
 /-- The row of a host shows the timers of its senders. -/
-theorem armed_row {look : Nat → Option Model.Resident} {indices : List stage_index.HostStageSlot} {ledger : Ledger}
+theorem armed_row {look : Model.Table} {indices : List stage_index.HostStageSlot} {ledger : Ledger}
     {net : image.SimulationImage} {slot : Nat} {s : image.HostState} :
     armedAt (decode (R := Role Kept) (k := .host) look (row sentBits indices ledger net slot s)) =
       armedIn s.roce_selective s.generators.val := rfl

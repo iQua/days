@@ -364,6 +364,21 @@ pub fn run_partitioned(
         .into());
     }
     let partitions = config.kinds.len();
+    if image.has_sack() {
+        return Err(PartitionError::Execution(ExecutionError::InvalidPartition(
+            "partitioned execution does not support TCP SACK",
+        )));
+    }
+    if image.trim_config().is_some() {
+        return Err(PartitionError::Execution(ExecutionError::InvalidPartition(
+            "partitioned execution does not support switch.trim",
+        )));
+    }
+    if image.has_plb() {
+        return Err(PartitionError::Execution(ExecutionError::InvalidPartition(
+            "partitioned execution does not support PLB",
+        )));
+    }
     if partitions > 1 && image.has_spray() {
         return Err(PartitionError::Execution(ExecutionError::InvalidPartition(
             "partitioned execution does not support per-packet spraying",

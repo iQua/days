@@ -9,12 +9,16 @@ namespace DispatchProof.OnSpec
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm HostArm Assembly
 
+/-- The host view erases packet options, leaving the senders and their scoreboards together. -/
+theorem Occurs.boards {net : image.SimulationImage} {k : HostArm.Kept} (now : Occurs net k) : TcpTimeout.Boards k.state := by
+  obtain ⟨x, slot, s, still, host, state, _⟩ := now
+  rw [state]
+  exact (TcpTimeout.Boards.boarded.mpr (at_host still.boarded host)).erase
+
 open TcpProof.Host (fires) in
-/-- **A TCP timeout.** The first sender whose timer is due doubles its timer, shrinks its window by its own controller,
-    sends its oldest unacknowledged segment again, opens no new window, and arms the timer. No other sender changes. `Timeouts` is
-    the step of the handler, which fixes the rest of `plan`: the place of the segment in the queue, the wake-up and the record of sent segments. -/
-def TcpTimeout (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
-  ∃ (plan : Plan HostArm.Kept) (position : Usize) (g : image.FlowGeneratorState) (s : image.TcpGenerator)
+/-- A plain TCP timeout doubles the timer, shrinks the window and sends the oldest outstanding segment again. -/
+def PlainTimeout (a : Raw) (input : RoleState Rows .host) (plan : Plan HostArm.Kept) : Prop :=
+  ∃ (position : Usize) (g : image.FlowGeneratorState) (s : image.TcpGenerator)
     (c : tcp.TcpCongestionControl) (rto : U64) (u : TcpProof.Host.Sender) (timer : image.TcpTimerState)
     (nodes emitted n : U64) (ps : TcpProof.Host.Packets) (p : image.PacketDescriptor) (ready : Option event.PayloadId),
     (∀ j < position.val, ∀ g', input.privateState.rest.state.generators.val[j]? = some g' → fires a g' = false) ∧
@@ -30,7 +34,24 @@ def TcpTimeout (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host
     plan.rest.state.generators.val = input.privateState.rest.state.generators.val.set position.val
       (TcpProof.Host.planned { g with kind := .Tcp (TcpProof.Host.expired s c rto) }
         (TcpProof.Host.armed u (some timer)) emitted false) ∧
-    plan.ops = TcpSend.issues a (some timer) ready ∧
+    plan.ops = TcpSend.issues a (some timer) ready
+
+/-- A SACK timeout runs `SackSpec.Sender.onTimeout` on the selected scoreboard. The single retry,
+    the new timer and the whole host after writing the sender are those of the step. -/
+def SackTimeout (a : Raw) (input : RoleState Rows .host) (plan : Plan HostArm.Kept) : Prop :=
+  ∃ (flow : event.FlowId) (nodes : U64) (position : Usize) (rows : Sack.StepRows) (step : scalar.sack.Step)
+    (next : image.HostState) (o : Sack.Output) (kept : Option image.TcpTimerState) (p : image.PacketDescriptor)
+    (ready : Option event.PayloadId),
+    let src : scalar.tcp.Source := ⟨a.target, nodes, flow, a.key.time_ns⟩
+    Sack.expiryOf input.privateState.rest.state a = some flow ∧ nodes.val = input.privateState.rest.net.nodes.val.length ∧
+    Sack.StepInputs src input.privateState.rest.state position .Expiry rows (some a.key.time_ns.val) ∧
+    Sack.Written src input.privateState.rest.state position .Expiry rows (some a.key.time_ns.val) step next o kept ∧
+    step.plan.packets.val = [p] ∧ plan.join.fresh = [p.id.val] ∧
+    plan.rest = { input.privateState.rest with state := next } ∧ plan.ops = TcpSend.issues a step.plan.timer ready
+
+/-- **A TCP timeout.** `Timeouts` fixes the queue, the wake-up and the ledger for both kinds of sender. -/
+def TcpTimeout (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
+  ∃ plan, (PlainTimeout a input plan ∨ SackTimeout a input plan) ∧
     TcpTimeout.Timeouts input a plan ∧ Follows input a mark seq plan res
 
 variable {net : RustTime.image.SimulationImage} {a : Raw} {mark : Bool} {seq : Nat} {input : RoleState Rows .host}
@@ -43,13 +64,14 @@ theorem tcp_timeout (now : Occurs net input.privateState.rest) (one : OneSender 
       Follows input a mark seq (still input input.privateState.rest) res := by
   rcases does.refines (fun g mem s kind => ((TcpCounts.counted_tcp kind).mp (now.counted g mem)).1.valid)
       (fun g mem due s kind => TcpTimeout.flying_of (now.counted g mem) kind due)
-      (fun position q g i at' index first bound => now.lone one at' index first bound) with
-    ⟨none', _⟩ | ⟨position, g, s, c, rto, u, timer, nodes, emitted, n, ps, p, ready, h1, h2, h3, h4, h5, h6, h7, h8, h9,
-      h10, h11, h12, h13⟩
+      (fun _ _ _ _ at' index first bound => now.lone one at' index first bound) now.boards with ⟨none', _⟩ | step
   · refine .inr ⟨none', ?_⟩
     cases does with
     | stale => exact follows
-    | due resends =>
+    | repairs R =>
+      obtain ⟨_, g, mem, _, _, _, due, _⟩ := TcpTimeout.found R.expires
+      exact (Bool.false_ne_true ((none' g mem).symm.trans due)).elim
+    | due _ resends =>
       obtain ⟨_, _, run, first⟩ := TcpProof.Host.expire _ a.target a fun g mem s kind => ((TcpCounts.counted_tcp kind).mp (now.counted g mem)).1.valid
       have eq := same (resends.expires.symm.trans run)
       simp only [Prod.mk.injEq] at eq
@@ -57,7 +79,22 @@ theorem tcp_timeout (now : Occurs net input.privateState.rest) (one : OneSender 
       obtain ⟨_, g, _, _, sender, due, _⟩ := first
       have sender : input.privateState.rest.state.generators.val[_]? = some g := sender
       exact absurd due (by rw [none' g (List.mem_of_getElem? sender)]; simp)
-  · exact .inl ⟨plan, position, g, s, c, rto, u, timer, nodes, emitted, n, ps, p, ready, h1, h2, h3, h4, h5, h6, h7, h8, h9,
-      h10, h11, h12, h13, does, follows⟩
+  · exact .inl ⟨plan, step, does, follows⟩
+
+/-- A live timer always adds exactly one retry to the queue, including on the SACK path. -/
+theorem TcpTimeout.queued (row : TcpTimeout a mark seq input res) (even : input.serviceQueue.length = input.privateState.waiting.length) :
+    res.nextState.serviceQueue.length = input.serviceQueue.length + 1 := by
+  obtain ⟨plan, step, does, follows⟩ := row
+  have fresh : plan.join.fresh ≠ [] := by
+    rcases step with plain | sack
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, is, _⟩ := plain
+      rw [is]; simp
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, is, _⟩ := sack
+      rw [is]; simp
+  rw [follows.queue]
+  cases does with
+  | stale => exact absurd rfl fresh
+  | due | repairs =>
+    exact List.length_insertIdx_of_le_length (even ▸ HostArm.spot_le ..) _
 
 end DispatchProof.OnSpec

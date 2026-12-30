@@ -1,3 +1,6 @@
+#[path = "leanguard-run/plb.rs"]
+mod plb;
+
 use clap::{Parser, ValueEnum};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -471,6 +474,24 @@ fn needs_lowering_witnesses(
         .and_then(|p| p.as_str())
         .is_some_and(|p| matches!(p, "FatTreeEcmp" | "SimAiEcmp"))
     {
+        if ["flow", "flow_set"].iter().any(|key| {
+            config_toml
+                .get(key)
+                .and_then(|v| v.as_array())
+                .is_some_and(|flows| {
+                    flows.iter().any(|f| {
+                        f.get("traffic")
+                            .and_then(|t| t.get("swift"))
+                            .and_then(|s| s.get("plb"))
+                            .is_some()
+                    })
+                })
+        }) {
+            eprintln!(
+                "PLB labels vary per packet. Checking PLB paths without a fixed ECMP manifest."
+            );
+            return false;
+        }
         return true;
     }
     config_toml.get("workload").is_some()
@@ -493,10 +514,20 @@ fn run_days_and_emit(
         (image, None)
     };
 
-    let want_taildrop = image.nodes.iter().any(|node| node.kind == NodeKind::Switch);
-    let want_ecmp = lowering
-        .as_ref()
-        .is_some_and(|l| l.routing.policy != EcmpManifestPolicy::ShortestPath);
+    // TailDrop's certificate describes a single queue. The low queue and
+    // the high FIFO share the wire only in the trimming model.
+    let want_taildrop = if image.trim_config().is_some() {
+        eprintln!(
+            "switch.trim has two queues per port. The single-queue TailDrop and SP certificates are unavailable."
+        );
+        false
+    } else {
+        image.nodes.iter().any(|node| node.kind == NodeKind::Switch)
+    };
+    let want_ecmp = image.has_plb()
+        || lowering
+            .as_ref()
+            .is_some_and(|l| l.routing.policy != EcmpManifestPolicy::ShortestPath);
     let capture_request = CaptureRequest {
         taildrop: want_taildrop,
         ecmp: want_ecmp,
@@ -579,6 +610,22 @@ fn emit_days_outputs(
     let records = &diagnostics.mechanism_transitions;
     let mut primary = Vec::new();
 
+    // TCP rows describe ACKs consumed and timeouts fired. A SACK sender uses
+    // another rule. Never publish a partial certificate for a mixed run.
+    for host in &result.host_states {
+        let Some(table) = host.tcp_receivers.sack() else {
+            continue;
+        };
+        for g in &host.generators {
+            if let days_executor::FlowGeneratorKind::Tcp(tcp) = g.kind {
+                if table.senders.contains_key(&g.flow)
+                    && (g.feedback.arrivals != 0 || tcp.timer_generation > 1)
+                {
+                    return Err("LeanGuard's TCP certificate does not support SACK recovery".into());
+                }
+            }
+        }
+    }
     let tcp_csv = fmt_cert("TCP", tcp_transitions_csv(&diagnostics.tcp_transitions))?;
     emit_primary(log_path, &mut primary, "tcp_events.csv", &tcp_csv)?;
 
@@ -624,12 +671,13 @@ fn emit_days_outputs(
             "wfq_events.csv",
             fmt_cert("WFQ", wfq_transitions_csv(records, image))?,
         ),
-        (
-            "sp_events.csv",
-            fmt_cert("SP", sp_transitions_csv(records, image))?,
-        ),
     ] {
         emit_primary(log_path, &mut primary, name, &csv)?;
+    }
+    // A busy high FIFO would look like idle time with eligible SP data waiting.
+    if image.trim_config().is_none() {
+        let sp_csv = fmt_cert("SP", sp_transitions_csv(records, image))?;
+        emit_primary(log_path, &mut primary, "sp_events.csv", &sp_csv)?;
     }
 
     let has_fifo_queues = image
@@ -658,6 +706,11 @@ fn emit_days_outputs(
     if let Some(capture) = capture.filter(|_| has_taildrop_arrivals) {
         let taildrop_csv = fmt_cert("TailDrop", taildrop_transitions_csv(capture, result, image))?;
         emit_primary(log_path, &mut primary, "taildrop_events.csv", &taildrop_csv)?;
+    }
+
+    if image.has_plb() {
+        let plb_csv = plb::certificate(image, result, capture.ok_or("missing PLB paths")?)?;
+        emit_primary(log_path, &mut primary, "plb_events.csv", &plb_csv)?;
     }
 
     if let (Some(capture), Some(lowering)) = (capture, lowering) {
@@ -722,6 +775,9 @@ fn emit_days_outputs(
         for (name, csv) in witnesses.tables() {
             write_csv(witness_dir.join(format!("{name}.csv")), csv)?;
         }
+        if !witnesses.transport.sack.is_empty() {
+            write_csv(witness_dir.join("sack.csv"), &witnesses.transport.sack)?;
+        }
         for (name, csv) in [
             ("tcp_events", tcp_csv.as_str()),
             ("dcqcn", dcqcn_csv.as_str()),
@@ -782,7 +838,8 @@ const LEGACY_TRACES: [(&str, &str); 7] = [
     ("tcp_events.csv", "days_tcp_check"),
 ];
 
-const DAYS_TRACES: [&str; 14] = [
+const DAYS_TRACES: [&str; 15] = [
+    "plb_events.csv",
     "tcp_events.csv",
     "aqm_events.csv",
     "dcqcn_events.csv",
@@ -990,6 +1047,13 @@ fn discover_days_traces(
         }
     }
     for (file, mode, name, with_pfc, supports_coverage) in [
+        (
+            "plb_events.csv",
+            "plb",
+            "days_mechanisms_check:plb",
+            false,
+            false,
+        ),
         (
             "pfc_events.csv",
             "pfc",
@@ -1400,4 +1464,23 @@ mod tests {
             Some(vec!["reno_new_ack".to_string(), "reno_timeout".to_string()])
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn tcp_certificate_requires_the_cumulative_ack_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.toml");
+    let run = |text: &str| {
+        fs::write(&path, text).unwrap();
+        run_days_and_emit(&path, &toml::from_str(text).unwrap(), dir.path(), None, &[])
+    };
+    let example = include_str!("../../configs/tcp_sack.toml");
+    let message = run(example).unwrap_err();
+    assert!(
+        message.contains("TCP") && message.contains("SACK"),
+        "{message}"
+    );
+    run(&example.replace("sack = true", "")).unwrap();
+    assert!(dir.path().join("tcp_events.csv").exists());
 }

@@ -348,7 +348,7 @@ theorem admitted {c : Containers H M A} {d : Driver A X Y} {image : SimulationIm
   have l := tables.facts binding.nodes h.nodes
   exact ⟨⟨h.nodes, binding.slots, rest.services, h.unique, h.ordered, l.unique, l.routes,
     h.targets, h.canonical, rest.oracle, rest.stores, rest.reserved, l.rates, l.endpoints,
-    l.bounds, l.channels, l.directed, rest.marks⟩, h.roles⟩
+    l.bounds, l.channels, l.directed, rest.marks, rest.copies⟩, h.roles⟩
 
 /-! ## Connection to D1c's `prepare` and `production` and D1d's pinned run -/
 

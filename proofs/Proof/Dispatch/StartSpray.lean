@@ -27,11 +27,15 @@ structure Sprayable (im : Image) : Prop where
   woven : ∀ plan, im.spray = some plan → Woven im plan
   seated : ∀ plan, im.spray = some plan → Seated im plan
   lively : Lively im
+  /-- A flow with a PLB label has a Swift sender (`spray::validate_spray_image`). -/
+  labelled : ∀ plan, im.spray = some plan → ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ f,
+    plan.flows.val[(UScalar.cast .Usize g.flow).val]? = some f → ∀ row, f.plb = some row → ∃ sender, g.kind = .Swift sender
 
 theorem Sprayable.off {im : Image} (off : im.spray = none) : Sprayable im where
   woven plan is := by simp [off] at is
   seated plan is := by simp [off] at is
   lively := .off off
+  labelled plan is := by simp [off] at is
 
 /-- **A path of the run belongs to data or a reply of a sprayed flow, and it is one of the fabric's paths of the flow.** -/
 theorem Launch.offered {id : event.PayloadId} {way : spray.DecodedPath} (is : pathsOf l.setting.values.chosen id = some way) :
@@ -52,35 +56,37 @@ theorem Launch.offered {id : event.PayloadId} {way : spray.DecodedPath} (is : pa
   obtain ⟨on, data, each⟩ := decodes_offered still run
   have route := decoded_sprays run
   rw [Bool.and_eq_true, show z.image = l.im from still.image, Wiring.sprays_fanned, Bool.and_eq_true] at route
-  refine ⟨factsOf e.descriptor, ?_, on, HostArm.choice_lane data, route.2.2, ?_⟩
+  refine ⟨(factsOf e.descriptor).original l.im, ?_, on, ?_, by rw [Facts.original_flow]; exact route.2.2, ?_⟩
   · change identified l.setting.facts l.x l.log id.val = _
     rw [← same']
     change (SwitchArm.packets z id.val).map _ = _
     rw [stored]; rfl
-  · rw [forward_kind] at each; exact each
+  · rw [Facts.original_kind]
+    split
+    · rfl
+    · exact HostArm.choice_lane data
+  · rw [Facts.original_flow, show decide (((factsOf e.descriptor).original l.im).kind = .data) = forward e.descriptor.kind from
+      Bool.eq_iff_iff.mpr (by rw [decide_eq_true_iff]; exact original_data l.im e.descriptor)]
+    exact each
 
-/-- Without a record the search finds none. -/
-theorem unfound {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} (none' : Edges.Unrecorded sel flow) :
-    scalar.selective.find_sender sel flow = ok none := by
-  cases sel with
-  | none => rfl
-  | some state =>
-    unfold scalar.selective.find_sender
-    dsimp only
-    obtain ⟨o, search⟩ := HostArm.search_ends state flow
-    rw [search, bind_ok]
-    cases o with
-    | none => rfl
-    | some position =>
-      obtain ⟨t, at', named⟩ := HostArm.position_flow search
-      exact absurd (same named ▸ List.mem_map_of_mem (List.mem_of_getElem? at')) (none' _ rfl)
-
-/-- **The host arms may read a sprayed image as one without Go-back-N pairs.** -/
-theorem Sprayable.selecting {im : Image} (spraying : Sprayable im) {plan : spray.SprayImage} (is : im.spray = some plan) :
-    HostArm.Selecting im := fun h mem => by
-  have no := fun flow => (spraying.woven plan is).selective (flow := flow)
-  refine ⟨List.eq_nil_iff_forall_not_mem.mpr fun r inside => no r.flow ⟨h, mem, .inl ⟨r, inside, rfl⟩⟩, fun g sender r kind none' => ?_⟩
-  exact no g.flow ⟨h, mem, .inr ⟨g, sender, rfl, ⟨r, kind⟩, unfound none'⟩⟩
+/-- **Beside a Go-back-N pair only Swift flows have a choice of paths**: such a pair stands only in an image whose sprayed rows carry a PLB label. -/
+theorem Sprayable.selecting {im : Image} (spraying : Sprayable im) : HostArm.Selecting im := by
+  intro flow pair
+  have row : ∀ {plan : spray.SprayImage}, im.spray = some plan → plan.config.mode = .Static ∧
+      ∃ f, plan.flows.val[(UScalar.cast .Usize flow).val]? = some f ∧ f.plb = none ∧ SprayProof.StaticRow f := fun is => (spraying.woven _ is).neighbour pair
+  refine ⟨fun plan f is at' => ?_, fun h mh g mg t kind plan f is at' => ?_⟩
+  · obtain ⟨_, f', at'', _, idle⟩ := row is
+    cases at'.symm.trans at''
+    exact static_idle idle
+  · obtain ⟨static, _⟩ := row is
+    have plain : f.plb = none := by
+      by_contra some'
+      obtain ⟨label, has⟩ := Option.ne_none_iff_exists'.mp some'
+      obtain ⟨_, swift⟩ := spraying.labelled plan is h mh g mg f at' label has
+      rw [kind] at swift; cases swift
+    obtain ⟨_, _, flows⟩ := (spraying.woven plan is).flows
+    obtain ⟨_, _, run⟩ := flows f (List.mem_of_getElem? at')
+    exact static_idle ((SprayProof.validate_static_neighbor _ _ _ _ _ _ static plain).mp run)
 
 variable {t : Tables l.setting.d l.setting.image}
 
@@ -132,17 +138,17 @@ theorem imagePath_sprays {im : Image} (ids : (im.initial_packets.val.map (·.id.
 /-- `Starts.still`, from the checks of the validator. -/
 theorem Passed.still {im : Image} {via : Wiring.Choices} {x : State} (p : Passed im via) (start : Starts im mode x) : HostArm.Still im x :=
   start.still p.few (fun _ host _ sends => (p.asked _ host _ sends).counted) (fun _ host _ mem => p.heard.edged host mem)
-    p.unreleased p.attended p.issued (start.segments p.sequenced p.full)
+    p.unreleased p.attended p.issued p.boarded (start.segments p.sequenced p.full)
 
 section Along
 
 variable (moded : l.SPRAY = l.im.spray.isSome) {via : Wiring.Choices} (p : Passed l.im via) (start : Starts l.im mode l.x)
 
 include p start in
-theorem Passed.identity {q : Packet} (mem : q ∈ imported l.im) : l.setting.values.identity q.id.val = some (factsOf q) := by
+theorem Passed.identity {q : Packet} (mem : q ∈ imported l.im) : l.setting.values.identity q.id.val = some ((factsOf q).original l.im) := by
   obtain ⟨e, stored, own⟩ := start.stored mem
   replace stored : SwitchArm.packets l.x q.id.val = some e := stored
-  have here : l.setting.facts.identity l.x q.id.val = some (factsOf q) := by
+  have here : l.setting.facts.identity l.x q.id.val = some ((factsOf q).original l.im) := by
     change (SwitchArm.packets l.x q.id.val).map _ = _
     rw [stored, ← own]; rfl
   exact identified_iff.mpr ⟨by unfold first; rw [List.findSome?_cons, show l.setting.facts.identity l.setting.x₀ q.id.val = _ from here], .inl here⟩
@@ -215,7 +221,7 @@ theorem Passed.along (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable
   have at' : ∀ d ∈ l.im.nodes.val, ∀ y ∈ heldAt l.im d, ∀ q ∈ l.im.initial_packets.val, q.id.val = y.1 →
       pathsOf l.setting.values.chosen q.id = imagePath l.im q.id := by
     rintro d own ⟨_, w⟩ held q mem rfl
-    exact keeps (placed_import mem (held_placed held)) (spraying.lively.paths q mem (.inl ⟨d, own, w, held⟩))
+    exact keeps (held_import p.stands.raised mem held) (spraying.lively.paths q mem (.inl ⟨d, own, w, held⟩))
   refine { p with places := ?_, stands := { p.stands with held := ?_, brought := ?_ } }
   · obtain ⟨T1, siblings, s1, places, pairs⟩ := p.places
     refine ⟨T1, siblings, s1, places, fun a ma kind b both => ?_⟩
@@ -251,9 +257,13 @@ theorem Passed.along (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable
         obtain ⟨b, read, input⟩ := bound input
         cases b with
         | false => simp at input
-        | true => exact ⟨by unfold forward; rw [read]; rfl, by simpa [event.NodeId.Insts.CoreCmpPartialEqNodeId.eq] using input⟩
+        | true =>
+          rw [HostArm.data_kind] at read
+          have data : kindOf q.kind = .data := of_decide_eq_true (same read)
+          exact ⟨by simp [forward, data], by simpa [event.NodeId.Insts.CoreCmpPartialEqNodeId.eq] using input⟩
       have offered : Offered l.im f true decoded := by
-        rw [← data, forward_kind]; exact each f flow
+        have dir : decide (((factsOf q).original l.im).kind = .data) = true := by rw [decide_eq_true_iff]; exact (original_data l.im q).mpr data
+        exact dir ▸ each f (flow.trans (Facts.original_flow l.im (factsOf q)).symm)
       have small : (decodedLinks decoded).length ≤ Usize.max := by
         have := decoded.links.property
         unfold decodedLinks
@@ -261,6 +271,6 @@ theorem Passed.along (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable
       obtain ⟨leaves, travels⟩ := offered.leaves p.placing (Launch.joining tabled nodes) spraying mf (path := Slice.from (decodedLinks decoded) small) (Slice.from_val ..)
       refine ⟨_, f.target, ⟨f, mf, flow, ?_, data, Slice.from_val ..⟩, travels, .inr ⟨_, by rw [source]; exact leaves⟩⟩
       unfold validate.packet_terminal
-      cases kind : q.kind <;> simp_all [forward, image.PacketKind.is_data]
+      cases kind : q.kind <;> simp_all [forward, kindOf]
 
 end DispatchProof.Start

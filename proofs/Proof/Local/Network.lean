@@ -29,7 +29,7 @@ def net : image.SimulationImage :=
 /-- A host with the link `link`, the packets `queue` and the packet `busy` in service. -/
 def host (link : U64) (queue : List U64) (busy : Option U64) (n : U64) : image.HostState :=
   { egress_link := link, queue := ⟨queue, queue.length⟩, in_service := busy, tx_ready_pending := false,
-    generators := vec [], stages := vec [], tcp_receivers := slice [], roce_receivers := none,
+    generators := vec [], stages := vec [], tcp_receivers := .Plain (slice []), roce_receivers := none,
     roce_selective := none, swift_receivers := none, pfc := none, next_origin_seq := n, next_payload_seq := n,
     sourced_packets := n, departed_packets := 0#u64, received_packets := 0#u64 }
 def seat : stage_index.HostStageSlot := ⟨⟨.Many (vec []), .Many (vec []), none, ()⟩, (), (), ()⟩
@@ -44,7 +44,7 @@ def switch (link : U64) (busy : Option U64) : image.SwitchState :=
 /-! ## The states -/
 
 def segment (id seq : U64) : image.PacketDescriptor := ⟨id, 0#u64, 1000#u64, false, .TcpData ⟨seq, 0#u64, false⟩⟩
-def held (id seq count : U64) : scalar.ResidentPacket := ⟨segment id seq, some 0#u64, count, false⟩
+def held (id seq count : U64) : scalar.ResidentPacket := ⟨segment id seq, some 0#u64, count, 0#u32, false⟩
 
 def state (mode : scalar.ObservationMode) (node : Option image.NodeDescriptor) (hosts : scalar.HostStore) (switches : List image.SwitchState) (bytes : List (alloc.vec.Vec U64))
     (ps : List scalar.ResidentPacket) (hb : bytes.length ≤ 4294967295) (h : switches.length ≤ 4294967295) (hp : ps.length ≤ 4294967295) : scalar.TransitionState :=
@@ -69,6 +69,22 @@ theorem entries (mode node hosts sw b ps x y z) (p : ℕ) : packets (state mode 
   simp [packets, StoreProof.specOf, StoreProof.storeView, StoreProof.lookup, StoreProof.payloadOf, state, vec_val]
   rfl
 
+/-- No switch has cut a packet of the table. -/
+theorem uncut {g : scalar.TransitionState} {ps hp} (is : g.packets = .Small (vec ps hp) := by exact rfl) (full : ps.all (fun e => e.before_trim.val == 0) = true := by rfl) (p : ℕ) :
+    SwitchArm.saved g.packets p = 0#u32 := by
+  have read : StoreProof.storeView g.packets p = ps.find? fun e => decide (e.descriptor.id.val = p) := by
+    rw [is]; simp [StoreProof.storeView, StoreProof.lookup, StoreProof.payloadOf, vec_val]
+    rfl
+  unfold SwitchArm.saved
+  rw [read]
+  cases here : ps.find? fun e => decide (e.descriptor.id.val = p) with
+  | none => rfl
+  | some e => exact UScalar.eq_of_val_eq (by simpa using List.all_eq_true.mp full e (List.mem_of_find?_eq_some here))
+
+/-- So a packet that a switch has cut has one transmission. -/
+theorem lone {g : scalar.TransitionState} (none : ∀ p, SwitchArm.saved g.packets p = 0#u32) : ∀ p, SwitchArm.saved g.packets p ≠ 0#u32 → LocalProof.sent (packets g p) = 1 :=
+  fun p cut => absurd (none p) cut
+
 /-- The packets 7, 8 and 9, and no others. -/
 theorem each {P : ℕ → Prop} (seven : P 7) (eight : P 8) (nine : P 9) (no : ∀ p, p ≠ 7 → p ≠ 8 → p ≠ 9 → P p) (p : ℕ) : P p := by
   by_cases a : p = 7
@@ -79,7 +95,7 @@ theorem each {P : ℕ → Prop} (seven : P 7) (eight : P 8) (nine : P 9) (no : �
       · exact c ▸ nine
       · exact no p a b c
 
-theorem gone {w : Prop} {a : Option LocalProof.Entry} (out : ¬w) : Held w a none :=
+theorem gone {w : Prop} {a : Option LocalProof.Entry} {s : U32} (out : ¬w) : Held w s a none :=
   ⟨fun _ h => (by cases h), fun h => (out h).elim⟩
 
 /-- Nothing waits at the host of a switch. -/
@@ -87,8 +103,8 @@ theorem quiet {mode node sw b ps x y z} (p : ℕ) : p ∉ LocalProof.waiting (st
   simp [LocalProof.waiting, state, LocalProof.seats, HostArm.states]
 
 /-- Both states hold the packet. -/
-theorem both {w : Prop} {a b : LocalProof.Entry} (copy : LocalProof.Copy a b) (waits : w → b.resident.transmitters = 0 ∧ a.sourceTime = b.sourceTime) :
-    Held w (some a) (some b) := ⟨fun _ e => by cases e; exact ⟨_, rfl, copy⟩, fun h => ⟨_, _, rfl, rfl, waits h⟩⟩
+theorem both {w : Prop} {a b : LocalProof.Entry} {s : U32} (copy : LocalProof.Copy s a b) (waits : w → b.resident.transmitters = 0 ∧ a.sourceTime = b.sourceTime) :
+    Held w s (some a) (some b) := ⟨fun _ e => by cases e; exact ⟨_, rfl, copy⟩, fun h => ⟨_, _, rfl, rfl, waits h⟩⟩
 
 macro "stores" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
   simp +decide [StoreProof.StoreInv, StoreProof.Distinct, StoreProof.payloadOf, state, vec_val, held, segment, $ls,*])

@@ -430,7 +430,7 @@ impl TransitionState<'_> {
             Some(stage::Opening::Roce) => self.start_roce_stage(node, parent, flow),
             Some(stage::Opening::Tcp) => {
                 let now = parent.key.time_ns;
-                match self.prepare_tcp_attempts(node, flow, now, tcp::Request::START) {
+                match self.start_tcp(node, flow, now) {
                     Ok(plan) => Ok(stage::Publication::Tcp(plan)),
                     Err(error) => Err(error),
                 }
@@ -695,17 +695,19 @@ impl TransitionState<'_> {
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         self.tcp_initial(node, parent.key.time_ns, packet, header, generator_index)?;
-        if let Err(conflict) = crate::tcp_ledger::seed_segment(&mut self.tcp_sent_segments, packet)
-        {
-            return Err(tcp_segment_conflict_error(conflict));
+        if !self.sack_endpoint(node, packet.flow, true)? {
+            if let Err(conflict) =
+                crate::tcp_ledger::seed_segment(&mut self.tcp_sent_segments, packet)
+            {
+                return Err(tcp_segment_conflict_error(conflict));
+            }
         }
         if SPRAY {
             self.spray_commit_injection(packet.flow, packet.id, parent.key.time_ns)?;
         }
         self.enqueue_source_packet(node, &packet, parent.key.time_ns)?;
         record::sourced(self, node.id, packet)?;
-        let plan =
-            self.prepare_tcp_attempts(node, packet.flow, parent.key.time_ns, tcp::Request::START)?;
+        let plan = self.start_tcp(node, packet.flow, parent.key.time_ns)?;
         self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)
     }
 
@@ -810,6 +812,9 @@ impl TransitionState<'_> {
 
         // Service has the same completion-before-delivery order at both roles.
         let target = self.packet_remote_target_for_mode::<SPRAY>(packet, link.id);
+        if sack::carries_option(packet.kind) {
+            self.forward_sack(node, &target, packet.id)?;
+        }
         self.send_host_int::<HPCC>(node, &target, packet, hpcc_outbound)?;
         let Some((state, _)) = self.hosts.entry_mut(slot) else {
             return Err(invalid_slot(node));
@@ -1096,6 +1101,11 @@ impl TransitionState<'_> {
             return Ok(());
         }
         let flow = self.flow(packet.flow)?;
+        if self.sack_host(node)?
+            && self.try_sack_arrival::<SPRAY>(node, parent, packet, children)?
+        {
+            return Ok(());
+        }
         // Select the TCP handler as part of the existing endpoint check.
         // Both directions reuse this flow lookup, including on mixed hosts.
         match packet.kind {
@@ -1221,10 +1231,27 @@ impl TransitionState<'_> {
         header: TcpDataHeader,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
+        self.tcp_data_with::<SPRAY, DCTCP, false>(node, parent, packet, header, children)
+    }
+
+    #[inline(always)]
+    fn tcp_data_with<const SPRAY: bool, const DCTCP: bool, const SACK: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
+        header: TcpDataHeader,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
         let echoed = self.echoed_choice::<SPRAY>(packet.id);
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let mut stage_causes = PendingCauses::default();
-        let (ack, ready) = {
+        let option = if SACK {
+            Some(self.sack_receive(node, packet, header)?)
+        } else {
+            None
+        };
+        let (mut ack, ready) = {
             let (state, index) = match self.host_parts_mut(node) {
                 Ok(parts) => parts,
                 Err(error) => return Err(error),
@@ -1236,7 +1263,10 @@ impl TransitionState<'_> {
                 });
             };
             let receiver = state.tcp_receivers.into_item(position);
-            let advanced = tcp::receive(node.id, receiver, header.sequence, packet.size_bytes)?;
+            let advanced = match option {
+                Some((advance, _)) => advance,
+                None => tcp::receive(node.id, receiver, header.sequence, packet.size_bytes)?,
+            };
             // Every segment of a pending inbound predecessor is certified, including duplicate and
             // out-of-order ones that do not advance the frontier, so the certificate can replay
             // the receiver exactly.
@@ -1269,9 +1299,74 @@ impl TransitionState<'_> {
                 source::claim(*state.in_service, state.tx_ready_pending),
             )
         };
+        if let Some((_, blocks)) = option {
+            self.attach_sack(node, &mut ack, blocks)?;
+        }
         self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
         self.send_reply::<SPRAY>(node, parent, &ack, echoed, ready, children)?;
         self.activate_causes::<SPRAY>(node, parent, stage_causes, children)
+    }
+
+    #[inline(never)]
+    fn try_sack_arrival<const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        packet: PacketDescriptor,
+        children: &mut Vec<Event>,
+    ) -> Result<bool, ExecutionError> {
+        match packet.kind {
+            PacketKind::TcpData(h) if self.sack_endpoint(node, packet.flow, false)? => {
+                if self.flow(packet.flow)?.dctcp {
+                    self.tcp_data_with::<SPRAY, true, true>(node, parent, &packet, h, children)?;
+                } else {
+                    self.tcp_data_with::<SPRAY, false, true>(node, parent, &packet, h, children)?;
+                }
+            }
+            PacketKind::TcpAck(_) | PacketKind::TcpSackAck(_)
+                if self.sack_endpoint(node, packet.flow, true)? =>
+            {
+                if packet.ecn_marked {
+                    self.note_marked_choice::<SPRAY>(&packet, parent)?;
+                }
+                self.deliver::<SPRAY>(node.id, parent, &packet, ArrivalDisposition::Feedback)?;
+                self.host_sack_ack::<SPRAY>(node, parent, packet, children)?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    #[inline(never)]
+    fn host_sack_ack<const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        packet: PacketDescriptor,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        let step = self.sack_step(
+            node,
+            packet.flow,
+            parent.key.time_ns,
+            sack::Input::Feedback(packet),
+        )?;
+        if let Some(timer) = step.superseded {
+            self.superseded_timers.push(timer);
+        }
+        let mut causes = PendingCauses::default();
+        if let Some(h) = step.completed {
+            self.complete_pair(
+                node,
+                &packet,
+                h.acknowledgment,
+                h.echoed_sent_time_ns,
+                h.acknowledged_bytes,
+                &mut causes,
+            )?;
+        }
+        self.install_tcp_attempts::<SPRAY>(node, parent, step.plan, children)?;
+        self.activate_causes::<SPRAY>(node, parent, causes, children)
     }
 
     fn host_tcp_ack_arrival<const SPRAY: bool, const DCTCP: bool>(
@@ -1954,13 +2049,18 @@ impl TransitionState<'_> {
                 )?;
                 Ok(true)
             }
+            PacketKind::RoceTrimmed(header) => {
+                self.host_trimmed::<SPRAY>(node, *parent, packet, header, children)?;
+                Ok(true)
+            }
             PacketKind::RoceSelectiveNack(header) => {
+                let blame = if SPRAY && self.image.trim_config().is_some() {
+                    self.trim_blame(node, packet.flow, &header)?
+                } else {
+                    header.ce_echo
+                };
                 self.host_roce_selective_feedback_arrival::<SPRAY>(
-                    node,
-                    *parent,
-                    packet,
-                    header.ce_echo,
-                    children,
+                    node, *parent, packet, blame, children,
                 )?;
                 Ok(true)
             }
@@ -1984,6 +2084,56 @@ impl TransitionState<'_> {
         }
     }
 
+    fn trim_blame(
+        &mut self,
+        node: NodeDescriptor,
+        flow: FlowId,
+        header: &crate::RoceSelectiveNackHeader,
+    ) -> Result<bool, ExecutionError> {
+        let unknown = ExecutionError::UnknownGenerator {
+            node: node.id,
+            flow,
+        };
+        let state = match self.flow_source_mut(node, flow) {
+            Ok(Some((_, state))) => state,
+            Ok(None) => return Err(unknown),
+            Err(error) => return Err(error),
+        };
+        let FlowGeneratorKind::Roce(pair) = &state.generator.kind else {
+            return Err(unknown);
+        };
+        let sender = selective::find_sender(state.selective, flow).ok_or(unknown)?;
+        Ok(crate::trim::blames_path(
+            pair.pacer.mtu_bytes,
+            sender,
+            header,
+        ))
+    }
+
+    /// A header is never a delivery. Only its reply can change host state.
+    fn host_trimmed<const SPRAY: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        parent: Event,
+        packet: &PacketDescriptor,
+        header: crate::RoceTrimmedHeader,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        endpoint(node.id, self.flow(packet.flow)?.target, packet.flow)?;
+        let echoed = self.echoed_choice::<SPRAY>(packet.id);
+        let count = self.image.nodes.len() as u64;
+        let state = match self.host_state_mut(node) {
+            Ok(state) => state,
+            Err(error) => return Err(error),
+        };
+        let reply = selective::trimmed_reply(state, node.id, count, packet, header)?;
+        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Trimmed)?;
+        if let Some((nack, ready)) = reply {
+            self.send_reply::<SPRAY>(node, parent, &nack, echoed, ready, children)?;
+        }
+        Ok(())
+    }
+
     fn has_selective_receiver(
         &self,
         node: NodeDescriptor,
@@ -2003,10 +2153,11 @@ impl TransitionState<'_> {
         node: NodeDescriptor,
         parent: Event,
         packet: &PacketDescriptor,
-        ce_echo: bool,
+        blame: bool,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        if ce_echo {
+        // Read the echo before deliver releases the packet, and before repair chooses a path.
+        if blame {
             self.note_marked_choice::<SPRAY>(packet, parent)?;
         }
         self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
@@ -2203,6 +2354,18 @@ impl TransitionState<'_> {
         Ok(())
     }
 
+    fn start_tcp(
+        &mut self,
+        node: NodeDescriptor,
+        flow: FlowId,
+        now: u64,
+    ) -> Result<TcpSendPlan, ExecutionError> {
+        if self.sack_endpoint(node, flow, true)? {
+            return Ok(self.sack_step(node, flow, now, sack::Input::Start)?.plan);
+        }
+        self.prepare_tcp_attempts(node, flow, now, tcp::Request::START)
+    }
+
     fn prepare_tcp_attempts(
         &mut self,
         node: NodeDescriptor,
@@ -2355,7 +2518,7 @@ impl TransitionState<'_> {
     }
 
     #[inline(never)]
-    pub(super) fn host_swift_feedback_arrival(
+    pub(super) fn host_swift_feedback_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
@@ -2372,14 +2535,7 @@ impl TransitionState<'_> {
             });
         }
         let full = self.observation_mode == ObservationMode::Full;
-        record::arrival(
-            self,
-            node.id,
-            packet,
-            parent.key,
-            ArrivalDisposition::Feedback,
-        )?;
-        self.mark_terminal(packet.id)?;
+        self.deliver::<SPRAY>(node.id, parent, &packet, ArrivalDisposition::Feedback)?;
         let stop_time_ns = self.image.stop_time_ns;
         let unknown = ExecutionError::UnknownGenerator {
             node: node.id,
@@ -2398,6 +2554,7 @@ impl TransitionState<'_> {
             };
             (position, sender)
         };
+        let before = sender;
         let token = sender.pacing_timer_payload;
         let table = self.swift_scale_table(node, position, &sender)?;
         let priority = flow.priority;
@@ -2438,13 +2595,18 @@ impl TransitionState<'_> {
             )?;
             (out.record, out.superseded_rto_ns)
         };
+        if SPRAY {
+            if let Some(event) = crate::swift::plb_event(&before, &sender, &table, kind, header) {
+                self.plb_ack(packet.flow, event)?;
+            }
+        }
         self.supersede(node.id, token, superseded_ns);
         pfc::host::publish(full, None, record, &mut self.mechanism_transitions);
         self.ask_card(node, parent, children)
     }
 
     #[inline(never)]
-    pub(super) fn host_swift_data_arrival(
+    pub(super) fn host_swift_data_arrival<const SPRAY: bool>(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
@@ -2459,7 +2621,6 @@ impl TransitionState<'_> {
                 node: node.id,
             });
         }
-        let now = parent.key.time_ns;
         let stop_time_ns = self.image.stop_time_ns;
         let node_count = u64::try_from(self.image.nodes.len()).unwrap_or(u64::MAX);
         let full = self.observation_mode == ObservationMode::Full;
@@ -2494,32 +2655,11 @@ impl TransitionState<'_> {
                 state.tx_ready_pending,
             )?
         };
-        record::arrival(
-            self,
-            node.id,
-            packet,
-            parent.key,
-            ArrivalDisposition::Delivered,
-        )?;
-        self.mark_terminal(packet.id)?;
+        let echoed = self.echoed_choice::<SPRAY>(packet.id);
+        self.deliver::<SPRAY>(node.id, parent, &packet, ArrivalDisposition::Delivered)?;
         pfc::host::publish(full, None, out.record, &mut self.mechanism_transitions);
         if let Some(reply) = out.reply {
-            self.insert_packet(reply, Some(now))?;
-            self.enqueue_source_packet(node, &reply, now)?;
-            record::sourced(self, node.id, reply)?;
-            if out.schedule_ready {
-                self.emit_from_host(
-                    node,
-                    parent,
-                    ChildEmission {
-                        target: node.id,
-                        kind: EventKind::TxReady,
-                        payload: reply.id,
-                        time_ns: now,
-                    },
-                    children,
-                )?;
-            }
+            self.send_reply::<SPRAY>(node, parent, &reply, echoed, out.schedule_ready, children)?;
         }
         if let Some(drain_ns) = out.drain_timer_ns {
             self.emit_from_host(

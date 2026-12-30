@@ -9,36 +9,37 @@ queue. A constant-rate source also makes its next packet, and a TCP sender logs 
 namespace LocalProof
 
 open Aeneas Aeneas.Std Result RustTime DispatchProof
-open DispatchProof.SwitchArm (packets)
+open DispatchProof.SwitchArm (packets saved)
 open DispatchProof.Completion (bound same)
 open StoreProof (specOf storeView)
 
 variable {n : Node} {A : Owned} {o : State × State} {g l : State} {S : Bool} {parent : event.Event} {children : alloc.vec.Vec event.Event}
 
 /-- Both engines give a waiting source packet its source time. -/
-theorem dated_cell {owned st en w : Prop} {a₀ b₀ : Option Entry} {x y : Entry} {t} (H : Held w (some x) (some y)) (M : Moved owned st en a₀ b₀ (some x) (some y)) (mine : owned) :
+theorem dated_cell {owned st en w : Prop} {s₀ s : U32} {a₀ b₀ : Option Entry} {x y : Entry} {t} (H : Held w s (some x) (some y)) (M : Moved owned st en s₀ s a₀ b₀ (some x) (some y)) (mine : owned) :
     let z := { x with sourceTime := t }
-    Held w (some z) (some { y with sourceTime := t }) ∧ Moved owned st en a₀ b₀ (some z) (some { y with sourceTime := t }) ∧
-      Held True (some z) (some { y with sourceTime := t }) := by
+    Held w s (some z) (some { y with sourceTime := t }) ∧ Moved owned st en s₀ s a₀ b₀ (some z) (some { y with sourceTime := t }) ∧
+      Held True s (some z) (some { y with sourceTime := t }) := by
   have idle := M.idle mine y rfl
   obtain ⟨_, e, C⟩ := H.copy y rfl
   cases e
-  have all : Held True (some { x with sourceTime := t }) (some { y with sourceTime := t }) :=
-    ⟨fun _ h => by cases h; exact ⟨_, rfl, C.near, C.fewer, C.exact⟩, fun _ => ⟨_, _, rfl, rfl, idle, rfl⟩⟩
-  refine ⟨⟨all.copy, fun _ => all.waits trivial⟩, ⟨M.count, fun h => (h mine).elim, fun h x₀ e => (M.mine h x₀ e).imp id ?_, fun _ _ h => by cases h; exact idle, fun h => (h mine).elim, fun h => (h mine).elim, fun h => (h mine).elim, fun _ _ _ _ _ => nofun⟩, all⟩
+  have all : Held True s (some { x with sourceTime := t }) (some { y with sourceTime := t }) :=
+    ⟨fun _ h => by cases h; exact ⟨_, rfl, C.sends, C.fewer, C.exact⟩, fun _ => ⟨_, _, rfl, rfl, idle, rfl⟩⟩
+  refine ⟨⟨all.copy, fun _ => all.waits trivial⟩, ⟨M.count, fun h => (h mine).elim, fun h x₀ e => (M.mine h x₀ e).imp id ?_, fun _ _ h => by cases h; exact idle, fun h => (h mine).elim, fun h => (h mine).elim, fun h => (h mine).elim, fun _ _ _ _ _ => nofun, fun h => (h mine).elim, fun h => (h mine).elim⟩, all⟩
   rintro ⟨_, h, near⟩; cases h; exact ⟨_, rfl, near⟩
 
 /-- A packet with a new source time waits at the host, if nobody transmits it. -/
 theorem dated_twin {ps ps' : Packets} {e f : Entry} {p : event.PayloadId} {t} (T : Twin n A o g l) (mine : A p.val)
     (hereG : packets g p.val = some e) (hereL : packets l p.val = some f)
     (inv : StoreProof.StoreInv StoreProof.payloadOf ps) (inv' : StoreProof.StoreInv StoreProof.payloadOf ps')
+    (len : saved ps = saved g.packets) (len' : saved ps' = saved l.packets)
     (x : specOf storeView ps = (packets g).put p.val { e with sourceTime := t }) (y : specOf storeView ps' = (packets l).put p.val { f with sourceTime := t }) :
     Twin n A o { g with packets := ps } { l with packets := ps' } ∧ New ps ps' p := by
   have H := T.held p.val
   have M := T.moved p.val
   rw [hereG, hereL] at H M
   have cell := dated_cell (t := t) H M mine
-  refine ⟨T.restore' inv inv' (fun q H M => ?_) (fun q z h => .inl ?_) (fun q _ idle => .inr ?_) (fun q h => ?_) (fun q h => ?_), ?_⟩
+  refine ⟨T.restore' inv inv' (fun q H M => ?_) (fun q => len' ▸ T.bare q) (fun q z h => .inl ?_) (fun q _ idle => .inr ?_) (fun q h => ?_) (fun q h => ?_), ?_⟩
   rotate_left 2
   · rw [y]
     unfold StoreSpec.Map.put
@@ -46,7 +47,7 @@ theorem dated_twin {ps ps' : Packets} {e f : Entry} {p : event.PayloadId} {t} (T
     · subst h; obtain ⟨_, eq, none'⟩ := idle; cases hereL.symm.trans eq; exact ⟨_, ite_eq_left rfl, none'⟩
     · simpa [h] using show ∃ y, packets l q = some y ∧ y.resident.transmitters = 0 from idle
   rotate_right 2
-  · rw [x, y]
+  · rw [x, y, len]
     unfold StoreSpec.Map.put
     by_cases h : q = p.val
     · subst h; simpa using ⟨cell.1, cell.2.1⟩
@@ -67,7 +68,7 @@ theorem dated_twin {ps ps' : Packets} {e f : Entry} {p : event.PayloadId} {t} (T
     · simp [e] at h
     · simpa [e] using h
   · unfold New
-    rw [x, y]
+    rw [x, y, len]
     simpa [StoreSpec.Map.put] using cell.2.2
 
 /-- Both engines read the same source packet, and give it its source time. -/
@@ -82,21 +83,11 @@ theorem source_packet_agree {p : event.PayloadId} {t} (T : Twin n A o g l) (mine
   have key : e.descriptor.id = p := by
     obtain ⟨r, i, rfl⟩ := Option.map_eq_some_iff.mp (show (storeView g.packets p.val).map StoreProof.entryOf = some e from hereG)
     exact UScalar.eq_of_val_eq (StoreProof.packet_store_ops.keys _ T.store _ r i)
-  have ⟨T', new⟩ := dated_twin T mine hereG hereL inv inv' x' y'
+  have ⟨T', new⟩ := dated_twin T mine hereG hereL inv inv' x'.1 y'.1 x'.2 y'.2
   have eq := (C.exact ((T.moved p.val).idle mine _ hereL)).1
   exact ⟨eq, ⟨key, f, hereL, eq.symm⟩, T', key ▸ new⟩
 
-theorem same_hosts {x : State} {h} (e : h = x.hosts) : { x with hosts := h } = x := by subst e; rfl
-
-/-- Both engines find the same sender of a flow, which starts at the host. -/
-@[agree] theorem source_position_agree {flow} (T : Twin n A o g l) :
-    Agree (Step fun a b x y => a = b ∧ x = g ∧ y = l ∧ ∀ p, a = some p → owns o.1.image n flow = true)
-      (scalar.TransitionState.source_position g n flow) (scalar.TransitionState.source_position l n flow) := by
-  unfold scalar.TransitionState.source_position
-  walk
-  · obtain rfl := index_same ‹_›; exact same_hosts ‹_›
-  · obtain rfl := index_same ‹_›; exact same_hosts ‹_›
-  · subst_vars; exact owned T ‹_› ‹_›
+theorem New.moved {a b a' b' : Packets} {p : event.PayloadId} (h : New a b p) (e : a' = a) (e' : b' = b) : New a' b' p := e ▸ e' ▸ h
 
 /-- A packet joins the queue of a host, and its service or its successor is scheduled. -/
 @[agree] theorem depart_agree {q ps ps' serv pend seq next node packet} {R : Type} {like queue} {h h' : R → scalar.HostStore} (T : Twin n A o g l)
@@ -215,7 +206,7 @@ def Starts (n : Node) (net : image.SimulationImage) (d : Packet) : Prop := image
     | true => exact .inr (starts rfl y here)
   clear starts
   unfold scalar.host.TransitionState.host_packet_arrival
-  walk <;> first | exact ‹∀ p : Usize, some _ = some p → owns _ _ _ = true› _ rfl | exact .inl rfl | exact .inr ‹Starts _ _ _›
+  walk <;> first | exact New.moved ‹_› ‹_› ‹_› | exact ‹∀ p : Usize, some _ = some p → owns _ _ _ = true› _ rfl | exact .inl rfl | exact .inr ‹Starts _ _ _›
 
 /-- **A packet that starts at host `n` does the same on the state of its worker**: the same events, the same records,
     and the worker's state is still the part of the serial state. `fresh`: nobody transmits the packet before it starts. -/
@@ -230,12 +221,12 @@ theorem host_packet_arrival_same {c c' : alloc.vec.Vec event.Event} {g' l' : Sta
 /-- **A packet that starts at another host keeps the part of `n`.** `absent`: only the worker of its host has the packet. -/
 theorem host_packet_arrival_elsewhere {m : Node} {k k' : State} {c c' : alloc.vec.Vec event.Event} {g' : State} (P : Part n g l) (Q : Part m g k)
     (host : m.kind = .Host) (apart : Apart m n) (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
-    (absent : packets l parent.payload.val = none)
+    (absent : packets l parent.payload.val = none) (single : ∀ p, saved g.packets p ≠ 0#u32 → sent (packets g p) = 1)
     (fresh : ∀ y, packets k parent.payload.val = some y → y.resident.transmitters = 0)
     (starts : S = true → ∀ y, packets k parent.payload.val = some y → Starts m g.image y.descriptor)
     (serial : scalar.host.TransitionState.host_packet_arrival S g m parent children = ok (.Ok (), g', c))
     (local' : scalar.host.TransitionState.host_packet_arrival S k m parent children = ok (.Ok (), k', c')) :
     Part n g' l :=
-  (host_packet_arrival_same Q host fresh starts serial local').2.keeps P apart share (fun _ h y at' => by cases h; cases absent.symm.trans at') fun _ h => h ▸ absent
+  (host_packet_arrival_same Q host fresh starts serial local').2.keeps P apart share (fun _ h y at' => by cases h; cases absent.symm.trans at') (fun _ h => h ▸ absent) single
 
 end LocalProof

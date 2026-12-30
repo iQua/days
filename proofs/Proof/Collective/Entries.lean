@@ -1,3 +1,4 @@
+import Proof.Collective.Position
 import Proof.Collective.Acyclic
 import Proof.Collective.Lowering
 import Proof.Collective.WaitsModel
@@ -21,10 +22,6 @@ def keysOf : PKeys → List SKey
 
 /-! ## Key operations -/
 
-theorem phase_disc_eq (p q : days_executor.image.CollectivePhase) :
-    (UScalar.cast .U8 (read_discriminant p) = UScalar.cast .U8 (read_discriminant q)) ↔ p = q := by
-  cases p <;> cases q <;> simp [read_discriminant, RustTime.image.CollectivePhase.read_discriminant]
-
 theorem same_spec (a b : SKey) :
     ∃ r, scenario.compile.entries.same a b = ok r ∧ (r = true ↔ a = b) := by
   unfold scenario.compile.entries.same
@@ -32,22 +29,21 @@ theorem same_spec (a b : SKey) :
   | Collective c d s =>
     cases b with
     | Collective c' d' s' =>
-      obtain ⟨p, ch, r, st⟩ := s
-      obtain ⟨p', ch', r', st'⟩ := s'
-      simp only [lift, bind_ok]
+      have inj := position_injective s s'
+      obtain ⟨p, ch, r, st, hs⟩ : ∃ p ch r st, positionWords s = (p, ch, r, st) :=
+        ⟨_, _, _, _, rfl⟩
+      obtain ⟨p', ch', r', st', hs'⟩ : ∃ p ch r st, positionWords s' = (p, ch, r, st) :=
+        ⟨_, _, _, _, rfl⟩
+      simp only [hs, hs', Prod.mk.injEq] at inj
+      simp only [seed_fields_spec, hs, hs', lift, bind_ok,
+        scenario.compile.StageKey.Collective.injEq, ← inj]
       by_cases h1 : c = c'
       · by_cases h2 : d = d'
         · by_cases h3 : p = p'
-          · subst h1 h2 h3
-            simp only [ite_true]
-            by_cases h4 : ch = ch'
-            · by_cases h5 : r = r'
-              · subst h4 h5; simp
-              · simp [h5]
-            · simp [h4]
-          · have : ¬ UScalar.cast .U8 (read_discriminant p) = UScalar.cast .U8 (read_discriminant p') :=
-              fun h => h3 ((phase_disc_eq p p').mp h)
-            simp [h1, h2, this, h3]
+          · by_cases h4 : ch = ch'
+            · by_cases h5 : r = r' <;> simp [h1, h2, h3, h4, h5]
+            · simp [h1, h2, h3, h4]
+          · simp [h1, h2, h3]
         · simp [h1, h2]
       · simp [h1]
     | Compute _ _ => simp
@@ -174,7 +170,7 @@ theorem u32_of_val (x : U32) : u32 x.val = x := by
 def toR (ordOf : String → U64) : DKey → SKey
   | .compute nm r => .Compute (ordOf nm) (u32 r)
   | .stage nm pos => .Collective (ordOf nm) 0#u64
-      ⟨phaseOf pos.phase, u32 pos.channel, u32 pos.rank, u32 pos.step⟩
+      (.Message { phase := phaseOf pos.phase, channel := u32 pos.channel, rank := u32 pos.rank, step := u32 pos.step })
 
 /-- A spec key's components fit their Rust words. -/
 def Fits : DKey → Prop
@@ -211,7 +207,8 @@ theorem toR_inj (ordOf : String → U64) (k1 k2 : DKey) (f1 : Fits k1) (f2 : Fit
       simp only [toR, scenario.compile.StageKey.Collective.injEq] at h
       obtain ⟨ho, -, hp⟩ := h
       have ha : a = b := hname ho
-      simp only [scenario.compile.CollectiveStagePosition.mk.injEq] at hp
+      simp only [scenario.compile.rendezvous.StagePlace.Message.injEq,
+        scenario.compile.CollectiveStagePosition.mk.injEq] at hp
       obtain ⟨hph, hc, hr, hs⟩ := hp
       obtain ⟨c1, r1, s1⟩ := f1
       obtain ⟨c2, r2, s2⟩ := f2
@@ -573,7 +570,7 @@ theorem ring_loop_spec {ordOf : String → U64} {V : DKey → Prop} (hinj : Inj 
     (roomI : I.length + (C.c - j.val) < Usize.max) :
       ∃ res, scenario.compile.entries.ring_completion_loop ordinal rank dedup semantic.issue_order
           semantic.algorithm semantic.flow_count semantic.sources semantic.sinks semantic.priority
-          semantic.traffic semantic.name semantic.after semantic.shape semantic.chunk layout n
+          semantic.traffic semantic.name semantic.after semantic.shape semantic.chunk semantic.rendezvous layout n
           (phaseOf (lastPhase C)) step pkL pkI bytes j = ok res ∧
         (isum (foldI dedup I (ringRecv nm C rank.val j.val)) ≤ U64.max →
           ∃ pkL' pkI' b', res = .Ok (pkL', pkI', b') ∧

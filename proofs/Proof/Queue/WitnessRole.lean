@@ -25,7 +25,7 @@ theorem listLine : Line listOps id where
   count q short := by
     have h : q.length < 2 ^ UScalarTy.U64.numBits := by
       rw [UScalarTy.U64_numBits_eq]; rw [U64.max_eq] at short; simp only [id] at short; omega
-    exact ⟨_, dif_pos h, UScalar.ofNatCore_val_eq h⟩
+    exact ⟨_, dite_eq_left h, UScalar.ofNatCore_val_eq h⟩
   append _ _ := ⟨_, rfl, rfl⟩
   put _ _ _ _ := ⟨_, rfl, rfl⟩
 
@@ -42,7 +42,7 @@ theorem monitored : ∃ count : U64, count.val = 4 ∧
     ∃ p h out b' pending' drops' w', p.val = (traffic incoming crossed).priority ∧
       scalar.queue.arrive Storage.bounded OrderedSet.ops listOps pauseEvent 0#u64 crossed.2
         crossed.1 (some 5#u64) .TailDrop 100#u64 0#u64 initial
-        ⟨some (sets BoundedSet.empty), some 14#u64, some 19#u64⟩ false 0#u64 waiting .Tail =
+        ⟨some (sets BoundedSet.empty), some 14#u64, some 19#u64⟩ false 0#u64 waiting .Tail none =
           ok (out, b', pending', drops', w') ∧
       AdmissionView Slice.val initial 12#u64 (trafficOf firstQueue) (mask BoundedSet.empty)
         (some 14#u64) (some 19#u64) false 0#u64 pauseEvent (some 5#u64) p h

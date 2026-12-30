@@ -20,7 +20,9 @@ mod placement;
 mod ports;
 mod qp;
 mod recursive;
+mod rendezvous;
 mod route;
+pub(crate) mod sack;
 mod selective;
 mod senders;
 mod source;
@@ -31,6 +33,7 @@ mod structure;
 pub mod swift;
 mod tcp;
 mod trees;
+pub mod trim;
 mod wfq;
 
 use pfc::reserve;
@@ -318,7 +321,10 @@ impl FlowIndex {
                     .note(event.key.origin_node);
                 continue;
             }
-            if !matches!(packet.kind, PacketKind::TcpAck(_)) {
+            if !matches!(
+                packet.kind,
+                PacketKind::TcpAck(_) | PacketKind::TcpSackAck(_)
+            ) {
                 continue;
             }
             let Some(slot) = dense_flow_slot(image, packet.flow) else {
@@ -846,6 +852,7 @@ fn validate_passes(
     }
     let has_preloaded_arrivals = validate_generators(image, &flow_index)?;
     spray::validate_spray_image(image)?;
+    sack::validate(image, &flow_index)?;
     validate_backend_capabilities(image, backend)?;
     // The image is immutable. Derive the executable residents once, in packet
     // order, and reuse the slice through the last capacity check that needs it.
@@ -894,6 +901,24 @@ fn validate_backend_capabilities(
 ) -> Result<(), ValidationError> {
     if !matches!(backend, Backend::Metal | Backend::Cuda) {
         return Ok(());
+    }
+    if image.has_sack() {
+        let neighbor = if image.has_plb() {
+            Some("PLB")
+        } else if image.has_selective_roce() {
+            Some("selective RoCE")
+        } else if crate::scalar::image_has_swift(image) {
+            Some("Swift")
+        } else if crate::scalar::image_has_hpcc(image) {
+            Some("HPCC")
+        } else {
+            None
+        };
+        if let Some(name) = neighbor {
+            return Err(ValidationError::new(format!(
+                "{backend} cannot combine TCP SACK with {name}"
+            )));
+        }
     }
     // Metal and CUDA support RoCE, link and host PFC, separate feedback classes, TCP and
     // RoCE collectives, compute stages and same-server notifications. Their join counters can
@@ -1079,6 +1104,11 @@ impl pfc::forecast::Transport for TransportFrames<'_> {
         resident_data(self.image, self.index, id)
     }
     fn reply_size(&self, flow: &FlowDescriptor) -> u64 {
+        let host =
+            &self.image.host_states[self.image.nodes[flow.target.0 as usize].state_slot as usize];
+        if let Some(receiver) = host_tcp_receiver(host, flow.id) {
+            return sack::max_ack(self.image, flow.id, receiver.ack_size_bytes);
+        }
         roce_feedback_max_bytes(self.image, flow)
     }
 }
@@ -1931,6 +1961,7 @@ fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError>
     for packet in &image.initial_packets {
         match packet.kind {
             PacketKind::RoceData(_)
+            | PacketKind::RoceTrimmed(_)
             | PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
             | PacketKind::RoceSelectiveAck(_)
@@ -1951,7 +1982,7 @@ fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError>
                 let generator = ascending_generator(source_state, flow.id).ok_or_else(invalid)?;
                 if let Some(sel) = source_state.selective_sender(flow.id) {
                     let peer = roce_selective_receiver(image, flow).ok_or_else(invalid)?;
-                    selective::packet(packet, generator, sel, peer).map_err(|error| match error {
+                    selective::packet(packet, generator, sel, peer,image.trim_config()).map_err(|error| match error {
                         qp::PacketRefusal::Inconsistent => invalid(),
                         qp::PacketRefusal::ReplySize(size) => ValidationError::new(format!(
                             "RoCE selective reply {:?} of flow {:?} has size {}, expected receiver ack_size_bytes {}",
@@ -1962,7 +1993,9 @@ fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError>
                 }
                 if matches!(
                     packet.kind,
-                    PacketKind::RoceSelectiveAck(_) | PacketKind::RoceSelectiveNack(_)
+                    PacketKind::RoceSelectiveAck(_)
+                        | PacketKind::RoceSelectiveNack(_)
+                        | PacketKind::RoceTrimmed(_)
                 ) {
                     return Err(invalid());
                 }
@@ -2411,6 +2444,7 @@ fn validate_generators(
     let mut roce_selective_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut swift_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut tcp_receivers = BTreeMap::new();
+    let mut handshake = false;
     let mut collective_positions = BTreeMap::<CollectivePosition, crate::FlowId>::new();
     let mut tcp_attempt_owners = BTreeMap::new();
     let mut compute_positions = BTreeMap::<(u64, u32), crate::FlowId>::new();
@@ -2598,6 +2632,10 @@ fn validate_generators(
             }
 
             if let Some(stage) = generator.stage {
+                handshake |= match stage.role {
+                    crate::StageRole::Collective(c) => c.rendezvous.is_some(),
+                    crate::StageRole::Compute(c) => c.consumption_of().is_some(),
+                };
                 validate_collective_stage(
                     image,
                     flow_index,
@@ -2913,10 +2951,18 @@ fn validate_generators(
     }
     // Each collective stage inserted its position above. An orphaned seeded table
     // still needs checking even when no stage names a collective.
-    if !collective_positions.is_empty() || !image.seeded_all_to_alls.is_empty() {
+    if handshake || !collective_positions.is_empty() || !image.seeded_all_to_alls.is_empty() {
+        let mut messages = rendezvous::Messages::new(image, flow_index);
+        if handshake {
+            messages
+                .fold(image, &mut collective_positions)
+                .ok_or_else(|| {
+                    ValidationError::new("invalid rendezvous connection or stage dependencies")
+                })?;
+        }
         validate_collective_partitions(
             image,
-            flow_index,
+            &messages,
             &collective_positions,
             &compute_positions,
         )?;
@@ -3193,21 +3239,37 @@ fn validate_stage_streams(image: &SimulationImage) -> Result<(), ValidationError
 #[inline(never)]
 fn validate_collective_partitions(
     image: &SimulationImage,
-    index: &FlowIndex,
+    index: &rendezvous::Messages,
     positions: &BTreeMap<CollectivePosition, crate::FlowId>,
     computes: &BTreeMap<(u64, u32), crate::FlowId>,
 ) -> Result<(), ValidationError> {
     use crate::CollectiveChunkPolicy as Chunk;
     let mut collectives = BTreeMap::<u64, CollectivePartitionState>::new();
     // Canonical stage tables preserve generator order. No transport state is needed here.
-    for record in image
-        .host_states
-        .iter()
-        .flat_map(|h| h.stages.iter().flatten())
-    {
+    let folded = !index.rows.is_empty();
+    let hosts = if folded { &[][..] } else { &image.host_states };
+    let plain = hosts.iter().flat_map(|h| h.stages.iter().flatten());
+    for record in plain.chain(index.rows.values()) {
         let crate::StageRole::Collective(stage) = &record.role else {
             continue;
         };
+        if rendezvous::grant(stage) {
+            continue;
+        }
+        if stage.rendezvous.is_some()
+            && is_ring_algorithm(stage.algorithm)
+            && !trees::ordinary_entry(stage)
+        {
+            let get = |id| index.generator_for_flow(image, id);
+            let id = positions[&rendezvous::position(*stage)];
+            let inline = InlinePredecessors {
+                local: record.dependencies.local.one().and_then(get),
+                inbound: record.dependencies.inbound.one().and_then(get),
+            };
+            validate_ring_step(get(id).expect("projected generator"), *stage, inline, |p| {
+                positions.get(&p).copied()
+            })?;
+        }
         let state =
             collectives
                 .entry(stage.collective_id)
@@ -3243,7 +3305,7 @@ fn validate_collective_partitions(
         })?;
     }
 
-    let mut check_group_exits = false;
+    let mut check_group_exits = folded;
     let mut hierarchy_width = 0;
     let mut nvls_domain = None;
     for (collective_id, state) in &collectives {
@@ -3262,14 +3324,14 @@ fn validate_collective_partitions(
             let domain = match nvls_domain {
                 Some(domain) => domain,
                 None => {
-                    let domain = nvls::domain(image, index, &collectives, computes)?;
+                    let domain = nvls::domain(image, index.index, &collectives, computes)?;
                     nvls_domain = Some(domain);
                     domain
                 }
             };
             hierarchy_width = nvls::check(
                 image,
-                index,
+                index.index,
                 positions,
                 computes,
                 *collective_id,
@@ -3436,6 +3498,9 @@ fn validate_tcp_segment_ledger(image: &SimulationImage) -> Result<(), Validation
         let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
             continue;
         };
+        if image.sack_sender(generator.flow).is_some() {
+            continue;
+        }
         tcp::cover(&ledger, generator.flow, &tcp).map_err(|gap| match gap {
             tcp::LedgerGap::Missing(sequence) => incomplete_tcp_segment_ledger(
                 generator.flow,
@@ -3638,7 +3703,12 @@ fn validate_collective_stage(
         collective.rank,
         collective.step,
     );
-    if let Some(previous_flow) = positions.insert(position, flow.id) {
+    if let Some(previous_flow) = collective
+        .rendezvous
+        .is_none()
+        .then(|| positions.insert(position, flow.id))
+        .flatten()
+    {
         return Err(ValidationError::new(format!(
             "flow {:?} has duplicate collective stage position ({}, {:?}, {}, {}, {}), already owned by flow {:?}",
             flow.id,
@@ -3747,6 +3817,9 @@ fn validate_collective_stage(
     }
     let inline = validate_stage_dependencies(image, flow_index, state, flow, stage)?;
 
+    if collective.rendezvous.is_some() {
+        return Ok(());
+    }
     if collective.algorithm == Algorithm::NvlsAllReduce {
         return if collective.phase == Phase::Reduce {
             validate_entry_predecessors(image, flow_index, flow, dependencies, inline)
@@ -3790,31 +3863,38 @@ fn validate_collective_stage(
     if !ring || collective.step == 1 && first_phase {
         return validate_entry_predecessors(image, flow_index, flow, dependencies, inline);
     }
+    validate_ring_step(generator, collective, inline, |pos| {
+        flow_index.collective_stage(image, pos).map(|g| g.flow)
+    })
+}
+
+fn validate_ring_step(
+    generator: StagedGenerator<'_>,
+    collective: crate::CollectiveStageIdentity,
+    inline: InlinePredecessors<'_>,
+    at: impl FnOnce(CollectivePosition) -> Option<crate::FlowId>,
+) -> Result<(), ValidationError> {
+    use crate::{CollectiveChannelPolicy as Channels, CollectivePhase as Phase};
     let final_step = collective.group_size - 1;
     let (phase, step) = if collective.step > 1 {
         (collective.phase, collective.step - 1)
     } else {
         (Phase::ReduceScatter, final_step)
     };
-    let expected_local = flow_index
-        .collective_stage(
-            image,
-            (
-                collective.collective_id,
-                phase,
-                collective.channel,
-                collective.rank,
-                step,
-            ),
-        )
-        .map(|candidate| candidate.flow);
+    let expected_local = at((
+        collective.collective_id,
+        phase,
+        collective.channel,
+        collective.rank,
+        step,
+    ));
     let recurrence_error = || {
         ValidationError::new(format!(
             "flow {:?} collective predecessor identities do not match the declared algorithm recurrence",
-            flow.id
+            generator.flow
         ))
     };
-    if expected_local.is_none() || dependencies.local.one() != expected_local {
+    if expected_local.is_none() || inline.local.map(|g| g.flow) != expected_local {
         return Err(recurrence_error());
     }
     let local = inline
@@ -3842,7 +3922,7 @@ fn validate_collective_stage(
     {
         return Err(ValidationError::new(format!(
             "flow {:?} collective inbound predecessor does not deliver the declared chunk to its source",
-            flow.id
+            generator.flow
         )));
     }
     // One collective, one fabric transport: its fabric stages share one traffic key. A stage
@@ -3855,7 +3935,7 @@ fn validate_collective_stage(
     if fabric_mismatch(inbound.0) || fabric_mismatch(local) {
         return Err(ValidationError::new(format!(
             "flow {:?} collective predecessors use another transport",
-            flow.id
+            generator.flow
         )));
     }
     Ok(())
@@ -4226,7 +4306,9 @@ fn validate_compute_stage(
     }
 
     let inline = validate_stage_dependencies(image, flow_index, state, flow, stage)?;
-    validate_entry_predecessors(image, flow_index, flow, dependencies, inline)?;
+    if compute.consumption_of().is_none() {
+        validate_entry_predecessors(image, flow_index, flow, dependencies, inline)?;
+    }
     let emission = generator.next_emission;
     let consistent = match emission.status {
         GeneratorStatus::Blocked => {
@@ -4331,7 +4413,9 @@ fn validate_entry_predecessors(
     let local_collective = |id| -> Result<Option<(u64, u32)>, ValidationError> {
         match role_of(inline.local, id).ok_or_else(shape_error)? {
             crate::StageRole::Compute(_) => Ok(None),
-            crate::StageRole::Collective(stage) if is_completion_stage(stage) => {
+            crate::StageRole::Collective(stage)
+                if stage.rendezvous.is_some() || is_completion_stage(stage) =>
+            {
                 Ok(Some((stage.collective_id, stage.rank)))
             }
             crate::StageRole::Collective(_) => Err(shape_error()),
@@ -4344,6 +4428,9 @@ fn validate_entry_predecessors(
         let Some(crate::StageRole::Collective(inbound)) = role_of(inline.inbound, id) else {
             return Err(shape_error());
         };
+        if inbound.rendezvous.is_some() {
+            continue;
+        }
         if inbound.phase == crate::CollectivePhase::Reduce {
             // The only reduction input at an entry is a contribution to
             // this group's private timer. Check its slot at partition time.
@@ -4595,7 +4682,7 @@ fn validate_packets_and_derive_delays(
         match path {
             Some(path) => packets::Way::Chosen(path),
             None if spray::is_sprayed_packet(image, packet) => {
-                packets::Way::Any(hops(flow, !packet.kind.is_data()))
+                packets::Way::Any(hops(flow, !packet.kind.travels_forward()))
             }
             None => packets::Way::Fixed,
         }
@@ -4624,6 +4711,17 @@ fn validate_packets_and_derive_delays(
         &mut note,
     )
     .map_err(packets::SenderRefusal::report)?;
+    if let Some(config) = image.trim_config() {
+        packets::shortened(
+            &image.links,
+            &image.flows,
+            &image.host_states,
+            image.spray.is_some(),
+            config.size_bytes,
+            &hops,
+            &mut note,
+        );
+    }
     Ok(derived)
 }
 
@@ -4694,6 +4792,22 @@ fn validate_card(
     }
 }
 
+/// Marking at departure needs a pair with selective recovery, and it has no credits beside it.
+fn departure(network: &SimulationImage) -> Result<(), &'static str> {
+    if !network.marks_at_departure() {
+        return Ok(());
+    }
+    if !network.has_selective_roce() {
+        return Err("switch.ecn_mark = departure needs a selective RoCE pair");
+    }
+    if crate::device_pfc::switches_have_credit(&network.switch_states)
+        || crate::device_pfc::hosts_have_credit(&network.host_states)
+    {
+        return Err("switch.ecn_mark = departure does not support link credits");
+    }
+    Ok(())
+}
+
 fn validate_owned_service_state(
     image: &SimulationImage,
     flow_index: &FlowIndex,
@@ -4743,7 +4857,20 @@ fn validate_owned_service_state(
         validate_card(image, owner.id, state)?;
     }
 
+    departure(image).map_err(ValidationError::new)?;
+    let trim = image.trim_config();
+    if let Some(config) = trim {
+        trim::check(image, &config)?;
+    }
     let room = |owner: &NodeDescriptor, queue_index: usize, queue: &crate::SwitchQueueState| {
+        if !trim::alike(queue, trim) {
+            return Err(ValidationError::new(
+                "switch.trim must be identical on all ports",
+            ));
+        }
+        if let Some(port) = queue.trim_state() {
+            trim::check_port(image, queue, port)?;
+        }
         if queue.drop_mark == crate::DropMarkPolicy::TailDrop {
             if let Some(limit) = backend.capacity_limit() {
                 if queue.queue_capacity_packets > limit {
@@ -4780,13 +4907,7 @@ fn validate_owned_service_state(
                    queue_index: usize,
                    queue: &crate::SwitchQueueState,
                    egress_id: LinkId| {
-        validate_payload_egress(
-            image,
-            owner.id,
-            egress_id,
-            "switch queue",
-            queue.queue.iter().copied(),
-        )?;
+        validate_payload_egress(image, owner.id, egress_id, "switch queue", queue.waiting())?;
         if let Some(payload) = queue.in_service {
             validate_payload_egress(
                 image,
@@ -4810,52 +4931,55 @@ fn validate_owned_service_state(
                 owner.id
             )));
         }
-        if queue.tx_ready_pending && queue.queue.is_empty() {
+        let high = queue.trim_state().is_some_and(|trim| !trim.high.is_empty());
+        if queue.tx_ready_pending && queue.queue.is_empty() && !high {
             return Err(ValidationError::new(format!(
                 "switch node {:?} queue {queue_index} has TxReady pending with an empty queue",
                 owner.id
             )));
         }
-        let has_eligible_packet = if let Some(credit) = queue.credit_state() {
-            // Zero quantum is invalid, but the grant check comes later.
-            if let Some(egress) = credit.egress.filter(|e| e.unit_bytes == 0) {
-                !queue.queue.is_empty() && egress.available_credits != 0
+        let has_eligible_packet = high
+            || if let Some(credit) = queue.credit_state() {
+                // Zero quantum is invalid, but the grant check comes later.
+                if let Some(egress) = credit.egress.filter(|e| e.unit_bytes == 0) {
+                    !queue.queue.is_empty() && egress.available_credits != 0
+                } else {
+                    let read = |id| {
+                        *packet(image, id)
+                            .expect("owned-state validation established queue payloads")
+                    };
+                    crate::scalar::credit::next(
+                        queue.queue.front().copied(),
+                        credit.egress,
+                        &queue.scheduler,
+                        |id| Ok(read(id)),
+                        || {
+                            let packets = queue.queue.iter().copied().map(read).collect::<Vec<_>>();
+                            let mut candidate = queue.scheduler.clone();
+                            Ok(crate::scalar::scheduler_select_position(
+                                &mut candidate,
+                                &packets,
+                                owner.id,
+                            )?
+                            .map(|(position, _)| packets[position]))
+                        },
+                    )
+                    .is_ok_and(|winner| winner.is_some())
+                }
             } else {
-                let read = |id| {
-                    *packet(image, id).expect("owned-state validation established queue payloads")
-                };
-                crate::scalar::credit::next(
-                    queue.queue.front().copied(),
-                    credit.egress,
-                    &queue.scheduler,
-                    |id| Ok(read(id)),
-                    || {
-                        let packets = queue.queue.iter().copied().map(read).collect::<Vec<_>>();
-                        let mut candidate = queue.scheduler.clone();
-                        Ok(crate::scalar::scheduler_select_position(
-                            &mut candidate,
-                            &packets,
-                            owner.id,
-                        )?
-                        .map(|(position, _)| packets[position]))
+                pfc::ready::eligible(
+                    queue.queue.as_slices(),
+                    queue.pfc_state().map(|pfc| &pfc.paused_by_controller),
+                    BTreeSet::is_empty,
+                    |id| {
+                        let packet = packet(image, id)
+                            .expect("owned-state validation established queue payloads");
+                        let flow =
+                            flow(image, packet.flow).expect("packet validation established flow");
+                        Some((flow, packet))
                     },
                 )
-                .is_ok_and(|winner| winner.is_some())
-            }
-        } else {
-            pfc::ready::eligible(
-                queue.queue.as_slices(),
-                queue.pfc_state().map(|pfc| &pfc.paused_by_controller),
-                BTreeSet::is_empty,
-                |id| {
-                    let packet = packet(image, id)
-                        .expect("owned-state validation established queue payloads");
-                    let flow =
-                        flow(image, packet.flow).expect("packet validation established flow");
-                    Some((flow, packet))
-                },
-            )
-        };
+            };
         if pfc::ready::missing(
             has_eligible_packet,
             queue.in_service,
@@ -5033,6 +5157,9 @@ fn visit_packet_placements(
             NodeKind::Switch => {
                 for queue in &image.switch_states[owner.state_slot as usize].queues {
                     queue_positions(&queue.queue, queue.in_service);
+                    if let Some(trim) = queue.trim_state() {
+                        queue_positions(&trim.high, None);
+                    }
                 }
             }
         }
@@ -5063,6 +5190,9 @@ fn tcp_future_data_max_frame(
     generator: &crate::FlowGeneratorState,
     tcp: crate::TcpGenerator,
 ) -> u64 {
+    if image.sack_sender(generator.flow).is_some() {
+        return tcp.mss_bytes.min(tcp.total_bytes - tcp.highest_ack);
+    }
     let mut packets = flow_index.packets_for_flow(image, generator.flow);
     tcp_ledger_limit(generator.next_emission.status, tcp, || packets.next())
 }
@@ -5159,8 +5289,11 @@ fn drr_generator_frames(
 ) -> Result<(u64, u64), ValidationError> {
     if let FlowGeneratorKind::Tcp(tcp) = generator.kind {
         let data = tcp_future_data_max_frame(image, flow_index, generator.generator, tcp);
-        let ack = if data != 0 || tcp.bytes_in_flight != 0 {
-            tcp.ack_size_bytes
+        let ack = if data != 0
+            || tcp.bytes_in_flight != 0
+            || (image.sack_sender(flow.id).is_some() && live_tcp_data(image, flow_index, flow.id))
+        {
+            sack::max_ack(image, flow.id, tcp.ack_size_bytes)
         } else {
             0
         };
@@ -5247,7 +5380,7 @@ fn index_drr_residents(image: &SimulationImage, bounds: &mut DrrFrameBounds) {
             return;
         }
         let Some(route) = routes
-            .entry((flow.id, packet.kind.is_data()))
+            .entry((flow.id, packet.kind.travels_forward()))
             .or_insert_with(|| {
                 // Cache disjoint routes too, so later placements need no further scan.
                 if !links.iter().any(|link| bounds.egresses.contains_key(link)) {
@@ -5645,7 +5778,8 @@ fn validate_drop_mark_policy(
     })?;
     match queue.drop_mark {
         crate::DropMarkPolicy::TailDrop => Ok(()),
-        crate::DropMarkPolicy::EcnRamp(policy) => {
+        crate::DropMarkPolicy::EcnRamp(policy)
+        | crate::DropMarkPolicy::EcnRampAtDeparture(policy) => {
             crate::ecn_ramp::ecn_ramp_policy_check(&policy).map_err(|reason| {
                 ValidationError::new(format!(
                     "switch node {owner:?} queue {queue_index} ECN ramp {reason}"
@@ -5721,6 +5855,11 @@ fn validate_payload_egress(
             ))
         })?;
         let flow = flow(image, packet.flow).expect("packet validation established the flow");
+        if !trim::held(packet, owner, flow.source) {
+            return Err(ValidationError::new(
+                "switch.trim header cannot originate on a host",
+            ));
+        }
         let actual_egress = packet_egress_at(image, flow, packet, owner);
         if actual_egress != Some(expected_egress) {
             return Err(ValidationError::new(format!(
@@ -5929,6 +6068,9 @@ fn validate_events(
                     }
                 }
                 EventKind::RemoteArrival => {
+                    if !trim::arrives(packet, origin.kind, event.target, flow.target) {
+                        return Err(ValidationError::new("switch.trim header has an invalid hop"));
+                    }
                     if packet.kind == PacketKind::StageNotify {
                         // A stage notify crosses its host pair's lane, source to target.
                         let on_lane = lane_channels.iter().any(|channel_index| {
@@ -5985,36 +6127,31 @@ fn validate_events(
                             )));
                         }
                     } else {
-                        let decoded = spray::live_sprayed_path(image, packet);
-                        let route = match &decoded {
-                            Some(path) => &path.links[..path.len as usize],
-                            None => packet_route(flow, packet.kind),
-                        };
-                        if !route.iter().any(|link_id| {
+                        // The packet crossed one link of its route, from the origin straight to the target.
+                        let crossed = routed_arrival_link(image, *event, packet);
+                        let Some(incoming) = crossed.filter(|link| {
                             declared_route_channels.contains(&(
                                 origin.id,
                                 event.target,
                                 EventKind::RemoteArrival,
-                                *link_id,
+                                *link,
                             ))
-                        }) {
+                        }) else {
                             return Err(ValidationError::new(format!(
                                 "RemoteArrival event {index} from {:?} to {:?} has no declared route channel for payload {:?}",
                                 origin.id, event.target, event.payload
                             )));
-                        }
-                        if !credit.egresses.is_empty() && target.kind == NodeKind::Switch {
-                            if let Some(incoming) = routed_arrival_link(image, *event, packet) {
-                                if let Some(&egress) = credit.egresses.get(&incoming) {
-                                    credit::sent(
-                                        egress,
-                                        packet.size_bytes,
-                                        credit_inflight
-                                            .data_units_by_link
-                                            .entry(incoming)
-                                            .or_default(),
-                                    );
-                                }
+                        };
+                        if target.kind == NodeKind::Switch {
+                            if let Some(&egress) = credit.egresses.get(&incoming) {
+                                credit::sent(
+                                    egress,
+                                    packet.size_bytes,
+                                    credit_inflight
+                                        .data_units_by_link
+                                        .entry(incoming)
+                                        .or_default(),
+                                );
                             }
                         }
                         validate_remaining_route_time(
@@ -6237,7 +6374,7 @@ fn swift_receiver<'a>(
 fn resident_data(image: &SimulationImage, index: &FlowIndex, flow: crate::FlowId) -> bool {
     index
         .packets_for_flow(image, flow)
-        .any(|packet| packet.kind.is_data())
+        .any(|packet| packet.kind.travels_forward())
 }
 
 /// The largest feedback packet of a RoCE or Swift flow: an ACK or NACK.
@@ -6631,7 +6768,7 @@ fn validate_hpcc_state(
     for p in &image.initial_packets {
         match p.kind {
             PacketKind::HpccData(_) | PacketKind::HpccAck(_) | PacketKind::HpccNack(_) => {
-                let data = p.kind.is_data();
+                let data = p.kind.travels_forward();
                 let &(sender, _) = hpcc_flows.get(&p.flow).ok_or_else(|| {
                     let what = if data { "HpccData" } else { "HPCC feedback" };
                     ValidationError::new(format!(
@@ -6942,6 +7079,9 @@ fn validate_global_time_capacity(
         // Resident replies were charged above. Each resident or future data packet
         // can generate at most one new reply, including on a marked queue pair.
         let feedback_size_bytes = match generator.kind {
+            FlowGeneratorKind::Tcp(tcp) if image.sack_sender(generator.flow).is_some() => {
+                sack::max_ack(image, flow.id, tcp.ack_size_bytes)
+            }
             FlowGeneratorKind::Roce(_)
             | FlowGeneratorKind::Swift(_)
             | FlowGeneratorKind::Hpcc(_) => roce_feedback_max_bytes(image, flow),
@@ -7135,6 +7275,7 @@ fn describe_initial_position(
     }
 }
 
+/// The link of the packet's route from the origin of its arrival straight to the target.
 fn routed_arrival_link(
     image: &SimulationImage,
     event: crate::Event,
@@ -7147,16 +7288,9 @@ fn routed_arrival_link(
         None => packet_route(flow, packet.kind),
     };
     let terminal = packet_terminal(flow, packet.kind);
-    route
-        .iter()
-        .copied()
-        .enumerate()
-        .find_map(|(index, link_id)| {
-            let route_link = link(image, link_id)?;
-            (route_link.source == event.key.origin_node
-                && route_target(image, route, index, terminal) == Some(event.target))
-            .then_some(link_id)
-        })
+    let step = placement::leaving(&image.links, route, event.key.origin_node)?;
+    let next = route::direct_target(&image.links, route, step, terminal);
+    (next == event.target).then(|| route[step])
 }
 
 #[derive(Clone, Default, Eq, PartialEq)]
@@ -7538,6 +7672,11 @@ fn executable_generator_packets(
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
 ) -> Result<u64, ValidationError> {
+    if matches!(generator.kind, FlowGeneratorKind::Tcp(_))
+        && image.sack_sender(generator.flow).is_some()
+    {
+        return tcp_attempt_upper_bound(image, flow_index, generator);
+    }
     if let FlowGeneratorKind::Roce(roce) = generator.kind {
         remaining_generator_packets(generator)?;
         return remaining_roce_frames(image, flow_index, generator, roce);
@@ -7618,12 +7757,18 @@ fn tcp_attempt_upper_bound(
     if tcp.highest_ack >= tcp.total_bytes {
         return Ok(0);
     }
-    let remaining = remaining_generator_packets(generator)?;
-    tcp::attempt_bound(
-        remaining,
-        tcp_trigger_upper_bound(image, flow_index, generator),
-    )
-    .ok_or_else(|| {
+    let count = if image.sack_sender(generator.flow).is_some() {
+        let span = flow_index
+            .first_admissible_event_time_ns
+            .map_or(0, |first| image.stop_time_ns - first + 1);
+        u64::try_from(sack::attempts(&tcp, u128::from(span))).ok()
+    } else {
+        tcp::attempt_bound(
+            remaining_generator_packets(generator)?,
+            tcp_trigger_upper_bound(image, flow_index, generator),
+        )
+    };
+    count.ok_or_else(|| {
         ValidationError::new(format!(
             "flow {:?} TCP finite-run attempt bound exceeds u64",
             generator.flow
@@ -8184,7 +8329,7 @@ fn possible_emission_links(image: &SimulationImage) -> BTreeSet<LinkId> {
             if let Some(decoded) = spray::live_sprayed_path(image, packet) {
                 links.extend(decoded.links[..decoded.len as usize].iter().copied());
             } else if spray::is_sprayed_packet(image, packet) {
-                let reply = !packet.kind.is_data();
+                let reply = !packet.kind.travels_forward();
                 links.extend(image.link_union(flow, reply).iter().copied());
             } else {
                 links.extend(packet_route(flow, packet.kind).iter().copied());
@@ -8389,7 +8534,11 @@ mod legacy_scans {
         event.kind == EventKind::RemoteArrival
             && event.target == flow.source
             && packet(image, event.payload).is_some_and(|packet| {
-                packet.flow == generator_flow && matches!(packet.kind, PacketKind::TcpAck(_))
+                packet.flow == generator_flow
+                    && matches!(
+                        packet.kind,
+                        PacketKind::TcpAck(_) | PacketKind::TcpSackAck(_)
+                    )
             })
     }
 

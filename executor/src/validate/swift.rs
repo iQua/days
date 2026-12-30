@@ -289,6 +289,9 @@ fn validate_receiver_config_and_pools(
             "receiver needs positive ack_size_bytes and ack_every_packets",
         ));
     }
+    if receiver.ack_every_packets != 1 {
+        return Err(Invalid("requires ack_every_packets = 1"));
+    }
     if receiver.packets_since_ack >= receiver.ack_every_packets {
         return Err(Invalid("receiver packets_since_ack exceeds cadence"));
     }

@@ -123,14 +123,15 @@ def checkStages (t : Trace) (stages progress : String) : Except String Trace := 
     if inbound then
       let before := frontiers.getD p.flow 0
       let after := if src.kind == "tcp" then
-          ((s.enqueued.find? (fun a => a.flow == p.flow && a.kind == "tcp_ack")).bind (·.ack)).getD 0
+          ((s.enqueued.find? (fun a => a.flow == p.flow &&
+            (a.kind == "tcp_ack" || a.kind == "tcp_sack_ack"))).bind (·.ack)).getD 0
         else if p.sequence.getD 0 == before then before + p.bytes else before
       delta := after - before
       frontiers := frontiers.insert p.flow after
     else
       let ack := s.row.disposition == "feedback" && p.ack == some src.total &&
-        (p.kind == "tcp_ack" || p.kind == "roce_ack" || p.kind == "roce_selective_ack" ||
-          p.kind == "hpcc_ack")
+        (p.kind == "tcp_ack" || p.kind == "tcp_sack_ack" || p.kind == "roce_ack" ||
+          p.kind == "roce_selective_ack" || p.kind == "hpcc_ack")
       let timer := e.kind == "pacing_timer" && (src.kind == "compute" || src.kind == "notify")
       if !(ack || timer) || completed.contains p.flow then continue
       completed := completed.insert p.flow

@@ -2,6 +2,7 @@ import Proof.Dispatch.Draws
 import Proof.Dispatch.Recording
 import Proof.Dispatch.RecordedMark
 import Proof.Dispatch.Sound
+import Proof.Dispatch.SavedLength
 
 /-! # The production storage of the switches
 
@@ -17,7 +18,8 @@ open RustTime DaysExecutor
     each timer token has the pinned kind. Header fields that a transmission may
     stamp are left out. -/
 def kindOf : image.PacketKind → PacketKind
-  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ | .RoceTrimmed _ => .data
+  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ => .data
+  | .RoceTrimmed _ => .roceTrimmed
   | .Pfc h => .pfc ⟨h.controlled_link.val, h.priority.val, h.pause⟩
   | .CreditReturn h => .pfc ⟨h.controlled_link.val, 0, false⟩
   | .RocePacingTimer | .SwiftPacingTimer | .SwiftDrainTimer | .HpccPacingTimer => .rocePacingTimer
@@ -33,15 +35,30 @@ namespace DispatchProof.SwitchArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion
 
-/-! ## HPCC telemetry records
+/-! ## HPCC telemetry and SACK options
 
-Scalar writes the record of a departing packet into the `live_int` table of
+Scalar writes the record of a departing packet into the matching table of
 the next LP during the sender's call. The CPU engine sends it as a message. A
 row shows only the records of the packets in its own queue, so no call changes
 another row. While a packet is in flight its record is in no row;
 `InRun.flying` says where it is. -/
 
 abbrev Hops := alloc.vec.Vec hpcc.HpccIntHop
+
+abbrev ReplyTable := alloc.collections.btree.map.BTreeMap event.PayloadId image.SackReply alloc.alloc.Global
+
+/-- The two independent lookups at one LP. A message carries at most one of them. -/
+abbrev SideRecords := Option Hops × Option image.SackReply
+
+def replyIn (table : ReplyTable) (p : Nat) : Option image.SackReply :=
+  (table.entries.find? fun row => row.1.val = p).map Prod.snd
+
+def visible (queue : List Nat) (table : ReplyTable) : Nat → Option image.SackReply :=
+  fun p => if p ∈ queue then replyIn table p else none
+
+def optionsOf : Option image.SwitchLinkControl → ReplyTable
+  | some (.Sack port) => port.live
+  | _ => ⟨[]⟩
 
 /-- The record of packet `p` in one `live_int` table. -/
 def recordIn (table : List hpcc.HpccPacketInt) (p : Nat) : Option Hops :=
@@ -56,7 +73,12 @@ def recordsOf : Option image.SwitchLinkControl → List hpcc.HpccPacketInt
   | some (.Int int) => int.live_int.val
   | some (.PfcInt both) => both.int.live_int.val
   | some (.CreditInt both) => both.int.live_int.val
+  | some (.Sack port) => (port.int.map fun t => t.live_int.val).getD []
   | _ => []
+
+/-- Keep the split between the high FIFO and the data FIFO, ignoring the wrap point. -/
+def highView (port : trim.TrimQueueState) : trim.TrimQueueState :=
+  { port with high := ⟨port.high.contents, 0⟩ }
 
 /-- The control of a queue without its records. -/
 def unrecorded : Option image.SwitchLinkControl → Option image.SwitchLinkControl
@@ -64,6 +86,11 @@ def unrecorded : Option image.SwitchLinkControl → Option image.SwitchLinkContr
   | some (.PfcInt both) => some (.PfcInt { both with int := { both.int with live_int := alloc.vec.Vec.new _ } })
   | some (.CreditInt both) =>
     some (.CreditInt { both with int := { both.int with live_int := alloc.vec.Vec.new _ } })
+  | some (.Trim port) => some (.Trim (highView port))
+  | some (.Sack port) => some (.Sack { port with
+      live := ⟨[]⟩
+      int := port.int.map (fun t => { t with live_int := alloc.vec.Vec.new _ })
+      trim := port.trim.map highView })
   | control => control
 
 /-- A queue without its packets and their records: what its policies keep. -/
@@ -73,15 +100,45 @@ def erase (q : image.SwitchQueueState) : image.SwitchQueueState :=
 /-- The pause monitor and the credits do not depend on the records. -/
 @[simp] theorem pfcOf_unrecorded (control : Option image.SwitchLinkControl) :
     pfcOf (unrecorded control) = pfcOf control := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | _) <;> rfl
 
 @[simp] theorem unrecorded_isSome (control : Option image.SwitchLinkControl) :
     (unrecorded control).isSome = control.isSome := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | _) <;> rfl
 
 @[simp] theorem creditOf_unrecorded (control : Option image.SwitchLinkControl) :
     creditOf (unrecorded control) = creditOf control := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | _) <;> rfl
+
+/-- The part of a port that trims. -/
+def trimOf : Option image.SwitchLinkControl → Option trim.TrimQueueState
+  | some (.Trim port) => some port
+  | some (.Sack port) => port.trim
+  | _ => none
+
+/-- The policy of a port that marks a packet when its transmission starts. -/
+def atDeparture : model.DropMarkPolicy → Option model.EcnRampPolicy
+  | .EcnRampAtDeparture policy => some policy
+  | _ => none
+
+/-- What a port can do besides its discipline, its pauses and its credits. No call changes it. -/
+structure Tuning where
+  /-- It marks at departure. -/
+  departs : Bool
+  /-- It cuts packets, and serves the headers first. -/
+  trims : Bool
+  /-- Its acknowledgments carry SACK options. -/
+  sacks : Bool
+  /-- The most bytes of a packet that it cuts. -/
+  cut : Option U64
+
+def tuningOf (q : image.SwitchQueueState) : Tuning :=
+  ⟨(atDeparture q.drop_mark).isSome, (trimOf q.pfc).isSome, match q.pfc with | some (.Sack _) => true | _ => false,
+    (trimOf q.pfc).map (·.config.size_bytes)⟩
+
+@[simp] theorem tuningOf_erase (q : image.SwitchQueueState) : tuningOf (erase q) = tuningOf q := by
+  unfold tuningOf erase
+  rcases q.pfc with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _, _ | _⟩) <;> rfl
 
 abbrev Order := scalar.pfc.order.PfcClassOrder (alloc.collections.vec_deque.VecDeque U64 alloc.alloc.Global)
 
@@ -102,11 +159,13 @@ structure Kept where
   net : image.SimulationImage
   /-- The HPCC records of the queued packets. -/
   records : Nat → Option Hops
+  /-- SACK blocks of queued acknowledgments. -/
+  options : Nat → Option image.SackReply
 
 /-- One switch LP. An admitted LP has exactly one queue (`Real.single`). -/
 def row (sentBits : SentBits) (bytes : Slice (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrders)
     (net : image.SimulationImage) (slot : Nat) (s : image.SwitchState) : Row Kept where
-  queue := (s.queues.val.head?.map fun q => q.queue.contents.map (·.val)).getD []
+  queue := (s.queues.val.head?.map fun q => (waitingPackets q).map (·.val)).getD []
   busy := s.queues.val.head?.bind fun q => q.in_service.map (·.val)
   sent := (s.queues.val.head?.bind fun q => q.in_service.map (·.val)).any (sentBits .switch slot)
   wake := s.queues.val.head?.any (·.tx_ready_pending)
@@ -114,8 +173,10 @@ def row (sentBits : SentBits) (bytes : Slice (alloc.vec.Vec U64)) (orders : Opti
   cursor := s.next_origin_seq.val
   rest := ⟨s.physical_switch, s.queues.val.map erase, s.arrived_packets, s.dropped_packets,
     bytes.val[slot]?, orderAt orders slot, net,
-    shown ((s.queues.val.head?.map fun q => q.queue.contents.map (·.val)).getD [])
-      (recordsOf (s.queues.val.head?.bind (·.pfc)))⟩
+    shown ((s.queues.val.head?.map fun q => (waitingPackets q).map (·.val)).getD [])
+      (recordsOf (s.queues.val.head?.bind (·.pfc))),
+    visible ((s.queues.val.head?.map fun q => (waitingPackets q).map (·.val)).getD [])
+      (optionsOf (s.queues.val.head?.bind (·.pfc)))⟩
 
 variable {H : Type}
 
@@ -129,6 +190,29 @@ def resident (e : StoreSpec.Entry image.PacketDescriptor) : Model.Resident :=
   ⟨e.descriptor.ecn_marked, e.sourceTime, { e.descriptor with ecn_marked := false }⟩
 
 abbrev packets (x : Rust) := StoreProof.specOf StoreProof.storeView x.packets
+
+/-- The active transmission still sees the original frame after a same-time
+downstream cut. `sent` is the projection proved for Rust's `finish` call. -/
+def transmitted (x : Rust) (p : Nat) (d : image.PacketDescriptor) : image.PacketDescriptor :=
+  StoreProof.sent (StoreProof.storeView x.packets p) d
+
+def active (x : Rust) (p : Nat) (e : StoreSpec.Entry image.PacketDescriptor) :
+    Option Nat × image.PacketDescriptor :=
+  (resident { e with descriptor := transmitted x p e.descriptor }).seen
+
+theorem transmitted_id (x : Rust) (p : Nat) (d : image.PacketDescriptor) :
+    (transmitted x p d).id = d.id := by
+  unfold transmitted StoreProof.sent
+  split
+  · split <;> rfl
+  · rfl
+
+theorem transmitted_mark (x : Rust) (p : Nat) (d : image.PacketDescriptor) :
+    (transmitted x p d).ecn_marked = d.ecn_marked := by
+  unfold transmitted StoreProof.sent
+  split
+  · split <;> rfl
+  · rfl
 
 /-- **The state `x` has recorded what the model has.** Rust copies the CE bit of a packet from its
     one packet table into each record. The model records the bit with which the packet left
@@ -162,7 +246,7 @@ theorem Reports.step {S : StateFamily} {image : SimulationImage S} {n : NodeDesc
     (starts : ∀ c ∈ t.children, c.kind = .txComplete → ∀ e, packets y c.payload = some e →
       e.descriptor.ecn_marked = c.ecnMarked) :
     Reports y (materializeScalarResult image n e t before) := by
-  have sorted : Trace.Sorted before.observedPackets := wf.2.2.2.2.2.2.1
+  have sorted : Trace.Sorted before.observedPackets := ((observedListCoherent_iff ..).mp wf.2.2.2.2.2.2).1
   have keeps : ∀ {p}, Trace.Marked before.observedPackets p →
       Trace.Marked (materializeScalarResult image n e t before).observedPackets p := fun h => h.fold _ sorted
   have joins : ∀ {p}, (∃ q ∈ t.observedPackets, q.id = p ∧ q.ecnMarked = true) →
@@ -185,23 +269,50 @@ theorem Reports.step {S : StateFamily} {image : SimulationImage S} {n : NodeDesc
 
 /-! ## The packets that a call injects -/
 
+/-- The node `id` is a switch LP. -/
+def atSwitch (net : image.SimulationImage) (id : Nat) : Bool :=
+  net.nodes.val.any fun n => decide (n.id.val = id) && match n.kind with | .Switch => true | .Host => false
+
+theorem atSwitch_host {net : image.SimulationImage} {id : Nat}
+    (host : ∀ n ∈ net.nodes.val, n.id.val = id → n.kind = .Host) : atSwitch net id = false := by
+  refine List.any_eq_false.mpr fun n mem yes => ?_
+  rw [Bool.and_eq_true, decide_eq_true_eq] at yes
+  rw [host n mem yes.1] at yes
+  exact nomatch yes.2
+
+theorem atSwitch_here {net : image.SimulationImage} {n : image.NodeDescriptor} (mem : n ∈ net.nodes.val)
+    (switch : n.kind = .Switch) : atSwitch net n.id.val = true :=
+  List.any_eq_true.mpr ⟨n, mem, by simp [switch]⟩
+
 /-- **The packets that a call sends for the first time**, among the packets `seen` that the model records for its event `e`: the data packets,
-    in this order. A reply is not one of them, and neither is the packet that the event brings from a link or takes to one. -/
-def firstSent (e : Event) (seen : List PacketDescriptor) : List PacketDescriptor :=
-  seen.filter fun q => q.kind = .data ∧ ¬(q.id = e.payload ∧ (e.kind = .remoteArrival ∨ e.kind = .txComplete))
+    in this order. A reply is not one of them, and neither is the packet that the event brings from a link or takes to one. A switch sends no
+    packet for the first time: what it records when it starts a transmission is a packet that it had. -/
+def firstSent (net : image.SimulationImage) (e : Event) (seen : List PacketDescriptor) : List PacketDescriptor :=
+  seen.filter fun q => q.kind = .data ∧ ¬(q.id = e.payload ∧ (e.kind = .remoteArrival ∨ e.kind = .txComplete)) ∧
+    ¬(e.kind = .txReady ∧ atSwitch net e.target = true)
 
 /-- The packet of the event itself is not one of them. -/
-theorem firstSent_own {e : Event} {seen : List PacketDescriptor} (own : ∀ q ∈ seen, q.id = e.payload)
-    (kind : e.kind = .remoteArrival ∨ e.kind = .txComplete) : firstSent e seen = [] :=
+theorem firstSent_own {net : image.SimulationImage} {e : Event} {seen : List PacketDescriptor} (own : ∀ q ∈ seen, q.id = e.payload)
+    (kind : e.kind = .remoteArrival ∨ e.kind = .txComplete) : firstSent net e seen = [] :=
   List.filter_eq_nil_iff.mpr fun q mem => by simp [own q mem, kind]
 
+/-- The start of a transmission at a switch sends no packet for the first time. -/
+theorem firstSent_ready {net : image.SimulationImage} {e : Event} {seen : List PacketDescriptor} (ready : e.kind = .txReady)
+    (here : atSwitch net e.target = true) : firstSent net e seen = [] :=
+  List.filter_eq_nil_iff.mpr fun q _ => by simp [ready, here]
+
+/-- **`r` answers the packet `p` with its choice**: in `x` the packet is stored and has a choice, and `r` belongs to its flow. -/
+def Echoes (x : Rust) (p : U64) (r : RustTime.image.PacketDescriptor) : Prop :=
+  drawnFor x p ≠ none ∧ ∃ e, packets x p.val = some e ∧ r.flow = e.descriptor.flow
+
 /-- **A call injects the packets that it sends for the first time, each once and in the order of the model's record** (`DrawsEach`), and it draws no
-    other choice. Before the first injection, from `x` to `w`, no flow counts a draw, and only a reply can get a choice. The packets have different
-    numbers, and none of them has a choice yet. A run without spraying owes nothing. -/
+    other choice. Before the first injection, from `x` to `w`, no flow counts a draw, and only a reply can get a choice. Then the packet of
+    the event has a choice in `x`, and the reply belongs to its flow. The packets have different numbers, and none of them has a choice yet. A run without spraying owes nothing. -/
 def Drew (x y : Rust) (e : Event) (seen : List PacketDescriptor) : Prop :=
   x.spray.isSome = true → Choosing x → ∃ w ds, Undrawing x w ∧ Choosing w ∧
-    (∀ p, drawnFor w p ≠ none → drawnFor x p ≠ none ∨ ∃ q ∈ seen, q.id = p.val ∧ q.kind = .feedback) ∧
-    (∀ d ∈ ds, drawnFor w d.id = none) ∧ (ds.map (·.id.val)).Nodup ∧ DrawsEach w y ds ∧ ds.map (Trace.descriptor HostArm.kindOf) = firstSent e seen
+    (∀ p, drawnFor w p ≠ none → drawnFor x p ≠ none ∨ ∃ q ∈ seen, q.id = p.val ∧ q.kind = .feedback ∧
+      ∃ id : U64, id.val = e.payload ∧ drawnFor x id ≠ none ∧ ∃ s, packets x e.payload = some s ∧ q.flow = s.descriptor.flow.val) ∧
+    (∀ d ∈ ds, drawnFor w d.id = none) ∧ (ds.map (·.id.val)).Nodup ∧ DrawsEach w y ds ∧ ds.map (Trace.descriptor HostArm.kindOf) = firstSent x.image e seen
 
 theorem Drew.after {x y z : Rust} {e : Event} {seen : List PacketDescriptor} (drew : Drew x y e seen) (net : z.image = y.image)
     (spray : z.spray = y.spray) : Drew x z e seen := fun live before =>
@@ -209,53 +320,55 @@ theorem Drew.after {x y z : Rust} {e : Event} {seen : List PacketDescriptor} (dr
   ⟨w, ds, one, two, three, bare, distinct, all.after net spray, same⟩
 
 /-- A call that sends no packet for the first time injects none. -/
-theorem Drew.none {x y : Rust} {e : Event} {seen : List PacketDescriptor} (keeps : KeepsPaths x y) (idle : firstSent e seen = []) :
+theorem Drew.none {x y : Rust} {e : Event} {seen : List PacketDescriptor} (keeps : KeepsPaths x y) (idle : firstSent x.image e seen = []) :
     Drew x y e seen := fun _ before =>
   ⟨y, [], keeps.counts before, keeps.choosing before, fun p now => (keeps.noted before p now).imp_right False.elim, nofun, .nil, ⟨rfl, rfl⟩, idle.symm⟩
 
 /-- **What an arm proves of a call that queues the packets `ds`**: first come the replies, and the call injects the other packets, all of
-    them data, in this order. Before the first injection, from `x` to `w`, no flow counts a draw, and only a reply can get a choice. -/
-def Drives (SPRAY : Bool) (x y : Rust) (ds : List RustTime.image.PacketDescriptor) : Prop :=
+    them data, in this order. Before the first injection, from `x` to `w`, no flow counts a draw, and only a reply to the packet `a` can get a choice (`Echoes`). -/
+def Drives (SPRAY : Bool) (x y : Rust) (a : U64) (ds : List RustTime.image.PacketDescriptor) : Prop :=
   Choosing x → ∃ rs qs w, ds = rs ++ qs ∧ (∀ r ∈ rs, HostArm.kindOf r.kind = .feedback) ∧ (∀ q ∈ qs, HostArm.kindOf q.kind = .data) ∧
-    Undrawing x w ∧ Choosing w ∧ (∀ p, drawnFor w p ≠ none → drawnFor x p ≠ none ∨ ∃ r ∈ rs, p = r.id) ∧
+    Undrawing x w ∧ Choosing w ∧ (∀ p, drawnFor w p ≠ none → drawnFor x p ≠ none ∨ ∃ r ∈ rs, p = r.id ∧ Echoes x a r) ∧
     (∀ d ∈ qs, drawnFor w d.id = none) ∧ (qs.map (·.id.val)).Nodup ∧ DrawsEach w y (drawing SPRAY qs)
 
 /-- A call without a reply that injects from the start. -/
-theorem Drives.all {SPRAY : Bool} {x y : Rust} {ds : List RustTime.image.PacketDescriptor} (draws : DrawsAll x y (drawing SPRAY ds))
+theorem Drives.all {SPRAY : Bool} {x y : Rust} {a : U64} {ds : List RustTime.image.PacketDescriptor} (draws : DrawsAll x y (drawing SPRAY ds))
     (data : ∀ q ∈ ds, HostArm.kindOf q.kind = .data) (bare : ∀ d ∈ ds, drawnFor x d.id = none) (distinct : (ds.map (·.id.val)).Nodup) :
-    Drives SPRAY x y ds := fun before =>
+    Drives SPRAY x y a ds := fun before =>
   ⟨[], ds, x, rfl, nofun, data, .of rfl rfl, before, fun _ now => .inl now, bare, distinct, draws.each⟩
 
 /-- A call that injects nothing. Only the replies may get a choice. -/
-theorem Drives.none {SPRAY : Bool} {x y : Rust} {rs : List RustTime.image.PacketDescriptor} {answers : U64 → Prop} (keeps : KeepsPaths x y answers)
-    (who : ∀ id, answers id → ∃ r ∈ rs, id = r.id) (replies : ∀ r ∈ rs, HostArm.kindOf r.kind = .feedback) : Drives SPRAY x y rs := fun before =>
+theorem Drives.none {SPRAY : Bool} {x y : Rust} {a : U64} {rs : List RustTime.image.PacketDescriptor} {answers : U64 → Prop} (keeps : KeepsPaths x y answers)
+    (who : ∀ id, answers id → ∃ r ∈ rs, id = r.id ∧ Echoes x a r) (replies : ∀ r ∈ rs, HostArm.kindOf r.kind = .feedback) : Drives SPRAY x y a rs := fun before =>
   ⟨rs, [], y, (List.append_nil _).symm, replies, nofun, keeps.counts before, keeps.choosing before,
     fun p now => (keeps.noted before p now).imp_right (who p), nofun, .nil, by rw [drawing_nil]; exact ⟨rfl, rfl⟩⟩
 
 /-- **`Drives` is what the run records**, if the driver sprays when the sprayer is there. The records are `front`, which is the packet that the
     event brings from a link, and then the packets `ds`. -/
-theorem Drives.drew {SPRAY : Bool} {x y : Rust} {ds : List RustTime.image.PacketDescriptor} {e : Event} {front : List PacketDescriptor}
-    (drives : Drives SPRAY x y ds) (on : x.spray.isSome = true → SPRAY = true)
+theorem Drives.drew {SPRAY : Bool} {x y : Rust} {a : U64} {ds : List RustTime.image.PacketDescriptor} {e : Event} {front : List PacketDescriptor}
+    (drives : Drives SPRAY x y a ds) (own' : a.val = e.payload) (on : x.spray.isSome = true → SPRAY = true)
     (own : ∀ q ∈ front, q.id = e.payload ∧ (e.kind = .remoteArrival ∨ e.kind = .txComplete))
-    (new : (e.kind = .remoteArrival ∨ e.kind = .txComplete) → ∀ d ∈ ds, d.id.val ≠ e.payload) :
+    (new : (e.kind = .remoteArrival ∨ e.kind = .txComplete) → ∀ d ∈ ds, d.id.val ≠ e.payload)
+    (host : e.kind = .txReady → atSwitch x.image e.target = false) :
     Drew x y e (front ++ ds.map (Trace.descriptor HostArm.kindOf)) := by
   intro live before
   obtain rfl := on live
   obtain ⟨rs, qs, w, rfl, replies, data, counts, choosing, noted, bare, distinct, draws⟩ := drives before
-  refine ⟨w, qs, counts, choosing, fun p now => (noted p now).imp_right fun ⟨r, is, eq⟩ => ?_, bare, distinct, draws, ?_⟩
+  refine ⟨w, qs, counts, choosing, fun p now => (noted p now).imp_right fun ⟨r, is, eq, held, s, stored, flow⟩ => ?_, bare, distinct, draws, ?_⟩
   rotate_left
-  · exact ⟨_, List.mem_append_right _ (List.mem_map_of_mem (List.mem_append_left _ is)), congrArg UScalar.val eq.symm, replies r is⟩
-  · have one : firstSent e front = [] := List.filter_eq_nil_iff.mpr fun q mem => by simp [own q mem]
-    have two : firstSent e (rs.map (Trace.descriptor HostArm.kindOf)) = [] := List.filter_eq_nil_iff.mpr fun q mem => by
+  · exact ⟨_, List.mem_append_right _ (List.mem_map_of_mem (List.mem_append_left _ is)), congrArg UScalar.val eq.symm, replies r is, a, own', held, s, own' ▸ stored, congrArg UScalar.val flow⟩
+  · have one : firstSent x.image e front = [] := List.filter_eq_nil_iff.mpr fun q mem => by simp [own q mem]
+    have two : firstSent x.image e (rs.map (Trace.descriptor HostArm.kindOf)) = [] := List.filter_eq_nil_iff.mpr fun q mem => by
       obtain ⟨r, is, rfl⟩ := List.mem_map.mp mem
       have : (Trace.descriptor HostArm.kindOf r).kind = .feedback := replies r is
       simp [this]
-    have three : firstSent e (qs.map (Trace.descriptor HostArm.kindOf)) = qs.map (Trace.descriptor HostArm.kindOf) := List.filter_eq_self.mpr fun q mem => by
+    have three : firstSent x.image e (qs.map (Trace.descriptor HostArm.kindOf)) = qs.map (Trace.descriptor HostArm.kindOf) := List.filter_eq_self.mpr fun q mem => by
       obtain ⟨r, is, rfl⟩ := List.mem_map.mp mem
       have kind : (Trace.descriptor HostArm.kindOf r).kind = .data := data r is
       have other : ¬((Trace.descriptor HostArm.kindOf r).id = e.payload ∧ (e.kind = .remoteArrival ∨ e.kind = .txComplete)) :=
         fun h => new h.2 r (List.mem_append_right _ is) h.1
-      simp only [kind, other, not_false_eq_true, and_self, decide_true]
+      have here : ¬(e.kind = .txReady ∧ atSwitch x.image e.target = true) := fun h => by rw [host h.1] at h; exact nomatch h.2
+      simp only [kind, other, here, not_false_eq_true, and_self, decide_true]
     unfold firstSent at one two three ⊢
     rw [List.map_append, List.filter_append, List.filter_append, one, two, three]; rfl
 
@@ -264,7 +377,9 @@ def storage (sentBits : SentBits) (hosts : Rust → List (Row H)) : Storage Rust
   rows x k := match k with
     | .host => hosts x
     | .switch => x.switch_states.val.mapIdx (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image)
-  table x p := (packets x p).map resident
+  table x := {
+    current := fun p => (packets x p).map resident
+    serving := fun p => (packets x p).map (active x p) }
   timers x := x.superseded_timers.val
   sees := Reports
   tells := Drew
@@ -304,7 +419,8 @@ theorem finished {x y : Rust} {node : event.NodeId} {payload : event.PayloadId}
     {packet : image.PacketDescriptor} (whole : x.local_node = none)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (run : scalar.TransitionState.finish_transmission x node payload = ok (.Ok packet, y)) :
-    ∃ e, packets x payload.val = some e ∧ packet = e.descriptor ∧ 0 < e.resident.transmitters ∧
+    ∃ e, packets x payload.val = some e ∧ packet = StoreProof.sent (StoreProof.storeView x.packets payload.val) e.descriptor ∧
+      0 < e.resident.transmitters ∧
       (∃ ps, y = { x with packets := ps }) ∧
       StoreProof.StoreInv StoreProof.payloadOf y.packets ∧
       packets y = fun p => if p = payload.val then
@@ -370,7 +486,8 @@ structure Effect (x y : Rust) (node : image.NodeDescriptor) (parent : event.Even
   read : x.switch_states.val[slot]? = some s
   lone : s.queues.val = [q]
   busy : q.in_service = some parent.payload
-  step : Advanced q e.descriptor parent.key.time_ns rate node.id q'
+  step : Advanced q (StoreProof.sent (StoreProof.storeView x.packets parent.payload.val) e.descriptor)
+    parent.key.time_ns rate node.id q'
   queues : s'.queues.val = [freed q' next]
   physical : s'.physical_switch = s.physical_switch
   arrived : s'.arrived_packets = s.arrived_packets
@@ -380,6 +497,7 @@ structure Effect (x y : Rust) (node : image.NodeDescriptor) (parent : event.Even
   send : scalar.pfc.egress.Suffix.emit (.Wake (if q'.tx_ready_pending then none else next)) parent
     s.next_origin_seq before = ok (.Ok (), s'.next_origin_seq, out)
   stored : packets x parent.payload.val = some e
+  raw : FinishedAt x.packets y.packets parent.payload.val
   sending : 0 < e.resident.transmitters
   table : packets y = fun p => if p = parent.payload.val then
     (if e.resident.transmitters = 1 ∧ e.resident.terminal = true then none
@@ -395,7 +513,8 @@ structure Effect (x y : Rust) (node : image.NodeDescriptor) (parent : event.Even
   orders : y.switch_pfc_orders = x.switch_pfc_orders
   net : y.image = x.image
   paths : KeepsPaths x y
-  wrote : Completion.Wrote [.departed e.descriptor parent.key] x y
+  wrote : Completion.Wrote [.departed (StoreProof.sent (StoreProof.storeView x.packets parent.payload.val)
+    e.descriptor) parent.key] x y
 
 theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Event}
     {before out : alloc.vec.Vec event.Event} (real : Real (storage sentBits hosts) x)
@@ -407,6 +526,7 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
   obtain ⟨packet, x', c, state, putState, queue, putQueue, queue', finish, decide, readState,
     readQueue, step, tail⟩ := arm_split run
   obtain ⟨x1, ended, chosen, choices, rfl⟩ := finish_mode finish
+  have raw := finish_transmission_raw real.whole real.store ended
   obtain ⟨e, stored, rfl, left, ⟨ps, rfl⟩, inv, view⟩ := finished real.whole real.store ended
   obtain ⟨atState, writeState⟩ := taken readState
   obtain ⟨atQueue, writeQueue⟩ := taken readQueue
@@ -429,6 +549,7 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
     { read := atState, lone := lone, busy := serve, step := step
       queues := by simp [writeQueue, lone, zero], physical := rfl, arrived := rfl, dropped := rfl
       departed := counted, states := by simp [writeHeld, writeState], send := send
+      raw := raw
       stored := stored, sending := left, table := view, store := inv, whole := rfl, hosts := rfl
       segments := rfl, flag := rfl, timers := rfl, bytes := rfl, orders := rfl, net := rfl
       paths := (chosen inv).around rfl rfl rfl rfl rfl, wrote := wrote }⟩
@@ -492,6 +613,14 @@ theorem advanced_link {q q' : image.SwitchQueueState} {packet : image.PacketDesc
   · obtain ⟨_, _, rfl⟩ := step; rfl
   · subst step; rfl
 
+theorem advanced_tuning {q q' : image.SwitchQueueState} {packet : image.PacketDescriptor}
+    {now rate : U64} {node : event.NodeId} (step : Advanced q packet now rate node q') :
+    tuningOf q' = tuningOf q := by
+  unfold Advanced at step
+  split at step
+  · obtain ⟨_, _, rfl⟩ := step; rfl
+  · subst step; rfl
+
 variable (E : Effect x y node parent before out slot s s' q q' next e rate)
 include E
 
@@ -522,7 +651,8 @@ theorem Effect.free : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.i
 
 theorem Effect.queue : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s').queue =
     (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).queue := by
-  simp [row, E.queues, E.lone, freed, (advanced_keeps E.step).1]
+  simp [row, E.queues, E.lone, freed, waitingPackets, (advanced_keeps E.step).1,
+    (advanced_keeps E.step).2.2.2]
 
 end Frame
 

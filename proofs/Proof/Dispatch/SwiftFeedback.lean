@@ -1,4 +1,5 @@
 import Proof.Dispatch.HpccFeedback
+import Proof.Dispatch.LabelStep
 import Proof.Dispatch.StageProgress
 import Proof.Dispatch.SwiftRoutes
 import Proof.Dispatch.SwiftStore
@@ -365,8 +366,11 @@ theorem lent_back {x : Rust} {node : image.NodeDescriptor} {v : scalar.HostView}
   have old := unwritten read
   simp only [stage_index.HostStageSlot.parts_mut, stage_index.ProbedTable.new, lift, bind_ok, uncurry,
     image.TcpReceivers.Insts.CoreOpsDerefDerefMutSliceTcpReceiverState.deref_mut] at run
-  cases same run
-  exact congrArg (fun hs => ({ x with hosts := hs } : Rust)) old
+  cases s
+  cases ‹image.TcpReceivers› <;>
+  · simp only [bind_ok] at run
+    cases same run
+    exact congrArg (fun hs => ({ x with hosts := hs } : Rust)) old
 
 /-- **`source_mut` lends the pair at a position**, and it is the borrow of `flow_source_mut` if the pair is the first of its
     flow. -/
@@ -403,13 +407,31 @@ theorem lent_at {x : Rust} {node : image.NodeDescriptor} {flow : event.FlowId} {
       alloc.vec.Vec.ext _ _ ((generatorPut w.generator).trans (by simp))
     simp only [written, ← put]
 
+/-- **The PLB step comes before the timers of the pair**, and writes the sprayer only. So the call is that of a state with the new sprayer. -/
+theorem Lent.labelled {x z z' : Rust} {a : Raw} {packet : image.PacketDescriptor} {slot : Nat} {flow f : event.FlowId} {position : Usize}
+    {s : image.HostState} {i : stage_index.HostStageSlot} {g : image.FlowGeneratorState}
+    {back : core.result.Result (Option (Usize × scalar.SourceView)) scalar.ExecutionError → Rust} {w : scalar.SourceView} {ack : plb.AckEvent}
+    (C : Consumed x z a packet) (L : Lent z slot flow position s i g back)
+    (planned : z.spray.isSome = true → z.image.spray.isSome = true)
+    (run : scalar.TransitionState.plb_ack (back (.Ok (some (position, w)))) f ack = ok (.Ok (), z')) :
+    ∃ choices, Consumed x { z with spray := choices } a packet ∧
+      Lent { z with spray := choices } slot flow position s i g (fun r => { back r with spray := choices }) ∧
+      z' = { back (.Ok (some (position, w))) with spray := choices } := by
+  obtain ⟨hs, put, _, _⟩ := L.back w
+  rw [put] at run ⊢
+  have kept := label_kept (w := { z with hosts := hs }) C.paths (by exact planned) rfl rfl rfl run
+  obtain ⟨⟨choices, rfl⟩, _⟩ := label_step (x := { z with hosts := hs }) (by exact planned) run
+  refine ⟨choices, { C with paths := kept, wrote := C.wrote.frame rfl rfl }, { L with back := fun v => ?_ }, rfl⟩
+  obtain ⟨hs, put, rest⟩ := L.back v
+  exact ⟨hs, by rw [put], rest⟩
+
 /-- **`host_swift_feedback_arrival` on the shipped code** is the reaction `swiftHears`, and the question to the card. -/
-theorem swift_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank out : Children}
+theorem swift_heard {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank out : Children}
     {e : StoreSpec.Entry image.PacketDescriptor} {said : swift.SwiftFeedbackKind} {header : image.SwiftAckHeader}
-    (real : Real (hostStorage sentBits) x) (scaled : Scaled x) (owner : node.id = a.target)
+    (real : Real (hostStorage sentBits) x) (scaled : Scaled x) (planned : x.spray.isSome = x.image.spray.isSome) (owner : node.id = a.target)
     (stored : packets x a.payload.val = some e) (word : Into.SwiftSays e.descriptor.kind said header)
-    (run : scalar.host.TransitionState.host_swift_feedback_arrival x node a e.descriptor said header blank = ok (.Ok (), y, out)) :
-    Heard false swiftHears x y node a blank out := by
+    (run : scalar.host.TransitionState.host_swift_feedback_arrival SPRAY x node a e.descriptor said header blank = ok (.Ok (), y, out)) :
+    Heard SPRAY swiftHears x y node a blank out := by
   unfold scalar.host.TransitionState.host_swift_feedback_arrival at run
   obtain ⟨r, routed, run⟩ := bound run
   cases r with
@@ -420,19 +442,12 @@ theorem swift_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank 
   split at run
   · cases same run
   obtain ⟨full, _, run⟩ := bound run
-  obtain ⟨⟨r, x0⟩, log, run⟩ := bound run
+  obtain ⟨⟨r, z⟩, gone, run⟩ := bound run
   cases r with
   | Err e => simp at run
   | Ok _ =>
   simp only [uncurry, bind_ok] at run
-  obtain ⟨⟨r, z⟩, mark, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok _ =>
-  simp only [uncurry, bind_ok] at run
-  have C : Consumed x z a e.descriptor := consumed (SPRAY := false) (node := node.id) real.store (by
-    simp only [scalar.host.TransitionState.deliver, log, bind_ok, uncurry, core.result.Result.Insts.CoreOpsTry.branch,
-      scalar.TransitionState.mark_terminal_mode, mark, Bool.false_eq_true, ite_false])
+  have C : Consumed x z a e.descriptor := consumed real.store gone
   have whole := C.whole.trans real.whole
   -- The host finds the pair of the flow.
   obtain ⟨⟨r, back0⟩, lend, run⟩ := bound run
@@ -494,17 +509,42 @@ theorem swift_heard {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank 
     | Err e => simp at run
     | Ok _ =>
     simp only [bind_ok, uncurry] at run
-    obtain ⟨z2, replaced, run⟩ := bound run
-    obtain ⟨trace, _, ask⟩ := bound run
     obtain ⟨⟨plain, _⟩, _⟩ := swift_parts step
     rw [owner] at plain
     let new : Reaction := ⟨⟨g1, s0.roce_selective, res.tick_ns, res.new_rto_ns⟩, s0.pfc, q.pacing_timer_payload,
       res.superseded_rto_ns, none⟩
-    have R : Reacted swiftHears x _ node a e.descriptor blank out1 s0 i g0 position new pfc cursor :=
-      L.reacted (transitions := trace) C (out := new) ⟨said, header, q, t, _, g1, q1, word, kind, scale, plain, rfl⟩ (.refl _ _)
-        (priority_of (x := z) (by change scalar.image_flow z.image _ = _; rw [C.net]; exact routed)) was seat sent replaced
-    refine ⟨e, _, y, out1, out, s0, i, g0, position, new, pfc, cursor, stored, ?_, R, ask, rfl, rfl⟩
-    cases is : e.descriptor.kind <;> cases said <;> rw [is] at word <;> first | exact word.elim | rfl
+    -- The rest of the call, from a state that may have another sprayer.
+    have finish : ∀ {z1 back1}, z1.image = z.image → Consumed x z1 a e.descriptor →
+        Lent z1 node.state_slot.val e.descriptor.flow position s0 i g0 back1 →
+        (do let z2 ← scalar.host.TransitionState.supersede (back1 (.Ok (some (position, { SourceTick.view s0 g0 z1.packets with
+              generator := g1, pfc := pfc
+              port := { (SourceTick.view s0 g0 z1.packets).port with next_origin_seq := cursor } })))) node.id q.pacing_timer_payload res.superseded_rto_ns
+            let trace ← scalar.pfc.host.publish full none res.record z2.mechanism_transitions
+            scalar.host.TransitionState.ask_card { z2 with mechanism_transitions := trace } node a out1) = ok (.Ok (), y, out) →
+        Heard SPRAY swiftHears x y node a blank out := by
+      intro z1 back1 net C1 L1 run
+      obtain ⟨z2, replaced, run⟩ := bound run
+      obtain ⟨trace, _, ask⟩ := bound run
+      have R : Reacted swiftHears x _ node a e.descriptor blank out1 s0 i g0 position new pfc cursor :=
+        L1.reacted (transitions := trace) C1 (out := new) ⟨said, header, q, t, _, g1, q1, word, kind, scale,
+          (show scalar.swift.feedback a.target a e.descriptor said header z1.image.stop_time_ns false t g0 q = ok (.Ok { res with record := none }, g1, q1) by rw [net]; exact plain), rfl⟩ (.refl _ _)
+          (priority_of (x := z1) (by change scalar.image_flow z1.image _ = _; rw [C1.net]; exact routed)) was seat sent replaced
+      refine ⟨e, _, y, out1, out, s0, i, g0, position, new, pfc, cursor, stored, ?_, R, ask, rfl, rfl⟩
+      cases is : e.descriptor.kind <;> cases said <;> rw [is] at word <;> first | exact word.elim | rfl
+    split at run
+    · obtain ⟨moved, _, run⟩ := bound run
+      cases moved with
+      | none => exact finish rfl C L run
+      | some ack =>
+        dsimp only at run
+        obtain ⟨⟨r, z3⟩, label, run⟩ := bound run
+        cases r with
+        | Err e => simp at run
+        | Ok _ =>
+        simp only [bind_ok, uncurry] at run
+        obtain ⟨choices, C1, L1, rfl⟩ := Lent.labelled C L (fun on => by rw [C.net, ← planned, ← C.paths.sprays]; exact on) label
+        exact finish (z1 := { z with spray := choices }) rfl C1 L1 run
+    · exact finish rfl C L run
   all_goals cases same run
 
 /-! ## The case of the arm -/
@@ -514,21 +554,21 @@ def SwiftFeedback (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Pro
   ∃ e said header, packets x a.payload.val = some e ∧ Into.SwiftSays e.descriptor.kind said header
 
 /-- **Swift feedback at its sender** is the shared step with the reaction `swiftHears`, in every run with Swift. -/
-theorem swift_feedback {image : SimulationImage (family (Role Kept))} {A Y : Type}
+theorem swift_feedback {image : SimulationImage (family (Role Kept))} {SPRAY TRIM : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (enters : Into.Enters d Into.swiftly)
+    (enters : Into.Enters d (Into.swiftly SPRAY TRIM))
     (includes : ∀ {input a plan timer}, pairReplies fix.content fix.carried swiftHears .host input a plan timer →
       replies .host input a plan timer)
     (once : ∀ {k input a plan plan' timer timer'}, replies k input a plan timer → replies k input a plan' timer' →
       plan = plan' ∧ timer = timer')
     (listed : Listed image fix.identity) (armed : image.armedTimers = armedTimers)
-    (run : InRun d image (reads false net fits payloads) course fix .HostRemoteArrival
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
       (Answers image replies) reached)
     (given : Fits image net reached)
-    (begin' : Starting false image net course fix.identity reached)
+    (begin' : Starting SPRAY image net course fix.identity reached)
     (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
@@ -538,7 +578,8 @@ theorem swift_feedback {image : SimulationImage (family (Role Kept))} {A Y : Typ
     (fun heard _ => swift_spared heard) buf held rest'
   intro x y before n a old children there real case own role ran
   obtain ⟨e, said, header, stored, word⟩ := case
-  exact ⟨_, rfl, swift_heard (sentBits := sentBits) real (run.still there).scaled own stored word
+  exact ⟨_, _, .inl rfl, rfl, swift_heard (sentBits := sentBits) real (run.still there).scaled
+    ((run.still there).sprays.trans (congrArg (·.spray.isSome) (run.still there).image.symm)) own stored word
     (Into.swift_feedback enters (hosted_by (Prod.mk.inj role).1) (arrives role) real.store stored word ran)⟩
 
 end DispatchProof.HostArm

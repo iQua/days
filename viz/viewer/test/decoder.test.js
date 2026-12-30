@@ -418,10 +418,11 @@ test('placement preserves exact UTF-8 names, names-only records and extreme fini
 test('tree, NVLS, broadcast, hierarchical and recursive labels keep their own phases and a positive step', () => {
   // The single fixture has one route (flow 0), no stages and no placement.
   const [dict] = split('single')
-  const decode = (algorithm, phase, step) => {
+  const decode = (algorithm, phase, step, channel = 0) => {
     const stage = Buffer.alloc(36)
     stage[17] = algorithm
     stage[18] = phase
+    stage.writeUInt32LE(channel, 24)
     stage.writeUInt32LE(step, 28)
     const bytes = Buffer.concat([dict, stage])
     bytes.writeUInt32LE(bytes.length, 8)
@@ -429,6 +430,11 @@ test('tree, NVLS, broadcast, hierarchical and recursive labels keep their own ph
     let out
     new Decoder(row => { out = row }).push(bytes)
     return out.stages[0]
+  }
+  for (const phase of [6, 7]) {
+    for (const algorithm of [0, 5, 10]) assert.equal(decode(algorithm, phase, 0).phase, phase)
+    assert.throws(() => decode(11, phase, 1), /BadCollective/)
+    assert.throws(() => decode(0, phase, 0, 1), /BadCollective/)
   }
   for (const phase of [4, 5]) assert.equal(decode(5, phase, 1).phase, phase)
   for (const [id, phase] of [[6, 0], [6, 1], [7, 0], [8, 1], [9, 0], [9, 1], [10, 5], [11, 4], [11, 5]]) {

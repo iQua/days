@@ -100,11 +100,13 @@ def permitted (pol : model.DropMarkPolicy) (limit : U64) (gs : List Grant) : Pro
   match pol with
   | .TailDrop => capacity false limit.val gs
   | .EcnRamp p => capacity true p.capacity_bytes.val gs
+  | .EcnRampAtDeparture _ => False
 
 theorem fits_iff {s : Reservation} {gs : List Grant} (h : Accounts s gs)
     (pol : model.DropMarkPolicy) (limit : U64) :
     s.fits pol limit = ok true ↔ permitted pol limit gs := by
   cases pol with
+  | EcnRampAtDeparture _ => simp [Reservation.fits, permitted]
   | TailDrop =>
     have := limit.hBounds
     simp only [permitted, capacity, Accounts, packetLimit, byteLimit, Reservation.fits, lift,
@@ -135,6 +137,7 @@ theorem lossless {pol : model.DropMarkPolicy} {cap count depth : U64} {gs : List
   rw [QueueRole.decide_spec pol adm]
   have bounds := reserved_limits line
   cases pol with
+  | EcnRampAtDeparture _ => exact False.elim limit
   | TailDrop =>
     simp only [permitted, capacity, Bool.false_eq_true, ↓reduceIte] at limit
     simp only [packetLimit, byteLimit] at bounds
@@ -146,7 +149,7 @@ theorem lossless {pol : model.DropMarkPolicy} {cap count depth : U64} {gs : List
       omega
     have fits : ¬ (cap.val ≠ 0 ∧ cap.val < count.val + 1) := by omega
     left
-    simp only [QueueRole.decision, QueueRole.policyOf, QueueSpec.Policy.decide, QueueSpec.tailDrop,
+    simp only [QueueRole.decision, QueueRole.onEntry, QueueRole.markPoint, QueueRole.policyOf, QueueSpec.Policy.decide, QueueSpec.tailDrop,
       QueueRole.packetOf, packets, bytes, fits, ↓reduceIte, QueueRole.verdict, QueueProof.answer]
   | EcnRamp p =>
     have cap64 : p.capacity_bytes.val ≤ QueueSpec.maxWord := by
@@ -156,7 +159,7 @@ theorem lossless {pol : model.DropMarkPolicy} {cap count depth : U64} {gs : List
     simp only [byteLimit] at bounds
     have fits : ¬ (QueueSpec.maxWord < depth.val + pkt.size_bytes.val ∨
         p.capacity_bytes.val < depth.val + pkt.size_bytes.val) := by omega
-    simp only [QueueRole.decision, QueueRole.policyOf, QueueSpec.Policy.decide,
+    simp only [QueueRole.decision, QueueRole.onEntry, QueueRole.markPoint, QueueRole.policyOf, QueueSpec.Policy.decide,
       QueueRole.packetOf, QueueSpec.Ramp.decide, QueueProof.ramp, EcnProof.cfg, fits, ↓reduceIte]
     exact marked_or_enqueued _ _
 

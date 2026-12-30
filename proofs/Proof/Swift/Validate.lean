@@ -755,6 +755,24 @@ private theorem validate_receiver_ring_loop_sound
             · subst hjeq; simp only [hentry_get]; exact ⟨hf0, hb0⟩
             · exact ih_inact j (by omega) hj2 hj3
 
+/-- Every accepted Swift receiver acknowledges each packet. In particular
+a PLB move cannot be postponed by a second receiver-side ACK cadence. -/
+theorem receiver_ack_cadence (s : image.SwiftGenerator) (high : U64)
+    (r : image.SwiftReceiverState) (stop : U64) (tok : Option image.PacketDescriptor)
+    (drain_total drain_at_head : Usize)
+    (h : validate.swift.validate_receiver_state s high r stop tok drain_total drain_at_head = ok (.Ok ())) :
+    r.ack_every_packets = 1#u64 ∧ r.packets_since_ack = 0#u64 := by
+  unfold validate.swift.validate_receiver_state at h
+  obtain ⟨checked, _⟩ := bind_try_ok (fun _ => by
+    simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, core.convert.FromSame.from]) h
+  unfold validate.swift.validate_receiver_config_and_pools at checked
+  iterate 4 obtain ⟨_, checked⟩ := if_err_ok checked
+  obtain ⟨one, checked⟩ := if_err_ok checked
+  obtain ⟨count, _⟩ := if_err_ok checked
+  simp only [bne_iff_ne, ne_eq, not_not] at one
+  rw [one] at count
+  exact ⟨one, by scalar_tac⟩
+
 /-- Accepted `validate_receiver_state` implies `SwiftSpec.validReceiverConfig`,
     `SwiftSpec.validReceiverState`, `RingInv`, zeroed inactive ring slots, and exact drain-timer
     counts. -/
@@ -785,6 +803,7 @@ theorem validate_receiver_state_sound (s : image.SwiftGenerator) (high : U64)
   obtain ⟨hrmtu, hcp⟩ := if_err_ok hcp
   obtain ⟨hack0, hcp⟩ := if_err_ok hcp
   obtain ⟨haep0, hcp⟩ := if_err_ok hcp
+  obtain ⟨_, hcp⟩ := if_err_ok hcp
   obtain ⟨hpsa, hcp⟩ := if_err_ok hcp
   rw [aligned_refines, bind_ok] at hcp
   obtain ⟨hal, hcp⟩ := if_else_err_ok hcp

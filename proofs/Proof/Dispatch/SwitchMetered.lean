@@ -95,7 +95,7 @@ theorem Rooted.homed (rooted : Rooted image net) {bits : SentBits} {x : Rust}
   obtain ⟨q', own, eq⟩ := List.map_eq_singleton_iff.mp same
   obtain ⟨link, on⟩ := Prod.mk.inj eq
   obtain ⟨egress, l, out, look, source⟩ := rooted id slot s mem at' q' (by rw [own]; exact List.mem_singleton_self _)
-    (on.trans control)
+    ((Prod.mk.inj on).1.trans control)
   exact ⟨egress, l, link.symm.trans out, look, source⟩
 
 /-- Every flow has two valid classes. -/
@@ -222,7 +222,7 @@ theorem marked_by {node : event.NodeId} {d : Option QueueSpec.Action} {c : Optio
   | none => cases is
   | some answer =>
     cases answer with
-    | Enqueue | Drop => cases is
+    | Enqueue | Drop | High | Trim => cases is
     | Mark =>
       have := agrees _ rfl
       cases d with

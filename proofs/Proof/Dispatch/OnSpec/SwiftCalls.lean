@@ -151,6 +151,24 @@ theorem received_setup {node : event.NodeId} {count stop received next sourced r
     cases same run
     exact fixed
 
+/-- A TCP timeout can write the sender scoreboard alongside the receivers. Its receiver rows stay put. -/
+theorem timeout_unheard {plan : Plan HostArm.Kept} (does : TcpTimeout.Timeouts input a plan) :
+    Untold input.privateState.rest.state plan.rest.state := by
+  cases does with
+  | stale | due => exact ⟨rfl, rfl, rfl⟩
+  | repairs repair _ =>
+    have keeps (src : scalar.tcp.Source) (st : image.HostState) (pos : Usize) :
+        Sizes.Holds (scalar.sack.step src st pos .Expiry) fun out => Untold st out.2 := by
+      unfold scalar.sack.step
+      refine Sizes.Holds.bind fun ⟨g, put⟩ _ => ?_
+      cases kind : g.kind with
+      | Tcp =>
+        simp only [uncurry, kind]
+        cases rows : st.tcp_receivers <;> simp only [image.TcpReceivers.sack_mut, bind_ok] <;> unwind
+        all_goals exact ⟨by simp only [rows, receiverSide], rfl, rfl⟩
+      | _ => simp only [uncurry, kind]; exact Sizes.Holds.pure ⟨rfl, rfl, rfl⟩
+    exact keeps _ _ _ _ repair.steps
+
 /-- **Each call keeps the Swift receivers of its host valid.** -/
 theorem swift_rings (call : SwiftCall r h id slot a mark input seq rows req res) {net : image.SimulationImage}
     (old : Rings net input.privateState.rest) : Rings net res.nextState.privateState.rest := by
@@ -183,11 +201,7 @@ theorem swift_rings (call : SwiftCall r h id slot a mark input seq rows req res)
     obtain ⟨_, _, _, _, _, has, _, here, _, step, rfl⟩ := does
     exact one has here (fun ⟨usual, s, inS, r₀, inR, eq⟩ => ⟨(drain_spec usual step).choose_spec.2.2.2,
       s, inS, r₀, inR, (on_drain_setup _ step).trans eq⟩) rfl
-  | alarm _ _ does follows =>
-    rw [follows.rest]
-    cases does with
-    | stale => exact keep rfl
-    | due R => exact keep rfl
+  | alarm _ _ does follows => rw [follows.rest]; exact keep (timeout_unheard does).2.2
 
 /-- **Each call keeps the receivers of TCP.** A segment is a step of a run without Swift. -/
 theorem swift_listens (now : OccursAt r.net slot input.privateState.rest) (told : a.kind = .RemoteArrival → Told r.net r.values.content a)
@@ -195,20 +209,16 @@ theorem swift_listens (now : OccursAt r.net slot input.privateState.rest) (told 
     (old : Listens r.net input.privateState.rest.state.tcp_receivers) : Listens r.net res.nextState.privateState.rest.state.tcp_receivers := by
   cases call with
   | common call _ => exact host_listens now told call old
-  | wakes call => rw [(wakes_unheard call).1]; exact old
+  | wakes call => exact old.congr (wakes_unheard call).1
   | data _ does follows =>
     rw [follows.rest]
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := does
     exact old
-  | feedback _ does follows => rw [follows.rest, (pair_unheard does).1]; exact old
+  | feedback _ does follows => rw [follows.rest]; exact old.congr (pair_unheard does).1
   | drain _ _ _ does follows =>
     rw [follows.rest]
     obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := does
     exact old
-  | alarm _ _ does follows =>
-    rw [follows.rest]
-    cases does with
-    | stale => exact old
-    | due R => exact old
+  | alarm _ _ does follows => rw [follows.rest]; exact old.congr (timeout_unheard does).1
 
 end DispatchProof.OnSpec

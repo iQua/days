@@ -16,7 +16,8 @@ private theorem key_at (ord : String → U64) (nm : String) (n : U32)
     scenario.compile.recursive.key ⟨ord nm, 0#u64, ord nm, n⟩ e.gather r j =
       ok (toR ord (.stage nm (recursivePosition e))) := by
   cases g : e.gather <;>
-    simp [scenario.compile.recursive.key, scenario.compile.recursive.position,
+    simp [scenario.compile.recursive.key, scenario.compile.stages.Stamp.message,
+      scenario.compile.stages.Stamp.key, scenario.compile.recursive.position,
       toR, recursivePosition, g, phaseOf, ← hr, ← hj, u32_of_val] <;> rfl
 
 theorem completion_spec {q : Group} {C : CollectiveSpec.Collective} {key : CollectiveProof.Key}

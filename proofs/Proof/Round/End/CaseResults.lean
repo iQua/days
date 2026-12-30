@@ -58,7 +58,7 @@ theorem drained₁ : fel.ScalarFutureEvents.into_sorted_with heap timers Lists.s
   exact run_bind run (left_is ▸ sorted_to rfl (.refl _))
 
 /-- The two packets, as the state of the serial engine has them. -/
-abbrev held : List scalar.ResidentPacket := [⟨first₁, some 0#u64, 1#u64, false⟩, ⟨second₁, some 0#u64, 0#u64, false⟩]
+abbrev held : List scalar.ResidentPacket := [⟨first₁, some 0#u64, 1#u64, 0#u32, false⟩, ⟨second₁, some 0#u64, 0#u64, 0#u32, false⟩]
 theorem held_is : resumed = .Small ⟨lit held⟩ := rfl
 theorem held_sorted : scalar.TransitionState.finish.closure.Insts.CoreOpsFunctionFnOnceTupleVecResidentPacketVecResidentPacket.call_once () ⟨lit held⟩ = ok ⟨lit held⟩ := by
   have run := ids_to (key := packet_store.sort_by_payload.closure.Insts.CoreOpsFunctionFnMutTupleShared0VPayloadId scalar.ResidentPacket.Insts.Days_executorPacket_storeResident) (f := ())

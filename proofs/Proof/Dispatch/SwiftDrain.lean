@@ -77,7 +77,7 @@ theorem DrainTicks.renewed {flow : event.FlowId} {k : Kept} {a : Raw} {b : Born}
   have fixed : swiftFixed r' = swiftFixed r := on_drain_fixed _ step
   have flow : r'.flow = r.flow := congrArg (·.1) fixed
   have size : r'.ack_size_bytes = r.ack_size_bytes := congrArg (·.2.1) fixed
-  refine .receives rfl rfl rfl id ?_ (.still rfl rfl fun _ => id)
+  refine .receives rfl rfl rfl id ?_ (.still rfl rfl fun _ => id) rfl
   have drains : r'.drain_timer_payload = r.drain_timer_payload := congrArg (·.2.2) fixed
   simp only [Receivers.fixed, receiversOf, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
   rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size]), set_view at' (·.drain_timer_payload) drains]
@@ -102,10 +102,15 @@ theorem drain_parts {x : Rust} {node : image.NodeDescriptor} {v : scalar.HostVie
   obtain ⟨s, i⟩ := p
   have E := entered read
   have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  simp only [stage_index.HostStageSlot.parts_mut, stage_index.ProbedTable.new, lift, bind_ok, uncurry,
-    image.TcpReceivers.Insts.CoreOpsDerefDerefMutSliceTcpReceiverState.deref_mut] at run
-  cases same run
-  exact ⟨s, at' ▸ E.state, rfl, rfl, fun _ _ => rehomed E at' _⟩
+  have state := at' ▸ E.state
+  have home := fun h => rehomed E at' h
+  clear E read slot whole
+  cases s
+  cases ‹image.TcpReceivers› <;>
+  · simp only [stage_index.HostStageSlot.parts_mut, stage_index.ProbedTable.new, lift, bind_ok, uncurry,
+      image.TcpReceivers.Insts.CoreOpsDerefDerefMutSliceTcpReceiverState.deref_mut] at run
+    cases same run
+    exact ⟨_, state, rfl, rfl, fun _ _ => home _⟩
 
 /-- **`host_swift_drain_timer` on the shipped code.** -/
 theorem drain_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor}
@@ -206,12 +211,12 @@ theorem drain_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet 
     exact ⟨s, rs, position, r, r', some t, last, _, _, host, receivers ▸ has, found, at', token, drain, put last _, rfl, origin ▸ emit⟩
 
 /-- **The shipped drain timer is a turn.** The timer's packet stays, and no packet joins the queue. -/
-theorem drain_turn {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor} {before out : Children}
+theorem drain_turn {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet : image.PacketDescriptor} {before out : Children}
     {h : image.HostState} (real : Real (hostStorage sentBits) x) (owner : node.id = a.target)
     (stateAt : (states x.hosts)[node.state_slot.val]? = some h)
     (token : ∀ e, packets x a.payload.val = some e → ¬Deferred (kindOf e.descriptor.kind))
     (run : scalar.host.TransitionState.host_swift_drain_timer x node a packet before = ok (.Ok (), y, out)) :
-    ∃ h' b, Turn false x y node.state_slot.val a h h' none b before out ∧ b.ids = [] ∧ h'.generators = h.generators ∧
+    ∃ h' b, Turn SPRAY x y node.state_slot.val a h h' none b before out ∧ b.ids = [] ∧ h'.generators = h.generators ∧
       DrainTicks packet.flow (rowOf sentBits x node.state_slot.val h).rest a b := by
   obtain ⟨s, rs, position, r, r', due, last, z, trace, host, has, found, at', named, step, ⟨hs, rfl, kept, put⟩, rfl, sent⟩ :=
     drain_does real.whole run
@@ -238,7 +243,8 @@ theorem drain_turn {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet 
   exact
     { old := stateAt, states := put, index := kept, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩
       calm := Calm.wrote ⟨rfl, rfl, congrArg Prod.snd kept⟩ rfl, erased := rfl, flows := rfl, line := rfl, wake := by cases due <;> simp [drainOps, waking, hN]
-      busy := rfl, departed := rfl, records := rfl
+      busy := rfl, departed := rfl, records := rfl, options := rfl, lengths := fun _ _ => rfl
+      names := fun o mem is => absurd is (drainOps_timer mem)
       sends := ⟨rows, last, batch, wires, cursor, fun j later => by
           rw [List.filterMap_eq_nil_iff]
           intro r mem

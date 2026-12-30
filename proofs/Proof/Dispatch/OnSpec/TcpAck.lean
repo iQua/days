@@ -29,7 +29,7 @@ theorem tcp_ack (now : Occurs net input.privateState.rest) (all : Controlled net
     TcpAck content a mark seq input res ∨
       ∃ packet header note first, AckSpec (Brings content) input a packet header note first timer ∧ lastAck note header ≠ none ∧
         Staged input.privateState.rest.state.stages.val := by
-  obtain ⟨packet, header, i, gs, note, first, b, ms, c, credits, counts, starts, rfl⟩ := does
+  obtain ⟨packet, header, i, gs, note, first, b, ms, c, _, credits, counts, starts, rfl⟩ := does
   have spec := credits.refines (fun g mem s kind => by
       have T := ((TcpCounts.counted_tcp kind).mp (now.counted g mem)).1
       exact ⟨T.valid, T.sent, fun flow route => now.controlled all mem kind (now.image ▸ route)⟩)

@@ -425,6 +425,7 @@ theorem compute_ticked {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
     ∃ x1 ps s i position g g' stages index signal causes,
       StageEnded false 0#u64 x x1 node a flow s i position g g' stages index signal noCauses causes ∧
       StoreProof.StoreInv StoreProof.payloadOf ps ∧ StoreSpec.drop (packets x) a.payload.val false = .ok (packets { x1 with packets := ps }) ∧
+      (∀ p, packets { x1 with packets := ps } p ≠ none → saved ps p = saved x.packets p) ∧
       StageReleases SPRAY { x1 with packets := ps } y node a causes before out := by
   unfold scalar.host.TransitionState.host_compute_timer at run
   obtain ⟨causes0, first, run1⟩ := bound run
@@ -446,7 +447,7 @@ theorem compute_ticked {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
     simp [scalar.TransitionState.mark_terminal_mode, mark, uncurry]
   obtain ⟨hs, rfl, _⟩ := ended.row
   obtain ⟨⟨ps, rfl⟩, store1, ends⟩ := SourceTick.retired (x := { x with hosts := hs }) store mark'
-  exact ⟨_, ps, s, i, position, g, g', stages, index, signal, causes, ended, store1, ends, stage_releases run3⟩
+  exact ⟨_, ps, s, i, position, g, g', stages, index, signal, causes, ended, store1, ends, SourceTick.retired_saved (x := { x with hosts := hs }) store mark', stage_releases run3⟩
 
 /-- **The end of a message's lead**: its stage is done, the message leaves for the target of its
     flow, and the stages of this host that have all their inputs start. -/

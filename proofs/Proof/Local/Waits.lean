@@ -7,7 +7,7 @@ A packet joins a queue only if it arrives or is made, and a packet that goes int
 namespace LocalProof
 
 open Aeneas Aeneas.Std Result RustTime DispatchProof
-open DispatchProof.Completion (bound same)
+open DispatchProof.Completion (bound same waitingPackets high)
 
 variable {q q' : Library.Ids} {p : event.PayloadId}
 
@@ -65,26 +65,57 @@ theorem append_joins (run : lineOps.append q p = ok q') : Joins q p q' := by
   exact fun x mem => by simpa using mem
 
 theorem Joins.refl : Joins q p q := fun _ => .inl
+/-- The packets that wait at the port, with its headers: one more in the queue of the data. -/
+theorem Joins.waits {u u' : image.SwitchQueueState} (one : Joins u.queue p u'.queue) (same : high u'.pfc = high u.pfc := by rfl) :
+    ∀ x ∈ waitingPackets u', x ∈ waitingPackets u ∨ x = p := fun x mem => by
+  simp only [waitingPackets, List.mem_append, same] at mem ⊢
+  exact mem.elim (fun h => .inl (.inl h)) fun h => (one x h).imp_left .inr
+/-- A header joins the headers that wait. -/
+theorem high_joins {u u' : image.SwitchQueueState} (one : ∀ x ∈ high u'.pfc, x ∈ high u.pfc ∨ x = p) (same : u'.queue = u.queue := by rfl) :
+    ∀ x ∈ waitingPackets u', x ∈ waitingPackets u ∨ x = p := fun x mem => by
+  simp only [waitingPackets, List.mem_append, same] at mem ⊢
+  exact mem.elim (fun h => (one x h).imp_left .inl) fun h => .inl (.inr h)
 theorem Joins.after {r : Library.Ids} (two : Joins r p q') (one : Joins q p r) : Joins q p q' := fun x mem => (two x mem).elim (one x) .inr
 
+/-- A packet that is not kept has no place, or it is dropped. -/
+theorem kept_choice {K C T : Type} {lanes : scalar.pfc.order.Lane K} {ctrl : scalar.pfc.reception.Controllers C}
+    {policy : core.ops.function.FnOnce T Unit (core.result.Result scalar.QueueAdmissionAction scalar.ExecutionError)}
+    {e id packet flow inc b st pend drops rule a rest} (run : scalar.pfc.egress.arrive lanes ctrl policy e id packet flow inc b st pend drops rule = ok (.Ok a, rest))
+    (gone : a.kept ≠ true) : a.choice = none ∨ a.choice = some .Drop := by
+  have : Agree (fun x _ => ∀ a, x.1 = .Ok a → a.kept ≠ true → a.choice = none ∨ a.choice = some .Drop)
+      (scalar.pfc.egress.arrive lanes ctrl policy e id packet flow inc b st pend drops rule)
+      (scalar.pfc.egress.arrive lanes ctrl policy e id packet flow inc b st pend drops rule) := by
+    unfold scalar.pfc.egress.arrive
+    walk <;> (rename_i h no; cases h <;> first | exact .inl rfl | exact .inr rfl | contradiction)
+  exact this _ _ run run a rfl gone
+
 /-- The arrival at a queue: the packet of the event may join it, and it does not if it is dropped. -/
-theorem arrive_joins {K C : Type} {lanes : scalar.pfc.order.Lane K} {ctrl : scalar.pfc.reception.Controllers C} {e id packet flow inc pol cap seed b st pend drops place a b' pend' drops'}
-    (run : scalar.queue.arrive lanes ctrl lineOps e id packet flow inc pol cap seed b st pend drops q place = ok (.Ok a, b', pend', drops', q')) (key : p = e.payload) :
+theorem arrive_joins {K C : Type} {lanes : scalar.pfc.order.Lane K} {ctrl : scalar.pfc.reception.Controllers C} {e id packet flow inc pol cap seed chosen b st pend drops place a b' pend' drops'}
+    (run : scalar.queue.arrive lanes ctrl lineOps e id packet flow inc pol cap seed b st pend drops q place chosen = ok (.Ok a, b', pend', drops', q')) (key : p = e.payload) :
     Joins q p q' ∧ (a.kept ≠ true → q' = q) := by
   subst key
   obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨⟨r, _, _, _⟩, _, run⟩ := bound run
+  obtain ⟨⟨r, _, _, _⟩, policy, run⟩ := bound run
   cases r with
   | Err _ => cases same run
   | Ok r =>
+  have choice := kept_choice policy
   simp only [uncurry] at run
-  split at run
-  · next kept =>
+  cases is : r.choice with
+  | none => rw [is] at run; cases same run; exact ⟨.refl, fun _ => rfl⟩
+  | some action =>
+  rw [is] at run choice
+  have out : action = .Enqueue ∨ action = .Mark → r.kept = true := fun no => by
+    by_contra gone
+    rcases choice gone with h | h <;> rcases no with rfl | rfl <;> cases h
+  cases action <;> dsimp only at run
+  case Enqueue | Mark =>
+    have kept := out (by simp)
     split at run
     · obtain ⟨_, i, run⟩ := bound run; cases same run; exact ⟨append_joins i, fun no => absurd kept no⟩
     · obtain ⟨_, i, run⟩ := bound run; cases same run; exact ⟨put_joins i, fun no => absurd kept no⟩
     · cases same run; exact ⟨.refl, fun _ => rfl⟩
-  · cases same run; exact ⟨.refl, fun _ => rfl⟩
+  all_goals (cases same run; exact ⟨.refl, fun _ => rfl⟩)
 
 section wfq
 variable {A T F N : Type} {X : scalar.wfq.Arithmetic A F N} {Y : scalar.wfq.Tags T F}
@@ -105,18 +136,18 @@ end wfq
 
 /-- The place of a packet in a WFQ queue. The other schedulers place it before. -/
 theorem rank_joins {u u' : image.SwitchQueueState} {packet : Packet} {now rate node r} (run : scalar.switch.rank u packet now rate node = ok (r, u')) :
-    Joins u.queue packet.id u'.queue := by
-  have : Agree (fun x _ => Joins u.queue packet.id x.2.queue) (scalar.switch.rank u packet now rate node) (scalar.switch.rank u packet now rate node) := by
+    Joins u.queue packet.id u'.queue ∧ u'.pfc = u.pfc := by
+  have : Agree (fun x _ => Joins u.queue packet.id x.2.queue ∧ x.2.pfc = u.pfc) (scalar.switch.rank u packet now rate node) (scalar.switch.rank u packet now rate node) := by
     unfold scalar.switch.rank
-    walk <;> first | exact .refl | exact enqueue_joins ‹_›
+    walk <;> first | exact ⟨.refl, rfl⟩ | exact .refl | exact enqueue_joins ‹_› | rfl
   exact this _ _ run run
 
 /-- The place of a packet at a port with credits. -/
 theorem join_joins {u u' : image.SwitchQueueState} {place} {packet : Packet} {now rate node r} (run : scalar.switch.join u place packet now rate node = ok (r, u')) :
-    Joins u.queue packet.id u'.queue := by
-  have : Agree (fun x _ => Joins u.queue packet.id x.2.queue) (scalar.switch.join u place packet now rate node) (scalar.switch.join u place packet now rate node) := by
+    Joins u.queue packet.id u'.queue ∧ u'.pfc = u.pfc := by
+  have : Agree (fun x _ => Joins u.queue packet.id x.2.queue ∧ x.2.pfc = u.pfc) (scalar.switch.join u place packet now rate node) (scalar.switch.join u place packet now rate node) := by
     unfold scalar.switch.join
-    walk <;> first | exact append_joins ‹_› | exact put_joins ‹_› | exact rank_joins ‹_›
+    walk <;> first | exact append_joins ‹_› | exact put_joins ‹_› | exact rank_joins ‹_› | exact (rank_joins ‹_›).1 | exact (rank_joins ‹_›).2 | rfl
   exact this _ _ run run
 
 /-- A port with credits keeps a packet unless its queue drops it. -/
@@ -128,17 +159,17 @@ theorem credit_kept {parent packet action i s e t busy pend drops depth one a r}
   exact this _ _ run run a rfl
 
 /-- The credits of a port come back into its queue without a change of the packets. -/
-theorem credit_queue {u : image.SwitchQueueState} {o back} (run : u.credit_state_mut = ok (o, back)) (x) : (back x).queue = u.queue := by
+theorem credit_queue {u : image.SwitchQueueState} {o back} (run : u.credit_state_mut = ok (o, back)) (x) : waitingPackets (back x) = waitingPackets u := by
   unfold image.SwitchQueueState.credit_state_mut at run
-  obtain ⟨⟨_, _⟩, _, run⟩ := bound run
-  cases same run; rfl
+  obtain ⟨⟨_, _⟩, lent, run⟩ := bound run
+  cases same run
+  rcases u with ⟨_, _, _, _, _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _, _⟩), _, _, _⟩ <;>
+    simp only [image.SwitchLinkControl.credit_in_mut] at lent <;> cases same lent <;> rfl
 
 /-- The telemetry of a port comes back into its queue without a change of the packets. -/
-theorem int_queue {u : image.SwitchQueueState} {o back} (run : u.int_state_mut = ok (o, back)) (x) : (back x).queue = u.queue := by
-  unfold image.SwitchQueueState.int_state_mut at run
-  split at run
-  · cases same run; rfl
-  · split at run <;> (cases same run; rfl)
+theorem int_queue {u : image.SwitchQueueState} {o back} (run : u.int_state_mut = ok (o, back)) (x) : waitingPackets (back x) = waitingPackets u := by
+  rcases u with ⟨_, _, _, _, _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _ | _, _⟩), _, _, _⟩ <;>
+    simp only [image.SwitchQueueState.int_state_mut] at run <;> cases same run <;> first | rfl | (cases x <;> rfl)
 
 /-! ## The place of the first packet that may leave -/
 
@@ -274,9 +305,28 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State}
 /-- The packets that wait at the switch `v` waited at `a`, and `p` is not among them any more. -/
 def Left (a v : image.SwitchState) (p : Nat) : Prop := ∀ x ∈ lined v, x ∈ lined a ∧ x ≠ p
 
+/-- The packet `p` waited at the port, and it left. Its headers wait beside its data. -/
+def Leaves (u : image.SwitchQueueState) (p : event.PayloadId) (u' : image.SwitchQueueState) : Prop :=
+  (∀ x ∈ waitingPackets u', x ∈ waitingPackets u) ∧ p ∈ waitingPackets u ∧ ((waitingPackets u).Nodup → p ∉ waitingPackets u')
+
+/-- It left the queue of the data. -/
+theorem Took.leaves {u u' : image.SwitchQueueState} (took : Took u.queue p u'.queue) (same : high u'.pfc = high u.pfc := by rfl) : Leaves u p u' := by
+  simp only [Leaves, waitingPackets, List.mem_append, same]
+  refine ⟨fun x mem => mem.imp_right (took.1 x), .inr took.2.1, fun once mem => ?_⟩
+  have ⟨_, one, apart⟩ := List.nodup_append.mp once
+  exact mem.elim (fun h => apart _ h _ took.2.1 rfl) (took.2.2 one)
+
+/-- It left the queue of the headers. -/
+theorem Took.leaves_high {u u' : image.SwitchQueueState} {v w : Library.Ids} (took : Took v p w) (was : high u.pfc = v.contents) (now : high u'.pfc = w.contents)
+    (same : u'.queue = u.queue := by rfl) : Leaves u p u' := by
+  simp only [Leaves, waitingPackets, List.mem_append, same, was, now]
+  refine ⟨fun x mem => mem.imp_left (took.1 x), .inl took.2.1, fun once mem => ?_⟩
+  have ⟨one, _, apart⟩ := List.nodup_append.mp once
+  exact mem.elim (took.2.2 one) fun h => apart _ took.2.1 _ h rfl
+
 /-- The packets of the switch after `p` left the queue `i`. No packet waits twice at the switch. -/
 theorem lined_take {a v : image.SwitchState} {i : Usize} {u u' c} (once : (lined a).Nodup) (lent : alloc.vec.Vec.index_mut one a.queues i = ok (u, c)) (now : v.queues = c u')
-    (took : Took u.queue p u'.queue) : Left a v p.val := fun x mem => by
+    (took : Leaves u p u') : Left a v p.val := fun x mem => by
   refine ⟨(lined_put (P := fun _ => False) now lent (fun x h => .inl (took.1 x h)) x mem).resolve_right id, fun same => ?_⟩
   subst same
   have ⟨at', put⟩ := SwitchArm.taken lent
@@ -285,7 +335,7 @@ theorem lined_take {a v : image.SwitchState} {i : Usize} {u u' c} (once : (lined
   simp only [lined, now, put, List.mem_flatMap] at mem
   obtain ⟨y, inside, mem⟩ := mem
   obtain ⟨j, long, rfl⟩ := List.getElem_of_mem inside
-  have mine : p.val ∈ u.queue.contents.map (·.val) := List.mem_map_of_mem took.2.1
+  have mine : p.val ∈ (waitingPackets u).map (·.val) := List.mem_map_of_mem took.2.1
   rw [List.getElem_set] at mem
   split at mem
   · have single := each _ (eq ▸ List.getElem_mem fits)
@@ -329,7 +379,7 @@ theorem Kept.reread {σ α : Type} {look : σ → Nat → Option α} {g l g' : �
 /-- The call wrote the switch once and reads it again. The queue is the one that it wrote. -/
 theorem Kept.twice {gs l' gs' : alloc.vec.Vec image.SwitchState} {s₁ s₂ : image.SwitchState} {u₁ u₂ w : image.SwitchQueueState} {b b' d d' c₁ c₂} {i : Usize} (K : Kept n vec gs l' s₁ b b')
     (R : alloc.vec.Vec.index_mut one s₁.queues i = ok (u₁, c₁)) (K' : Kept n vec gs' (b' { s₁ with queues := c₁ w }) s₂ d d')
-    (R' : alloc.vec.Vec.index_mut one s₂.queues i = ok (u₂, c₂)) (same : w.queue = u₁.queue) : lined s₂ = lined s₁ ∧ u₂ = w := by
+    (R' : alloc.vec.Vec.index_mut one s₂.queues i = ok (u₂, c₂)) (same : waitingPackets w = waitingPackets u₁) : lined s₂ = lined s₁ ∧ u₂ = w := by
   cases K.reread K'
   have ⟨at₁, put₁⟩ := SwitchArm.taken R
   have ⟨at₂, _⟩ := SwitchArm.taken R'
@@ -340,7 +390,7 @@ theorem Kept.twice {gs l' gs' : alloc.vec.Vec image.SwitchState} {s₁ s₂ : im
 /-- The packet `p` leaves the queue in the second write. -/
 theorem Kept.left {gs gs' : alloc.vec.Vec image.SwitchState} {s₁ s₂ v : image.SwitchState} {u₁ u₂ w u' : image.SwitchQueueState} {b b' d d' c₁ c₂} {i : Usize} {ls : alloc.vec.Vec image.SwitchState} (once : ((vec ls 0).elim [] lined).Nodup)
     (K : Kept n vec gs ls s₁ b b') (R : alloc.vec.Vec.index_mut one s₁.queues i = ok (u₁, c₁)) (K' : Kept n vec gs' (b' { s₁ with queues := c₁ w }) s₂ d d')
-    (R' : alloc.vec.Vec.index_mut one s₂.queues i = ok (u₂, c₂)) (same : w.queue = u₁.queue) (now : v.queues = c₂ u') (took : Took u₂.queue p u'.queue) : Left s₁ v p.val := fun x mem => by
+    (R' : alloc.vec.Vec.index_mut one s₂.queues i = ok (u₂, c₂)) (same : waitingPackets w = waitingPackets u₁) (now : v.queues = c₂ u') (took : Leaves u₂ p u') : Left s₁ v p.val := fun x mem => by
   have ⟨all, _⟩ := K.twice R K' R' same
   rw [K.was] at once
   have := lined_take (all ▸ once) R' now took x mem
@@ -348,7 +398,7 @@ theorem Kept.left {gs gs' : alloc.vec.Vec image.SwitchState} {s₁ s₂ v : imag
 
 /-- The packet `p` leaves the queue in the one write. -/
 theorem Kept.lose {gs ls : alloc.vec.Vec image.SwitchState} {s v : image.SwitchState} {u u' : image.SwitchQueueState} {b b' c} {i : Usize} (once : ((vec ls 0).elim [] lined).Nodup)
-    (K : Kept n vec gs ls s b b') (R : alloc.vec.Vec.index_mut one s.queues i = ok (u, c)) (now : v.queues = c u') (took : Took u.queue p u'.queue) : Left s v p.val := by
+    (K : Kept n vec gs ls s b b') (R : alloc.vec.Vec.index_mut one s.queues i = ok (u, c)) (now : v.queues = c u') (took : Leaves u p u') : Left s v p.val := by
   rw [K.was] at once
   exact lined_take once R now took
 
@@ -365,7 +415,7 @@ theorem Left.out {a v s : image.SwitchState} {p : Nat} {gs ls : alloc.vec.Vec im
 
 /-- The packet left the queue in the one write, and the switch did not change after that. -/
 theorem Kept.lost {gs ls : alloc.vec.Vec image.SwitchState} {s v : image.SwitchState} {u u' : image.SwitchQueueState} {b b' c} {i : Usize} {l' : State} (once : ((vec ls 0).elim [] lined).Nodup)
-    (K : Kept n vec gs ls s b b') (R : alloc.vec.Vec.index_mut one s.queues i = ok (u, c)) (put : l'.switch_states = b' v) (now : v.queues = c u') (took : Took u.queue p u'.queue) : p.val ∉ queued l' :=
+    (K : Kept n vec gs ls s b b') (R : alloc.vec.Vec.index_mut one s.queues i = ok (u, c)) (put : l'.switch_states = b' v) (now : v.queues = c u') (took : Leaves u p u') : p.val ∉ queued l' :=
   (K.lose once R now took).out K put
 
 section writes

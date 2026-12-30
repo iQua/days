@@ -18,6 +18,7 @@ set_option maxHeartbeats 4000000
 
 list_premises
 extra_premises
+options_premise
 answered_premise
 table_premises 12#u64
 path_premises
@@ -26,6 +27,6 @@ spray_premises
 sender_premises
 durations_premise
 /-- **The validator accepted the image.** -/
-theorem image_accepted : ∃ last, Accepted false true false compiled last := by accepted_spray
+theorem image_accepted : ∃ last, Accepted false true false false compiled last := by accepted_spray
 
 end DispatchProof.Accept.Spray

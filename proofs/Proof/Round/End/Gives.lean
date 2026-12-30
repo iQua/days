@@ -1,7 +1,6 @@
 import Proof.Round.End.Adds
 import Proof.Round.End.Totals
 import Proof.Round.Turn
-import Proof.Round.Start
 import Proof.Round.Code.Events
 
 /-! # `gather` collects the last state of the serial engine
@@ -155,7 +154,7 @@ theorem counts_injective {a b : scalar.RunSummary} (same : ∀ f, Counts f → f
 theorem slot_node {k : model.NodeKind} {nodes : List Node} {n i : Nat} (own : Slots.Exact k nodes n) (less : i < n) : ∃ d ∈ nodes, role d.kind = role k ∧ (home d).val = i := by
   obtain ⟨d, mem, is⟩ := List.mem_filterMap.mp ((own.2 i).mpr less)
   split at is
-  · next role => cases is; exact ⟨d, mem, role, RoundProof.Opening.home_slot d⟩
+  · next role => cases is; exact ⟨d, mem, role, StoreProof.cast_u32 d.state_slot⟩
   · cases is
 
 /-- A list with a state at each place. -/
@@ -283,7 +282,10 @@ theorem gathers : Gathers c := by
               · rw [queued, out] at line
                 obtain ⟨u, inside, line⟩ := List.mem_flatMap.mp line
                 obtain ⟨p, mem, eq⟩ := List.mem_map.mp line
-                exact ⟨p, List.mem_flatMap.mpr ⟨u, inside, List.mem_append_left _ mem⟩, eq⟩
+                refine ⟨p, List.mem_flatMap.mpr ⟨u, inside, ?_⟩, eq⟩
+                rcases List.mem_append.mp mem with high | ordinary
+                · exact List.mem_append_right _ high
+                · exact List.mem_append_left _ (List.mem_append_left _ ordinary)
           obtain ⟨p, mem, eq⟩ := port
           rwa [← show p = (StoreProof.entryOf r).descriptor.id from UScalar.eq_of_val_eq (eq.trans id.symm)]
       · intro d mem
@@ -291,7 +293,7 @@ theorem gathers : Gathers c := by
         · rw [B.residents] at mem; cases mem
         rw [← (L.lps lp inside).1] at stored
         obtain ⟨x, here, copy⟩ := ((L.whole.part _ (L.node inside)).held _).copy (StoreProof.entryOf r) (by unfold packets specOf; rw [viewed, stored]; rfl)
-        exact ⟨x, here, copy.near⟩
+        exact ⟨x, here, copy.near (L.lengths _)⟩
     segments := by
       rw [adds.list (f := (·.tcp_segment_ledger.val)) (out := fun lp => segments lp.transitions.tcp_sent_segments.entries) fun one => one.segments, B.segments, List.nil_append]
       refine (L.deals fun _ x => segments x.tcp_sent_segments.entries).trans ?_

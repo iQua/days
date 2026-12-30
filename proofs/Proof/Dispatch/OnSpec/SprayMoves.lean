@@ -3,8 +3,8 @@ import Proof.Time.Funs
 
 /-! # What one call of the dispatcher does to the sprayer
 
-A shipped handler changes the sprayer only through four shipped functions: the injection of a packet, the note of a marked path, the
-drop of the choice of a packet that has left, and the copy of a choice for a reply. `SprayMoves now asks x y` says that the state `y` comes
+A shipped handler changes the sprayer only through five shipped functions: the injection of a packet, the note of a marked path, the
+drop of the choice of a packet that has left, the copy of a choice for a reply, and the PLB step of a labelled flow. `SprayMoves now asks x y` says that the state `y` comes
 from `x` by such calls, that each injection and each note has the time `now`, and that each copy is one that `asks` permits. The command `prove_moves` proves this for a shipped function from its extracted body, function by function: it
 walks along the binds and the branches, and uses the statement of each function that is called. The kernel checks each statement. -/
 
@@ -13,10 +13,11 @@ namespace DispatchProof.OnSpec
 open Aeneas Aeneas.Std Result RustTime
 
 /-- **What the event of a call permits**: `copy reply value` that a reply gets this choice, and `note flow value` that the flow hears of congestion
-    on the path of this choice. `drop` says whether the call may end the way of a packet and forget its choice. -/
+    on the path of this choice. `label flow event` permits the PLB step of the flow with this acknowledgment event. `drop` says whether the call may end the way of a packet and forget its choice. -/
 structure Asks where
   copy : image.PacketDescriptor → U32 → Prop
   note : event.FlowId → U32 → Prop
+  label : event.FlowId → plb.AckEvent → Prop
   drop : Prop
 
 instance : CoeFun Asks fun _ => image.PacketDescriptor → U32 → Prop := ⟨Asks.copy⟩
@@ -25,10 +26,11 @@ instance : CoeFun Asks fun _ => image.PacketDescriptor → U32 → Prop := ⟨As
 structure Asks.Weaker (asks asks' : Asks) : Prop where
   copy : ∀ reply value, asks reply value → asks' reply value
   note : ∀ flow value, asks.note flow value → asks'.note flow value
+  label : ∀ flow event, asks.label flow event → asks'.label flow event
   drop : asks.drop → asks'.drop
 
 /-- One change of the sprayer by a shipped function at the time `now`. A `still` step changes neither the image nor the sprayer. `asks` permits each
-    `note`. The packet of a
+    `note` and each `label`. The packet of a
     `drop` is no longer stored. The packet of a `copy` is the reply that the call has just stored, and `asks` permits its choice. -/
 inductive SprayMove (now : U64) (asks : Asks) (x y : scalar.TransitionState) : Prop
   | still (net : y.image = x.image) (same : y.spray = x.spray)
@@ -36,6 +38,8 @@ inductive SprayMove (now : U64) (asks : Asks) (x y : scalar.TransitionState) : P
       (run : scalar.TransitionState.spray_commit_injection x packet.flow packet.id now = ok (r, y))
   | note (flow : event.FlowId) (value : U32) (r) (heard : asks.note flow value)
       (run : scalar.TransitionState.spray_record_marked_feedback x flow now value = ok (r, y))
+  | label (flow : event.FlowId) (event : plb.AckEvent) (r) (heard : asks.label flow event)
+      (run : scalar.TransitionState.plb_ack x flow event = ok (r, y))
   | drop (may : asks.drop) (payload : event.PayloadId)
       (gone : packet_store.PacketStore.get scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
         scalar.ResidentPacket.Insts.CoreMarkerCopy x.packets payload = ok none)
@@ -61,6 +65,7 @@ theorem SprayMove.mono {now : U64} {asks asks' : Asks} {x y : scalar.TransitionS
   | .still net eq => .still net eq
   | .inject packet r run => .inject packet r run
   | .note flow value r heard run => .note flow value r (weaker.note _ _ heard) run
+  | .label flow event r heard run => .label flow event r (weaker.label _ _ heard) run
   | .drop may p gone run => .drop (weaker.drop may) p gone run
   | .copy reply value asked made run => .copy reply value (weaker.copy _ _ asked) made run
 
@@ -139,6 +144,10 @@ end Yields
 /-- A value that the rest of the call uses, by what is known of it. -/
 theorem Yields.given {α β : Type} {P : β → Prop} {f : α → Result β} {v : α} (Q : α → Prop) (one : Q v) (rest : ∀ a, Q a → Yields (f a) P) :
     Yields (f v) P := rest v one
+
+/-- `Yields.given` that keeps what the value is. -/
+theorem Yields.givenEq {α β : Type} {P : β → Prop} {f : α → Result β} {v : α} (Q : α → Prop) (one : Q v)
+    (rest : ∀ a, a = v → Q a → Yields (f a) P) : Yields (f v) P := rest v rfl one
 
 /-! ## The walk along the body of a shipped function -/
 
@@ -289,6 +298,8 @@ partial def leaf (c : Context) (g : MVarId) : MetaM Unit := g.withContext do
           if ← withReducible (isDefEq t type) then g.assign (mkAppN d.toExpr ms); return
       else if t.isAppOf ``SprayMoves && type.isAppOf ``SprayMoves then
         if t.appArg! == type.appArg! then g.assign d.toExpr; return
+      else if t.isAppOf ``Loose && type.isAppOf ``Loose then
+        if ← withReducible (isDefEq t type) then g.assign d.toExpr; return
       else if t.isAppOf ``Eq && type.isAppOf ``Eq then
         if ← isDefEq t type then g.assign d.toExpr; return
     if type.isAppOf ``SprayMoves then
@@ -336,10 +347,12 @@ partial def walk (c : Context) (g : MVarId) : MetaM Unit := g.withContext do
     | some Q =>
       let one ← mkFreshExprSyntheticOpaqueMVar (mkApp Q v).headBeta
       let rest ← mkFreshExprSyntheticOpaqueMVar (← withLocalDeclD n t fun a => do
-        mkForallFVars #[a] (← mkArrow (mkApp Q a).headBeta (goal (b.instantiate1 a))))
-      g.assign (mkAppN (mkConst ``Yields.given) #[t, β, P, .lam n t b .default, v, Q, one, rest])
+        mkForallFVars #[a] (← (do
+          let e ← mkArrow (mkApp Q a).headBeta (goal (b.instantiate1 a))
+          if c.keep then mkArrow (← mkEq a v) e else return e)))
+      g.assign (mkAppN (mkConst (if c.keep then ``Yields.givenEq else ``Yields.given)) #[t, β, P, .lam n t b .default, v, Q, one, rest])
       leaf c one.mvarId!
-      enter c rest.mvarId!
+      enter c rest.mvarId! c.keep
     return
   let f := e.getAppFn
   let args := e.getAppArgs

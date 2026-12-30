@@ -17,11 +17,12 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {m
   {req : Option scalar.SupersededTimer} {id slot : Nat} {input : RoleState Rows .switch} {res : TransitionResult Rows .switch}
   {h : model.TransitionHandler}
 
-/-- A packet that joins the queue has the record that the LP before this one handed over. -/
+/-- A packet that joins the queue has the record of HPCC and the blocks of SACK that the LP before this one handed over. -/
 theorem brings_record (port : OnSpec.Port a.key.time_ns.val input)
     (call : Lands r.image (landings (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried) h
       (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) (joins : a.payload.val ∈ res.nextState.serviceQueue) :
-    res.nextState.privateState.rest.records a.payload.val = r.values.carried a.payload.val a.target.val := by
+    (res.nextState.privateState.rest.records a.payload.val, res.nextState.privateState.rest.options a.payload.val) =
+      r.values.carried a.payload.val a.target.val := by
   obtain ⟨⟨q0, one⟩, _, _, _⟩ := port
   obtain ⟨p, q, busy, marks, l, call⟩ := call
   have mem := call.mem (u := a.payload.val)
@@ -34,7 +35,7 @@ theorem brings_record (port : OnSpec.Port a.key.time_ns.val input)
     · exact some'
     · exact absurd (List.mem_append_left _ old) absent
   have one : p.rest.queues = [q0] := one
-  change l.rest.records a.payload.val = _
+  change (l.rest.records a.payload.val, l.rest.options a.payload.val) = _
   change (match (r.values.content a.payload.val a.target.val).map fun c => c.2.kind with
     | some (RustTime.image.PacketKind.Pfc _) => pauses r.values.content .switch _ a seq
     | some (RustTime.image.PacketKind.CreditReturn _) => repays r.values.content .switch _ a seq
@@ -159,7 +160,11 @@ theorem monitored_metered {im : image.SimulationImage} {via : Wiring.Choices} {m
       cases none'
       refine checked.paused _ (List.getElem_mem inside') q0 (by rw [first]; exact List.mem_singleton_self _) p ?_
       rw [← which, same.1]
-      exact (pfcOf_unrecorded _).symm
+      change _ = pfcOf (unrecorded (q0.pfc.map Cloned.copiedControl))
+      rw [pfcOf_unrecorded]
+      cases q0.pfc with
+      | none => rfl
+      | some c => cases c <;> rfl
   · intro f mem old
     obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called, _⟩ := run.loop.called f mem
     obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem

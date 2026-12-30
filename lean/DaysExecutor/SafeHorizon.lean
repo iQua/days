@@ -175,7 +175,21 @@ def RemoteEnvelope.Coherent
     (image : SimulationImage State)
     (envelope : RemoteEnvelope) : Prop :=
   envelope.packet =
-    (image.packetIdentity envelope.event.payload).toDescriptor envelope.event.ecnMarked
+    (image.wirePacket envelope.event).toDescriptor envelope.event.ecnMarked
+
+/-- Only the reference ledger uses the original key. The buffered
+envelope itself and the received event keep the sender's copy. -/
+def RemoteEnvelope.forLedger (image : SimulationImage State) (e : RemoteEnvelope) :
+    RemoteEnvelope :=
+  match image.trimming with
+  | none => e
+  | some _ => { e with packet :=
+      (image.packetIdentity e.event.payload).toDescriptor e.packet.ecnMarked }
+
+def ledgerEnvelopes (image : SimulationImage State) (es : List RemoteEnvelope) : List RemoteEnvelope :=
+  match image.trimming with
+  | none => es
+  | some _ => es.map (RemoteEnvelope.forLedger image)
 
 /-- Exact hold owned by one buffered remote envelope. -/
 def ownedEnvelopeReference
@@ -197,7 +211,7 @@ def RemoteEnvelopesFromStore
   | event :: events, envelope :: envelopes =>
       envelope.source = source ∧
         envelope.event = event ∧
-        0 < ownedReferenceCount (ownedEnvelopeReference envelope) store ∧
+        0 < ownedReferenceCount (ownedEnvelopeReference (envelope.forLedger image)) store ∧
         envelope.packet.id = event.payload ∧
         RemoteEnvelope.Coherent image envelope ∧
         RemoteEnvelopesFromStore image source store events envelopes
@@ -224,7 +238,7 @@ def RoundReferencesHeld
   ∀ node ∈ image.nodes,
     OwnedReferencesMatchStore
       (machineOwnedReferencesFor image state.machine node ++
-        (state.outboxes node.id).map ownedEnvelopeReference)
+        (ledgerEnvelopes image (state.outboxes node.id)).map ownedEnvelopeReference)
       (state.machine.packetStore node)
 
 /--
@@ -436,14 +450,14 @@ def CompleteCanonicalExchange
     (∀ envelope ∈ ordered, RemoteEnvelope.Coherent image envelope) ∧
     (∀ node ∈ image.nodes,
       PacketReferencesHeld
-        ((ordered.filter fun envelope => envelope.source = node.id).map
+        (((ledgerEnvelopes image ordered).filter fun envelope => envelope.source = node.id).map
           ownedEnvelopeReference)
         (drained.machine.packetStore node)) ∧
     (∀ node ∈ image.nodes,
       next.machine.localState node = drained.machine.localState node ∧
         next.machine.packetStore node =
-          installRemoteEnvelopesFor node.id ordered
-            (consumeRemoteEnvelopesFor node.id ordered
+          installRemoteEnvelopesFor node.id (ledgerEnvelopes image ordered)
+            (consumeRemoteEnvelopesFor node.id (ledgerEnvelopes image ordered)
               (drained.machine.packetStore node))) ∧
     next.machine.pending =
       insertEvents (ordered.map RemoteEnvelope.event) drained.machine.pending ∧

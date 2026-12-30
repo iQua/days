@@ -1,4 +1,7 @@
 imports = [
+  "Proof.Stage.TaskIdentity",
+  "Proof.Stage.Position",
+  "Proof.Stage.SlotWitness",
   "Proof.Stage.Witness",
   "Proof.Stage.HostWitness",
   "Proof.Stage.Transport",
@@ -10,6 +13,17 @@ checks = [
   { test = "stage_timers", expect = ["PASS 6 stage releases and 7 progress rows", "PASS 2 join cuts and 1 activation batch"] },
 ]
 results = [
+  "StageProof.recorded_position",
+  "StageProof.flow_position_spec",
+  "StageProof.position_agrees",
+  "StageProof.Window.scan",
+  "StageProof.Window.covers_spec",
+  "StageProof.Window.lastWindow_through",
+  "StageProof.Window.window_spec",
+  "StageProof.Window.required_edges",
+  "StageProof.Window.validated_slots",
+  "StageProof.Window.Example.reuse",
+  "StageProof.Window.Example.missing_or_reversed",
   "StageProof.opening_refines",
   "StageProof.delay_eq",
   "StageProof.bytes_eq",

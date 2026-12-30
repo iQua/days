@@ -172,10 +172,11 @@ theorem Shape.of_calls (op : key.algorithm = .Broadcast)
 
 /-- Admission consults exactly one rank for a broadcast's incoming
 groups. Its successors still see the full host inventory. -/
-theorem entry_hosts (h : Setup p key stamp S) (q : DependencySpec.Group)
+theorem entry_hosts (h : Setup p key stamp S) (plain : key.rendezvous = none)
+    (q : DependencySpec.Group)
     (kind : q.kind = .collective (specOf key S.val (parameters p)))
     (hosts : ulist key.sources.val = q.hosts) :
-    ∃ xs, scenario.compile.plan.entry_hosts key = ok xs ∧
+    ∃ xs, scenario.compile.plan.entry_hosts key none = ok xs ∧
       ulist xs.val = q.entryHosts ∧ q.starts = q.entryHosts ∧ xs.length = 1 := by
   obtain ⟨root,lanes,table,rt,_⟩ := h.table
   have low := root_lt h.valid
@@ -186,7 +187,8 @@ theorem entry_hosts (h : Setup p key stamp S) (q : DependencySpec.Group)
   have bound : last.val = p.root + 1 := by rw [lv,index]; rfl
   obtain ⟨xs,slice,val,len⟩ := success (alloc.vec.Vec.index_Range_spec key.sources
     ⟨UScalar.cast .Usize root,last⟩ (by scalar_tac) (by change last.val ≤ key.sources.length; rw [bound,h.sources]; omega))
-  refine ⟨xs,by simp only [scenario.compile.plan.entry_hosts, table, lift, bind_ok,add,slice],?_,?_,?_⟩
+  refine ⟨xs,by simp only [scenario.compile.plan.entry_hosts, plain,
+    core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ite_false, table, lift, bind_ok, add, slice],?_,?_,?_⟩
   · simp [DependencySpec.Group.entryHosts,kind,specOf,h.alg,parameters,← hosts,
       ulist,val,List.slice,index,bound,List.map_take,List.map_drop]
   · simp [DependencySpec.Group.starts,kind,specOf,h.alg]

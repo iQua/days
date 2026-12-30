@@ -229,7 +229,7 @@ theorem served_open {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : image
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
     (zero : port.queue_slot.val = 0) (egress : (erase q).egress_link = some port.egress_link)
-    (which : pfcOf q.pfc = some p) (known : Telemetric HPCC q.pfc) (fair : servesHead q = false)
+    (low : high q.pfc = []) (which : pfcOf q.pfc = some p) (known : Telemetric HPCC q.pfc) (fair : servesHead q = false)
     (unique : (q.queue.contents.map (·.val)).Nodup)
     (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =
       (q.queue.contents.map (·.val)).map some)
@@ -247,7 +247,7 @@ theorem served_open {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : image
         (openRounds via).owes R.rest (seenIn x R.queue) i parent)
       served := by
   intro R
-  have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, lone]
+  have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, lone, waits_low low]
   have queues : R.rest.queues = [erase q] := by simp [R, row, lone]
   have control : pfcOf (erase q).pfc = some p := (pfcOf_unrecorded q.pfc).trans which
   have seen : seenIn x R.queue = seenOf x q.queue.contents := by
@@ -465,6 +465,7 @@ theorem served_open {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : image
   cases same run
   obtain ⟨e, stored, _, named', ⟨ps, rfl⟩, inv, table⟩ := HostArm.begun (by exact store) start
   have desc := stands_entry store stands stored
+  have lengths := HostArm.begun_saved (by exact store) start
   obtain ⟨way, decoded⟩ := step_way step
   have lane := step_lane step decoded
   have waitsR : R.queue[place.val]? = some done.payload.val := by rw [queueR, List.getElem?_map, waits']; rfl
@@ -511,15 +512,22 @@ theorem served_open {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : image
     simp only [erase, unrecorded_withPfc]
   · change (drained via R.rest _ _ _).bind _ = _
     rw [out]; rfl
-  · exact { at' := waits'
+  · have stays : waitingPackets { q with
+        queue := left, in_service := some done.payload, tx_ready_pending := false
+        pfc := withPfc q.pfc { p with ingresses := putPorts' buffer.ingresses }
+        scheduler := RoundProof.wrap _ which' shares counts2 turn' } = left.contents :=
+      waits_low ((high_withPfc which _).trans low)
+    exact { at' := by rw [waits_low low]; exact waits'
             fits := by scalar_tac
-            left := gone, busy := rfl, wake := rfl
+            left := by rw [stays, waits_low low]; exact gone
+            busy := rfl, wake := rfl
+            options := optionsOf_withPfc which _, mark := rfl, tuned := tuningOf_withPfc which _, lengths := lengths
             records := (withPfc_int which _).2, gauge := (withPfc_int which _).1
             states := by
               refine ⟨_, ?_, ?_, (writeState' _).trans (by rw [writeState, List.set_set])⟩
               · rw [fresh', putPfc']
               · rfl
-            bytes := ⟨v, b, buffer.bytes, putByte buffer.bytes, atBytes, by rw [zero] at atByte; exact atByte,
+            bytes := .inl ⟨low, v, b, buffer.bytes, putByte buffer.bytes, atBytes, by rw [zero] at atByte; exact atByte,
               by rw [desc]; exact less, by rw [writeByte, zero], writeBytes _⟩
             frame := ⟨_, _, ps, _, _, rfl⟩
             orders := others
@@ -529,53 +537,54 @@ theorem served_open {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : image
 
 /-! ## The arm -/
 
-variable {sentBits : SentBits} {HPCC SPRAY : Bool}
+variable {sentBits : SentBits} {HPCC SPRAY TRIM : Bool}
 
 /-- **The effect at a PFC port under DRR or WRR.** -/
 theorem turn_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDescriptor} {parent : event.Event}
     {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage}
-    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x)
+    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x) (switch : node.kind = .Switch)
+    (fitted : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → Fitted TRIM r.rest)
     (opens : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
       OpenTurning HPCC image net r.rest)
     (single : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
       r.queue.Nodup ∧ Named x r.queue)
     (lined : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
       Lines r.rest r.cursor (seenIn x r.queue) ∧ Chosen SPRAY via x r.queue)
-    (ahead : Ahead sentBits SPRAY x node) (run : step HPCC SPRAY x node parent before = ok (.Ok (), y, out)) :
-    ∃ R N, Took sentBits HPCC SPRAY (openRounds via) x y node parent before out node.state_slot.val R N := by
-  refine serve_took real single (fun r here q queues => by
+    (ahead : Ahead sentBits SPRAY x node) (run : step HPCC SPRAY TRIM x node parent before = ok (.Ok (), y, out)) :
+    ∃ R N, Took sentBits HPCC SPRAY TRIM (openRounds via) x y node parent before out node.state_slot.val R N := by
+  refine serve_took real switch fitted single (fun r here q queues => by
     obtain ⟨⟨⟨p, is⟩, _⟩, _⟩ := (opens r here).1 _ queues
     rw [← creditOf_unrecorded]
     exact watched_free is) ?_ ahead run
   intro port s q served y at' lone home zero egress held run
-  have old := home ▸ row_at (sentBits := sentBits) (hosts := HostArm.hosts sentBits) at'
+  have old : ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s) := by
+    rw [← home]; exact row_at at'
   have queues : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest.queues =
       [erase q] := by simp [row, lone]
-  have queueR : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue =
-      q.queue.contents.map (·.val) := by simp [row, lone]
   obtain ⟨⟨⟨p, is⟩, told⟩, fair⟩ := (opens _ old).1 _ queues
   have which : pfcOf q.pfc = some p := (pfcOf_unrecorded q.pfc).symm.trans is
   have known : Telemetric HPCC q.pfc := telemetric_unrecorded.mp told
+  have low : high q.pfc = [] := high_pause (compatible_unrecorded _ |>.mp ((fitted _ old).mix _ queues)) which
+  have queueR : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue =
+      q.queue.contents.map (·.val) := by simp [row, lone, waits_low low]
   obtain ⟨unique, named⟩ := held
   obtain ⟨lines, chose⟩ := lined _ old
   have seenEq : seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue =
       seenOf x q.queue.contents := by rw [queueR]; simp only [seenIn, seenOf, List.map_map]; rfl
   have lined' := lines.classes _ p queues is
-  rw [← home, seenEq] at lined'
-  unfold scalar.switch.TransitionState.serve at run
-  obtain ⟨s0, readS, run⟩ := bound run
-  obtain ⟨q0, readQ, run⟩ := bound run
-  obtain rfl : s = s0 := Option.some.inj (at'.symm.trans (looked readS))
-  obtain rfl : q = q0 := by
-    have := looked readQ; rw [lone, zero] at this; simpa using this
+  rw [seenEq] at lined'
   have serves : scalar.scheduler_serves_head q.scheduler = ok false := by
     change servesHead (erase q) = false at fair
     have : (erase q).scheduler = q.scheduler := rfl
     simp only [servesHead, this] at fair
     cases h : q.scheduler <;> simp_all [scalar.scheduler_serves_head]
+  rcases serve_split at' lone zero (fun _ => low) run with ⟨_, run⟩ | ⟨_, _, _, more, _⟩
+  swap
+  · rw [low] at more; cases more
   simp only [serves, bind_ok, Bool.false_eq_true, ite_false] at run
-  exact served_open real.store at' lone zero egress which known fair (queueR ▸ unique)
+  obtain ⟨free, effect⟩ := served_open real.store at' lone zero egress low which known fair (queueR ▸ unique)
     (by rw [← seenEq, ← queueR]; exact named) lined' (queueR ▸ chose) run
+  exact ⟨free, serving_counted (sentBits := sentBits) (policy := openRounds via) effect low lone⟩
 
 /-- What a start at a round-robin PFC port keeps. -/
 theorem openRounds_start (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
@@ -617,6 +626,17 @@ theorem draining_unordered {via : Paths} {kept : Kept} {seen : List Seen} {i : N
 
 variable {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage}
 
+/-- A turn of DRR or WRR leaves a queue without an order to keep. -/
+theorem openRounds_order (via : Paths) {kept : Kept} {seen : List Seen} {i : Nat} {parent : event.Event} {q' : RustTime.image.SwitchQueueState}
+    (port : ∀ q, kept.queues = [q] → Watched HPCC q.pfc ∧ servesHead q = false)
+    (one' : ((openRounds via).start kept seen i parent).queues = [q']) :
+    ∃ q, kept.queues = [q] ∧ (q'.scheduler = q.scheduler ∨ Unsorted q'.scheduler) := by
+  rcases openRounds_start via kept seen i parent with eq | ⟨q0, scheduler, one0, fair, eq⟩ <;> rw [eq] at one'
+  · exact draining_order via one'
+  · obtain ⟨q, one, _⟩ := draining_order via one0
+    obtain rfl := List.singleton_inj.mp one'
+    exact ⟨q, one, .inr (unsorted (fair (draining_port (via := via) port q0 one0).2))⟩
+
 theorem openRounds_starts (via : Paths) : Starts (openRounds via) (OpenTurning HPCC image net) where
   keeps {kept seen i parent} good := by
     obtain ⟨port, unordered, watched⟩ := good
@@ -647,26 +667,16 @@ theorem openRounds_starts (via : Paths) : Starts (openRounds via) (OpenTurning H
     · exact none' _ fun q' one' => by
         obtain rfl := List.singleton_inj.mp one'
         exact fair (port' q one).2
-  order {kept seen i parent} good := by
+  mixed {kept seen i parent} good mix := by
+    have mix' := draining_mixed via mix seen i parent
+    rcases openRounds_start via kept seen i parent with eq | ⟨q, scheduler, one, _, eq⟩ <;> rw [eq]
+    · exact mix'
+    · intro q' one'
+      obtain rfl := List.singleton_inj.mp one'
+      exact mix' q one
+  order {kept queue seen i parent} good mix _ := by
     obtain ⟨port, _, _⟩ := good
-    have port' := draining_port (via := via) (seen := seen) (i := i) (parent := parent) port
-    refine .turn fun q' one' => ?_
-    have back : ∃ q, kept.queues = [q] := by
-      have single : ∃ q, (draining via kept seen i parent).queues = [q] := by
-        rcases openRounds_start via kept seen i parent with eq | ⟨q, scheduler, one, _, eq⟩ <;> rw [eq] at one'
-        · exact ⟨q', one'⟩
-        · exact ⟨q, one⟩
-      obtain ⟨q, one⟩ := single
-      rcases draining_eq via kept seen i parent with ⟨_, eq⟩ |
-        ⟨q0, _, _, _, _, _, _, _, _, one0, _, _, _, _, _, _, eq⟩
-      · rw [eq] at one; exact ⟨q, one⟩
-      · exact ⟨q0, one0⟩
-    obtain ⟨q, one⟩ := back
-    refine ⟨q, one, .inr ?_⟩
-    rcases openRounds_start via kept seen i parent with eq | ⟨q0, scheduler, one0, fair, eq⟩ <;> rw [eq] at one'
-    · exact unsorted (port' q' one').2
-    · obtain rfl := List.singleton_inj.mp one'
-      exact unsorted (fair (port' q0 one0).2)
+    exact ⟨.turn fun _ => openRounds_order via port, behind_low (low_watched port mix) _ _ _⟩
   wires {kept seen i parent} _ := by
     rcases openRounds_start via kept seen i parent with eq | ⟨q, scheduler, one, _, eq⟩ <;> rw [eq]
     · exact draining_wires ..
@@ -699,7 +709,7 @@ def paused (kept : Kept) : Bool :=
 
 /-- **A switch port without credits**: each of the five disciplines, with or without PFC. -/
 noncomputable def controlled (via : Paths) : Policy :=
-  .by paused (.by byHead (openHeads via) (openRounds via)) bare
+  .by paused (.by byHead (openHeads via) (openRounds via)) (trimmed bare)
 
 /-- A port without credits. A PFC port has the declared channel for each of its
     monitors, and no class order under DRR and WRR. -/
@@ -757,25 +767,26 @@ theorem controlled_frames {via : Paths} {course : Course} {fits : SwitchArm.Fact
       (fun mem owner good onNet path source sent =>
         resumes_allowed controls good.2.2 onNet mem owner path source sent)
       (fun good => (opens_head good).1) (fun good => (opens_head good).2))
-    (fun _ _ _ _ _ _ sent => by cases sent) Uncredited.paused Uncredited.free
+    (fun _ _ _ _ _ _ sent => by simp only [trimmed] at sent; split at sent <;> cases sent) Uncredited.paused Uncredited.free
 
 /-- **The effect at a port without credits.** -/
 theorem controlled_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDescriptor} {parent : event.Event}
-    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x)
+    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x) (switch : node.kind = .Switch)
+    (fitted : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → Fitted TRIM r.rest)
     (good : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → Uncredited HPCC image net r.rest)
     (single : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
       r.queue.Nodup ∧ Named x r.queue ∧ Chosen SPRAY via x r.queue)
     (lines : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
       Lines r.rest r.cursor (seenIn x r.queue))
-    (ahead : Ahead sentBits SPRAY x node) (run : step HPCC SPRAY x node parent before = ok (.Ok (), y, out)) :
-    ∃ R N, Took sentBits HPCC SPRAY (controlled via) x y node parent before out node.state_slot.val R N := by
+    (ahead : Ahead sentBits SPRAY x node) (run : step HPCC SPRAY TRIM x node parent before = ok (.Ok (), y, out)) :
+    ∃ R N, Took sentBits HPCC SPRAY TRIM (controlled via) x y node parent before out node.state_slot.val R N := by
   have two := fun r at' => And.intro (single r at').1 (single r at').2.1
   have lined := fun r at' => And.intro (lines r at') (single r at').2.2
   cases slot : ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? with
   | none =>
     have never : ∀ {P : Row Kept → Prop} r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
         P r := fun r at' => by rw [slot] at at'; cases at'
-    obtain ⟨R, _, T⟩ := head_took (sentBits := sentBits) (HPCC := HPCC) (SPRAY := SPRAY) real never two ahead run
+    obtain ⟨R, _, T⟩ := head_took (sentBits := sentBits) (HPCC := HPCC) (SPRAY := SPRAY) real switch fitted never never two ahead run
     exact never (P := fun _ => _) R T.moved.old
   | some r =>
     have sole : ∀ {P : Row Kept → Prop}, P r → ∀ r', ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? =
@@ -783,23 +794,23 @@ theorem controlled_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDe
     have fine := good r slot
     cases is : SwitchReady.paused r.rest with
     | false =>
-      obtain ⟨R, N, T⟩ := bare_at real (sole (P := fun r => Bare r.rest) (fine.free is)) two ahead run
+      obtain ⟨R, N, T⟩ := bare_at real switch fitted (sole (P := fun r => Bare r.rest) (fine.free is)) two ahead run
       obtain rfl := Option.some.inj (slot.symm.trans T.moved.old)
-      obtain ⟨pick, start, sends⟩ := Policy.by_no (yes := .by byHead (openHeads via) (openRounds via)) (no := bare) is
+      obtain ⟨pick, start, sends⟩ := Policy.by_no (yes := .by byHead (openHeads via) (openRounds via)) (no := trimmed bare) is
       exact ⟨_, N, T.policy pick.symm start.symm sends.symm (Policy.owes_no is).symm⟩
     | true =>
-      obtain ⟨pick, start, sends⟩ := Policy.by_yes (yes := .by byHead (openHeads via) (openRounds via)) (no := bare) is
+      obtain ⟨pick, start, sends⟩ := Policy.by_yes (yes := .by byHead (openHeads via) (openRounds via)) (no := trimmed bare) is
       have both := opens_head (fine.paused is)
       cases head : byHead r.rest with
       | true =>
-        obtain ⟨R, N, T⟩ := open_took real (sole (P := fun r => Opens HPCC image net r.rest) (both.1 head)) two lined ahead run
+        obtain ⟨R, N, T⟩ := open_took real switch fitted (sole (P := fun r => Opens HPCC image net r.rest) (both.1 head)) two lined ahead run
         obtain rfl := Option.some.inj (slot.symm.trans T.moved.old)
         obtain ⟨pick', start', sends'⟩ := Policy.by_yes (yes := openHeads via) (no := openRounds via) head
         exact ⟨_, N, T.policy (pick.trans pick').symm (start.trans start').symm (sends.trans sends').symm
           ((Policy.owes_yes is).trans (Policy.owes_yes head)).symm⟩
       | false =>
         obtain ⟨R, N, T⟩ :=
-          turn_took real (sole (P := fun r => OpenTurning HPCC image net r.rest) (both.2 head)) two lined ahead run
+          turn_took real switch fitted (sole (P := fun r => OpenTurning HPCC image net r.rest) (both.2 head)) two lined ahead run
         obtain rfl := Option.some.inj (slot.symm.trans T.moved.old)
         obtain ⟨pick', start', sends'⟩ := Policy.by_no (yes := openHeads via) (no := openRounds via) head
         exact ⟨_, N, T.policy (pick.trans pick').symm (start.trans start').symm (sends.trans sends').symm

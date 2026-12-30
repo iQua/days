@@ -1,0 +1,25 @@
+# The functions are extracted with the group Time (`Proof/Time/roots.d/R31m`).
+checks = [
+  { test = "departure_witness", expect = ["PASS 1 selected-payload departure"] },
+]
+imports = [
+  "Proof.Departure.Step",
+  "Proof.Departure.Service",
+  "Proof.Departure.Rows",
+  "Proof.Departure.Witness",
+]
+results = [
+  "DepartureProof.refusal_refines",
+  "DepartureProof.arriving_refines",
+  "DepartureProof.leaving_refines",
+  "DepartureProof.leave_mark",
+  "DepartureProof.arriving_decision",
+  "DepartureProof.service_decision",
+  "DepartureProof.service_refines",
+  "DepartureProof.serve_agrees",
+  "DepartureProof.observe_ramp",
+  "DepartureProof.cut_row",
+  "DepartureWitness.valid",
+  "DepartureWitness.applies",
+  "DepartureWitness.shipped",
+]

@@ -89,7 +89,7 @@ theorem step_loop (h : Setup p key k v stamp S) (roots : Roots ops entries p ent
       flows.val.length + (remaining p g r.val j.val).length ≤ Usize.max →
       ∃ out, scenario.compile.recursive.rank_steps_loop ops flows key.issue_order key.algorithm
         key.flow_count key.sources key.sinks key.priority key.traffic key.name key.after key.shape
-        key.chunk stamp entries g r k S (p.op == .allReduce) slot j = ok out ∧
+        key.chunk key.rendezvous stamp entries g r k S (p.op == .allReduce) slot j = ok out ∧
         Runs key S (specOf key S.val []) stamp ent (remaining p g r.val j.val) flows.val (vals out) := by
   intro j flows lo hi room
   have hk := h.depth

@@ -29,7 +29,7 @@ def g : scalar.TransitionState := state mode none (.Table ⟨vec [h₀, h₁], v
   [held 7#u64 0#u64 1#u64, held 8#u64 1000#u64 1#u64, held 9#u64 2000#u64 0#u64] (by decide) (by decide) (by decide)
 def l₀ : scalar.TransitionState := state mode (some n₀) (.Local ⟨h₀, seat⟩) [] [] [held 8#u64 1000#u64 1#u64, held 9#u64 2000#u64 0#u64] (by decide) (by decide) (by decide)
 def l₂ : scalar.TransitionState := state mode (some n₂) .Empty [s₂] [vec [0#u64]] [held 7#u64 0#u64 1#u64] (by decide) (by decide) (by decide)
-def l₃ : scalar.TransitionState := state mode (some n₃) .Empty [s₃] [vec [0#u64]] [⟨segment 7#u64 0#u64, none, 0#u64, false⟩] (by decide) (by decide) (by decide)
+def l₃ : scalar.TransitionState := state mode (some n₃) .Empty [s₃] [vec [0#u64]] [⟨segment 7#u64 0#u64, none, 0#u64, 0#u32, false⟩] (by decide) (by decide) (by decide)
 
 def arrives : event.Event := ⟨⟨5#u64, 0#u16, 2#u64, 4#u64⟩, 3#u64, .RemoteArrival, 7#u64⟩
 def leaves : event.Event := ⟨⟨5#u64, 1#u16, 2#u64, 4#u64⟩, 2#u64, .TxComplete, 7#u64⟩
@@ -41,7 +41,7 @@ scoped notation "G" => g scalar.ObservationMode.Full
 scoped notation "L₀" => l₀ scalar.ObservationMode.Full
 scoped notation "L₂" => l₂ scalar.ObservationMode.Full
 scoped notation "L₃" => l₃ scalar.ObservationMode.Full
-scoped notation "arrival" => scalar.switch.TransitionState.switch_remote_arrival false false
+scoped notation "arrival" => scalar.switch.TransitionState.switch_remote_arrival false false false
 scoped notation "departure" => scalar.switch.TransitionState.switch_tx_complete false
 scoped notation "completion" => scalar.host.TransitionState.host_tx_complete false
 

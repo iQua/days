@@ -27,16 +27,29 @@ variable {kept}
 
 /-- The first completion is admitted, if the card takes a packet or a sender. -/
 theorem admitted (mem : host ∈ image.nodes) (a b c : Seen)
-    (takes' : (takes kept.net kept.state [b, c]).isSome = true) :
+    (takes' : (takes kept.net kept.state [b, c]).isSome = true)
+    (ordered : Egress.CompletionOrder image host (event 1#u64 1#u16 4#u64 .TxComplete 0#u64) false [5, 10]
+      6#u64 true 0#u64) :
     ∃ rows r, Completes image (ports finishing) .HostTxComplete host
       (event 1#u64 1#u16 4#u64 .TxComplete 0#u64) false (before kept 0 6 [5, 10] [b, c] 0 a) 6#u64 rows
       none r := by
-  refine ⟨_, _, _, _, _, some 0#u64, _, mem, rfl, rfl, rfl, rfl, ?_, rfl, rfl, ?_, ?_, rfl, rfl,
+  refine ⟨_, _, _, _, _, some 0#u64, _, mem, rfl, rfl, rfl, rfl, ⟨?_, ordered⟩, rfl, rfl, ?_, ?_, rfl, rfl,
     rfl, rfl⟩
   · intro _; change 6 < U64.max; scalar_tac
   · exact ⟨by change [5, 10].Nodup; decide, by change 0 ∉ [5, 10]; decide, List.nodup_nil,
       fun _ mem => absurd mem List.not_mem_nil⟩
   · simp [ports, finishing, host, takes', event]
+
+/-- The original replay with the run model's default settings. -/
+theorem admitted_default (mem : host ∈ image.nodes) (a b c : Seen)
+    (takes' : (takes kept.net kept.state [b, c]).isSome = true) :
+    ∃ rows r, Completes { image with trimming := none } (ports finishing) .HostTxComplete host
+      (event 1#u64 1#u16 4#u64 .TxComplete 0#u64) false (before kept 0 6 [5, 10] [b, c] 0 a) 6#u64 rows
+      none r := by
+  refine admitted { image with trimming := none } (kept := kept) mem a b c takes' ⟨?_, ?_, fun _ => ?_⟩
+  · simp [EventCopyValid, SimulationImage.cut]
+  · simp [SimulationImage.cut]
+  · exact WakeOrder.intact rfl (by simp [SimulationImage.headerAt, SimulationImage.cut])
 
 /-- **Every outcome that the body admits for the first completion is the
     observed one.** -/

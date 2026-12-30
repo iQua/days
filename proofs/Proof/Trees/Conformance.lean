@@ -211,7 +211,7 @@ private theorem ring_clean (key : Key) (layout : Layout) (o : U64) (r : U32) (d 
   obtain ⟨step,_,h⟩ := bind_eq_ok h
   refine entries.ring_completion_loop.fixpoint_induct o r d key.issue_order key.algorithm
     key.flow_count key.sources key.sinks key.priority key.traffic key.name key.after key.shape
-    key.chunk layout (UScalar.cast .U32 key.flow_count) ph step
+    key.chunk key.rendezvous layout (UScalar.cast .U32 key.flow_count) ph step
     (fun loop => ∀ l i n j, Preserves (l,i,n) (loop l i n j)) ?_ ?_ a b t 0#usize before v h
   · repeat' apply Aeneas.DspecInduction.curry_admissible
     repeat' (first | exact admissible_call _ _ _ _ | apply admissible_pi; intro)
@@ -276,7 +276,7 @@ private theorem broadcast_clean (key : Key) (o : U64) (r : U32) (d : Bool) (w : 
   obtain ⟨count,_,h⟩ := bind_eq_ok h
   refine scenario.compile.broadcast.completion_loop.fixpoint_induct key.issue_order key.algorithm
     key.flow_count key.sources key.sinks key.priority key.traffic key.name key.after key.shape
-    key.chunk r d root lanes count o o (UScalar.cast .U32 key.flow_count)
+    key.chunk key.rendezvous r d root lanes count o o (UScalar.cast .U32 key.flow_count)
     (fun loop => ∀ l i n k, Preserves (l,i,n) (loop l i n k)) ?_ ?_ a b t 0#u32 before v h
   · repeat' apply Aeneas.DspecInduction.curry_admissible
     repeat' (first | exact admissible_call _ _ _ _ | apply admissible_pi; intro)
@@ -402,7 +402,7 @@ private theorem tree_clean (key : Key) (o : U64) (r : U32) (d : Bool) (w : Waits
   obtain ⟨⟨count,branches⟩,_,h⟩ := bind_eq_ok h
   let rankCount := UScalar.cast .U32 key.flow_count
   refine trees.completion_loop.fixpoint_induct key.issue_order key.algorithm key.flow_count
-    key.sources key.sinks key.priority key.traffic key.name key.after key.shape key.chunk r d
+    key.sources key.sinks key.priority key.traffic key.name key.after key.shape key.chunk key.rendezvous r d
     count branches rankCount o o rankCount
     (fun loop => ∀ l i n j, Preserves (l,i,n) (loop l i n j)) ?_ ?_ a b t 0#u32 before v h
   · repeat' apply Aeneas.DspecInduction.curry_admissible
@@ -748,7 +748,7 @@ def Rejected (II : scenario.compile.identities.Ids T) (ids : T) (idf : SKey → 
     (p : Profile) (stamp : Stamp) (ent : Entries) (e : Edge) (f : Flow) (j : JoinTable) : Prop :=
   ∃ s w err out, f.collective = some s ∧ WaitsFor stamp p ent () e (.Ok w) ∧
     s.local = w.1 ∧ s.inbound = w.2.1 ∧
-    scenario.compile.identities.record II ids s j = ok (.Err err,out) ∧
+    scenario.compile.identities.record II ids s none j = ok (.Err err,out) ∧
     ((out = j ∧ Overfull idf w.1 j err) ∨
       (∃ loc, scenario.compile.identities.resolve II ids w.1 j = ok (.Ok loc,out) ∧
         FlowSpec.Stored ((keysOf w.1).map idf) (fvals j.val) (predOf loc) (fvals out.val) ∧
@@ -764,7 +764,7 @@ theorem record_failure {s : scenario.compile.CollectiveStageInput} {err : Unstor
     (many : ∀ ks, s.local = .Many ks ∨ s.inbound = .Many ks → ks.val ≠ [])
     (j : JoinTable) (space : j.val.length + (predKeys s.local).length +
       (predKeys s.inbound).length ≤ Usize.max)
-    (run : scenario.compile.identities.record II ids s j = ok (.Err err,out)) :
+    (run : scenario.compile.identities.record II ids s none j = ok (.Err err,out)) :
     (out = j ∧ Overfull idf s.local j err) ∨
       (∃ loc, scenario.compile.identities.resolve II ids s.local j = ok (.Ok loc,out) ∧
         FlowSpec.Stored ((keysOf s.local).map idf) (fvals j.val) (predOf loc) (fvals out.val) ∧
@@ -824,12 +824,12 @@ theorem record_outcome {f : Flow} {limit : Nat}
       rw [eq] at he; cases he
   have space : j.val.length + (predKeys s.local).length + (predKeys s.inbound).length ≤
       Usize.max := by rw [loc, ins, pred_eq, pred_eq]; omega
-  obtain ⟨res, out, run, post⟩ := record_spec II ids hi s known' many j space
+  obtain ⟨res, out, run, post⟩ := record_spec II ids hi s none known' many j space
   cases res with
   | Ok data =>
     obtain ⟨ident,deps⟩ := data
     refine .inl ⟨s,w,ident,deps,out,hs,hw,run,?_⟩
-    obtain ⟨h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12,h13,h14,h15,h16⟩ := post ident deps rfl
+    obtain ⟨-,h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12,h13,h14,h15,h16⟩ := post ident deps rfl
     rw [loc, ins, pred_eq, pred_eq] at h16
     unfold Stored
     rw [h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12,h13]

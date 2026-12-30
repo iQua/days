@@ -27,14 +27,46 @@ pub(super) enum Command {
 pub(super) struct Batch {
     pub(super) round: u64,
     pub(super) envelopes: Vec<RemoteEnvelope>,
-    /// Sprayed and HPCC images only.
+    /// Sprayed, HPCC and SACK images only.
     pub(super) side: Option<Box<SideData>>,
 }
 
 /// What some packets of a batch carry beside their descriptor.
 pub(super) struct SideData {
     spray: Vec<(NodeId, crate::SprayPacketChoice)>,
-    hpcc: Vec<OutboundHpccInt>,
+    feedback: Feedback,
+}
+
+type OutboundSack = (NodeId, PayloadId, crate::SackReply);
+type SackOptions = Vec<OutboundSack>;
+
+/// Keep batches for other protocols the same size. Only SACK uses the second list.
+enum Feedback {
+    Int(Vec<OutboundHpccInt>),
+    WithSack(Box<(Vec<OutboundHpccInt>, SackOptions)>),
+}
+
+impl Feedback {
+    fn hpcc(&mut self) -> &mut Vec<OutboundHpccInt> {
+        match self {
+            Self::Int(records) => records,
+            Self::WithSack(pair) => &mut pair.0,
+        }
+    }
+
+    // Aeneas models mem::replace. Keep the borrow inside the chosen branch.
+    #[allow(clippy::mem_replace_with_default)]
+    fn push_sack(&mut self, reply: OutboundSack) {
+        match self {
+            Self::Int(records) => {
+                let records = std::mem::replace(records, Vec::new());
+                let mut options = Vec::with_capacity(4);
+                options.push(reply);
+                *self = Self::WithSack(Box::new((records, options)));
+            }
+            Self::WithSack(pair) => pair.1.push(reply),
+        }
+    }
 }
 
 /// What a worker says after a round.
@@ -199,7 +231,7 @@ impl Outgoing {
         if side.is_none() {
             *side = Some(Box::new(SideData {
                 spray: Vec::new(),
-                hpcc: Vec::new(),
+                feedback: Feedback::Int(Vec::new()),
             }));
         }
         match side {
@@ -347,6 +379,13 @@ fn send_child<const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
     };
     let packet = lp.transitions.hand_over(child.payload, kept)?;
     let (owner, _) = owner_of(placement, child.target)?;
+    if matches!(packet.kind, crate::PacketKind::TcpSackAck(_)) {
+        let row = lp.transitions.take_sack(lp.node, child.payload)?;
+        outgoing
+            .side(owner)
+            .feedback
+            .push_sack((child.target, child.payload, row));
+    }
     if SPRAY {
         if let Some(value) = lp.transitions.spray_packet_choice(child.payload) {
             let choice = crate::SprayPacketChoice {
@@ -424,7 +463,7 @@ fn place_telemetry(
 ) -> Result<(), ExecutionError> {
     while let Some(item) = buffers.hpcc.pop() {
         let (owner, _) = owner_of(placement, item.target)?;
-        outgoing.side(owner).hpcc.push(item);
+        outgoing.side(owner).feedback.hpcc().push(item);
     }
     Ok(())
 }
@@ -743,6 +782,29 @@ fn merge_envelopes<H: PendingHeap, M: TimerMap + TimerSearch>(
     Ok(())
 }
 
+#[inline(always)]
+fn merge_sack_reply<H: PendingHeap, M: TimerMap + TimerSearch>(
+    state: &mut Worker<'_, H, M>,
+    (target, id, row): OutboundSack,
+    placement: &StaticPlacement,
+) -> Result<(), ExecutionError> {
+    match owned(state, target, placement) {
+        Ok(lp) => lp.transitions.put_sack(lp.node, id, row),
+        Err(error) => Err(error),
+    }
+}
+
+fn merge_sack<H: PendingHeap, M: TimerMap + TimerSearch>(
+    state: &mut Worker<'_, H, M>,
+    items: &mut SackOptions,
+    placement: &StaticPlacement,
+) -> Result<(), ExecutionError> {
+    while let Some(reply) = items.pop() {
+        merge_sack_reply(state, reply, placement)?;
+    }
+    Ok(())
+}
+
 /// Merges one batch of the round before and keeps its buffer.
 fn merge_batch<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
     state: &mut Worker<'_, H, M>,
@@ -752,10 +814,15 @@ fn merge_batch<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap 
     links: &mut impl WorkerLinks,
 ) -> Result<(), ExecutionError> {
     let started = links.now();
-    if HPCC || SPRAY {
-        if let Some(side) = &mut batch.side {
-            merge_telemetry(state, &mut side.hpcc, placement)?;
+    if let Some(side) = &mut batch.side {
+        if HPCC {
+            merge_telemetry(state, side.feedback.hpcc(), placement)?;
+        }
+        if SPRAY {
             merge_choices(state, &mut side.spray, placement)?;
+        }
+        if let Feedback::WithSack(pair) = &mut side.feedback {
+            merge_sack(state, &mut pair.1, placement)?;
         }
     }
     merge_envelopes(state, &batch.envelopes, past_ns, placement)?;
@@ -783,8 +850,8 @@ fn run_first<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + 
     let lp = &mut state.lps[slot];
     #[cfg(feature = "viz")]
     let lp = &mut viewer::Observed::open(lp, horizon_ns, links.tap());
-    let (events, continuations) = if !HPCC && !SPRAY && lp.transitions.has_swift() {
-        run_process::<false, false, true, _>(
+    let (events, continuations) = if !HPCC && lp.transitions.has_swift() {
+        run_process::<false, SPRAY, true, _>(
             lp,
             horizon_ns,
             &mut state.buffers,

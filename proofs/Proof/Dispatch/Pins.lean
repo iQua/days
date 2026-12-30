@@ -64,19 +64,25 @@ theorem Passed.token_loose (p : Passed im via) {d : Packet} (mem : d ∈ im.init
     · rw [kind] at later; rcases later with k | k <;> cases k
 
 variable {l : Launch HeapT M A Y} {mode : scalar.ObservationMode}
-  (p : Passed l.im via) (start : Starts l.im mode l.x)
+  (p : Passed l.im via) (start : Starts l.im mode l.x) (whole : ∀ t : SwitchArm.Facts, l.fits t → t.kind ≠ .roceTrimmed)
 
-include p start in
+include p start whole in
 /-- **A stored packet of the image goes nowhere in the model just when it does in the Rust image.** -/
 theorem Passed.spare_iff {d : Packet} (mem : d ∈ imported l.im) :
     Spare l.setting.image l.setting.facts l.x d.id.val ↔ Loose l.im d := by
-  have h := p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log)
+  have h := p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start (log := l.log) whole
   have owned := DispatchProof.Projects.owned h.toProjects p.exact.1 p.exact.2
   have stored : l.setting.facts.content l.x d.id.val ≠ none := by
     obtain ⟨e, stored, _⟩ := start.stored mem
     change content l.x d.id.val ≠ none
     simp [content, stored, (start.entry stored).2.2]
-  have known : (l.setting.image.packetIdentity d.id.val).kind = kindOf d.kind := congrArg PacketIdentity.kind (h.packets d mem)
+  -- No timer brings a cut packet.
+  have known : ∀ e ∈ l.im.initial_events.val, e.kind = .PacingTimer → e.payload.val = d.id.val →
+      (l.setting.image.packetIdentity d.id.val).kind = kindOf d.kind := by
+    intro e me is eq
+    obtain ⟨q, mq, id, kind⟩ := p.claims e me is
+    obtain rfl : q = d := List.inj_on_of_nodup_map p.packets mq (image_packet mem) ((congrArg UScalar.val id).trans eq)
+    exact h.kind mem (by rcases kind with k | ⟨_, k | k⟩ <;> rw [k] <;> decide)
   have queue : ∀ m ∈ l.setting.image.nodes, ∀ v, stateAt? l.setting.image m = some v →
       ∃ n ∈ l.im.nodes.val, descriptor n = m ∧ (d.id.val ∈ v.serviceQueue ↔ (d.id.val, true) ∈ heldAt l.im n) := by
     intro m declared v here
@@ -99,7 +105,7 @@ theorem Passed.spare_iff {d : Packet} (mem : d ∈ imported l.im) :
       · exact .inl (arrival.mpr (.inr is))
       · refine .inr ⟨timer.mpr is, ?_⟩
         change Deferred (l.setting.image.packetIdentity e.payload.val).kind
-        rw [eq, known]; exact later
+        rw [eq, known e me is eq]; exact later
   · rintro ⟨off, still⟩
     refine ⟨stored, fun m declared v at' waits => ?_, fun b mb is eq => ?_⟩
     · obtain ⟨n, mn, _, iff⟩ := queue m declared v at'
@@ -111,9 +117,9 @@ theorem Passed.spare_iff {d : Packet} (mem : d ∈ imported l.im) :
       · exact (arrival.mp is).imp_right .inl
       · refine .inr (.inr ⟨timer.mp is, ?_⟩)
         change Deferred (l.setting.image.packetIdentity e.payload.val).kind at later
-        rw [show e.payload.val = _ from eq, known] at later; exact later
+        rw [show e.payload.val = _ from eq, known e me (timer.mp is) eq] at later; exact later
 
-include p start in
+include p start whole in
 /-- **The model image pins the packets that go nowhere.** -/
 theorem Passed.pins (k : Nat) :
     k ∈ l.setting.image.nodes.flatMap (fun n => l.setting.image.pinnedPayloads n.id) ↔ Spare l.setting.image l.setting.facts l.x k := by
@@ -135,10 +141,10 @@ theorem Passed.pins (k : Nat) :
           simp only [here, Option.elim_some, List.mem_map, List.mem_filterMap] at token
           obtain ⟨q, ⟨g, mg, token⟩, rfl⟩ := token
           obtain ⟨d, own, rfl, _, kind⟩ := p.tokens s (List.mem_of_getElem? here) g mg q token
-          exact (p.spare_iff start (Senders.token_imported own kind)).mpr (p.token_loose own kind)
+          exact (p.spare_iff start whole (Senders.token_imported own kind)).mpr (p.token_loose own kind)
       · obtain ⟨d, mem, rfl⟩ := List.mem_map.mp loose
         obtain ⟨own, is⟩ := List.mem_filter.mp mem
-        exact (p.spare_iff start own).mpr (by simpa using is)
+        exact (p.spare_iff start whole own).mpr (by simpa using is)
   · intro spare
     obtain ⟨d, own, rfl⟩ : ∃ d ∈ imported l.im, d.id.val = k := by
       have has : content l.x k ≠ none := spare.1
@@ -151,6 +157,6 @@ theorem Passed.pins (k : Nat) :
     unfold pinsOf
     rw [nodeOf_mem nodes (List.mem_map_of_mem mn)]
     simp only [descriptor, role, kind]
-    exact List.mem_append_right _ (List.mem_map_of_mem (List.mem_filter.mpr ⟨own, by simpa using (p.spare_iff start own).mp spare⟩))
+    exact List.mem_append_right _ (List.mem_map_of_mem (List.mem_filter.mpr ⟨own, by simpa using (p.spare_iff start whole own).mp spare⟩))
 
 end DispatchProof.Start

@@ -22,7 +22,7 @@ variable {p : Profile} {a : Rail} {key : Key} {stamp : Stamp} {S : U64} {ent : E
 private abbrev go (ops : scenario.compile.stages.Entries T Unit) (flows : alloc.vec.Vec Flow)
     (key : Key) (stamp : Stamp) (j : U32) (entries : T) (s : Slot) (host : U64) (r : U32) :=
   scenario.compile.nvls.collect_loop ops flows key.issue_order key.algorithm key.flow_count
-    key.sources key.sinks key.priority key.traffic key.name key.after key.shape key.chunk
+    key.sources key.sinks key.priority key.traffic key.name key.after key.shape key.chunk key.rendezvous
     stamp j entries s.channel s.head s.chunk s.duration host r
 
 theorem residual {α : Type} :

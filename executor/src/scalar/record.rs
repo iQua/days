@@ -61,12 +61,15 @@ fn count(
 /// its congestion mark.
 #[cold]
 #[inline(never)]
-fn observe(sink: &mut impl Sink, packet: PacketDescriptor) {
+pub(in crate::scalar) fn observe(
+    sink: &mut impl Sink,
+    packet: PacketDescriptor,
+) -> Result<(), ExecutionError> {
     if let Some(observed) = sink.retained(packet.id) {
-        observed.ecn_marked |= packet.ecn_marked;
-        return;
+        return crate::result::merge_observed(observed, packet);
     }
     sink.retain(packet);
+    Ok(())
 }
 
 /// A packet a host injects. Full observation retains it before the fallible totals.
@@ -77,7 +80,7 @@ pub(in crate::scalar) fn sourced(
     packet: PacketDescriptor,
 ) -> Result<(), ExecutionError> {
     if sink.full() {
-        observe(sink, packet);
+        observe(sink, packet)?;
     }
     let totals = sink.totals();
     count(
@@ -98,7 +101,7 @@ pub(in crate::scalar) fn departure(
 ) -> Result<(), ExecutionError> {
     let full = sink.full();
     if full {
-        observe(sink, packet);
+        observe(sink, packet)?;
     }
     let totals = sink.totals();
     count(
@@ -143,11 +146,12 @@ pub(in crate::scalar) fn arrival(
 ) -> Result<(), ExecutionError> {
     let full = sink.full();
     if full {
-        observe(sink, packet);
+        observe(sink, packet)?;
     }
     let totals = sink.totals();
     let size = packet.size_bytes;
     match disposition {
+        ArrivalDisposition::Trimmed => {}
         ArrivalDisposition::Admitted => count(
             &mut totals.admitted_packets,
             &mut totals.admitted_bytes,
@@ -175,6 +179,29 @@ pub(in crate::scalar) fn arrival(
     }
     if full {
         arrived(sink, node, packet, key, disposition)?;
+    }
+    Ok(())
+}
+
+/// A successful trim counts as an admission at the switch, never at the receiver.
+#[inline(never)]
+pub(super) fn trimmed(
+    sink: &mut impl Sink,
+    node: NodeId,
+    packet: PacketDescriptor,
+    key: EventKey,
+    size: u64,
+) -> Result<(), ExecutionError> {
+    let totals = sink.totals();
+    count(
+        &mut totals.admitted_packets,
+        &mut totals.admitted_bytes,
+        size,
+        node,
+    )?;
+    arrival(sink, node, packet, key, ArrivalDisposition::Trimmed)?;
+    if sink.full() {
+        sink.enqueued(node, key, packet)?;
     }
     Ok(())
 }
@@ -230,7 +257,7 @@ pub(in crate::scalar) fn decided(
 
 /// The congestion mark: set the bit of the resident packet and return the descriptor with it.
 #[inline(always)]
-fn marked(
+pub(super) fn marked(
     sink: &mut impl Sink,
     payload: PayloadId,
     packet: PacketDescriptor,

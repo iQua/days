@@ -1,4 +1,4 @@
-import Proof.PacketStore.Shipped2
+import Proof.Dispatch.Cloned
 import Proof.Dispatch.Choices
 import Proof.Dispatch.SwiftStore
 
@@ -40,6 +40,8 @@ def port (waiting : List event.PayloadId) (busy : Option event.PayloadId) : List
 
 def hostWire (h : image.HostState) : List event.PayloadId := port h.queue.contents h.in_service
 
+/-- The loader scans the data FIFO for TCP segment copies. The high
+FIFO is for RoCE and is accounted for separately in ownership. -/
 def switchWire (s : image.SwitchState) : List event.PayloadId :=
   s.queues.val.flatMap fun q => port q.queue.contents q.in_service
 
@@ -79,7 +81,7 @@ def HostCopy (a b : image.HostState) : Prop :=
   b = { a with queue := b.queue } ∧ b.queue.contents = a.queue.contents
 
 def QueueCopy (a b : image.SwitchQueueState) : Prop :=
-  b = { a with queue := b.queue } ∧ b.queue.contents = a.queue.contents
+  b = { a with queue := b.queue, pfc := a.pfc.map Cloned.copiedControl } ∧ b.queue.contents = a.queue.contents
 
 def SwitchCopy (a b : image.SwitchState) : Prop :=
   b = { a with queues := b.queues } ∧ List.Forall₂ QueueCopy a.queues.val b.queues.val
@@ -116,6 +118,8 @@ structure Loaded (im : Image) (mode : scalar.ObservationMode) (packets : List Pa
   mode : x.observation_mode = mode
   store : StoreProof.StoreInv StoreProof.payloadOf x.packets
   table : Start.packets x = initial packets sends
+  /-- Even a header imported from a checkpoint has no upstream full-frame length. -/
+  clean : ∀ p, SwitchArm.saved x.packets p = 0#u32
   distinct : (packets.map (·.id.val)).Nodup
   resident : ∀ p ∈ sends, p ∈ packets.map (·.id)
   unused : Unused x

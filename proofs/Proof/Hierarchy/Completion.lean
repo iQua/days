@@ -18,7 +18,8 @@ private theorem key_at (h : Geometry p grid stride) (ord : String → U64) (nm :
     scenario.compile.hierarchy.key ⟨ord nm, 0#u64, ord nm, n⟩ grid e.gather r j =
       ok (toR ord (.stage nm (hierarchyPosition p stride.val e))) := by
   cases g : e.gather <;>
-    simp [scenario.compile.hierarchy.key, scenario.compile.hierarchy.position,
+    simp [scenario.compile.hierarchy.key, scenario.compile.stages.Stamp.message,
+      scenario.compile.stages.Stamp.key, scenario.compile.hierarchy.position,
       toR, hierarchyPosition, g, phaseOf, ← hr, ← hj, ← h.channel, u32_of_val]
 
 theorem completion_spec {q : Group} {C : CollectiveSpec.Collective} {key : Key}

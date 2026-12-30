@@ -156,7 +156,7 @@ theorem runComposition_proved
       ReachablePostExchangeStart image transition start :=
     ⟨start, [], hinitial, hstart, .refl _⟩
   have hinitialWellFormed : MachineWellFormed image start.machine :=
-    hinitial.2.2.2.2.2.2.2.2.2
+    hinitial.2.2.2.2.2.2.2.2.2.1
   obtain ⟨events, scalarFinish, hexecution, hfinishReplay,
       htargetOrdered, hallWithin⟩ :=
     safeHorizonRounds_materializes_scalar image transition

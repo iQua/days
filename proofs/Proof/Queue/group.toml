@@ -5,6 +5,8 @@ imports = [
   "Proof.Queue.WitnessRole",
   "Proof.Queue.Record",
   "Proof.Queue.RecordWitness",
+  "Proof.Queue.High",
+  "Proof.Queue.TrimRecord",
 ]
 checks = [
   { test = "queue_witness", expect = ["PASS 6 ECN decisions"] },
@@ -98,4 +100,15 @@ results = [
   "QueueRecord.fifo_moment",
   "QueueRecord.Witness.mark_captured",
   "QueueRecord.Witness.marked_step",
+  "QueueRole.precomputed",
+  "QueueRole.high_admission",
+  "QueueRole.high_refusal",
+  "QueueRecord.kind_eq",
+  "QueueRecord.merge_observed",
+  "QueueRecord.merge_both",
+  "QueueRecord.merge_conflict",
+  "QueueRecord.observe_conflict",
+  "QueueRecord.header_refines",
+  "QueueRecord.trimmed_refines",
+  "QueueRecord.record_cut",
 ]

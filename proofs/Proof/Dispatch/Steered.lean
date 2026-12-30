@@ -1,6 +1,5 @@
 import Proof.PacketStore.Basic
 import Proof.Spray.Path
-import Proof.Spray.Permute
 
 /-! # The sprayer's table of flows
 
@@ -13,7 +12,7 @@ drawn is the one of the specification (`SprayProof.select_random_refines`,
 
 namespace DispatchProof.Completion
 
-open Aeneas Aeneas.Std Result RustTime SprayProof SpraySpec
+open Aeneas Aeneas.Std Result RustTime
 
 private theorem bound {α β : Type} {m : Result α} {f : α → Result β} {b : β}
     (h : (do let a ← m; f a) = ok b) : ∃ a, m = ok a ∧ f a = ok b := by
@@ -24,8 +23,22 @@ private theorem bound {α β : Type} {m : Result α} {f : α → Result β} {b :
 
 private theorem same {α : Type} {a b : α} (h : ok a = ok b) : a = b := by simpa using h
 
-/-- What the sprayer reads of a flow and never writes. -/
-def aim (f : spray.SprayFlowState) : Bool × U64 × U32 × U32 := (f.routed, f.flow_key, f.src_slot, f.dst_slot)
+/-- A static neighbour may have a route in the image. It needs no draw. -/
+def usesPaths (f : spray.SprayFlowState) : Bool := f.src_slot != f.dst_slot
+
+/-- Configuration and the two directions' hash inputs stay fixed across
+both a draw and a PLB move. Counters and the current label can change. -/
+def labelInputs (f : spray.SprayFlowState) : Option (plb.PlbConfig × U64 × U64 × U64) :=
+  f.plb.map fun x => (x.config, x.src_host, x.dst_host, x.feedback_key)
+
+def aim (f : spray.SprayFlowState) :=
+  (usesPaths f, labelInputs f, f.flow_key, f.src_slot, f.dst_slot)
+
+theorem aim_fields {f g : spray.SprayFlowState} (h : aim f = aim g) :
+    usesPaths f = usesPaths g ∧ f.flow_key = g.flow_key ∧
+      f.src_slot = g.src_slot ∧ f.dst_slot = g.dst_slot := by
+  simp only [aim, Prod.mk.injEq] at h
+  exact ⟨h.1, h.2.2⟩
 
 /-- The number of paths between the two hosts of a flow, as the shipped code computes it. -/
 def ways (plan : spray.SprayImage) (f : spray.SprayFlowState) : Result U32 := do
@@ -43,7 +56,7 @@ def Steered (x : scalar.TransitionState) : Prop :=
     ∃ flows caches, runtime.flows = .Dense flows caches ∧ caches.val.length = flows.val.length ∧
       flows.val.map aim = plan.flows.val.map aim ∧
       ∀ (i : Nat) f c m, flows.val[i]? = some f → caches.val[i]? = some c → Permutes plan f m →
-        CacheValid x.image.seed.val f.flow_key.val m.val c
+        SprayProof.CacheValid x.image.seed.val f.flow_key.val m.val c
 
 theorem Steered.of {x y : scalar.TransitionState} (net : y.image = x.image) (same : y.spray = x.spray)
     (before : Steered x) : Steered y := by
@@ -95,7 +108,7 @@ theorem Steered.wrote {x y : scalar.TransitionState} {plan : spray.SprayImage} {
       flows'.val = flows.val.set (UScalar.cast .Usize flow).val f' ∧ caches'.val = caches.val.set (UScalar.cast .Usize flow).val c')
     (atF : flows.val[(UScalar.cast .Usize flow).val]? = some f) (atC : caches.val[(UScalar.cast .Usize flow).val]? = some c)
     (same' : aim f' = aim f)
-    (valid : ∀ m, Permutes plan f m → CacheValid x.image.seed.val f.flow_key.val m.val c') :
+    (valid : ∀ m, Permutes plan f m → SprayProof.CacheValid x.image.seed.val f.flow_key.val m.val c') :
     Steered y := by
   obtain ⟨fs, cs, dense', size, aims, cached⟩ := before plan runtime is has
   obtain ⟨rfl, rfl⟩ : flows = fs ∧ caches = cs := by simpa using dense.symm.trans dense'
@@ -122,8 +135,7 @@ theorem Steered.wrote {x y : scalar.TransitionState} {plan : spray.SprayImage} {
       rw [List.getElem?_set_self inC] at at2
       obtain rfl := Option.some.inj at1
       obtain rfl := Option.some.inj at2
-      obtain ⟨_, key, src, dst⟩ : f'.routed = f.routed ∧ f'.flow_key = f.flow_key ∧ f'.src_slot = f.src_slot ∧ f'.dst_slot = f.dst_slot := by
-        simpa [aim] using same'
+      obtain ⟨_, key, src, dst⟩ := aim_fields same'
       have : ways plan f' = ways plan f := by unfold ways; rw [src, dst]
       rw [key]
       exact valid m1 (by unfold Permutes at count ⊢; rwa [this] at count)
@@ -165,7 +177,7 @@ theorem Steered.noted {SPRAY : Bool} {x y : scalar.TransitionState} {packet : im
   have write := fun f' (same' : aim f' = aim f) (rt' : scalar.SprayRuntime) (eq : rt'.flows = back (some (f', c))) =>
     before.wrote (y := { x with spray := some rt' }) is has dense rfl rfl
       (by rw [eq]; exact put f' c) atF atC same' (fun m count => cached _ f c m atF atC count)
-  dsimp only [uncurry] at run
+  simp only [uncurry, spray.SprayFlowState.routed, bind_ok] at run
   split at run
   case isFalse => cases same run; exact write f rfl _ rfl
   obtain ⟨⟨o1, back1⟩, _, run⟩ := bound run

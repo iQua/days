@@ -10,6 +10,7 @@ mod queue;
 mod record;
 mod residency;
 mod round_robin;
+mod sack;
 pub(crate) mod selective;
 mod source;
 mod sp;
@@ -45,6 +46,8 @@ pub enum ArrivalDisposition {
     Dropped,
     Delivered,
     Feedback,
+    /// A switch kept a header or the receiver consumed it without delivery.
+    Trimmed,
 }
 
 /// One completed non-preemptive transmission.
@@ -107,6 +110,7 @@ pub enum AqmTransitionAction {
     Enqueue,
     Mark,
     Drop,
+    Trim,
 }
 
 /// One ECN-ramp enqueue decision, keyed by the event that caused it. The policy is immutable, so
@@ -1077,15 +1081,19 @@ pub(crate) fn image_has_swift(image: &SimulationImage) -> bool {
 pub(crate) enum Handlers {
     Static,
     Swift,
+    Plb,
     Hpcc,
     Spray,
 }
 
-/// The one choice between the static, Swift, HPCC and sprayed handlers of a run. Admission refuses
-/// an image that needs two of them.
+/// Select the handlers once. PLB uses both Swift and packet path choices.
 pub(crate) fn handlers(image: &SimulationImage) -> Handlers {
     if image_has_swift(image) {
-        Handlers::Swift
+        if image.spray.is_some() {
+            Handlers::Plb
+        } else {
+            Handlers::Swift
+        }
     } else if image_has_hpcc(image) {
         Handlers::Hpcc
     } else if image.spray.is_some() {
@@ -1095,17 +1103,37 @@ pub(crate) fn handlers(image: &SimulationImage) -> Handlers {
     }
 }
 
+/// The same specialization enables trim, marking at departure and SACK. Other runs keep their
+/// ordinary arrival and service paths. HPCC excludes selective pairs.
+fn port_options(network: &SimulationImage) -> bool {
+    network.trim_config().is_some() || network.marks_at_departure() || network.has_sack()
+}
+
 fn run_scalar_event_loop<'image, const HOT_POP: bool>(
     image: &'image SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
     after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
+    let port_options = port_options(image);
     let run = match handlers(image) {
-        Handlers::Swift => run_scalar_event_loop_inner::<HOT_POP, false, false, true>,
-        Handlers::Hpcc => run_scalar_event_loop_inner::<HOT_POP, true, false, false>,
-        Handlers::Spray => run_scalar_event_loop_inner::<HOT_POP, false, true, false>,
-        Handlers::Static => run_scalar_event_loop_inner::<HOT_POP, false, false, false>,
+        Handlers::Plb => run_scalar_event_loop_inner::<HOT_POP, false, true, true, true>,
+        Handlers::Swift if port_options => {
+            run_scalar_event_loop_inner::<HOT_POP, false, false, true, true>
+        }
+        Handlers::Swift => run_scalar_event_loop_inner::<HOT_POP, false, false, true, false>,
+        Handlers::Hpcc if port_options => {
+            run_scalar_event_loop_inner::<HOT_POP, true, false, false, true>
+        }
+        Handlers::Hpcc => run_scalar_event_loop_inner::<HOT_POP, true, false, false, false>,
+        Handlers::Spray if port_options => {
+            run_scalar_event_loop_inner::<HOT_POP, false, true, false, true>
+        }
+        Handlers::Spray => run_scalar_event_loop_inner::<HOT_POP, false, true, false, false>,
+        Handlers::Static if port_options => {
+            run_scalar_event_loop_inner::<HOT_POP, false, false, false, true>
+        }
+        Handlers::Static => run_scalar_event_loop_inner::<HOT_POP, false, false, false, false>,
     };
     run(
         image,
@@ -1121,13 +1149,17 @@ fn run_scalar_event_loop_inner<
     const HPCC: bool,
     const SPRAY: bool,
     const SWIFT: bool,
+    const TRIM_OR_DEPARTURE: bool,
 >(
     image: &'image SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
     mut after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
-    let mut run = ScalarRun::<HPCC, SPRAY, SWIFT>(TransitionState::new(image, observation_mode)?);
+    let mut run = ScalarRun::<HPCC, SPRAY, SWIFT, TRIM_OR_DEPARTURE>(TransitionState::new(
+        image,
+        observation_mode,
+    )?);
     let mut events =
         ScalarFutureEvents::load(&image.initial_events, ScalarFutureEvents::promotion_buffers)?;
     drive::<HOT_POP, _, _, _>(
@@ -1164,12 +1196,16 @@ trait ScalarDispatch {
 /// A Scalar run's transition state with the HPCC, spraying and Swift handlers fixed for the whole
 /// run, so `drive` dispatches an image with none of them through handlers that contain none.
 #[repr(transparent)]
-struct ScalarRun<'image, const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
-    TransitionState<'image>,
-);
+struct ScalarRun<
+    'image,
+    const HPCC: bool,
+    const SPRAY: bool,
+    const SWIFT: bool,
+    const TRIM_OR_DEPARTURE: bool,
+>(TransitionState<'image>);
 
-impl<const HPCC: bool, const SPRAY: bool, const SWIFT: bool> ScalarDispatch
-    for ScalarRun<'_, HPCC, SPRAY, SWIFT>
+impl<const HPCC: bool, const SPRAY: bool, const SWIFT: bool, const TRIM_OR_DEPARTURE: bool>
+    ScalarDispatch for ScalarRun<'_, HPCC, SPRAY, SWIFT, TRIM_OR_DEPARTURE>
 {
     #[inline]
     fn dispatch_into(
@@ -1181,11 +1217,13 @@ impl<const HPCC: bool, const SPRAY: bool, const SWIFT: bool> ScalarDispatch
     ) -> Result<(), ExecutionError> {
         children.clear();
         if SWIFT {
-            self.0
-                .dispatch_swift_selected(node, handler, parent, children)
+            self.0.dispatch_swift_selected::<SPRAY, TRIM_OR_DEPARTURE>(
+                node, handler, parent, children,
+            )
         } else {
-            self.0
-                .dispatch_selected::<HPCC, SPRAY>(node, handler, parent, children, None)
+            self.0.dispatch_selected::<HPCC, SPRAY, TRIM_OR_DEPARTURE>(
+                node, handler, parent, children, None,
+            )
         }
     }
 
@@ -1936,6 +1974,9 @@ struct ResidentPacket {
     descriptor: PacketDescriptor,
     source_time_ns: Option<u64>,
     transmitters: u64,
+    // With zero propagation the next arrival precedes our completion. The
+    // preceding link still transmitted the whole frame. Fits in existing padding.
+    before_trim: u32,
     terminal: bool,
 }
 
@@ -2144,6 +2185,10 @@ fn sp_record(
     ))
 }
 
+fn is_fifo<Fair>(scheduler: &SchedulerKind<Fair>) -> bool {
+    matches!(scheduler, SchedulerKind::Fifo)
+}
+
 /// Whether a discipline always selects position zero of the eligible packets.
 ///
 /// FIFO, static priority and weighted fair queueing all maintain their service order in the queue
@@ -2261,6 +2306,7 @@ fn load_packet(
         descriptor,
         source_time_ns: None,
         transmitters: 0,
+        before_trim: 0,
         terminal: false,
     };
     if packets.insert(packet).is_some() {
@@ -2480,6 +2526,7 @@ impl<'image> TransitionState<'image> {
             descriptor,
             source_time_ns: None,
             transmitters: 0,
+            before_trim: 0,
             terminal: false,
         });
         Ok(())
@@ -2568,6 +2615,20 @@ impl<'image> TransitionState<'image> {
         }
     }
 
+    /// Only the source owns the mutable row. A plain flow can share this image.
+    fn plb_ack(&mut self, flow: FlowId, event: crate::plb::AckEvent) -> Result<(), ExecutionError> {
+        let Some(runtime) = &mut self.spray else {
+            return Err(ExecutionError::UnknownFlow(flow));
+        };
+        let Some((row, _)) = runtime.flows.flow_mut(flow) else {
+            return Err(ExecutionError::UnknownFlow(flow));
+        };
+        if let Some(labelled) = &mut row.plb {
+            labelled.state = crate::plb::compute_plb(labelled.config, labelled.state, event).0;
+        }
+        Ok(())
+    }
+
     #[cold]
     #[inline(never)]
     pub(super) fn spray_commit_injection(
@@ -2586,7 +2647,12 @@ impl<'image> TransitionState<'image> {
         let Some((sf, cache)) = runtime.flows.flow_mut(flow) else {
             return Ok(());
         };
-        if !sf.routed {
+        if !sf.routed() {
+            return Ok(());
+        }
+        if let Some(labelled) = &sf.plb {
+            let value = crate::plb::label_of(self.image.seed, sf.flow_key, labelled.state.moves);
+            runtime.packets.insert(SprayPacketEntry { payload, value });
             return Ok(());
         }
         let fabric = &image_spray.fabric;
@@ -2601,6 +2667,9 @@ impl<'image> TransitionState<'image> {
             dst_sw,
         );
         let (choice, next_j) = match cfg.mode {
+            crate::SprayMode::Static => {
+                return Err(ExecutionError::InvalidSchedulerState(NodeId(0)));
+            }
             crate::SprayMode::Random => {
                 crate::spray::select_random(self.image.seed, sf.flow_key, m, sf.send_ordinal)
             }
@@ -2663,7 +2732,7 @@ impl<'image> TransitionState<'image> {
         let Some((sf, _)) = runtime.flows.flow_mut(flow) else {
             return Ok(());
         };
-        if !sf.routed {
+        if !sf.routed() {
             return Ok(());
         }
         let Some(fb) = sf.feedback.as_mut() else {
@@ -2686,11 +2755,12 @@ impl<'image> TransitionState<'image> {
         let (Some(plan), Some(runtime)) = (&self.image.spray, &self.spray) else {
             return None;
         };
-        let flow = packet.flow.0 as usize;
-        if flow >= plan.flows.len() || !plan.flows[flow].routed {
+        let Some(sf) = plan.flows.get(packet.flow.0 as usize) else {
+            return None;
+        };
+        if !sf.routed() {
             return None;
         }
-        let sf = &plan.flows[flow];
         let choice = match runtime.packets.get(&packet.id) {
             Some(entry) => entry.value,
             // A Full run records a packet after its transmission has finished.
@@ -2699,24 +2769,13 @@ impl<'image> TransitionState<'image> {
                 None => return None,
             },
         };
-        let fabric = &plan.fabric;
-        let src_sw = fabric.host_switch[sf.src_slot as usize];
-        let dst_sw = fabric.host_switch[sf.dst_slot as usize];
-        let Some(rank) = crate::spray::choice_to_rank(
-            fabric.kind,
-            fabric.param_a,
-            fabric.param_b,
+        sf.path(
+            &plan.fabric,
             plan.config.mode,
             self.image.seed,
-            sf.flow_key,
-            src_sw,
-            dst_sw,
+            !packet.kind.travels_forward(),
             choice,
-        ) else {
-            return None;
-        };
-        let (src, dst) = sf.slots(!packet.kind.is_data());
-        crate::spray::decode_path_links(fabric, src, dst, rank)
+        )
     }
 
     pub(crate) fn packet_egress_link(
@@ -2730,9 +2789,11 @@ impl<'image> TransitionState<'image> {
             None => None,
         };
         let (route, terminal) = match &sprayed {
-            Some(path) if !packet.kind.is_data() => (&path.links[..path.len as usize], flow.source),
+            Some(path) if !packet.kind.travels_forward() => {
+                (&path.links[..path.len as usize], flow.source)
+            }
             Some(path) => (&path.links[..path.len as usize], flow.target),
-            None if packet.kind.is_data() => (&flow.route[..], flow.target),
+            None if packet.kind.travels_forward() => (&flow.route[..], flow.target),
             None => (&flow.reverse_route[..], flow.source),
         };
         let position = route_position(&self.image.links, route, node)?;
@@ -2823,7 +2884,9 @@ impl<'image> TransitionState<'image> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        if self.has_swift() {
+        if self.has_swift() && self.has_spray() {
+            self.dispatch_inner::<false, true, true>(event, children, None)
+        } else if self.has_swift() {
             self.dispatch_inner::<false, false, true>(event, children, None)
         } else if image_has_hpcc(self.image) {
             self.dispatch_inner::<true, false, false>(event, children, None)
@@ -2851,13 +2914,19 @@ impl<'image> TransitionState<'image> {
     ) -> Result<(), ExecutionError> {
         let (node, handler) = dispatch_target(&self.image.nodes, parent)?;
         if SWIFT {
-            self.dispatch_swift_selected(node, handler, parent, children)
+            self.dispatch_swift_selected::<SPRAY, true>(node, handler, parent, children)
         } else {
-            self.dispatch_selected::<HPCC, SPRAY>(node, handler, parent, children, hpcc_outbound)
+            self.dispatch_selected::<HPCC, SPRAY, true>(
+                node,
+                handler,
+                parent,
+                children,
+                hpcc_outbound,
+            )
         }
     }
 
-    fn dispatch_selected<const HPCC: bool, const SPRAY: bool>(
+    fn dispatch_selected<const HPCC: bool, const SPRAY: bool, const TRIM_OR_DEPARTURE: bool>(
         &mut self,
         node: NodeDescriptor,
         handler: TransitionHandler,
@@ -2880,14 +2949,20 @@ impl<'image> TransitionState<'image> {
             TransitionHandler::HostRemoteArrival =>
                 self.host_remote_arrival::<HPCC, SPRAY>(node, parent, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::SwitchTxReady => {
-                self.switch_tx_ready_with::<HPCC, SPRAY>(node, parent, children, hpcc_outbound)
+                self.switch_tx_ready_with::<HPCC, SPRAY, TRIM_OR_DEPARTURE>(
+                    node,
+                    parent,
+                    children,
+                    hpcc_outbound,
+                )?;
+                Ok(())
             }
             TransitionHandler::SwitchTxComplete => {
                 self.switch_tx_complete::<SPRAY>(node, parent, children)
             }
             #[rustfmt::skip]
             TransitionHandler::SwitchRemoteArrival =>
-                self.switch_remote_arrival::<HPCC, SPRAY>(node, parent, children, #[cfg(feature = "viz")] &mut ()),
+                self.switch_remote_arrival::<HPCC, SPRAY, TRIM_OR_DEPARTURE>(node, parent, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::HostRetransmissionTimeout => {
                 self.dispatch_host_retransmission_timeout::<HPCC, SPRAY>(node, parent, children)
             }
@@ -2898,9 +2973,9 @@ impl<'image> TransitionState<'image> {
     }
 
     /// Dispatch for an LP with Swift flows: handles Swift transitions out of line and delegates
-    /// every shared transition to the static `dispatch_selected::<false, false>`.
+    /// shared transitions to the selected routing handlers, including departure marking at switches.
     #[inline(never)]
-    fn dispatch_swift_selected(
+    fn dispatch_swift_selected<const SPRAY: bool, const TRIM_OR_DEPARTURE: bool>(
         &mut self,
         node: NodeDescriptor,
         handler: TransitionHandler,
@@ -2910,7 +2985,9 @@ impl<'image> TransitionState<'image> {
         if node.kind == NodeKind::Host {
             match parent.kind {
                 EventKind::TxReady => {
-                    self.dispatch_selected::<false, false>(node, handler, parent, children, None)?;
+                    self.dispatch_selected::<false, SPRAY, false>(
+                        node, handler, parent, children, None,
+                    )?;
                     return self.stamp_swift_service(node, parent.key.time_ns);
                 }
                 EventKind::RemoteArrival => {
@@ -2918,12 +2995,13 @@ impl<'image> TransitionState<'image> {
                     match packet.kind {
                         PacketKind::SwiftData(header) => {
                             self.stage_probe.note_dispatch();
-                            return self
-                                .host_swift_data_arrival(node, parent, packet, header, children);
+                            return self.host_swift_data_arrival::<SPRAY>(
+                                node, parent, packet, header, children,
+                            );
                         }
                         PacketKind::SwiftAck(header) => {
                             self.stage_probe.note_dispatch();
-                            return self.host_swift_feedback_arrival(
+                            return self.host_swift_feedback_arrival::<SPRAY>(
                                 node,
                                 parent,
                                 packet,
@@ -2934,7 +3012,7 @@ impl<'image> TransitionState<'image> {
                         }
                         PacketKind::SwiftNack(header) => {
                             self.stage_probe.note_dispatch();
-                            return self.host_swift_feedback_arrival(
+                            return self.host_swift_feedback_arrival::<SPRAY>(
                                 node,
                                 parent,
                                 packet,
@@ -2945,7 +3023,7 @@ impl<'image> TransitionState<'image> {
                         }
                         PacketKind::SwiftResourceNack(header) => {
                             self.stage_probe.note_dispatch();
-                            return self.host_swift_feedback_arrival(
+                            return self.host_swift_feedback_arrival::<SPRAY>(
                                 node,
                                 parent,
                                 packet,
@@ -2982,7 +3060,9 @@ impl<'image> TransitionState<'image> {
                 _ => {}
             }
         }
-        self.dispatch_selected::<false, false>(node, handler, parent, children, None)
+        self.dispatch_selected::<false, SPRAY, TRIM_OR_DEPARTURE>(
+            node, handler, parent, children, None,
+        )
     }
 
     fn insert_child(
@@ -3309,15 +3389,27 @@ impl<'image> TransitionState<'image> {
             return Ok(());
         };
         let queue = &self.switch_state(node)?.queues[queue_slot];
+        let mut kind = crate::FifoTransitionKind::Enqueue;
+        // The admission observed the incoming data. Report its actual
+        // waiting size to the scheduler, including on the hop that cut it.
+        let packet = if queue.trim_state().is_some() {
+            let admitted = self.packet(packet.id)?;
+            if !admitted.kind.is_data() {
+                if !is_fifo(&queue.scheduler) {
+                    return Ok(());
+                }
+                kind = crate::FifoTransitionKind::EnqueueHigh {
+                    trimmed: packet.kind.is_data(),
+                };
+            }
+            admitted
+        } else {
+            packet
+        };
         let record = match &queue.scheduler {
-            SchedulerKind::Fifo => self.fifo_record(
-                crate::FifoTransitionKind::Enqueue,
-                key,
-                node.id,
-                queue_slot,
-                queue,
-                packet,
-            )?,
+            SchedulerKind::Fifo => {
+                self.fifo_record(kind, key, node.id, queue_slot, queue, packet)?
+            }
             SchedulerKind::StaticPriority { priorities } => {
                 let kind = crate::SpTransitionKind::Enqueue;
                 sp_record(kind, key, node.id, queue_slot, priorities, packet, None)?
@@ -3376,6 +3468,9 @@ impl<'image> TransitionState<'image> {
         selected: &PacketDescriptor,
     ) -> Result<(), ExecutionError> {
         let queue = &self.switch_state(node)?.queues[queue_slot];
+        if queue.trim_state().is_some() && !selected.kind.is_data() && !is_fifo(&queue.scheduler) {
+            return Ok(());
+        }
         if !scheduler_serves_head(&queue.scheduler) {
             return Ok(());
         }
@@ -3452,6 +3547,9 @@ impl<'image> TransitionState<'image> {
             return Ok(());
         };
         let queue = &self.switch_state(node)?.queues[queue_slot];
+        if queue.trim_state().is_some() && !packet.kind.is_data() && !is_fifo(&queue.scheduler) {
+            return Ok(());
+        }
         let record = match &queue.scheduler {
             SchedulerKind::Fifo => self.fifo_record(
                 crate::FifoTransitionKind::Depart,
@@ -3736,7 +3834,7 @@ impl<'image> TransitionState<'image> {
         };
         let route = match &sprayed {
             Some(path) => &path.links[..path.len as usize],
-            None if packet.kind.is_data() => &flow.route[..],
+            None if packet.kind.travels_forward() => &flow.route[..],
             None => &flow.reverse_route[..],
         };
         let position = link_position(route, egress);
@@ -3793,9 +3891,11 @@ impl<'image> TransitionState<'image> {
             None
         };
         let (route, terminal) = match &sprayed {
-            Some(path) if !packet.kind.is_data() => (&path.links[..path.len as usize], flow.source),
+            Some(path) if !packet.kind.travels_forward() => {
+                (&path.links[..path.len as usize], flow.source)
+            }
             Some(path) => (&path.links[..path.len as usize], flow.target),
-            None if packet.kind.is_data() => (&flow.route[..], flow.target),
+            None if packet.kind.travels_forward() => (&flow.route[..], flow.target),
             None => (&flow.reverse_route[..], flow.source),
         };
         let mut position = match egress {
@@ -3835,7 +3935,7 @@ impl<'image> TransitionState<'image> {
         egress: LinkId,
     ) -> Result<NodeId, ExecutionError> {
         let flow = self.flow(packet.flow)?;
-        let route = if packet.kind.is_data() {
+        let route = if packet.kind.travels_forward() {
             &flow.route
         } else {
             &flow.reverse_route
@@ -3865,7 +3965,7 @@ impl<'image> TransitionState<'image> {
         if let Some(next) = next {
             return Ok(self.link(next)?.source);
         }
-        Ok(if kind.is_data() {
+        Ok(if kind.travels_forward() {
             flow.target
         } else {
             flow.source
@@ -3988,6 +4088,7 @@ fn resumable_packets(
                     descriptor,
                     source_time_ns: None,
                     transmitters: 0,
+                    before_trim: 0,
                     terminal: false,
                 });
             }
@@ -4049,6 +4150,8 @@ enum QueueAdmissionAction {
     Enqueue,
     Mark,
     Drop,
+    High,
+    Trim,
 }
 
 /// The switch LP of each state slot. If nodes share a slot, the last one owns it.
@@ -4110,6 +4213,8 @@ fn queue_bytes(
     Ok(bytes)
 }
 
+// Aeneas cannot return the borrowed pause set through a closure.
+#[allow(clippy::manual_map)]
 fn restore_queue(
     packets: &PacketStore<ResidentPacket>,
     node: NodeId,
@@ -4118,6 +4223,10 @@ fn restore_queue(
     let sets = match &queue.pfc {
         Some(crate::SwitchLinkControl::Pfc(pfc)) => Some(&pfc.paused_by_controller),
         Some(crate::SwitchLinkControl::PfcInt(both)) => Some(&both.pfc.paused_by_controller),
+        Some(crate::SwitchLinkControl::Sack(port)) => match &port.pfc {
+            Some(pfc) => Some(&pfc.paused_by_controller),
+            None => None,
+        },
         _ => None,
     };
     pfc::order::restore(
@@ -4909,7 +5018,7 @@ mod tests {
             "#[inline(always)]\nfn count(",
             "#[cold]\n#[inline(never)]\nfn arrived(",
             "#[cold]\n#[inline(never)]\nfn departed(",
-            "#[cold]\n#[inline(never)]\nfn observe(",
+            "#[cold]\n#[inline(never)]\npub(in crate::scalar) fn observe(",
         ] {
             assert!(
                 record.contains(sig),
@@ -4965,8 +5074,8 @@ impl TransitionState<'_> {
         self.switch_queue_bytes[0][0]
     }
 
-    // Only remote arrivals can change pause state or mark admission. Share the
-    // ordinary dispatch for every other kind to preserve handler inlining.
+    // A mark is observed at admission or at switch service. Other kinds share
+    // the ordinary dispatch to preserve handler inlining.
     #[inline(always)]
     pub(crate) fn dispatch_observed<const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
         &mut self,
@@ -4986,9 +5095,20 @@ impl TransitionState<'_> {
                     self.host_remote_arrival::<HPCC, SPRAY>(node, event, children, tap)
                 }
                 NodeKind::Switch => {
-                    self.switch_remote_arrival::<HPCC, SPRAY>(node, event, children, tap)
+                    self.switch_remote_arrival::<HPCC, SPRAY, false>(node, event, children, tap)
                 }
             }
+        } else if event.kind == EventKind::TxReady && node.kind == NodeKind::Switch {
+            self.stage_probe.note_dispatch();
+            if self.switch_tx_ready_with::<HPCC, SPRAY, true>(
+                node,
+                event,
+                children,
+                hpcc_outbound,
+            )? {
+                tap.mark();
+            }
+            Ok(())
         } else {
             self.dispatch_inner::<HPCC, SPRAY, SWIFT>(event, children, hpcc_outbound)
         }
@@ -5005,9 +5125,9 @@ impl TransitionState<'_> {
         let packet = self.packet(event.payload)?;
         match packet.kind {
             PacketKind::SwiftData(header) => {
-                self.host_swift_data_arrival(node, event, packet, header, children)
+                self.host_swift_data_arrival::<false>(node, event, packet, header, children)
             }
-            PacketKind::SwiftAck(header) => self.host_swift_feedback_arrival(
+            PacketKind::SwiftAck(header) => self.host_swift_feedback_arrival::<false>(
                 node,
                 event,
                 packet,
@@ -5015,7 +5135,7 @@ impl TransitionState<'_> {
                 header,
                 children,
             ),
-            PacketKind::SwiftNack(header) => self.host_swift_feedback_arrival(
+            PacketKind::SwiftNack(header) => self.host_swift_feedback_arrival::<false>(
                 node,
                 event,
                 packet,
@@ -5023,7 +5143,7 @@ impl TransitionState<'_> {
                 header,
                 children,
             ),
-            PacketKind::SwiftResourceNack(header) => self.host_swift_feedback_arrival(
+            PacketKind::SwiftResourceNack(header) => self.host_swift_feedback_arrival::<false>(
                 node,
                 event,
                 packet,

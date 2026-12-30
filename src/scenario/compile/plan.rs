@@ -10,9 +10,18 @@ use days_executor::CollectiveAlgorithm;
 use super::groups::{self, Lookup, Unmet};
 use super::{CollectiveKey, CollectiveShapeKey, ComputeKey};
 
-/// Every broadcast channel imports its dependencies at the same root.
+/// A broadcast starts at the root and, with CTS, at routed receivers.
 /// Named successors still see the full participant list in the lookup.
-pub(super) fn entry_hosts(key: &CollectiveKey) -> &[u64] {
+pub(super) fn entry_hosts<'a>(
+    key: &'a CollectiveKey,
+    rail_broadcast: Option<&'a [u64]>,
+) -> &'a [u64] {
+    if key.rendezvous.is_some() {
+        if let Some(hosts) = rail_broadcast {
+            return hosts;
+        }
+        return &key.sources;
+    }
     if let Some(shape) = &key.shape {
         if let CollectiveShapeKey::Broadcast { root, .. } = &**shape {
             let r = *root as usize;
@@ -30,6 +39,8 @@ pub(super) trait Plan {
     fn name(&self, group: usize) -> Option<&String>;
     /// The group's hosts for the entry check, in rank order.
     fn hosts(&self, group: usize) -> &[u64];
+    /// Receivers may post grants as soon as their own host enters.
+    fn rendezvous(&self, group: usize) -> bool;
     /// A collective's algorithm; `None` for a compute group.
     fn algorithm(&self, group: usize) -> Option<CollectiveAlgorithm>;
     /// The names the group's `after` lists, in order.
@@ -62,7 +73,13 @@ pub(super) fn check_all(plan: &impl Plan, lookup: &impl Lookup) -> Result<bool, 
     let mut group = 0;
     while group < plan.count() {
         let after = plan.after(group);
-        if let Err(unmet) = groups::check(lookup, plan.hosts(group), plan.algorithm(group), after) {
+        if let Err(unmet) = groups::check(
+            lookup,
+            plan.hosts(group),
+            plan.algorithm(group),
+            after,
+            plan.rendezvous(group),
+        ) {
             return Err((group, unmet));
         }
         if plan.name(group).is_some() && !after.is_empty() {

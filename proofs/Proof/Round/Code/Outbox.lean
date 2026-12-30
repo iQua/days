@@ -2,6 +2,7 @@ import Proof.Round.Code.Images
 import Proof.Round.Straight
 import Proof.Dispatch.SwitchReady
 import Proof.Local.Carried
+import Proof.Local.SwitchReady
 
 /-! # What a call puts into the outbox
 
@@ -116,11 +117,11 @@ theorem host_int {t : core.result.Result event.NodeId scalar.ExecutionError} :
     | exact .none
     | exact ⟨_, _, rfl, Route.pushed ‹alloc.vec.Vec.push _ _ = ok _›, .inr ⟨_, rfl, rfl⟩⟩
 
-theorem host_sent {y z : State} {t : core.result.Result event.NodeId scalar.ExecutionError} {q : event.PayloadId} {e : event.LinkId} {r l v w} {b : Bool} {cursor d a' : U64}
+theorem host_sent {y z z' : State} {t : core.result.Result event.NodeId scalar.ExecutionError} {q : event.PayloadId} {e : event.LinkId} {r l v w} {b : Bool} {cursor d a' : U64}
     (T : Straight x.image) (look : scalar.TransitionState.link y e = ok r) (went : core.result.Result.Insts.CoreOpsTry.branch r = ok (.Continue l))
     (test : core.cmp.PartialEq.ne.trait_default event.NodeId.Insts.CoreCmpPartialEqNodeId l.source n.id = ok b) (no : ¬b = true)
     (aimed : scalar.TransitionState.packet_remote_target_for_mode false z p l.id = ok t) (is : y.image = x.image) (is' : z.image = x.image)
-    (int : scalar.host.TransitionState.send_host_int H z n t p (some out) = ok v)
+    (int : scalar.host.TransitionState.send_host_int H z' n t p (some out) = ok v)
     (emit : scalar.pfc.egress.Suffix.emit (.Service q d a' t) a cursor children = ok w) (done : w.1 = .Ok ()) : Posts out v.2.2 (Escorted n w.2.2) := by
   obtain ⟨o, rs, eq, val, some'⟩ := host_int _ int
   refine ⟨o, rs, eq, val, some'.imp_right fun ⟨m, eq, there⟩ => ⟨m, eq, ?_, ?_⟩⟩
@@ -165,14 +166,26 @@ theorem return_carry {slot : Usize} {plan : Option scalar.CreditReturnPlan} {s :
   obtain ⟨⟨_, _, _, _⟩, one, run⟩ := bound run
   cases same run; cases done; exact return_carries one
 
-theorem served (T : Straight x.image) : Holds (scalar.switch.TransitionState.serve H false x n a port) fun v =>
+theorem high_served (T : Straight x.image) {head : event.PayloadId} : Holds (scalar.switch.TransitionState.serve_high false x a port head) fun v =>
+    ∀ s, v.1 = .Ok s → Aims x.image port.egress_link s.target := by
+  unfold scalar.switch.TransitionState.serve_high
+  follow <;> first
+    | (intro _ no; cases no; done)
+    | (intro s is
+       cases is
+       exact step_went T ‹scalar.TransitionState.packet_step _ _ _ _ = ok _› rfl ‹_›)
+
+theorem served {C : Bool} (T : Straight x.image) : Holds (scalar.switch.TransitionState.serve H false C x n a port) fun v =>
     v.2.image = x.image ∧ ∀ s, v.1 = .Ok (some s) → Aims x.image port.egress_link s.target := by
-  refine fun v run => ⟨(Image.scalar.switch.TransitionState.serve _ _ _ _ _ _ x.image rfl _ run).2, ?_⟩
+  refine fun v run => ⟨(Image.scalar.switch.TransitionState.serve _ _ _ _ _ _ _ x.image rfl _ run).2, ?_⟩
   revert v
   change Holds _ _
   unfold scalar.switch.TransitionState.serve scalar.switch.TransitionState.serve_first scalar.switch.TransitionState.serve_head scalar.switch.TransitionState.serve_round_robin
   follow <;> first
     | (intro _ no; cases no; done)
+    | (intro s is
+       cases is
+       exact high_served T _ ‹scalar.switch.TransitionState.serve_high _ _ _ _ _ = ok _› _ (Sizes.went ‹_›))
     | (intro s is
        cases is
        refine step_went T ‹scalar.TransitionState.packet_step _ _ _ _ = ok _› ?_ ‹_›
@@ -195,37 +208,52 @@ theorem credit_posts (T : Straight x.image) : Holds (scalar.switch.TransitionSta
        rw [← two] at aims
        exact (launched aims _ ‹scalar.switch.TransitionState.launch _ _ _ _ _ _ _ _ = ok _› _ (Sizes.went ‹_›)).told (return_carry ‹_› done))
 
-theorem switch_posts (T : Straight x.image) : Holds (scalar.switch.TransitionState.switch_tx_ready_with H false x n a children (some out)) fun v => v.1 = .Ok () → Posts out v.2.2.2 (Escorted n v.2.2.1) := by
+theorem switch_posts {C : Bool} (T : Straight x.image) : Holds (scalar.switch.TransitionState.switch_tx_ready_with H false C x n a children (some out)) fun v => ∀ r, v.1 = .Ok r → Posts out v.2.2.2 (Escorted n v.2.2.1) := by
   unfold scalar.switch.TransitionState.switch_tx_ready_with
+  simp only [kind_sort, bind_ok]
   refine Holds.bind fun _ _ => Holds.bind fun _ _ => ?_
   split
   swap
-  · follow; intro no; cases no
+  · follow; intro _ no; cases no
   refine Holds.pair ?_
   refine Holds.bind fun _ _ => Holds.bind fun _ _ => ?_
   split
   · exact Holds.pure nofun
   refine Holds.bind fun _ _ => ?_
-  dsimp only
   split
-  · exact credit_posts T
+  · refine Holds.bind fun v run => Holds.pair ?_
+    have sent := credit_posts T v run
+    follow <;> first
+      | (intro _ no; cases no; done)
+      | exact fun _ _ => sent (Sizes.went ‹_›)
   refine Holds.bind fun v run => Holds.pair ?_
   have ⟨one, aims⟩ := served T v run
   follow <;> first
-    | (intro no; cases no; done)
-    | exact fun _ => .none
-    | (intro done
-       have two := (Image.scalar.switch.TransitionState.observe_service _ _ _ _ _ _ _ x.image one _ ‹scalar.switch.TransitionState.observe_service _ _ _ _ _ _ _ = ok _›).2
+    | (intro _ no; cases no; done)
+    | exact fun _ _ => .none
+    | (intro _ done
+       cases done
        have aims := aims _ (Sizes.went ‹_›)
+       try have one := (Image.scalar.switch.TransitionState.mark_leaving _ _ _ _ _ x.image one _ ‹scalar.switch.TransitionState.mark_leaving _ _ _ _ _ = ok _›).2.1
+       have two := (Image.scalar.switch.TransitionState.observe_service _ _ _ _ _ _ _ x.image one _ ‹scalar.switch.TransitionState.observe_service _ _ _ _ _ _ _ = ok _›).2
+       try have two := (Image.scalar.sack.TransitionState.forward_sack _ _ _ _ x.image two _ ‹scalar.sack.TransitionState.forward_sack _ _ _ _ = ok _›).2
        rw [← two] at aims
-       exact (launched aims _ ‹scalar.switch.TransitionState.launch _ _ _ _ _ _ _ _ = ok _› _ (Sizes.went ‹_›)).told (children_carry ‹_› done))
+       exact (launched aims _ ‹scalar.switch.TransitionState.launch _ _ _ _ _ _ _ _ = ok _› _ (Sizes.went ‹_›)).told (children_carry ‹_› (Sizes.went ‹_›)))
 
 /-- **A call puts at most one record into the outbox, and an arrival at the same LP is among its events.** -/
-theorem posted (T : Straight x.image) {h : model.TransitionHandler} {y c o}
-    (run : scalar.TransitionState.dispatch_selected H false x n h a children (some out) = ok (.Ok (), y, c, o)) : Posts out o (Escorted n c) := by
+theorem posted {C : Bool} (T : Straight x.image) {h : model.TransitionHandler} {y c o}
+    (run : scalar.TransitionState.dispatch_selected H false C x n h a children (some out) = ok (.Ok (), y, c, o)) : Posts out o (Escorted n c) := by
   cases h <;> simp only [scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, bind_ok] at run
   case HostTxReady => exact host_posts T _ run rfl
-  case SwitchTxReady => exact switch_posts T _ run rfl
+  case SwitchTxReady =>
+    obtain ⟨⟨r, _, _, _⟩, call, run⟩ := bound run
+    cases r with
+    | Err _ => simp [uncurry, core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok b =>
+    dsimp only [uncurry] at run
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    cases same run
+    exact switch_posts T _ call b rfl
   all_goals (obtain ⟨⟨_, _, _⟩, _, run⟩ := bound run; cases same run; exact .none)
 
 end RoundCode

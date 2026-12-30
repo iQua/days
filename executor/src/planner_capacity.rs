@@ -228,7 +228,7 @@ impl PlannerCapacityContext {
         let mut minimum_packet_sizes = vec![[0_u64; 2]; flow_count];
         for packet in &image.initial_packets {
             let flow = packet.flow.0 as usize;
-            let class = usize::from(!packet.kind.is_data());
+            let class = usize::from(!packet.kind.travels_forward());
             // The queue-pair pacing token and a compute stage's timer token are zero-byte
             // source-local timers, never packets on a link, so they bound no serialization
             // interval.
@@ -308,14 +308,16 @@ impl PlannerCapacityContext {
             else {
                 continue;
             };
-            tcp_ledger_segment_bounds[flow] = crate::device_sizing::tcp_ledger_segment_bound(
-                tcp,
-                data_counts[flow],
-                crate::device_sizing::tcp_horizon_round_trips(
-                    planning_horizon_ns,
-                    crate::device_sizing::tcp_minimum_round_trip_ns(image, flow, tcp),
-                ),
-            );
+            if image.sack_sender(crate::FlowId(flow as u64)).is_none() {
+                tcp_ledger_segment_bounds[flow] = crate::device_sizing::tcp_ledger_segment_bound(
+                    tcp,
+                    data_counts[flow],
+                    crate::device_sizing::tcp_horizon_round_trips(
+                        planning_horizon_ns,
+                        crate::device_sizing::tcp_minimum_round_trip_ns(image, flow, tcp),
+                    ),
+                );
+            }
             tcp_receiver_range_bounds[flow] =
                 crate::device_sizing::tcp_receiver_range_bound(tcp, data_counts[flow]);
             tcp_fallback_timer_bounds[flow] =
@@ -508,7 +510,8 @@ impl PlannerCapacityContext {
         #[cfg(any(test, feature = "planner-test-hooks"))]
         if self.mode == PlannerCapacityMode::Legacy {
             if self.tcp_minimum_packet_size.legacy_uses_precomputed_table() {
-                return self.minimum_packet_sizes[flow][usize::from(!packet_kind.is_data())];
+                return self.minimum_packet_sizes[flow]
+                    [usize::from(!packet_kind.travels_forward())];
             }
             return legacy_minimum_packet_size(
                 image,
@@ -518,7 +521,7 @@ impl PlannerCapacityContext {
             );
         }
         let _ = (image, self.tcp_minimum_packet_size);
-        self.minimum_packet_sizes[flow][usize::from(!packet_kind.is_data())]
+        self.minimum_packet_sizes[flow][usize::from(!packet_kind.travels_forward())]
     }
 
     /// Whether the flow's source generator is a RoCE or HPCC queue pair.
@@ -591,6 +594,9 @@ impl PlannerCapacityContext {
     ) -> usize {
         #[cfg(any(test, feature = "planner-test-hooks"))]
         if self.mode == PlannerCapacityMode::Legacy {
+            if image.sack_sender(crate::FlowId(flow as u64)).is_some() {
+                return 0;
+            }
             return self.tcp_generator(image, flow).map_or(0, |tcp| {
                 crate::device_sizing::tcp_ledger_segment_bound(
                     tcp,
@@ -740,7 +746,7 @@ impl PlannerCapacityContext {
         for flow in sampled_flow_indices(image.flows.len()) {
             for packet_kind in [PacketKind::Data, PacketKind::Feedback] {
                 debug_assert_eq!(
-                    self.minimum_packet_sizes[flow][usize::from(!packet_kind.is_data())],
+                    self.minimum_packet_sizes[flow][usize::from(!packet_kind.travels_forward())],
                     legacy_minimum_packet_size(
                         image,
                         flow,
@@ -815,7 +821,10 @@ pub(crate) fn scheduler_words(
                         .saturating_add(row_words)
                         .saturating_add(pfc.ingresses.len().saturating_mul(PFC_INGRESS_WORDS + 1));
                 }
-                if matches!(queue.drop_mark, DropMarkPolicy::EcnRamp(_)) {
+                if matches!(
+                    queue.drop_mark,
+                    DropMarkPolicy::EcnRamp(_) | DropMarkPolicy::EcnRampAtDeparture(_)
+                ) {
                     words = words.saturating_add(AQM_RECORD_WORDS);
                 }
                 let classes = device_class_count(&queue.scheduler)?;
@@ -901,13 +910,15 @@ impl PlannerCapacityContext {
         use crate::device_capacity::bound_derived_capacity;
         use crate::tcp_ledger_ring::TCP_LEDGER_RECORD_WORDS;
         let mut range_words = 0_usize;
+        let mut sack_words = 0_usize;
         for receiver in image
             .host_states
             .iter()
             .flat_map(|state| &state.tcp_receivers)
         {
             let flow = receiver.flow.0 as usize;
-            let resident = receiver.out_of_order.len();
+            let sack = crate::device_sack::resident(image, receiver.flow);
+            let resident = sack.unwrap_or(receiver.out_of_order.len());
             let base = bound_derived_capacity(
                 self.tcp_receiver_range_bound(image, flow, data_counts[flow])
                     .max(resident),
@@ -918,7 +929,11 @@ impl PlannerCapacityContext {
             let capacity = retry
                 .receiver(receiver.flow, base)
                 .ok_or("TCP receiver capacity class changed between retry attempts")?;
-            if owns_target(flow) {
+            if sack.is_some() {
+                sack_words = crate::device_sack::words(capacity)
+                    .and_then(|n| sack_words.checked_add(n))
+                    .ok_or("SACK arena overflows usize")?;
+            } else if owns_target(flow) {
                 range_words = capacity
                     .checked_mul(TCP_RANGE_WORDS)
                     .and_then(|n| range_words.checked_add(n))
@@ -1017,6 +1032,7 @@ impl PlannerCapacityContext {
         let total_words = roce_words
             .checked_add(swift)
             .and_then(|n| n.checked_add(spray))
+            .and_then(|n| n.checked_add(sack_words))
             .and_then(|n| n.checked_add(stages))
             .and_then(|n| n.checked_add(packed_words))
             .ok_or("TCP state plane overflows usize")?;
@@ -1037,7 +1053,7 @@ fn precompute_minimum_packet_sizes(
     let mut minimums = vec![[0_u64; 2]; image.flows.len()];
     for packet in &image.initial_packets {
         let flow = packet.flow.0 as usize;
-        let class = usize::from(!packet.kind.is_data());
+        let class = usize::from(!packet.kind.travels_forward());
         if !packet.kind.is_timer_token() && !is_compute_timer_token(packet) {
             update_minimum_packet_size(&mut minimums[flow][class], packet.size_bytes);
         }
@@ -1125,13 +1141,13 @@ fn legacy_minimum_packet_size(
         .iter()
         .filter(|packet| {
             packet.flow.0 as usize == flow
-                && packet.kind.is_data() == packet_kind.is_data()
+                && packet.kind.travels_forward() == packet_kind.travels_forward()
                 && !packet.kind.is_timer_token()
                 && !is_compute_timer_token(packet)
         })
         .map(|packet| packet.size_bytes)
         .chain(
-            (!packet_kind.is_data())
+            (!packet_kind.travels_forward())
                 .then(|| {
                     image
                         .host_states
@@ -1145,7 +1161,7 @@ fn legacy_minimum_packet_size(
         )
         .chain(
             packet_kind
-                .is_data()
+                .travels_forward()
                 .then(|| {
                     image
                         .host_states
@@ -1430,7 +1446,7 @@ pub(crate) fn observation_packet_counts(
         if !crate::device_sizing::initial_packet_is_routed(packet) {
             continue;
         }
-        let counts = if packet.kind.is_data() {
+        let counts = if packet.kind.travels_forward() {
             &mut initial_data
         } else {
             &mut initial_feedback

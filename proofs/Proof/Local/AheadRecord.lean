@@ -17,13 +17,14 @@ local notation "sink" => scalar.TransitionState.Insts.Days_executorScalarRecordS
   unfold scalar.TransitionState.observe_scheduler_completion
   walk
 
+set_option maxHeartbeats 800000 in
 @[agree] theorem enqueued_follow (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.TransitionState.observe_scheduler_enqueue g at' key p) (scalar.TransitionState.observe_scheduler_enqueue k at' key p) := by
   unfold scalar.TransitionState.observe_scheduler_enqueue
   walk
 
 @[agree] theorem observe_follow (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
-    Follow (Calls fun x y => Beside W net x y) (scalar.record.observe sink g p) (scalar.record.observe sink k p) := by
+    Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.record.observe sink g p) (scalar.record.observe sink k p) := by
   unfold scalar.record.observe
   walk
 

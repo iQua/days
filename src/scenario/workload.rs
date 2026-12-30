@@ -9,6 +9,7 @@
 //! [`compile_config_with_workload`]: super::compile_config_with_workload
 
 use super::collective_shapes::SeededAllToAll;
+pub use super::compile::SourceRendezvous as Rendezvous;
 
 /// One scenario's operations.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -82,6 +83,8 @@ pub struct Collective {
     /// collective sort key, so it also orders SimAI's per-pair ECMP source ports.
     /// Unnumbered collectives sort first. The remaining key fields break ties.
     pub issue_ordinal: Option<u64>,
+    /// Optional receiver grants on this operation's network messages.
+    pub rendezvous: Option<Box<Rendezvous>>,
 }
 
 /// A collective algorithm.

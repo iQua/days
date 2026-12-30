@@ -52,6 +52,8 @@ open DispatchProof.Completion (bound same)
     | .Int s => some (.Int (thinInt F s))
     | .PfcInt s => some (.PfcInt { s with int := thinInt F s.int })
     | .CreditInt s => some (.CreditInt { s with int := thinInt F s.int })
+    | .Trim t => some (.Trim t)
+    | .Sack s => some (.Sack { s with int := s.int.map (thinInt F) })
 @[reducible] def thinQueue (F : Moving) (q : image.SwitchQueueState) : image.SwitchQueueState := { q with pfc := thinControl F q.pfc }
 
 /-- The telemetry records of a queue. -/
@@ -63,6 +65,8 @@ open DispatchProof.Completion (bound same)
     | .Int s => s.live_int.val
     | .PfcInt s => s.int.live_int.val
     | .CreditInt s => s.int.live_int.val
+    | .Trim _ => []
+    | .Sack s => (s.int.map fun t => t.live_int.val).getD []
 
 /-! ## The hosts -/
 

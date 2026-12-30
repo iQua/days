@@ -90,11 +90,7 @@ fn position(grid: Grid, gather: bool, rank: u32, step: u32) -> CollectiveStagePo
 }
 
 fn key(stamp: Stamp, grid: Grid, gather: bool, rank: u32, step: u32) -> StageKey {
-    StageKey::Collective {
-        collective: stamp.collective,
-        duplicate_ordinal: stamp.duplicate_ordinal,
-        stage: position(grid, gather, rank, step),
-    }
+    stamp.message(position(grid, gather, rank, step))
 }
 
 fn on_rail(grid: Grid, gather: bool, step: u32) -> bool {

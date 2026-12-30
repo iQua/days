@@ -41,7 +41,7 @@ fn validation_corpus_requires_every_current_scenario_on_both_devices() {
     for (dir, count, required) in [
         ("ci", 1, "executor_smoke.toml"),
         ("pfc", 1, "leanguard_pfc_executable.toml"),
-        ("roce", 17, "roce_allgather_lossless.toml"),
+        ("roce", 19, "roce_allgather_lossless.toml"),
         ("host_pfc", 4, "host_pfc_incast_lossless.toml"),
         ("dcqcn_controller", 4, "dcqcn_mlx_coincident_qp.toml"),
         ("rail", 2, "rail_mini_roce.toml"),

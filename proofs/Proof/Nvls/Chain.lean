@@ -32,7 +32,7 @@ def AtIndex (e : Action) (f : Flow) (j out : JoinTable) (d : Dependencies) : Pro
     ((∃ c, f.compute = some c ∧ TimerWritten ids () c j out d ∧
         NvlsProof.Kind.timer c.compute_id c.rank c.group_size c.duration_ns = x.kind) ∨
      (∃ s i, f.collective = some s ∧
-        scenario.compile.identities.record ids () s j = ok (.Ok (i,d),out) ∧
+        scenario.compile.identities.record ids () s none j = ok (.Ok (i,d),out) ∧
         NvlsProof.Kind.wire (forImport i) = x.kind)) ∧
     d.inbound_predecessor_bytes.val = x.required ∧ d.inbound_bytes_received.val = 0 ∧
     d.local_completed.val = 0 ∧

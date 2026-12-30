@@ -19,8 +19,8 @@ theorem stamped_writes : HeaderWrites stamped :=
   ⟨stamped_alike, fun _ _ => rfl, fun _ _ _ => rfl⟩
 
 /-- **The dispatcher of a Swift run** on a wake of a host's transmitter. -/
-theorem swift_ready_routes {A Y : Type} {d : Driver A Rust Y} (enters : Into.Enters d Into.swiftly) :
-    ReadyRoutes d (step false false) stamped := by
+theorem swift_ready_routes {SPRAY TRIM : Bool} {A Y : Type} {d : Driver A Rust Y} (enters : Into.Enters d (Into.swiftly SPRAY TRIM)) :
+    ReadyRoutes d (step false SPRAY) stamped := by
   intro x n a old y out host due ran
   obtain ⟨x1, arm, stamp⟩ := Into.swift_ready enters host due ran
   refine ⟨_, x1, rfl, arm, fun whole store => ?_⟩
@@ -37,11 +37,11 @@ theorem swift_ready_routes {A Y : Type} {d : Driver A Rust Y} (enters : Into.Ent
   | none =>
     rw [busy] at stamp
     cases same stamp
-    exact ⟨⟨_, _, rfl⟩, store, by funext q; simp, .inl rfl⟩
+    exact ⟨⟨_, _, rfl⟩, store, by funext q; simp, rfl, .inl rfl⟩
   | some first =>
     rw [busy] at stamp
-    obtain ⟨alone, kept, e, stored, table, noted⟩ := stamp_left store stamp
-    refine ⟨alone, kept, ?_, .inr ⟨_, e, rfl, stored, noted⟩⟩
+    obtain ⟨alone, kept, lengths, e, stored, table, noted⟩ := stamp_left store stamp
+    refine ⟨alone, kept, ?_, lengths, .inr ⟨_, e, rfl, stored, noted⟩⟩
     rw [table]
     funext q
     by_cases here : q = first.val
@@ -63,9 +63,18 @@ private theorem next_first {l front back : List Nat} {a b : Nat} (short : l.leng
   | nil => rfl
   | cons x xs => simp at short; omega
 
-/-- **A host is the first LP of each packet that it sends** (`Lone.first`), in a run without spraying. -/
+/-- Each link after the first of a chosen path starts at a switch. -/
+def ChosenRelayed {S : StateFamily} (image : SimulationImage S) (net : RustTime.image.SimulationImage) (via : Wiring.Choices) : Prop :=
+  ∀ p way, Wiring.chosen via p = some way → ∀ l ∈ (way.links.val.take way.len.val).tail,
+    ∀ n ∈ image.nodes, n.id = (Route.sourceOf net.links.deref l).val → n.kind = .switch
+
+/-- A run without spraying has no chosen path. -/
+theorem ChosenRelayed.off {S : StateFamily} {image : SimulationImage S} {net : RustTime.image.SimulationImage} {via : Wiring.Choices}
+    (off : ∀ p, Wiring.chosen via p = none) : ChosenRelayed image net via := fun p way is => by rw [off p] at is; cases is
+
+/-- **A host is the first LP of each packet that it sends** (`Lone.first`). `steers` is about the chosen paths. -/
 theorem Relayed.first {S : StateFamily} {image : SimulationImage S} {net : RustTime.image.SimulationImage}
-    (relayed : Relayed image net) {via : Wiring.Choices} (off : ∀ p, Wiring.chosen via p = none) {p t : Nat}
+    (relayed : Relayed image net) {via : Wiring.Choices} (steers : ChosenRelayed image net via) {p t : Nat}
     {m : NodeDescriptor} (declared : m ∈ image.nodes) (host : m.kind = .host)
     (next : Next (Wiring.courseOf image net via) p m.id t) :
     (Wiring.courseOf image net via p).head? = some m.id := by
@@ -74,16 +83,19 @@ theorem Relayed.first {S : StateFamily} {image : SimulationImage S} {net : RustT
       (Wiring.courseOf image net via p).head? = some m.id := fun eq =>
     next_first (by rw [eq]; exact (List.dedup_sublist _).length_le) is
   have travels : ∀ (f : RustTime.image.FlowDescriptor) (data : Bool) (one : Nat), f ∈ net.flows.deref.val →
-      Wiring.courseOf image net via p = (if (Wiring.trip none f data).1 = [] then [one] else
-        (Route.lps net.links.deref (Wiring.trip none f data).1 (Wiring.trip none f data).2).map (·.val)) →
+      Wiring.courseOf image net via p = (if (Wiring.trip (Wiring.chosen via p) f data).1 = [] then [one] else
+        (Route.lps net.links.deref (Wiring.trip (Wiring.chosen via p) f data).1 (Wiring.trip (Wiring.chosen via p) f data).2).map (·.val)) →
       (Wiring.courseOf image net via p).head? = some m.id := by
     intro f data one mem eq
     split at eq
     · exact next_first (by rw [eq]; simp) is
-    · have listed : (Wiring.trip none f data).1 ∈ [f.route.val, f.reverse_route.val] := by
-        cases data <;> simp [Wiring.trip]
-      generalize (Wiring.trip none f data).1 = path at *
-      generalize (Wiring.trip none f data).2 = last at *
+    · have later' : ∀ l ∈ (Wiring.trip (Wiring.chosen via p) f data).1.tail, ∀ n ∈ image.nodes,
+          n.id = (Route.sourceOf net.links.deref l).val → n.kind = .switch := by
+        cases chose : Wiring.chosen via p with
+        | none => exact relayed f mem _ (by cases data <;> simp [Wiring.trip])
+        | some way => exact steers p way chose
+      generalize (Wiring.trip (Wiring.chosen via p) f data).1 = path at *
+      generalize (Wiring.trip (Wiring.chosen via p) f data).2 = last at *
       cases path with
       | nil => contradiction
       | cons l rest =>
@@ -99,7 +111,7 @@ theorem Relayed.first {S : StateFamily} {image : SimulationImage S} {net : RustT
           rw [← eq]; simp
         obtain ⟨_, there, at'⟩ := List.mem_map.mp inside
         obtain ⟨l', later, rfl⟩ := List.mem_map.mp there
-        have := relayed f mem _ listed l' later m declared at'.symm
+        have := later' l' later m declared at'.symm
         rw [host] at this; cases this
   have ahead : front ++ m.id :: t :: back ≠ [] := by simp
   cases kind : (image.packetIdentity p).kind with
@@ -114,11 +126,11 @@ theorem Relayed.first {S : StateFamily} {image : SimulationImage S} {net : RustT
     cases found : net.flows.deref.val.find? (·.id.val == (image.packetIdentity p).flow) with
     | none => exact absurd (is.symm.trans (by unfold Wiring.courseOf; rw [kind, found])) ahead
     | some f =>
-      exact travels f true _ (List.mem_of_find?_eq_some found) (by unfold Wiring.courseOf; rw [kind, found, off]; rfl)
-  | feedback =>
+      exact travels f true _ (List.mem_of_find?_eq_some found) (by unfold Wiring.courseOf; rw [kind, found]; rfl)
+  | feedback | roceTrimmed =>
     cases found : net.flows.deref.val.find? (·.id.val == (image.packetIdentity p).flow) with
     | none => exact absurd (is.symm.trans (by unfold Wiring.courseOf; rw [kind, found])) ahead
     | some f =>
-      exact travels f false _ (List.mem_of_find?_eq_some found) (by unfold Wiring.courseOf; rw [kind, found, off]; rfl)
+      exact travels f false _ (List.mem_of_find?_eq_some found) (by unfold Wiring.courseOf; rw [kind, found]; rfl)
 
 end DispatchProof.HostArm

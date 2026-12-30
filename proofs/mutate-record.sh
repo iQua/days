@@ -10,6 +10,8 @@ selected=${1-all}
 # shellcheck source=compiler-mutation.sh
 source "$(dirname "$0")/compiler-mutation.sh" Time Queue
 record=executor/src/scalar/record.rs
+result=executor/src/result.rs
+switch=executor/src/scalar/switch.rs
 
 if [[ $selected == all || $selected == totals ]]; then
   mutate count-swap "$record" Record.count_spec \
@@ -28,12 +30,23 @@ if [[ $selected == all || $selected == totals ]]; then
                 ecn_marked: true,
                 ..packet
             })' 'Ok(packet)' 'unsolved goals'
+  mutate trim-original-size "$switch" TrimRecord.record_cut \
+    'let size = self.packet(packet.id)?.size_bytes;' 'let size = packet.size_bytes;' ''
+  mutate trim-delivered "$record" TrimRecord.header_refines \
+    'ArrivalDisposition::Trimmed => {}' \
+    'ArrivalDisposition::Trimmed => count(&mut totals.received_packets, &mut totals.received_bytes, size, node)?,' ''
 fi
 
 if [[ $selected == all || $selected == rows ]]; then
-  mutate merge-overwrite "$record" Record.observe_spec \
-    'observed.ecn_marked |= packet.ecn_marked;' 'observed.ecn_marked = packet.ecn_marked;' \
-    'unsolved goals'
+  mutate merge-overwrite "$result" Observation.merge_observed \
+    'let marked = existing.ecn_marked || incoming.ecn_marked;' \
+    'let marked = incoming.ecn_marked;' ''
+  mutate merge-last-copy "$result" Observation.merge_observed \
+    '*existing = whole;' '*existing = incoming;' ''
+  # A matching PSN and send time still require the same retransmission bit.
+  mutate merge-attempt "$result" Observation.merge_conflict \
+    'crate::trim::trimmed_header(data, header.last_hop) != header' \
+    'data.psn != header.psn || data.sent_time_ns != header.sent_time_ns' ''
   mutate drop-enqueues "$record" Record.arrived_spec \
     'if let ArrivalDisposition::Admitted = disposition {' \
     'if let ArrivalDisposition::Dropped = disposition {' 'unsolved goals'

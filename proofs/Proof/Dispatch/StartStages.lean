@@ -63,10 +63,13 @@ theorem Launch.ways [Ord M] {via : Wiring.Choices} (p : Passed l.im via) {t : Ta
       have same : u.flow = g.flow := UScalar.eq_of_val_eq flow
       rw [← same]
       rcases (identified_iff.mp is).2 with loaded | fits
-      · obtain ⟨d, md, _, rfl⟩ := start.identity loaded
-        exact staging.notices d (image_packet md) (by
-          change kindOf d.kind = _ at kind
-          cases raw : d.kind <;> simp_all [kindOf])
+      · obtain ⟨e, stored, rfl⟩ := Option.map_eq_some_iff.mp loaded
+        rw [Facts.original_flow]
+        replace kind : ((factsOf e.descriptor).original l.setting.net).kind = .stageNotify := kind
+        have kind := (congrArg Facts.kind (original_eq_of_not_data (by rw [kind]; decide))).symm.trans kind
+        exact staging.notices e.descriptor (image_packet (start.entry stored).1) (by
+          change kindOf e.descriptor.kind = _ at kind
+          cases raw : e.descriptor.kind <;> simp_all [kindOf])
       · exact made u fits kind
   obtain ⟨h', inS, k, g', r, w, at', stage, role, same⟩ := noticed
   obtain ⟨i, at₁⟩ := List.mem_iff_getElem?.mp inside

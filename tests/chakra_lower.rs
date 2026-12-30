@@ -249,6 +249,7 @@ fn accepts_shared_compute_predecessor_when_queue_is_transitively_ordered() {
             uniform_floor: true,
             seeded: None,
             issue_ordinal: Some(ordinal),
+            rendezvous: None,
         })
     };
     assert_eq!(

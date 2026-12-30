@@ -943,12 +943,9 @@ fn selective_targeted_nack_and_retry_exhaustion_match_backends() {
         header.reason = reason;
         header.retransmission = retransmission;
         let error = validate(&trimmed, Backend::Scalar).unwrap_err().to_string();
-        assert_eq!(
-            error,
-            format!(
-                "packet {nack_id:?} of kind roce_selective_nack needs packet trimming, which no \
-                 engine supports yet"
-            )
+        assert!(
+            error.contains("inconsistent with its queue pair"),
+            "{error}"
         );
     }
     let nack_scalar =

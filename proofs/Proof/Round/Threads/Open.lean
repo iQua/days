@@ -16,7 +16,8 @@ variable {H M A T U : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HP
 /-! ## A worker opens -/
 
 theorem empty_loop {n : Usize} : ∀ {v v' : alloc.vec.Vec cpu.rounds.Batch}, cpu.rounds.empty_batches_loop n v = ok v' →
-    (∀ b ∈ v.val, b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = []) → ∀ b ∈ v'.val, b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = [] := by
+    (∀ b ∈ v.val, b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = [] ∧ RoundProof.options b = []) →
+    ∀ b ∈ v'.val, b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = [] ∧ RoundProof.options b = [] := by
   intro v
   generalize size : n.val - v.val.length = k
   induction k generalizing v with
@@ -40,7 +41,7 @@ theorem empty_loop {n : Usize} : ∀ {v v' : alloc.vec.Vec cpu.rounds.Batch}, cp
     · exact all e mem
     · rw [List.mem_singleton.mp mem]
       cases same empty
-      exact ⟨rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-- `fill_index` writes the least time of each LP into the index. -/
 theorem fill_loop : ∀ {w w' : cpu.rounds.Worker H M} {slot : Usize}, cpu.rounds.fill_index_loop c.store.heap c.store.map c.search.ops w slot = ok (.Ok (), w') →

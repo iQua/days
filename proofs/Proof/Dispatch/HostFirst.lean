@@ -1,11 +1,14 @@
 import Proof.Dispatch.HostInjected
+import Proof.Dispatch.SackBegin
+import Proof.Dispatch.SackRow
 import Proof.Dispatch.TcpInside
 
 /-! # A TCP sender's first segment, in rows
 
 `first_left` proves `Left` for `host_tcp_initial_send`: the arriving segment waits,
 the sender fills its window, the ledger records every segment, and the timer and
-the wake go out. All of it follows from the success of the call. -/
+the wake go out. All of it follows from the success of the call. A sender with a SACK row takes the SACK step for its
+window, and the ledger keeps its rows (`way`). -/
 
 namespace DispatchProof.HostArm
 
@@ -52,7 +55,7 @@ private theorem first_waiting (q : alloc.collections.vec_deque.VecDeque event.Pa
   rw [bind_ok]
   cases q.contents.head? <;> rfl
 
-/-- **A TCP sender's first segment.** -/
+/-- **A TCP sender's first segment.** `counted` is about the counters of the senders before the call. -/
 theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {before out : Children}
     {t : scalar.HostTables} (inv : Inv x.packets)
     (whole : x.local_node = none) (table : tableOf x.hosts = some t) (owner : node.id = a.target)
@@ -64,9 +67,10 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
       g.flow = e.descriptor.flow)
     {position : Usize} {header : image.TcpDataHeader}
     (found : SourceTick.Finds t node.state_slot.val e.descriptor.flow position) (kind : e.descriptor.kind = .TcpData header)
+    (counted : ∀ g ∈ h.generators.val, Counted h.roce_selective g)
     (run : scalar.host.TransitionState.host_packet_arrival SPRAY x node a before = ok (.Ok (), y, out)) :
     ∃ h' b, Left SPRAY x y t node.state_slot.val a e h h' b before out := by
-  obtain ⟨e', w, stored', ⟨ps, rfl⟩, inv', count', entries', case⟩ := Arrival.arrived inv whole table run
+  obtain ⟨e', w, stored', ⟨ps, rfl⟩, inv', count', lengths', entries', case⟩ := Arrival.arrived inv whole table run
   obtain rfl := Option.some.inj (stored.symm.trans stored')
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id inv stored)
   have fits := (List.getElem?_eq_some_iff.mp hostAt).1
@@ -94,7 +98,7 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
   | tcp q found' header' kind' run =>
   obtain rfl := position' found'
   obtain rfl := image.PacketKind.TcpData.inj (kind.symm.trans kind')
-  obtain ⟨s1, seeded, sprayer1, b1, c, w, plan, first, seed, injects1, wait, log, books1, prepare, install⟩ := TcpSend.started run
+  obtain ⟨s1, seeded, sprayer1, b1, c, w, plan, first, injects1, wait, log, books1, way, install⟩ := TcpSend.started run
   -- The sender charges the segment.
   obtain ⟨h0, h1, g, g1, v1, at0, generatorAt, initial, ⟨⟨gens1, rfl⟩, set1⟩, states1, rfl, put1⟩ :=
     charged (x := { x with packets := ps }) whole table first
@@ -106,98 +110,157 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
     (t := { t with states := states1 }) whole (tableOf_retable _ _) (TcpSend.reads_of inv') wait
   obtain rfl := Option.some.inj (at1'.symm.trans at1)
   obtain ⟨summary, observed, departures, mechanism, rfl⟩ := log
-  -- The sender fills its window.
-  obtain ⟨choice, w', sent, select, planned, noted, rfl⟩ := TcpSend.prepared prepare
-  obtain rfl : choice = none := by
-    unfold scalar.tcp.select scalar.tcp.Request.START at select
-    simpa [eq_comm] using select
-  simp only [retable_retable] at planned
-  obtain ⟨h2, h3, g1', g2, q', nodes, cursor, v2, size, at2, found2, generatorAt2, step, ⟨⟨gens3, rfl⟩, set3⟩,
-    states3, rfl, put3⟩ := TcpTimeout.planned_by
-      (x := { x with
-        packets := ps, hosts := retable x.hosts { t with states := states2 }, tcp_sent_segments := seeded, spray := sprayer1, summary := summary
-        observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
-      (t := { t with states := states2 }) whole (tableOf_retable _ _) planned
   have at2' := wrote put2 (List.getElem?_eq_some_iff.mp at1).1
-  obtain rfl := Option.some.inj (at2.symm.trans at2')
-  obtain rfl := position' (q := q') found2
-  obtain rfl : g1' = g1 := by
-    have : gens1.val[q'.val]? = some g1' := generatorAt2
-    have old : gens1.val = _ := set1
-    rw [old, List.getElem?_set_self (List.getElem?_eq_some_iff.mp generatorAt).1] at this
-    exact (Option.some.inj this).symm
-  have step : scalar.tcp.prepare { node := node.id, nodes := nodes, flow := e.descriptor.flow, now := a.key.time_ns } g1'
-      h.next_payload_seq v1 none true false = ok (.Ok plan, g2, cursor, v2) := by
-    unfold scalar.tcp.Request.START at step
-    exact step
-  have at3 := wrote put3 (List.getElem?_eq_some_iff.mp at2').1
-  have gens : gens3.val = h.generators.val.set q'.val g2 := by
-    have one : gens3.val = gens1.val.set q'.val g2 := set3
-    have two : gens1.val = h.generators.val.set q'.val g1' := set1
-    rw [one, two, List.set_set]
-  obtain ⟨made, flow2⟩ := TcpMade.prepared step
-  obtain ⟨_, flow1⟩ := TcpMade.started initial
   have flowG := indexed found generatorAt
-  have on : sends h e.descriptor.flow = true :=
-    List.any_eq_true.mpr ⟨g, List.mem_of_getElem? generatorAt, by simp [flowG]⟩
-  have size : nodes.val = x.image.nodes.val.length := size
-  have numbered : ∀ p ∈ plan.packets.val, p.id.val % x.image.nodes.val.length = a.target.val ∧
-      h.next_payload_seq.val ≤ p.id.val / x.image.nodes.val.length ∧
-      p.id.val / x.image.nodes.val.length < cursor.val := by
-    intro p mem
-    obtain ⟨i, lt, rfl⟩ := List.getElem_of_mem mem
-    obtain ⟨⟨c, count, issue⟩, _⟩ := made.each i _ (List.getElem?_eq_getElem lt)
-    obtain ⟨l, r⟩ := cursor_refines _ _ _ _ issue (by rw [size, owner]; exact low)
-    rw [size, owner] at l
-    rw [size] at r
-    have used := made.used
-    have count : c.val = h.next_payload_seq.val + i := count
-    have used : cursor.val = h.next_payload_seq.val + plan.packets.val.length := used
-    exact ⟨l, by omega, by omega⟩
-  have fromFlow : ∀ p ∈ plan.packets.val, p.flow = e.descriptor.flow ∧ (∃ h, p.kind = .TcpData h) ∧ p.ecn_marked = false := by
-    intro p mem
-    obtain ⟨i, lt, rfl⟩ := List.getElem_of_mem mem
-    exact (made.each i _ (List.getElem?_eq_getElem lt)).2
-  obtain ⟨asideS, sortedS⟩ := TcpLedger.seeded sorted seed
-  obtain ⟨asideR, sortedR⟩ := TcpLedger.recorded_attempts (ps := plan.packets.deref) (flow := e.descriptor.flow) sortedS
-    (fun p mem => (fromFlow p (by simpa [alloc.vec.Vec.deref] using mem)).1) noted
-  have fresh := TcpLedger.recorded_adds noted
-  rw [show plan.packets.deref.val = plan.packets.val from by simp [alloc.vec.Vec.deref]] at fresh
-  have adds : TcpLedger.Adds x.tcp_sent_segments sent (e.descriptor :: plan.packets.val) := (TcpLedger.seeded_adds seed).trans fresh
-  have logs : (∀ header, e.descriptor.kind = .TcpData header → ∀ g ∈ h.generators.val, g.flow = e.descriptor.flow →
-        ∀ t, g.kind = .Tcp t → 1 ≤ e.descriptor.size_bytes.val) →
-      (∀ g ∈ h.generators.val, Counted h.roce_selective g) →
-      TcpLedger.Logs h x.tcp_sent_segments sent plan.packets.val := by
-    intro full counted within
-    have mem := List.mem_of_getElem? generatorAt
-    obtain ⟨t0, kind0, starts, size⟩ := TcpCounts.started initial
-    have within0 := ((TcpCounts.counted_tcp kind0).mp (counted g mem)).1.within
-    obtain ⟨counted1, fixed1⟩ := TcpCounts.initial (counted g mem) initial
-    obtain ⟨t1, kind1, total1⟩ := TcpCounts.same_total fixed1 kind0
-    have fresh := TcpCounts.planned (retry := none) kind1 ((TcpCounts.counted_tcp kind1).mp counted1).1.within
-      (fun _ _ is => by cases is) step
-    rw [total1] at fresh
-    exact .inr ⟨_, g, t0, generatorAt, kind0, flowG ▸ asideS.trans asideR, sortedR,
-      TcpLedger.recorded_within (TcpLedger.seeded_within (within _ g t0 generatorAt kind0)
-        ⟨full header kind g mem flowG t0 kind0, header, kind, by rw [starts]; omega⟩ seed) (fun p mem => fresh p (by simpa [alloc.vec.Vec.deref] using mem)) noted,
-      fun p mem => ⟨(fromFlow p mem).1.trans flowG.symm, fresh p mem, fun idle => by
-        rw [TcpCounts.scheduled initial] at idle; cases idle⟩⟩
-  -- The source's part, for any wake that names the head of the queue.
+  have mine := List.mem_of_getElem? generatorAt
+  have on : sends h e.descriptor.flow = true := List.any_eq_true.mpr ⟨g, mine, by simp [flowG]⟩
+  obtain ⟨_, flow1⟩ := TcpMade.started initial
+  obtain ⟨t0, kind0, starts, size0⟩ := TcpCounts.started initial
+  obtain ⟨counted1, fixed1⟩ := TcpCounts.initial (counted g mine) initial
+  obtain ⟨t1, kind1, total1⟩ := TcpCounts.same_total fixed1 kind0
+  have tallies1 := ((TcpCounts.counted_tcp kind1).mp counted1).1
+  have within0 := ((TcpCounts.counted_tcp kind0).mp (counted g mine)).1.within
+  -- The probe reads the row of the host.
+  have probed : ∀ {hit}, scalar.sack.TransitionState.sack_endpoint { x with packets := ps, hosts := retable x.hosts { t with states := states1 } } node
+      e.descriptor.flow true = ok (.Ok hit) → sacked (erase h).tcp_receivers e.descriptor.flow true = hit := fun run => by
+    rw [show (erase h).tcp_receivers = withoutOptions h.tcp_receivers from rfl, sacked_withoutOptions]
+    exact sacked_probe (x := { x with packets := ps, hosts := retable x.hosts { t with states := states1 } })
+      (s := { h with generators := gens1, sourced_packets := v1 }) whole (by rw [states_retable]; exact at1) run
   let L := line a.key.time_ns (h.queue.contents.map (·.val), (h.queue.contents.map (·.val)).map (seesIn (packets x)))
     (e.descriptor :: plan.packets.val)
-  have source : ∀ sb (ready : Option event.PayloadId),
-      ready.map (·.val) = (if h.in_service.isNone && !h.tx_ready_pending then L.1.head? else none) →
-      Sources (hostOf sb x node.state_slot.val h) a e.descriptor
-        ⟨{ erase h with generators := gens3, next_payload_seq := cursor, sourced_packets := v2 },
-          sent.entries.filter fun s => sends h s.1, plan.packets.val, [], TcpSend.issues a plan.timer ready⟩ := by
-    intro sb ready head
-    obtain ⟨i, index, look⟩ := found
-    rw [owner] at initial step
-    exact .tcp (st := hostOf sb x node.state_slot.val h) (sent := TcpLedger.slice (sends h) sent)
-      ⟨i, (index_host sb table h).trans index, look⟩ kind generatorAt initial
-      (TcpLedger.seeded_slice on sorted seed) size step
-      (TcpLedger.recorded_slice sortedS (fun p mem => (fromFlow p (by simpa [alloc.vec.Vec.deref] using mem)).1) on noted)
-      gens (by rw [idle_host, waiting_sees]; exact head)
+  -- **The sender fills its window**, by the ordinary plan or by the SACK step.
+  have way : ∃ (gens3 : alloc.vec.Vec image.FlowGeneratorState) (rows3 : image.TcpReceivers) (cursor v2 : U64) (states3 : alloc.vec.Vec image.HostState)
+      (sent : TcpLedger.Table),
+      w = { x with
+        packets := ps, hosts := retable x.hosts { t with states := states3 }, tcp_sent_segments := sent, spray := sprayer1, summary := summary
+        observed_packets := observed, departures := departures, mechanism_transitions := mechanism } ∧
+      states3.val = states2.val.set node.state_slot.val
+        { h with generators := gens3, tcp_receivers := rows3, next_payload_seq := cursor, sourced_packets := v2, queue := q1 } ∧
+      gens3.val.map (·.flow) = h.generators.val.map (·.flow) ∧ optionsOf rows3 = optionsOf h.tcp_receivers ∧
+      (∀ p ∈ plan.packets.val, p.id.val % x.image.nodes.val.length = a.target.val ∧
+        h.next_payload_seq.val ≤ p.id.val / x.image.nodes.val.length ∧ p.id.val / x.image.nodes.val.length < cursor.val) ∧
+      h.next_payload_seq.val ≤ cursor.val ∧
+      (∀ p ∈ plan.packets.val, p.flow = e.descriptor.flow ∧ (∃ h, p.kind = .TcpData h) ∧ p.ecn_marked = false) ∧
+      TcpLedger.Aside e.descriptor.flow x.tcp_sent_segments.entries sent.entries ∧
+      TcpLedger.Adds x.tcp_sent_segments sent (e.descriptor :: plan.packets.val) ∧
+      ((∀ header, e.descriptor.kind = .TcpData header → ∀ g ∈ h.generators.val, g.flow = e.descriptor.flow →
+          ∀ t, g.kind = .Tcp t → 1 ≤ e.descriptor.size_bytes.val) → TcpLedger.Logs h x.tcp_sent_segments sent plan.packets.val) ∧
+      ∀ sb (ready : Option event.PayloadId),
+        ready.map (·.val) = (if h.in_service.isNone && !h.tx_ready_pending then L.1.head? else none) →
+        Sources (hostOf sb x node.state_slot.val h) a e.descriptor
+          ⟨erase { h with generators := gens3, tcp_receivers := rows3, next_payload_seq := cursor, sourced_packets := v2 },
+            sent.entries.filter fun s => sends h s.1, plan.packets.val, [], TcpSend.issues a plan.timer ready⟩ := by
+    have flowed : ∀ {gens3 : alloc.vec.Vec image.FlowGeneratorState} {g2 : image.FlowGeneratorState}, gens3.val = h.generators.val.set q.val g2 →
+        g2.flow = g.flow → gens3.val.map (·.flow) = h.generators.val.map (·.flow) := by
+      intro gens3 g2 gens flow
+      rw [gens, List.map_set, flow]
+      apply List.ext_getElem?
+      intro j
+      rw [List.getElem?_set]
+      split
+      · rename_i here; subst here
+        obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp generatorAt
+        simp [fits, at']
+      · rfl
+    rcases way with ⟨probe, seed, prepare⟩ | ⟨probe, rfl, step, took, rfl⟩
+    · obtain ⟨choice, w', sent, select, planned, noted, rfl⟩ := TcpSend.prepared prepare
+      obtain rfl : choice = none := by
+        unfold scalar.tcp.select scalar.tcp.Request.START at select
+        simpa [eq_comm] using select
+      simp only [retable_retable] at planned
+      obtain ⟨h2, h3, g1', g2, q', nodes, cursor, v2, size, at2, found2, generatorAt2, step, ⟨⟨gens3, rfl⟩, set3⟩,
+        states3, rfl, put3⟩ := TcpTimeout.planned_by
+          (x := { x with
+            packets := ps, hosts := retable x.hosts { t with states := states2 }, tcp_sent_segments := seeded, spray := sprayer1, summary := summary
+            observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
+          (t := { t with states := states2 }) whole (tableOf_retable _ _) planned
+      obtain rfl := Option.some.inj (at2.symm.trans at2')
+      obtain rfl := position' (q := q') found2
+      obtain rfl : g1' = g1 := by
+        have : gens1.val[q'.val]? = some g1' := generatorAt2
+        have old : gens1.val = _ := set1
+        rw [old, List.getElem?_set_self (List.getElem?_eq_some_iff.mp generatorAt).1] at this
+        exact (Option.some.inj this).symm
+      have step : scalar.tcp.prepare { node := node.id, nodes := nodes, flow := e.descriptor.flow, now := a.key.time_ns } g1'
+          h.next_payload_seq v1 none true false = ok (.Ok plan, g2, cursor, v2) := by
+        unfold scalar.tcp.Request.START at step
+        exact step
+      have gens : gens3.val = h.generators.val.set q'.val g2 := by
+        have one : gens3.val = gens1.val.set q'.val g2 := set3
+        have two : gens1.val = h.generators.val.set q'.val g1' := set1
+        rw [one, two, List.set_set]
+      obtain ⟨made, flow2⟩ := TcpMade.prepared step
+      have size : nodes.val = x.image.nodes.val.length := size
+      have used : cursor.val = h.next_payload_seq.val + plan.packets.val.length := made.used
+      have fromFlow : ∀ p ∈ plan.packets.val, p.flow = e.descriptor.flow ∧ (∃ h, p.kind = .TcpData h) ∧ p.ecn_marked = false := by
+        intro p mem
+        obtain ⟨i, lt, rfl⟩ := List.getElem_of_mem mem
+        exact (made.each i _ (List.getElem?_eq_getElem lt)).2
+      obtain ⟨asideS, sortedS⟩ := TcpLedger.seeded sorted seed
+      obtain ⟨asideR, sortedR⟩ := TcpLedger.recorded_attempts (ps := plan.packets.deref) (flow := e.descriptor.flow) sortedS
+        (fun p mem => (fromFlow p (by simpa [alloc.vec.Vec.deref] using mem)).1) noted
+      have fresh := TcpLedger.recorded_adds noted
+      rw [show plan.packets.deref.val = plan.packets.val from by simp [alloc.vec.Vec.deref]] at fresh
+      refine ⟨gens3, h.tcp_receivers, cursor, v2, states3, sent, by simp only [retable_retable], put3, flowed gens (flow2.trans flow1), rfl, fun p mem => ?_, by omega,
+        fromFlow, asideS.trans asideR, (TcpLedger.seeded_adds seed).trans fresh, fun full within => ?_, fun sb ready head => ?_⟩
+      · obtain ⟨i, lt, rfl⟩ := List.getElem_of_mem mem
+        obtain ⟨⟨c, count, issue⟩, _⟩ := made.each i _ (List.getElem?_eq_getElem lt)
+        obtain ⟨l, r⟩ := cursor_refines _ _ _ _ issue (by rw [size, owner]; exact low)
+        rw [size, owner] at l
+        rw [size] at r
+        have count : c.val = h.next_payload_seq.val + i := count
+        exact ⟨l, by omega, by omega⟩
+      · have fresh := TcpCounts.planned (retry := none) kind1 tallies1.within (fun _ _ is => by cases is) step
+        rw [total1] at fresh
+        exact .inr ⟨_, g, t0, generatorAt, kind0, flowG ▸ asideS.trans asideR, sortedR,
+          TcpLedger.recorded_within (TcpLedger.seeded_within (within _ g t0 generatorAt kind0)
+            ⟨full header kind g mine flowG t0 kind0, header, kind, by rw [starts]; omega⟩ seed) (fun p mem => fresh p (by simpa [alloc.vec.Vec.deref] using mem)) noted,
+          fun p mem => ⟨(fromFlow p mem).1.trans flowG.symm, fresh p mem, fun idle => by
+            rw [TcpCounts.scheduled initial] at idle; cases idle⟩⟩
+      · obtain ⟨i, index, look⟩ := found
+        rw [owner] at initial step
+        exact .tcp (st := hostOf sb x node.state_slot.val h) (sent := TcpLedger.slice (sends h) sent)
+          ⟨i, (index_host sb table h).trans index, look⟩ kind (probed probe) generatorAt initial
+          (TcpLedger.seeded_slice on sorted seed) size step
+          (TcpLedger.recorded_slice sortedS (fun p mem => (fromFlow p (by simpa [alloc.vec.Vec.deref] using mem)).1) on noted)
+          gens (by rw [idle_host, waiting_sees]; exact head)
+    · simp only [retable_retable] at took
+      obtain ⟨q', h3, nodes, size, found2, window, states3, rfl, put3⟩ := TcpTimeout.stepped
+        (x := { x with
+          packets := ps, hosts := retable x.hosts { t with states := states2 }, spray := sprayer1, summary := summary
+          observed_packets := observed, departures := departures, mechanism_transitions := mechanism })
+        (t := { t with states := states2 }) whole (tableOf_retable _ _) at2' took
+      obtain rfl := position' (q := q') found2
+      have size : nodes.val = x.image.nodes.val.length := size
+      have small : node.id.val < nodes.val := by rw [size, owner]; exact low
+      have here1 : gens1.val[q'.val]? = some g1 := by
+        rw [show gens1.val = _ from set1, List.getElem?_set_self (List.getElem?_eq_some_iff.mp generatorAt).1]
+      obtain ⟨k, k', s, m, s', zs, B⟩ := TcpTimeout.first_window (fun k s at' kind => by
+        obtain rfl := Option.some.inj (at'.symm.trans here1)
+        have := (TcpCounts.counted_tcp kind).mp counted1
+        exact ⟨this.1.within, this.1.valid.mss⟩) window
+      obtain rfl := Option.some.inj (B.sender.symm.trans here1)
+      have total : s.total_bytes = t0.total_bytes := by
+        obtain rfl := image.FlowGeneratorKind.Tcp.inj (B.kind.symm.trans kind1); exact total1
+      have erased := B.erased
+      obtain ⟨table3, senders, gens3, cursor, v2, board3, set3, rfl⟩ := B.frame
+      have gens : gens3.val = h.generators.val.set q'.val k' := by
+        rw [set3, show gens1.val = _ from set1, List.set_set]
+      have used : cursor.val = h.next_payload_seq.val + zs.length := B.used
+      refine ⟨gens3, _, cursor, v2, states3, x.tcp_sent_segments, by simp only [retable_retable], put3, flowed gens (B.flow.trans flow1), by rw [show h.tcp_receivers = _ from board3]; rfl, fun p mem => ?_, by omega,
+        fun p mem => ⟨(B.each mem).1, (B.each mem).2.1, (B.each mem).2.2.1⟩, .refl _ _, .refl _ _, fun _ within => ?_, fun sb ready head => ?_⟩
+      · have := B.numbered small mem
+        rw [size, owner] at this; exact this
+      · exact .inr ⟨_, g, t0, generatorAt, kind0, .refl _ _, sorted, within _ g t0 generatorAt kind0,
+          fun p mem => ⟨(B.each mem).1.trans flowG.symm, total ▸ (B.each mem).2.2.2, fun idle => by
+            rw [TcpCounts.scheduled initial] at idle; cases idle⟩⟩
+      · obtain ⟨i, index, look⟩ := found
+        rw [owner] at initial erased
+        exact .sack (st := hostOf sb x node.state_slot.val h) (charged := gens1)
+          ⟨i, (index_host sb table h).trans index, look⟩ kind (probed probe) generatorAt initial size set1 erased
+          (by rw [idle_host, waiting_sees]; exact head)
+  obtain ⟨gens3, rows3, cursor, v2, states3, sent, rfl, put3, flows, board, numbered, grown, fromFlow, aside, adds, logs, source⟩ := way
+  have at3 := wrote put3 (List.getElem?_eq_some_iff.mp at2').1
   have some' : ∃ ready : Option event.PayloadId, ready.map (·.val) =
       if h.in_service.isNone && !h.tx_ready_pending then L.1.head? else none := by
     split
@@ -218,8 +281,8 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
   let z : Rust := { x with
     packets := ps, hosts := retable x.hosts { t with states := states3 }, tcp_sent_segments := sent, spray := sprayer1, summary := summary
     observed_packets := observed, departures := departures, mechanism_transitions := mechanism }
-  simp only [retable_retable] at install
-  obtain ⟨q, ready, pending, seq, rows, moved, invY, table', _, distinct, absent, injects2, books2, wake, batch, wires, all⟩ :=
+  try simp only [retable_retable] at install
+  obtain ⟨q, ready, pending, seq, rows, moved, invY, lengths, table', _, distinct, absent, injects2, books2, wake, batch, wires, all⟩ :=
     TcpSend.installs (x := z) (t := { t with states := states3 }) whole (tableOf_retable _ _) at3 owner inv' install
   have absentX : ∀ p ∈ plan.packets.val, packets x p.id.val = none ∧ p.id.val ≠ a.payload.val := by
     intro p mem
@@ -240,6 +303,7 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
   obtain rfl : s' = { t with states := states' } := Option.some.inj (tableY.symm.trans (tableOf_retable _ _))
   have at4 := wrote put4 (List.getElem?_eq_some_iff.mp at3).1
   obtain rfl := Option.some.inj (at4.symm.trans atY)
+  have lengths : saved packets' = saved x.packets := lengths.trans lengths'
   let y : Rust := { z with
     packets := packets', hosts := retable z.hosts { t with states := states' }, spray := sprayer2, summary := summary'
     observed_packets := observed', departures := departures', mechanism_transitions := mechanism' }
@@ -299,34 +363,24 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
         cases same wake
         exact ⟨top, rfl⟩
   have table' : packets y = TcpSend.Enter a.key.time_ns (packets { x with packets := ps }) plan.packets.val := table'
-  have flows : gens3.val.map (·.flow) = h.generators.val.map (·.flow) := by
-    rw [gens, List.map_set, flow2, flow1]
-    apply List.ext_getElem?
-    intro j
-    rw [List.getElem?_set]
-    split
-    · rename_i here; subst here
-      obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp generatorAt
-      simp [fits, at']
-    · rfl
-  have ids : ∀ p, p ∈ Born.ids ⟨{ erase h with generators := gens3, next_payload_seq := cursor, sourced_packets := v2 },
+  have ids : ∀ p, p ∈ Born.ids ⟨erase { h with generators := gens3, tcp_receivers := rows3, next_payload_seq := cursor, sourced_packets := v2 },
       sent.entries.filter fun s => sends h s.1, plan.packets.val, [], TcpSend.issues a plan.timer ready⟩ →
       ∃ d ∈ plan.packets.val, d.id.val = p := by
     intro p mem
     simpa [Born.ids] using mem
   refine ⟨{ h with
-      generators := gens3, next_payload_seq := cursor, sourced_packets := v2, queue := q
-      tx_ready_pending := pending, next_origin_seq := seq }, ⟨{ erase h with generators := gens3, next_payload_seq := cursor, sourced_packets := v2 },
+      generators := gens3, tcp_receivers := rows3, next_payload_seq := cursor, sourced_packets := v2, queue := q
+      tx_ready_pending := pending, next_origin_seq := seq }, ⟨erase { h with generators := gens3, tcp_receivers := rows3, next_payload_seq := cursor, sourced_packets := v2 },
       sent.entries.filter fun s => sends h s.1, plan.packets.val, [], TcpSend.issues a plan.timer ready⟩,
     { other := ⟨rfl, rfl, rfl, rfl⟩, draws := injects1.join (ps := [e.descriptor]) (qs := plan.packets.val) injects2 rfl rfl rfl rfl
-      books := .trans (es := [.sourced e.descriptor]) (y := z) (books1.frame rfl rfl) books2, tables := ⟨rfl, rfl⟩, flag := rfl, logs := logs, adds := adds
+      books := .trans (es := [.sourced e.descriptor]) (y := z) (books1.frame rfl rfl) books2, tables := ⟨rfl, rfl⟩, flag := rfl, logs := fun full _ => logs full, adds := adds
       rows := ⟨states', by simp only [z, retable_retable], ?_⟩
-      old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inr ⟨on, asideS.trans asideR⟩
+      old := hostAt, erased := rfl, flows := flows, ledger := rfl, aside := .inr ⟨on, aside⟩
       sources := fun sb => source sb ready head.1
       line := joined
       wake := head.2, busy := rfl, departed := rfl, pfc := rfl
       sends := ⟨rows, seq, batch, wires, ?_, fun j _ => ?_, fun r mem => ?_⟩
-      inv := invY
+      inv := invY, lengths := lengths, options := board
       distinct := by simpa [Born.ids] using distinct
       absent := fun p mem => by obtain ⟨d, inside, rfl⟩ := ids p mem; exact absentX d inside
       enters := fun p mem => by
@@ -344,7 +398,6 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
     rw [put3]; change (states2.val.set _ _).set _ _ = _
     rw [put2]; change ((states1.val.set _ _).set _ _).set _ _ = _
     rw [put1, List.set_set, List.set_set, List.set_set]
-    rfl
   · have count := congrArg List.length wires
     simp only [List.length_map, emits, List.length_mapIdx] at count
     exact (batch_result batch).2.1.trans (congrArg (h.next_origin_seq.val + ·) count)
@@ -353,8 +406,6 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
   · obtain ⟨target, plain, k | k⟩ := all r mem
     · exact ⟨target, plain, .inl k⟩
     · exact ⟨target, plain, .inr (.inl k)⟩
-  · have used : cursor.val = h.next_payload_seq.val + plan.packets.val.length := made.used
-    change _ ≤ cursor.val
-    omega
+  · exact grown
 
 end DispatchProof.HostArm

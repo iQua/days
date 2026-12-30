@@ -34,7 +34,7 @@ theorem data_ce {packet : image.PacketDescriptor} {header} (data : packet.kind =
       image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq ec image.EcnCodepoint.Ce) =
       ok packet.ecn_marked := by
   cases ce : packet.ecn_marked <;>
-    simp [image.PacketDescriptor.ecn_codepoint, data, image.PacketKind.is_data, ce,
+    simp [image.PacketDescriptor.ecn_codepoint, data, image.PacketKind.travels_forward, image.PacketKind.is_data, ce,
       image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq, image.EcnCodepoint.read_discriminant]
 
 theorem is_nack (a : roce.RoceReceiverAction) :
@@ -165,7 +165,7 @@ private theorem admitted_from {rows : Slice image.RoceReceiverState} : ∀ (n : 
       rw [← same (add.symm.trans next)]; simpa using is
     by_cases here : j = i.val
     · subst here
-      simp only [gt_iff_lt, ge_iff_le, UScalar.lt_equiv, UScalar.le_equiv, not_lt, not_le] at front count mark
+      simp only [ge_iff_le, UScalar.le_equiv, not_lt, not_le] at front count mark
       simp only [validReceiverState, Bool.and_eq_true, decide_eq_true_eq]
       refine ⟨⟨front, count⟩, ?_⟩
       cases is : rows.val[i.val].last_nack with

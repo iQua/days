@@ -1,4 +1,7 @@
 imports = [
+  "Proof.Collective.TaskIdentity",
+  "Proof.Collective.Position",
+  "Proof.Collective.Rendezvous",
   "Proof.Collective.Witness", "Proof.Collective.Data", "Proof.Collective.Admission", "Proof.Collective.AdmissionComplete",
   "Proof.Collective.Entry", "Proof.Collective.Plan", "Proof.Collective.Fold",
   "Proof.Collective.Joins", "Proof.Collective.Identities", "Proof.Collective.Declare",
@@ -11,6 +14,13 @@ checks = [
 ]
 
 results = [
+  "CollectiveProof.identity_spec",
+  "CollectiveProof.tag_slots",
+  "CollectiveProof.seed_fields_spec",
+  "CollectiveProof.position_injective",
+  "CollectiveProof.rendezvous_hosts",
+  "CollectiveProof.receiver_after",
+  "CollectiveProof.rendezvous_entry",
   "CollectiveGuardWitness.parsed_reads",
   "CollectiveGuardWitness.ring_replayed",
   "CollectiveGuardWitness.rows_accepted",

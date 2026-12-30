@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Run one semantic mutation or the entire R25 suite.
+# Run one semantic mutation or the entire selective recovery suite.
 # Each mutant must change the re-extracted Lean program and fail its named proof.
 set -euo pipefail
 if [[ $# == 0 ]]; then
   failed=0
-  for case_name in sack_or frontier_mtu targeted_nack stale_timer retry_limit backoff overflow nack_retry; do
+  for case_name in sack_or frontier_mtu targeted_nack stale_timer retry_limit backoff overflow nack_retry \
+    header_received stale_blame fixed_header_size; do
     "$0" "$case_name" || failed=1
   done
   exit $failed
@@ -12,12 +13,16 @@ fi
 
 case "$#:$1" in
   1:sack_or|1:frontier_mtu|1:targeted_nack|1:stale_timer|1:retry_limit|1:backoff|1:overflow|1:nack_retry) group=Time ;;
-  *) echo "usage: $0 [sack_or|frontier_mtu|targeted_nack|stale_timer|retry_limit|backoff|overflow|nack_retry]" >&2; exit 2 ;;
+  1:header_received|1:stale_blame|1:fixed_header_size) group=Time ;;
+  *) echo "usage: $0 [sack_or|frontier_mtu|targeted_nack|stale_timer|retry_limit|backoff|overflow|nack_retry|header_received|stale_blame|fixed_header_size]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=compiler-mutation.sh
 source "$(dirname "$0")/compiler-mutation.sh" "$group" Selective
 core=executor/src/roce_selective.rs
+selective=executor/src/scalar/selective.rs
+host=executor/src/scalar/host.rs
+validate=executor/src/validate/selective.rs
 
 case "$1" in
   backoff)
@@ -32,6 +37,18 @@ case "$1" in
       '    selective.pending_repair_count += 1;' \
       '    selective.pending_repair_count += 1;
     selective.retry_count += 1;' '' ;;
+  header_received)
+    mutate header_received "$selective" Trim.trimmed_reply_refines \
+      'TrimmedAnswer::Nack(nack) => {' \
+      'TrimmedAnswer::Nack(nack) => {
+            let _ = crate::roce_selective::ring_set(&mut receiver.received, header.psn / receiver.mtu_bytes);' '' ;;
+  stale_blame)
+    mutate stale_blame "$host" Trim.trim_blame_refines \
+      'Ok(crate::trim::blames_path(' \
+      'Ok(matches!(header.reason, crate::RoceNackReason::Trimmed) || crate::trim::blames_path(' '' ;;
+  fixed_header_size)
+    mutate fixed_header_size "$validate" Admit.validate_selective_packet_admits_header \
+      'config.size_bytes.min(pacer.total_bytes - header.psn)' 'config.size_bytes' '' ;;
   sack_or)
     mutate sack_or "$core" Ring.ring_or_sack_refines \
       'acked[w0] |= lo_mask;' 'acked[w0] = lo_mask;' '' ;;

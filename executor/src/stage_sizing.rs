@@ -1,4 +1,4 @@
-//! Stage and window bounds shared by the host projection and both device planners.
+//! Stage and window estimates shared by the host projection and both device planners.
 //!
 //! # Stages
 //!
@@ -9,7 +9,8 @@
 //!
 //! For graphs with joins, [`WidthScratch::width`] groups operations into chains. Operations in
 //! the same chain cannot run concurrently. Summing the widest operation in each chain bounds
-//! concurrency on the host. For a forest of single-root operations this equals the leaf count.
+//! concurrency on the host for ordinary stages. For a forest of single-root operations this
+//! equals the leaf count. Grants can still await ACKs after later operations start.
 //!
 //! Finished and stopped stages send nothing more. Each active stage can leave at most one
 //! completed generation of stale resends behind it. The next stage cannot finish until its last
@@ -59,7 +60,7 @@ pub(crate) const CLASS_FEEDBACK: u8 = 1;
 
 /// The charge class of a packet kind: data, or the feedback that travels the reverse route.
 pub(crate) fn charge_class(kind: PacketKind) -> u8 {
-    if kind.is_data() {
+    if kind.travels_forward() {
         CLASS_DATA
     } else {
         CLASS_FEEDBACK
@@ -126,7 +127,7 @@ impl SizingConcurrency {
         let flow_count = image.flows.len();
         // Count leaves when every stage has at most one local predecessor. With joins, compute the
         // width from the operation chains instead.
-        let joins = !image.stage_joins.is_empty();
+        let mut joins = !image.stage_joins.is_empty();
         let mut has_successor = Vec::new();
         if !joins {
             // Whether a stage names the flow as its local predecessor (always a stage of the same
@@ -135,6 +136,8 @@ impl SizingConcurrency {
             has_successor = vec![false; flow_count];
             for state in &image.host_states {
                 for stage in state.stages.iter().flatten() {
+                    joins |=
+                        matches!(stage.role, StageRole::Collective(c) if c.rendezvous.is_some());
                     if let Some(predecessor) = stage.dependencies.local.one() {
                         if let Some(slot) = has_successor.get_mut(predecessor.0 as usize) {
                             *slot = true;
@@ -276,7 +279,10 @@ pub fn stage_widths_for_testing(image: &SimulationImage) -> Vec<usize> {
 fn operation(stage: crate::CollectiveStage) -> u64 {
     match stage.role {
         StageRole::Collective(identity) => identity.collective_id.saturating_mul(2),
-        StageRole::Compute(compute) => compute.compute_id.saturating_mul(2).saturating_add(1),
+        StageRole::Compute(compute) => match compute.consumption_of() {
+            Some(group) => group * 2,
+            None => compute.compute_id.saturating_mul(2).saturating_add(1),
+        },
     }
 }
 
@@ -304,7 +310,7 @@ struct WidthScratch {
 }
 
 impl WidthScratch {
-    /// A bound on how many of the host's unfinished stages are active at once.
+    /// An estimate of how many of the host's unfinished stages are active at once.
     ///
     /// The stages of one operation at a host form chains below its roots (a stage that waits for
     /// no stage of its own operation): a ring channel's steps, an all-to-all's pairs, one compute
@@ -348,6 +354,7 @@ impl WidthScratch {
         self.roots.clear();
         self.roots.resize(count, 0);
         self.edges.clear();
+        let mut windows = std::collections::BTreeMap::new();
         for &(_, operation, stage) in &self.unfinished {
             let index = self
                 .operations
@@ -366,6 +373,18 @@ impl WidthScratch {
                     }
                     // A finished predecessor runs no more.
                     None => {}
+                }
+            }
+            // Counting one grant per slot is a first guess for the usual case.
+            // A capacity retry covers late ACKs after a receiver reuses its slot.
+            if let StageRole::Collective(c) = stage.role {
+                if let Some(p) = c
+                    .rendezvous
+                    .filter(|p| p.task != crate::RendezvousTask::Local)
+                {
+                    let count = windows.entry((index, p.task, p.connection)).or_insert(0);
+                    *count += 1;
+                    own_predecessor = *count > u32::from(p.slots);
                 }
             }
             if !own_predecessor {
@@ -772,6 +791,7 @@ pub(crate) mod tests {
 
         let collective_stage = |step: u32, activated: bool| CollectiveStage {
             role: StageRole::Collective(CollectiveStageIdentity {
+                rendezvous: None,
                 collective_id: 1,
                 algorithm: CollectiveAlgorithm::SendRecv,
                 channel: 0,
@@ -933,6 +953,7 @@ pub(crate) mod tests {
 
         let request_stage = CollectiveStage {
             role: StageRole::Collective(CollectiveStageIdentity {
+                rendezvous: None,
                 collective_id: 0,
                 algorithm: CollectiveAlgorithm::SendRecv,
                 channel: 0,
@@ -973,6 +994,7 @@ pub(crate) mod tests {
         };
         let reply_stage = CollectiveStage {
             role: StageRole::Collective(CollectiveStageIdentity {
+                rendezvous: None,
                 collective_id: 1,
                 algorithm: CollectiveAlgorithm::SendRecv,
                 channel: 0,

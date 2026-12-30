@@ -68,6 +68,8 @@ structure LinkMoved (controls : Controls) (x y z : Rust) (node : image.NodeDescr
   frame : Framed x z (UScalar.cast .Usize node.state_slot) s { s with pfc := some link' }
   store : StoreProof.StoreInv StoreProof.payloadOf z.packets
   ends : StoreSpec.drop (packets x) a.payload.val false = .ok (packets z)
+  /-- Each packet that is left keeps its saved length. -/
+  lengths : ∀ p, packets z p ≠ none → saved z.packets p = saved x.packets p
   asked : if asks then scalar.host.TransitionState.ask_card z node a blank = ok (.Ok (), y, out) else y = z ∧ out = blank
 
 /-- What a kind of control packet leaves alone: the senders that wait at the card, and the records of the packets on their
@@ -79,6 +81,8 @@ structure Controls.Fair (controls : Controls) : Prop where
   bare : ∀ {packet a egress link link' asks}, controls packet a egress link link' asks →
     ∃ m m', unrecorded (some link) = some m ∧ unrecorded (some link') = some m' ∧ controls packet a egress m m' asks
   plain : ∀ {packet a egress link link' asks}, controls packet a egress link link' asks → kindOf packet.kind ≠ .feedback
+  /-- It is no header of a cut packet. -/
+  whole : ∀ {packet a egress link link' asks}, controls packet a egress link link' asks → kindOf packet.kind ≠ .roceTrimmed
 
 /-- The host after the question. -/
 def askedAt (s : image.HostState) (link : image.HostPfcState) (token : Option event.PayloadId) (cursor : U64) : image.HostState :=
@@ -127,7 +131,7 @@ theorem LinkMoved.answers {controls : Controls} {x y z : Rust} {node : image.Nod
     did, and `replies` the step of the whole arm. -/
 theorem control_arrival {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept} {controls : Controls}
     {case : Rust → RustTime.image.NodeDescriptor → Raw → Prop}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
@@ -135,7 +139,7 @@ theorem control_arrival {image : SimulationImage (family (Role Kept))} {SPRAY : 
     (includes : ∀ {input a plan timer}, controlReplies fix.content controls .host input a plan timer →
       replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival (Answers image replies) reached)
-    (given : Fits image net reached) (fair : controls.Fair)
+    (given : Fits image net reached) (tokens : Tokens image net) (fair : controls.Fair)
     (does : ∀ {x y : Rust} {n : RustTime.image.NodeDescriptor} {a : Raw} {old out : Children}, Real (hostStorage sentBits) x →
       case x n a → n.id = a.target → d.ops.dispatch_into x n .HostRemoteArrival a old = ok (.Ok (), y, out) →
       ∃ blank e z s link link' asks, blank.val = [] ∧ packets x a.payload.val = some e ∧
@@ -171,7 +175,7 @@ theorem control_arrival {image : SimulationImage (family (Role Kept))} {SPRAY : 
   have rest := rest_of (sentBits := sentBits) (indices := indices x.hosts) (ledger := x.tcp_sent_segments)
     (net := x.image) (slot := n.state_slot.val) (s := s) (s' := askedAt s link' token last) rfl records' fun _ => rfl
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
-    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
+    run.known there _ _ (identity_whole stored (fair.whole C.step))
   have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
     rw [listed.packet identity]; exact fair.plain C.step
   refine answering (SPRAY := SPRAY) (mark := none) (reply := none) (echoes := false) (later := [])
@@ -179,15 +183,26 @@ theorem control_arrival {image : SimulationImage (family (Role Kept))} {SPRAY : 
     owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran
     (s := s) (s' := askedAt s link' token last) ⟨host, hosts', F.indices, ⟨F.switches, F.bytes, F.orders⟩, F.whole.trans real.whole,
       F.net, F.segments, F.calm.flag, by rw [stays]; exact C.store,
-      ⟨packets z, C.ends, by simp, held'⟩, rfl,
+      ⟨packets z, C.ends, by simp, held'⟩, (fun p there => by rw [stays]; exact C.lengths p (by rw [← held']; exact there)), rfl,
       (KeepsPaths.of F.net F.choices).weaken fun _ => False.elim, Nat.le_refl _, rfl, rfl, by
         simp only [askedAt, ops, List.length_map]; exact count⟩ empty batch wires ?_
     (Reception.renewed (.same rfl rfl rfl (card := ⟨by rw [C.port]; exact waiting, fun n => by rw [C.port]; exact turns n⟩)))
     trivial (by rw [F.timers]; simp)
     (fun silent _ => data_effect other silent) (by simp) (by simp) (by simp) (by simp)
-    (fun m _ p => .inl (held_host host hosts' F.switches fun _ _ => by rw [records'])) ?_
+    (fun m _ p => .inl (held_host host hosts' F.switches (fun _ _ => by rw [records']) fun _ _ => rfl)) ?_
     (ends := none) (logged := ⟨e, stored, .silent F.silent⟩) (now := fun o mem is => by
-      obtain ⟨_, _, rfl⟩ := List.mem_map.mp mem; rfl)
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp mem; rfl) (names := fun o mem _ => by
+      obtain ⟨p, inside, rfl⟩ := List.mem_map.mp mem
+      rw [Option.mem_toList.mp inside] at told
+      cases asks with
+      | false => cases told
+      | true =>
+        refine (tokenOf_from told.symm).imp id ?_
+        rintro ⟨g, sender, t, timer, same⟩ data
+        have typed := tokens.here still (List.mem_of_getElem? host) sender ((timer_fixed g).trans timer)
+        have same : t.val = p.val := same
+        rw [same] at typed
+        exact absurd (typed.symm.trans data) (by decide)) (trimmed := untrimmed stored (fair.whole C.step) (by simp)) (silent := by simp)
   · intro row inside
     obtain ⟨p, _, rfl⟩ := List.mem_map.mp inside
     exact ⟨rfl, rfl, .inl rfl⟩

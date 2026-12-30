@@ -25,9 +25,9 @@ def port (link : U64) (busy : U64) (behind : List U64) : image.SwitchState :=
       egress_link := some link, scheduler := .Fifo, queue_capacity_packets := 100#u64, drop_mark := .EcnRamp ⟨9000#u64, 1#u64, 1#u64, 1#u64, 1#u64⟩,
       pfc := none, queue := ⟨behind, behind.length⟩, in_service := some busy, tx_ready_pending := false }] (by simp) }
 
-def flying (count : U64) (time : Option U64) : scalar.ResidentPacket := ⟨⟨10#u64, 0#u64, 1000#u64, false, .Data⟩, time, count, false⟩
-def crossing (count : U64) (time : Option U64) : scalar.ResidentPacket := ⟨⟨11#u64, 0#u64, 1000#u64, false, .Data⟩, time, count, false⟩
-def behind (time : Option U64) : scalar.ResidentPacket := ⟨⟨12#u64, 0#u64, 1000#u64, false, .Data⟩, time, 0#u64, false⟩
+def flying (count : U64) (time : Option U64) : scalar.ResidentPacket := ⟨⟨10#u64, 0#u64, 1000#u64, false, .Data⟩, time, count, 0#u32, false⟩
+def crossing (count : U64) (time : Option U64) : scalar.ResidentPacket := ⟨⟨11#u64, 0#u64, 1000#u64, false, .Data⟩, time, count, 0#u32, false⟩
+def behind (time : Option U64) : scalar.ResidentPacket := ⟨⟨12#u64, 0#u64, 1000#u64, false, .Data⟩, time, 0#u64, 0#u32, false⟩
 
 def serial : scalar.TransitionState := { state .Full none (.Table ⟨vec [queues, p₁], vec [listed 0#u64, listed 1#u64]⟩) [port 1#u64 11#u64 [], port 2#u64 10#u64 [12#u64]] [vec [0#u64], vec [1000#u64]]
   [token', LocalCase.first, waits, flying 1#u64 (some 4000#u64), crossing 1#u64 (some 5000#u64), behind (some 4000#u64)] (by decide) (by decide) (by decide) with has_selective_roce := true, image := pairs }
@@ -55,7 +55,7 @@ def lands₃ : Raw := ⟨⟨13500#u64, 0#u16, 2#u64, 4#u64⟩, 3#u64, .RemoteArr
 def leaves₂ : Raw := ⟨⟨13500#u64, 1#u16, 2#u64, 3#u64⟩, 2#u64, .TxComplete, 11#u64⟩
 
 def pending : List Event := [first₁, flies, expires₀, paces₀, leaves₃, ready₀, lands₃, leaves₂].map (project m)
-def mail : Mail := ⟨flies, (flying 1#u64 none).descriptor, none, none⟩
+def mail : Mail := ⟨flies, (flying 1#u64 none).descriptor, none, none, none⟩
 
 /-- The token of the queue pair waits nowhere, and no arrival brings it. -/
 def left (q : Nat) : Prop := q = 7
@@ -86,8 +86,8 @@ theorem homes : (home n₀).val = 0 ∧ (home n₁).val = 1 ∧ (home n₂).val 
 
 theorem lines₀ : lines serial n₀ = [9] := by simp only [lines, show n₀.kind = .Host from rfl, homes.1, seat_state seat₀]; rfl
 theorem lines₁ : lines serial n₁ = [] := by simp only [lines, show n₁.kind = .Host from rfl, homes.2.1, seat_state seat₁]; rfl
-theorem lines₂ : lines serial n₂ = [] := by simp [lines, show n₂.kind = .Switch from rfl, homes.2.2.1, port₂, port, vec_val]
-theorem lines₃ : lines serial n₃ = [12] := by simp [lines, show n₃.kind = .Switch from rfl, homes.2.2.2, port₃, port, vec_val]
+theorem lines₂ : lines serial n₂ = [] := by simp only [lines, show n₂.kind = .Switch from rfl, homes.2.2.1, port₂]; rfl
+theorem lines₃ : lines serial n₃ = [12] := by simp only [lines, show n₃.kind = .Switch from rfl, homes.2.2.2, port₃]; rfl
 theorem serves₀ (q) : RoundProof.serves serial n₀ q = 0 := by simp only [RoundProof.serves, show n₀.kind = .Host from rfl, homes.1, seat_state seat₀]; rfl
 theorem serves₁ (q) : RoundProof.serves serial n₁ q = 0 := by simp only [RoundProof.serves, show n₁.kind = .Host from rfl, homes.2.1, seat_state seat₁]; rfl
 theorem serves₂ (q) : RoundProof.serves serial n₂ q = if q = 11 then 1 else 0 := by
@@ -148,6 +148,7 @@ theorem other_packets (p : ℕ) (a : p ≠ 7) (b : p ≠ 8) (c : p ≠ 9) (d : p
 /-- **The serial engine, between two events.** -/
 theorem settled : Settled left serial pending where
   order := order
+  single := LocalCase.lone LocalCase.uncut
   known := by
     intro e mem
     simp only [pending, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at mem
@@ -219,9 +220,9 @@ theorem no₃ (p : ℕ) (d : p ≠ 10) (e : p ≠ 11) (f : p ≠ 12) : packets s
   rw [entries₃]; simp [flying, crossing, behind, Ne.symm d, Ne.symm e, Ne.symm f]
 
 /-- An exact copy that is not transmitted. -/
-theorem same {w : Prop} {a b : LocalProof.Entry} (eq : a.descriptor = b.descriptor) (zero : b.resident.transmitters = 0) (alive : a.resident.terminal = false)
-    (time : w → a.sourceTime = b.sourceTime) : Held w (some a) (some b) :=
-  both ⟨⟨_, by rw [eq], by rw [eq]; exact id⟩, by omega, fun _ => ⟨eq, alive⟩⟩ fun h => ⟨zero, time h⟩
+theorem same {w : Prop} {s : U32} {a b : LocalProof.Entry} (eq : a.descriptor = b.descriptor) (zero : b.resident.transmitters = 0) (alive : a.resident.terminal = false)
+    (time : w → a.sourceTime = b.sourceTime) : Held w s (some a) (some b) :=
+  both ⟨fun h => absurd zero h, by omega, fun _ => ⟨eq, alive⟩⟩ fun h => ⟨zero, time h⟩
 
 theorem part₀ : Part n₀ serial host₀ where
   whole := rfl
@@ -246,6 +247,7 @@ theorem part₀ : Part n₀ serial host₀ where
   orders := nofun
   store := store
   lstore := by stores [host₀, token', waits]
+  bare := LocalCase.uncut
   held := six (same rfl rfl rfl fun w => absurd w (by decide)) (gone (by decide)) (same rfl rfl rfl fun _ => rfl) (gone (by decide)) (gone (by decide)) (gone (by decide))
     fun p a b c d e f => by rw [no₀ p a c]; exact gone (by rw [show waiting host₀ = [9] from rfl]; simpa using c)
   rests := nofun
@@ -273,6 +275,7 @@ theorem part₁ : Part n₁ serial host₁ where
   orders := nofun
   store := store
   lstore := by stores [host₁, LocalCase.first]
+  bare := LocalCase.uncut
   held := six (gone nofun) (same rfl rfl rfl nofun) (gone nofun) (gone nofun) (gone nofun) (gone nofun) fun p a b c d e f => by rw [no₁ p b]; exact gone nofun
   rests := nofun
 
@@ -295,8 +298,9 @@ theorem part₂ : Part n₂ serial switch₂ where
   orders := fun _ _ => rfl
   store := store
   lstore := by stores [switch₂, crossing]
-  held := six (gone nofun) (gone nofun) (gone nofun) (gone nofun) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, nofun⟩ nofun) (gone nofun) fun p a b c d e f => by rw [no₂ p e]; exact gone nofun
-  rests := fun p h => by simp [LocalProof.queued, LocalProof.lined, LocalProof.vec, switch₂, state, port, vec_val] at h
+  bare := LocalCase.uncut
+  held := six (gone nofun) (gone nofun) (gone nofun) (gone nofun) (both ⟨fun _ => .refl _, Nat.le_refl _, nofun⟩ nofun) (gone nofun) fun p a b c d e f => by rw [no₂ p e]; exact gone nofun
+  rests := nofun
 
 theorem part₃ : Part n₃ serial switch₃ where
   whole := rfl
@@ -317,10 +321,11 @@ theorem part₃ : Part n₃ serial switch₃ where
   orders := fun _ _ => rfl
   store := store
   lstore := by stores [switch₃, flying, crossing, behind]
-  held := six (gone nofun) (gone nofun) (gone nofun) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, nofun⟩ nofun) (both ⟨⟨_, rfl, id⟩, Nat.zero_le _, fun _ => ⟨rfl, rfl⟩⟩ nofun) (same rfl rfl rfl nofun)
+  bare := LocalCase.uncut
+  held := six (gone nofun) (gone nofun) (gone nofun) (both ⟨fun _ => .refl _, Nat.le_refl _, nofun⟩ nofun) (same rfl rfl rfl nofun) (same rfl rfl rfl nofun)
     fun p a b c d e f => by rw [no₃ p d e f]; exact gone nofun
   rests := fun p h => by
-    have : p = 12 := by simpa [LocalProof.queued, LocalProof.lined, LocalProof.vec, switch₃, state, port, vec_val] using h
+    have : p = 12 := List.mem_singleton.mp h
     subst this; exact ⟨_, rfl, rfl⟩
 
 theorem at₀ : seat n₀ = ⟨host₀, [expires₀, paces₀, ready₀].map (project m)⟩ := ite_eq_left rfl

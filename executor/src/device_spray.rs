@@ -5,7 +5,9 @@
 //! - `host_switch`, `host_uplink`, `host_downlink` (`host_count` words each)
 //! - `link_a`, `link_b`, `link_c`, `link_d` (fabric link tables)
 //! - per-flow table (`flow_count * 8` words: immutable key/slots/routed/fb_off + source-LP-owned
-//!   `send_ordinal` and epoch cache)
+//!   `send_ordinal` and epoch cache). A labelled row has tag 2 and no feedback FIFO.
+//!   Its two epoch words instead hold the PLB block offset and immutable reverse key.
+//! - PLB blocks of six words (multipliers, attempts, acked, congested, rounds, moves)
 //! - per-flow feedback blocks (only for routed flows in `Feedback` mode: 4-word header + `3 * E`
 //!   words for `blocked_until`, `fifo_prev`, `fifo_next`)
 //!
@@ -35,6 +37,8 @@ pub(crate) const SPRAY_FLOW_WORDS: usize = 8;
 pub(crate) const SPRAY_FB_HEADER_WORDS: usize = 4;
 
 const NONE: u64 = u64::MAX;
+const SF_PLB: u64 = 2;
+const PLB_WORDS: usize = 6;
 
 /// Words appended to `tcp_state` for `SimulationImage::spray` (zero on static images).
 pub(crate) fn spray_region_words(image: &SimulationImage) -> Option<usize> {
@@ -50,19 +54,22 @@ pub(crate) fn spray_region_words(image: &SimulationImage) -> Option<usize> {
         .checked_add(f.link_c.len())?
         .checked_add(f.link_d.len())?;
     let flow_words = spray.flows.len().checked_mul(SPRAY_FLOW_WORDS)?;
-    let fb_words = if spray.config.mode == SprayMode::Feedback {
-        let e = spray.config.entropy_count as usize;
-        let per_flow = SPRAY_FB_HEADER_WORDS.checked_add(e.checked_mul(3)?)?;
-        let routed = spray.flows.iter().filter(|sf| sf.routed).count();
-        routed.checked_mul(per_flow)?
-    } else {
-        0
-    };
+    let e = spray.config.entropy_count as usize;
+    let fb_words = SPRAY_FB_HEADER_WORDS.checked_add(e.checked_mul(3)?)?;
+    let extra = spray.flows.iter().try_fold(0usize, |size, sf| {
+        size.checked_add(if sf.plb.is_some() {
+            PLB_WORDS
+        } else if sf.feedback.is_some() {
+            fb_words
+        } else {
+            0
+        })
+    })?;
     SPRAY_HEADER_WORDS
         .checked_add(host_words)?
         .checked_add(link_words)?
         .checked_add(flow_words)?
-        .checked_add(fb_words)
+        .checked_add(extra)
 }
 
 /// Appends the spray region to `tcp_state` and returns its base offset (`None` on static images).
@@ -103,7 +110,7 @@ pub(crate) fn append_spray_region(image: &SimulationImage, words: &mut Vec<u64>)
         words[row + 1] = sf.send_ordinal;
         words[row + 2] = u64::from(sf.src_slot);
         words[row + 3] = u64::from(sf.dst_slot);
-        words[row + 4] = u64::from(sf.routed);
+        words[row + 4] = u64::from(sf.routed());
         if let Some(fb) = sf.feedback.as_ref() {
             let fb_off = words.len();
             words[row + 5] = fb_off as u64;
@@ -117,8 +124,21 @@ pub(crate) fn append_spray_region(image: &SimulationImage, words: &mut Vec<u64>)
         } else {
             words[row + 5] = NONE;
         }
-        words[row + 6] = 0; // cache_epoch
-        words[row + 7] = 0; // cache_packed (invalid)
+        if let Some(plb) = &sf.plb {
+            let (cfg, state) = (plb.config, plb.state);
+            words[row + 4] = SF_PLB;
+            words[row + 6] = words.len() as u64;
+            words[row + 7] = plb.feedback_key;
+            words.extend([
+                u64::from(cfg.target_multiplier_q16)
+                    | u64::from(cfg.congestion_threshold_q16) << 32,
+                u64::from(cfg.attempt_threshold),
+                u64::from(state.acked),
+                u64::from(state.congested),
+                u64::from(state.congested_rounds),
+                state.moves,
+            ]);
+        }
     }
 
     words[base] = image.seed;
@@ -217,12 +237,23 @@ pub(crate) fn decode_spray_region(
         } else {
             None
         };
+        let mut plb = sf_orig.plb.clone();
+        if let Some(flow) = &mut plb {
+            let off = (region[row + 6] as usize).checked_sub(base_offset)?;
+            let block = region.get(off..off.checked_add(PLB_WORDS)?)?;
+            flow.state = crate::plb::PlbState {
+                acked: block[2].try_into().ok()?,
+                congested: block[3].try_into().ok()?,
+                congested_rounds: block[4].try_into().ok()?,
+                moves: block[5],
+            };
+        }
         flows.push(SprayFlowState {
             flow_key: sf_orig.flow_key,
             send_ordinal,
             src_slot: sf_orig.src_slot,
             dst_slot: sf_orig.dst_slot,
-            routed: sf_orig.routed,
+            plb,
             feedback,
         });
     }

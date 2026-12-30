@@ -1,6 +1,5 @@
 import Proof.Local.AheadStage
-import Proof.Local.Chosen
-import Proof.Local.Carried
+import Proof.Local.AheadServe
 import Proof.Local.HostReady
 
 /-! # The start of a transmission at a host, with and without the telemetry records that are on their way
@@ -86,7 +85,7 @@ theorem insert_follow {packet : Packet} {time : Option U64} (A : Ahead W g k) (w
     | exact (stepped (StoreProof.shipped_enter_returned _ store packet time 0#u64 ‹_›) ‹_›).1
 
 theorem observe_kept {packet : Packet} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
-    Follow (Calls fun x y => Beside W net x y ∧ x.hosts = g.hosts ∧ x.packets = g.packets) (scalar.record.observe sink g packet) (scalar.record.observe sink k packet) := by
+    Follow (Steps fun a b x y => a = b ∧ Beside W net x y ∧ x.hosts = g.hosts ∧ x.packets = g.packets) (scalar.record.observe sink g packet) (scalar.record.observe sink k packet) := by
   unfold scalar.record.observe
   walk <;> rfl
 

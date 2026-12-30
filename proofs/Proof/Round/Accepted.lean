@@ -15,29 +15,29 @@ open DispatchProof DispatchProof.Start DispatchProof.Accept Model Completion Swi
 
 section
 variable {HeapT M A Y : Type} [Ord M]
-variable {HPCC SPRAY SWIFT : Bool} {c : Containers HeapT M A} {d : Driver A Start.State Y} {sides : Sides} {im : Image} {x : Start.State}
+variable {HPCC SPRAY SWIFT TRIM : Bool} {c : Containers HeapT M A} {d : Driver A Start.State Y} {sides : Sides} {im : Image} {x : Start.State}
   {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
 
 /-- **The run of the shipped driver on an accepted image**, with what the theorems about rounds need of it. The premises are those of `accepted_run`. -/
-theorem accepted_shipped (a : Accepted HPCC SPRAY SWIFT im last')
-    (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY c d sides im x log).setting.image}
-    (o : Driven (Start.first HPCC SPRAY c d sides im x log).setting t) (tables : Tables' last' t)
-    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT)
+theorem accepted_shipped (a : Accepted HPCC SPRAY SWIFT TRIM im last')
+    (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
+    (o : Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t) (tables : Tables' last' t)
+    (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM)
     {q last : Queue HeapT M} {y : Y} {final : Start.State}
-    (startup : Startup c (Start.first HPCC SPRAY c d sides im x log).setting.image q)
+    (startup : Startup c (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image q)
     (calls : DispatchProof.Calls c d q x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) log last final)
     (memory : ∀ visit ∈ log, StorageOK c visit) :
-    let r := (Start.first HPCC SPRAY c d sides im x log).setting
+    let r := (Start.first HPCC SPRAY TRIM c d sides im x log).setting
     ∃ before, InitialMachine r.image before ∧ Point r last final x before log ∧ Shipped r t SWIFT := by
   have watching : Watching im t.channels.controls.owners := by
     rcases tables.owners with ⟨plain, eq⟩ | ⟨plain, eq⟩ <;> rw [eq]
     · exact a.watching.1 plain
     · exact a.watching.2 plain
-  exact shipped_run a.premises.1 start o ops tables.used a.walks watching tables.channels (tables.marked ▸ a.premises.2) startup calls memory
+  exact shipped_run a.premises.1 start o ops tables.used a.walks a.optioned a.shortened watching tables.channels (tables.marked ▸ a.premises.2) startup calls memory
 
 omit [Ord M] in
 /-- The least delay that the code computes from the channels of the image is the one of the model. -/
-theorem least_delay : minimumChannelDelay (Start.first HPCC SPRAY c d sides im x log).setting.image = (im.channels.val.map (·.min_delay_ns.val)).min? := by
+theorem least_delay : minimumChannelDelay (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image = (im.channels.val.map (·.min_delay_ns.val)).min? := by
   have same (control : List (Nat × Nat)) (notify : List Nat) : ((im.channels.val.mapIdx (channelAt control notify)).map (·.minDelayNs)) =
       im.channels.val.map (·.min_delay_ns.val) := by
     refine List.ext_getElem? fun i => ?_
@@ -69,7 +69,7 @@ def started_up (start : Start.Starts im .Summary x) {q : Pending} (load : loaded
     | Ok => cases ok_injective same; exact load
 
 /-- An image of the witnesses of `Accept` whose run is evaluated meets the premises of `accepted_shipped`. -/
-theorem evaluated (k : Checks im last) (a : Accepted HPCC false SWIFT im last) {q q' : Pending} {x' : Start.State} (new : Accept.started im = ok x) (load : loaded im = ok q)
+theorem evaluated (k : Checks im last) (a : Accepted HPCC false SWIFT false im last) {q q' : Pending} {x' : Start.State} (new : Accept.started im = ok x) (load : loaded im = ok q)
     (run : ∀ marks, Ran (HPCC := HPCC) SWIFT im horizon marks q x (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) log q' x') :
     let r := (launch (HPCC := HPCC) SWIFT im horizon x log).setting
     Start.Starts im .Summary x ∧ ∃ t before, InitialMachine r.image before ∧ Point r q' x' x before log ∧ Shipped r t SWIFT := by
@@ -95,7 +95,7 @@ theorem reno_serial :
     let r := (launch (HPCC := false) false Reno.Whole.compiled 500#u64 start.state log).setting
     ∃ (t : Tables r.d r.image) (before : MachineState Rows), InitialMachine r.image before ∧ Shipped r t false ∧ Point r two.out two.state start.state before log ∧
       ∃ (steps : List Step) (x : Start.State) (after : MachineState Rows) (rest : List (Visit L L Start.State)), steps ≠ [] ∧
-        Serial r.c.marks false false false 1 start.state before.pending steps x after.pending ∧
+        Serial r.c.marks false false false false 1 start.state before.pending steps x after.pending ∧
         Course r.c.marks false (Left r) (Stands r false) 1 steps x after.pending ∧ Point r two.out two.state x after rest := by
   intro r
   obtain ⟨-, t, before, init, P, E⟩ := evaluated checks accepts start.state_eq start.out_eq ran

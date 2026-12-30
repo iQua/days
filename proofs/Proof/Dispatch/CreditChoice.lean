@@ -84,6 +84,16 @@ def Stands (x : Rust) (i : event.PayloadId) (d : image.PacketDescriptor) : Prop 
   d.id = i ∧ ∃ r, packet_store.PacketStore.get StoreProof.residentInst StoreProof.copyInst x.packets i =
     ok (some r) ∧ r.descriptor = d
 
+theorem Stands.queued {x : Rust} {ids : List event.PayloadId} {ds : List image.PacketDescriptor}
+    {d : image.PacketDescriptor} (all : List.Forall₂ (Stands x) ids ds)
+    (mem : d ∈ ds) : d.id ∈ ids := by
+  induction all with
+  | nil => cases mem
+  | cons head tail ih =>
+    rcases List.mem_cons.mp mem with rfl | rest
+    · exact List.mem_cons.mpr (.inl head.1)
+    · exact List.mem_cons.mpr (.inr (ih rest))
+
 theorem standing {x : Rust} (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     {ids : List event.PayloadId}
     (named : (seenOf x ids).map (fun x => x.map fun y => y.2.id.val) = (ids.map (·.val)).map some) :
@@ -189,7 +199,7 @@ theorem tried {x : Rust} {q : image.SwitchQueueState} {node : event.NodeId} {w}
     (run : switch.credit_trial x.packets q node = ok (.Ok w))
     (all : List.Forall₂ (Stands x) q.queue.contents ds) (some' : ds ≠ [])
     (round : roundOf q.scheduler = some state) :
-    ∃ d service, w = some d ∧ service.selected = RoundProof.packet d ∧
+    ∃ d service, w = some d ∧ d ∈ ds ∧ service.selected = RoundProof.packet d ∧
       RoundSpec.choose state (ds.map RoundProof.packet) (ds.map RoundProof.packet) = .ok (some service) := by
   unfold switch.credit_trial at run
   obtain ⟨_, gather, run⟩ := bound run
@@ -209,7 +219,7 @@ theorem tried {x : Rust} {q : image.SwitchQueueState} {node : event.NodeId} {w}
   cases same again
   have settle : ∀ (which : RoundSpec.Kind) (a b : alloc.vec.Vec U64) (u : U64),
       kind = RoundProof.wrap _ which a b u → state = RoundProof.profile which a b u →
-      ∃ d service, w = some d ∧ service.selected = RoundProof.packet d ∧
+      ∃ d service, w = some d ∧ d ∈ ds ∧ service.selected = RoundProof.packet d ∧
         RoundSpec.choose state (ds.map RoundProof.packet) (ds.map RoundProof.packet) =
           .ok (some service) := by
     intro which a b u eq st
@@ -224,7 +234,7 @@ theorem tried {x : Rust} {q : image.SwitchQueueState} {node : event.NodeId} {w}
       rw [alloc.vec.Vec.index_slice_index, alloc.vec.Vec.index_usize, alloc.vec.Vec.getElem?_Nat_eq,
         at'] at index
       exact (same index).symm
-    exact ⟨d, _, by rw [this], rfl, st ▸ chosen⟩
+    exact ⟨d, _, by rw [this], view ▸ List.mem_of_getElem? at', rfl, st ▸ chosen⟩
   cases which : q.scheduler with
   | Fifo => simp [which, roundOf] at round
   | StaticPriority _ => simp [which, roundOf] at round
@@ -248,14 +258,15 @@ theorem erased (ds : List image.PacketDescriptor) :
       ds.map RoundProof.packet := by
   rw [List.map_map]; rfl
 
-/-- **The decision of a credited port is the specification's.** -/
-theorem paid {x : Rust} {node : image.NodeDescriptor} {q : image.SwitchQueueState}
+/-- A wake under credit names the selected packet, which is still queued. -/
+theorem paid_queued {x : Rust} {node : image.NodeDescriptor} {q : image.SwitchQueueState}
     {control : image.CreditQueueState} {next}
     (run : switch.TransitionState.switch_credit_next_eligible x node q control = ok (.Ok next))
     (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =
       (q.queue.contents.map (·.val)).map some) :
-    next.map (·.val) = afforded control q.scheduler (seenOf x q.queue.contents) := by
+    next.map (·.val) = afforded control q.scheduler (seenOf x q.queue.contents) ∧
+      ∀ id, next = some id → id ∈ q.queue.contents := by
   obtain ⟨ds, all, seen⟩ := standing inv named
   unfold switch.TransitionState.switch_credit_next_eligible at run
   obtain ⟨head, front, run⟩ := bound run
@@ -271,7 +282,7 @@ theorem paid {x : Rust} {node : image.NodeDescriptor} {q : image.SwitchQueueStat
     cases all
     cases same run
     cases control.egress with
-    | none => rfl
+    | none => simp
     | some credit =>
       have idle : winner q.scheduler [] = none := by
         unfold winner
@@ -301,16 +312,20 @@ theorem paid {x : Rust} {node : image.NodeDescriptor} {q : image.SwitchQueueStat
         more (UScalar.eq_of_val_eq (by simpa using eq))
       rw [ite_eq_right more']
       obtain ⟨serves, asks, run⟩ := bound run
-      have final : ∀ p : image.PacketDescriptor,
+      have final : ∀ p : image.PacketDescriptor, p.id ∈ i :: rest →
           (do let n ← credit.packet_units p.size_bytes
               let r ← core.bool.Bool.then_some (credit.available_credits >= n) p.id
               ok (core.result.Result.Ok (E := ExecutionError) r)) = ok (.Ok next) →
-          next.map (·.val) = CreditSpec.eligible (balance credit) (some (p.id.val, p.size_bytes.val)) := by
-        intro p run
+          next.map (·.val) = CreditSpec.eligible (balance credit) (some (p.id.val, p.size_bytes.val)) ∧
+            ∀ id, next = some id → id ∈ i :: rest := by
+        intro p mem run
         obtain ⟨n, units, run⟩ := bound run
         obtain ⟨r, fit, run⟩ := bound run
         cases same run
-        exact tested units fit
+        refine ⟨tested units fit, ?_⟩
+        simp only [core.bool.Bool.then_some] at fit
+        split at fit <;> cases same fit <;> simp
+        exact List.mem_cons.mp mem
       cases serves with
       | true =>
         have plain : winner q.scheduler ((d :: ds).map RoundProof.packet) = some (RoundProof.packet d) := by
@@ -329,7 +344,7 @@ theorem paid {x : Rust} {node : image.NodeDescriptor} {q : image.SwitchQueueStat
         cases same (read.symm.trans whole)
         obtain ⟨cf, again, run⟩ := bound run
         cases same again
-        exact final d run
+        exact final d (by rw [here.1]; simp) run
       | false =>
         obtain ⟨state, round⟩ : ∃ state, roundOf q.scheduler = some state := by
           cases kind : q.scheduler <;> simp [kind, scheduler_serves_head] at asks <;> exact ⟨_, rfl⟩
@@ -340,12 +355,22 @@ theorem paid {x : Rust} {node : image.NodeDescriptor} {q : image.SwitchQueueStat
         | Ok w =>
         obtain ⟨cf, again, run⟩ := bound run
         cases same again
-        obtain ⟨p, service, rfl, which, choice⟩ := tried trial whole (by simp) round
+        obtain ⟨p, service, rfl, mem, which, choice⟩ := tried trial whole (by simp) round
         have named : winner q.scheduler ((d :: ds).map RoundProof.packet) = some (RoundProof.packet p) := by
           unfold winner
           rw [round]
           simp only [choice, which]
         rw [named]
-        exact final p run
+        exact final p (content ▸ Stands.queued whole mem) run
+
+/-- **The decision of a credited port is the specification's.** -/
+theorem paid {x : Rust} {node : image.NodeDescriptor} {q : image.SwitchQueueState}
+    {control : image.CreditQueueState} {next}
+    (run : switch.TransitionState.switch_credit_next_eligible x node q control = ok (.Ok next))
+    (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =
+      (q.queue.contents.map (·.val)).map some) :
+    next.map (·.val) = afforded control q.scheduler (seenOf x q.queue.contents) :=
+  (paid_queued run inv named).1
 
 end DispatchProof.SwitchArm

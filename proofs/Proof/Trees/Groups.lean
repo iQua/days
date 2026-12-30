@@ -51,6 +51,7 @@ def oddKey : CollectiveProof.Key where
   after := afterOf named.after
   shape := some (.Trees (w32 2) oddBranches)
   chunk := .EqualRemainderLast
+  rendezvous := none
 
 def evenKey : CollectiveProof.Key where
   issue_order := w32 2
@@ -64,6 +65,7 @@ def evenKey : CollectiveProof.Key where
   after := afterOf anon.after
   shape := some (.Trees (w32 4) evenBranches)
   chunk := .EqualRemainderLast
+  rendezvous := none
 
 def layout : Layout := ⟨vec [], vec [], vec []⟩
 

@@ -73,34 +73,44 @@ theorem completed {x y : Rust} {node : event.NodeId} {key : event.EventKey}
   | Continue state =>
   dsimp only at run
   obtain ⟨queue, _, run⟩ := bound run
-  generalize queue.scheduler = kind at run
-  cases kind with
-  | Fifo =>
+  obtain ⟨_, _, run⟩ := bound run
+  split at run
+  case' isTrue =>
     obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨cf, _, run⟩ := bound run
-    cases cf with
-    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-    | Continue row => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
-  | StaticPriority priorities =>
-    dsimp only at run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨cf, _, run⟩ := bound run
-    cases cf with
-    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-    | Continue row => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
-  | WeightedFairQueue wfq =>
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨cf, _, run⟩ := bound run
-    cases cf with
-    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-    | Continue link =>
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨cf, _, run⟩ := bound run
-    cases cf with
-    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-    | Continue row => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
-  | DeficitRoundRobin state => cases same run; exact .refl x
-  | WeightedRoundRobin state => cases same run; exact .refl x
+    split at run
+    case' isFalse =>
+      obtain ⟨_, _, run⟩ := bound run
+      split at run
+      case isFalse => cases same run; exact .refl x
+  all_goals
+    generalize queue.scheduler = kind at run
+    cases kind with
+    | Fifo =>
+      obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨cf, _, run⟩ := bound run
+      cases cf with
+      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+      | Continue row => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
+    | StaticPriority priorities =>
+      dsimp only at run
+      obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨cf, _, run⟩ := bound run
+      cases cf with
+      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+      | Continue row => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
+    | WeightedFairQueue wfq =>
+      obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨cf, _, run⟩ := bound run
+      cases cf with
+      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+      | Continue link =>
+      obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨cf, _, run⟩ := bound run
+      cases cf with
+      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+      | Continue row => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
+    | DeficitRoundRobin state => cases same run; exact .refl x
+    | WeightedRoundRobin state => cases same run; exact .refl x
 
 theorem enqueued {x y : Rust} {node : event.NodeId} {key : event.EventKey}
     {packet : image.PacketDescriptor} {status : core.result.Result Unit scalar.ExecutionError}
@@ -124,60 +134,77 @@ theorem enqueued {x y : Rust} {node : event.NodeId} {key : event.EventKey}
   | Continue state =>
   dsimp only at run
   obtain ⟨queue, _, run⟩ := bound run
-  generalize queue.scheduler = kind at run
-  cases kind with
-  | Fifo =>
+  obtain ⟨_, _, run⟩ := bound run
+  split at run
+  case' isTrue =>
     obtain ⟨_, _, run⟩ := bound run
     obtain ⟨cf, _, run⟩ := bound run
-    cases cf with
-    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-    | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
-  | StaticPriority priorities =>
+    cases cf
+    case Break => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
     dsimp only at run
     obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨cf, _, run⟩ := bound run
-    cases cf with
-    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-    | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
-  | WeightedFairQueue wfq =>
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨cf, _, run⟩ := bound run
-    cases cf with
-    | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-    | Continue _ => 
-    obtain ⟨_, _, run⟩ := bound run
     split at run
-    · obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨cf, _, run⟩ := bound run
-      cases cf with
-      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-      | Continue _ => 
+    case' isFalse =>
       obtain ⟨_, _, run⟩ := bound run
+      split at run
+      case isFalse => cases same run; exact .refl x
       obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨cf, _, run⟩ := bound run
-      cases cf with
-      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-      | Continue _ => 
+  all_goals
+    generalize queue.scheduler = kind at run
+    cases kind with
+    | Fifo =>
       obtain ⟨_, _, run⟩ := bound run
       obtain ⟨cf, _, run⟩ := bound run
       cases cf with
       | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
       | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
-    · obtain ⟨_, _, run⟩ := bound run
-      obtain ⟨cf, _, run⟩ := bound run
-      cases cf with
-      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
-      | Continue _ => 
+    | StaticPriority priorities =>
+      dsimp only at run
       obtain ⟨_, _, run⟩ := bound run
       obtain ⟨cf, _, run⟩ := bound run
       cases cf with
       | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
       | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
-  | DeficitRoundRobin state => cases same run; exact .refl x
-  | WeightedRoundRobin state => cases same run; exact .refl x
+    | WeightedFairQueue wfq =>
+      obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨cf, _, run⟩ := bound run
+      cases cf with
+      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+      | Continue _ =>
+      obtain ⟨_, _, run⟩ := bound run
+      split at run
+      · obtain ⟨_, _, run⟩ := bound run
+        obtain ⟨cf, _, run⟩ := bound run
+        cases cf with
+        | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+        | Continue _ =>
+        obtain ⟨_, _, run⟩ := bound run
+        obtain ⟨_, _, run⟩ := bound run
+        obtain ⟨cf, _, run⟩ := bound run
+        cases cf with
+        | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+        | Continue _ =>
+        obtain ⟨_, _, run⟩ := bound run
+        obtain ⟨cf, _, run⟩ := bound run
+        cases cf with
+        | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+        | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
+      · obtain ⟨_, _, run⟩ := bound run
+        obtain ⟨cf, _, run⟩ := bound run
+        cases cf with
+        | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+        | Continue _ =>
+        obtain ⟨_, _, run⟩ := bound run
+        obtain ⟨cf, _, run⟩ := bound run
+        cases cf with
+        | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl x
+        | Continue _ => obtain ⟨_, _, run⟩ := bound run; cases same run; exact ⟨_, rfl⟩
+    | DeficitRoundRobin state => cases same run; exact .refl x
+    | WeightedRoundRobin state => cases same run; exact .refl x
 
 theorem observed {x y : Rust} {packet : image.PacketDescriptor}
-    (run : scalar.record.observe sink x packet = ok y) : Recorded x y := by
+    {status : core.result.Result Unit scalar.ExecutionError}
+    (run : scalar.record.observe sink x packet = ok (status, y)) : Recorded x y := by
   unfold scalar.record.observe at run
   obtain ⟨⟨o, back⟩, read, run⟩ := bound run
   have lens : ∀ v, Recorded x (back v) := by
@@ -190,51 +217,59 @@ theorem observed {x y : Rust} {packet : image.PacketDescriptor}
   cases o with
   | none =>
     refine (lens none).trans ?_
-    simp only [
-      scalar.TransitionState.Insts.Days_executorScalarRecordSink.retain] at run
-    obtain ⟨⟨_, _⟩, _, run⟩ := bound run
+    obtain ⟨_, add, run⟩ := bound run
     cases same run
+    simp only [
+      scalar.TransitionState.Insts.Days_executorScalarRecordSink.retain] at add
+    obtain ⟨⟨_, _⟩, _, add⟩ := bound add
+    cases same add
     exact ⟨_, _, _, _, rfl⟩
-  | some old => cases same run; exact lens _
+  | some old =>
+    obtain ⟨⟨_, _⟩, _, run⟩ := bound run
+    cases same run; exact lens _
 
 theorem departure {x y : Rust} {node : event.NodeId} {packet : image.PacketDescriptor}
     {key : event.EventKey} {status : core.result.Result Unit scalar.ExecutionError}
     (run : scalar.record.departure sink x node packet key = ok (status, y)) : Recorded x y := by
   unfold scalar.record.departure at run
   obtain ⟨full, _, run⟩ := bound run
-  obtain ⟨z, first, run⟩ := bound run
-  have head : Recorded x z := by
-    split at first
-    · exact observed first
-    · cases same first; exact .refl x
-  refine head.trans ?_
-  obtain ⟨⟨totals, back⟩, read, run⟩ := bound run
-  have lens : ∀ v, Recorded z (back v) := by
-    intro v; cases same read; exact ⟨_, _, _, _, rfl⟩
-  obtain ⟨⟨r, i, j⟩, _, run⟩ := bound run
-  obtain ⟨cf, _, run⟩ := bound run
-  cases cf with
-  | Break e =>
-    obtain ⟨_, _, run⟩ := bound run
-    cases same run; exact lens _
-  | Continue _ =>
+  split at run
+  case' isTrue =>
+    obtain ⟨⟨_, z⟩, first, run⟩ := bound run
+    have saved := observed first
+    obtain ⟨cf, _, run⟩ := bound run
+    cases cf
+    case Break => obtain ⟨_, _, run⟩ := bound run; cases same run; exact saved
     dsimp only at run
-    split at run
-    · obtain ⟨⟨r', w⟩, last, run⟩ := bound run
-      have tail : Recorded (back { totals with departed_packets := i, departed_bytes := j }) w := by
-        unfold scalar.record.departed at last
-        obtain ⟨u, push, last⟩ := bound last
-        refine Recorded.trans ?_ (completed last).recorded
-        simp only [
-          scalar.TransitionState.Insts.Days_executorScalarRecordSink.departed] at push
-        obtain ⟨_, _, push⟩ := bound push
-        cases same push; exact ⟨_, _, _, _, rfl⟩
-      refine (lens _).trans (tail.trans ?_)
-      obtain ⟨cf, _, run⟩ := bound run
-      cases cf with
-      | Continue _ => cases same run; exact .refl _
-      | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl _
-    · cases same run; exact lens _
+  case' isFalse => have saved := Recorded.refl x
+  all_goals
+    obtain ⟨⟨totals, back⟩, read, run⟩ := bound run
+    have lens : ∀ v, Recorded x (back v) := by
+      intro v; cases same read; exact saved.trans ⟨_, _, _, _, rfl⟩
+    obtain ⟨⟨r, i, j⟩, _, run⟩ := bound run
+    obtain ⟨cf, _, run⟩ := bound run
+    cases cf with
+    | Break e =>
+      obtain ⟨_, _, run⟩ := bound run
+      cases same run; exact lens _
+    | Continue _ =>
+      dsimp only at run
+      first
+      | cases same run; exact lens _
+      | obtain ⟨⟨r', w⟩, last, run⟩ := bound run
+        have tail : Recorded (back { totals with departed_packets := i, departed_bytes := j }) w := by
+          unfold scalar.record.departed at last
+          obtain ⟨u, push, last⟩ := bound last
+          refine Recorded.trans ?_ (completed last).recorded
+          simp only [
+            scalar.TransitionState.Insts.Days_executorScalarRecordSink.departed] at push
+          obtain ⟨_, _, push⟩ := bound push
+          cases same push; exact ⟨_, _, _, _, rfl⟩
+        refine (lens _).trans (tail.trans ?_)
+        obtain ⟨cf, _, run⟩ := bound run
+        cases cf with
+        | Continue _ => cases same run; exact .refl _
+        | Break e => obtain ⟨_, _, run⟩ := bound run; cases same run; exact .refl _
 
 /-- The wake's emission: nothing, or one event at the stored cursor. -/
 theorem emitted {parent : event.Event} {next : Option event.PayloadId} {cursor last : U64}
@@ -633,6 +668,23 @@ def head (state_slot queue_slot : Usize) (queue : image.SwitchQueueState) (rate 
   ok (core.result.Result.Ok
     { state_slot, queue_slot, rate_bps := rate, next, reads := 0#usize })
 
+/-- The high FIFO is served before the ordinary discipline. -/
+def high : Option image.SwitchLinkControl → List event.PayloadId
+  | some (.Trim port) => port.high.contents
+  | some (.Sack port) => (port.trim.map (·.high.contents)).getD []
+  | _ => []
+
+def waitingPackets (q : image.SwitchQueueState) : List event.PayloadId :=
+  high q.pfc ++ q.queue.contents
+
+def highFirst (state_slot queue_slot : Usize) (q : image.SwitchQueueState) (rate : U64)
+    (port : trim.TrimQueueState) :
+    Result (core.result.Result scalar.switch.SwitchCompletion scalar.ExecutionError) := do
+  let o ← trim.next_high port
+  match o with
+  | none => head state_slot queue_slot q rate
+  | some _ => ok (.Ok { state_slot, queue_slot, rate_bps := rate, next := o, reads := 0#usize })
+
 /-- The control part of `switch_completion`. The extracted function repeats
     this text per discipline; `decided` checks each copy against it. -/
 def choice (x : Rust) (node : image.NodeDescriptor) (state_slot queue_slot : Usize)
@@ -648,11 +700,20 @@ def choice (x : Rust) (node : image.NodeDescriptor) (state_slot queue_slot : Usi
     | image.SwitchLinkControl.PfcInt both => paused x node state_slot queue_slot queue rate both.pfc
     | image.SwitchLinkControl.CreditInt both =>
       credited x node state_slot queue_slot queue rate both.credit
+    | image.SwitchLinkControl.Trim port => highFirst state_slot queue_slot queue rate port
+    | image.SwitchLinkControl.Sack port =>
+      match port.pfc with
+      | none =>
+        match port.trim with
+        | none => head state_slot queue_slot queue rate
+        | some t => highFirst state_slot queue_slot queue rate t
+      | some pfc => paused x node state_slot queue_slot queue rate pfc
 
 /-- The pause monitor of a queue. HPCC's telemetry may stand beside it. -/
 def pfcOf : Option image.SwitchLinkControl → Option image.PfcQueueState
   | some (.Pfc pfc) => some pfc
   | some (.PfcInt both) => some both.pfc
+  | some (.Sack port) => port.pfc
   | _ => none
 
 /-- The credits of a queue. HPCC's telemetry may stand beside them. -/
@@ -664,7 +725,7 @@ def creditOf : Option image.SwitchLinkControl → Option image.CreditQueueState
 /-- What a decision at queue `q` answers under each control. -/
 structure Answer (x : Rust) (node : image.NodeDescriptor) (q : image.SwitchQueueState)
     (c : scalar.switch.SwitchCompletion) : Prop where
-  open_ : pfcOf q.pfc = none → creditOf q.pfc = none → c.next = q.queue.contents.head?
+  open_ : pfcOf q.pfc = none → creditOf q.pfc = none → c.next = (waitingPackets q).head?
   pfc : ∀ ctl, pfcOf q.pfc = some ctl → ∃ first reads,
     scalar.switch.TransitionState.pfc_first_eligible x node c.state_slot c.queue_slot q ctl =
       ok (.Ok (first, reads)) ∧ c.next = first.map Prod.snd
@@ -718,11 +779,11 @@ theorem credited_answer {credit : image.CreditQueueState}
 
 theorem choice_answer (run : choice x node at' slot q rate = ok (.Ok c)) :
     c.state_slot = at' ∧ c.queue_slot = slot ∧ c.rate_bps = rate ∧ Answer x node q c := by
-  have byHead : pfcOf q.pfc = none → creditOf q.pfc = none → head at' slot q rate = ok (.Ok c) →
+  have byHead : high q.pfc = [] → pfcOf q.pfc = none → creditOf q.pfc = none → head at' slot q rate = ok (.Ok c) →
       c.state_slot = at' ∧ c.queue_slot = slot ∧ c.rate_bps = rate ∧ Answer x node q c := by
-    intro a b run
+    intro empty a b run
     rw [head_answer run]
-    exact ⟨rfl, rfl, rfl, fun _ _ => rfl, by simp [a], by simp [b]⟩
+    exact ⟨rfl, rfl, rfl, fun _ _ => by simp [waitingPackets, empty], by simp [a], by simp [b]⟩
   have byPfc : ∀ pfc, pfcOf q.pfc = some pfc → creditOf q.pfc = none →
       paused x node at' slot q rate pfc = ok (.Ok c) →
       c.state_slot = at' ∧ c.queue_slot = slot ∧ c.rate_bps = rate ∧ Answer x node q c := by
@@ -741,17 +802,47 @@ theorem choice_answer (run : choice x node at' slot q rate = ok (.Ok c)) :
     intro ctl eq
     cases b.symm.trans eq
     exact read
+  have byTrim : ∀ port : trim.TrimQueueState, high q.pfc = port.high.contents → pfcOf q.pfc = none →
+      creditOf q.pfc = none → highFirst at' slot q rate port = ok (.Ok c) →
+      c.state_slot = at' ∧ c.queue_slot = slot ∧ c.rate_bps = rate ∧ Answer x node q c := by
+    intro port rows pfc credit run
+    unfold highFirst at run
+    simp only [trim.next_high, alloc.collections.vec_deque.VecDeque.front, bind_ok] at run
+    cases order : port.high.contents with
+    | nil =>
+      simp only [order, List.head?_nil, core.option.OptionShared0T.copied, bind_ok] at run
+      exact byHead (rows.trans order) pfc credit run
+    | cons id rest =>
+      simp only [order, List.head?_cons, core.option.OptionShared0T.copied, bind_ok] at run
+      cases same run
+      exact ⟨rfl, rfl, rfl, fun _ _ => by simp [waitingPackets, rows, order],
+        by simp [pfc], by simp [credit]⟩
   unfold choice at run
   cases control : q.pfc with
-  | none => rw [control] at run; exact byHead (by rw [control]; rfl) (by rw [control]; rfl) run
+  | none => rw [control] at run; exact byHead (by rw [control]; rfl) (by rw [control]; rfl) (by rw [control]; rfl) run
   | some ctl =>
     rw [control] at run
     cases ctl with
     | Pfc pfc => exact byPfc pfc (by rw [control]; rfl) (by rw [control]; rfl) run
     | Credit credit => exact byCredit credit (by rw [control]; rfl) (by rw [control]; rfl) run
-    | Int int => exact byHead (by rw [control]; rfl) (by rw [control]; rfl) run
+    | Int int => exact byHead (by rw [control]; rfl) (by rw [control]; rfl) (by rw [control]; rfl) run
     | PfcInt both => exact byPfc both.pfc (by rw [control]; rfl) (by rw [control]; rfl) run
     | CreditInt both => exact byCredit both.credit (by rw [control]; rfl) (by rw [control]; rfl) run
+    | Trim port => exact byTrim port (by rw [control]; rfl) (by rw [control]; rfl) (by rw [control]; rfl) run
+    | Sack port =>
+      cases h : port.pfc with
+      | some ctl =>
+        simp only [h] at run
+        exact byPfc ctl (by rw [control]; exact h) (by rw [control]; rfl) run
+      | none =>
+        have bare : pfcOf q.pfc = none := by rw [control]; exact h
+        cases t : port.trim with
+        | none =>
+          simp only [h, t] at run
+          exact byHead (by simp [control, high, t]) bare (by rw [control]; rfl) run
+        | some state =>
+          simp only [h, t] at run
+          exact byTrim state (by simp [control, high, t]) bare (by rw [control]; rfl) run
 
 end
 

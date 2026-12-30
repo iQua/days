@@ -1,5 +1,7 @@
 import Proof.Dispatch.LinkTable
 import Proof.Dispatch.PacketWalks
+import Proof.Dispatch.TableChecks
+import Proof.Dispatch.TcpTimeoutArm
 
 /-! # Returns of the validator that stand for facts about an image
 

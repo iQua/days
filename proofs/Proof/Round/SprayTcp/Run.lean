@@ -22,9 +22,11 @@ noncomputable def log : List (Visit L L State) :=
   [⟨start.out, one.rest, one.after, one.event, one.children⟩, ⟨one.out, two.rest, two.after, two.event, two.children⟩]
 
 /-- **The driver takes two steps and stops**, because the next event is at 1000 ns, after the stop. -/
-theorem ran (marks : Mark) : Ran false compiled 500#u64 marks (SPRAY := true) start.out start.state (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) log two.out two.state :=
+theorem ran (marks : Mark) :
+    Ran false compiled 500#u64 marks (SPRAY := true) (TRIM := false)
+      start.out start.state (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) log two.out two.state :=
   .step one.time_eq (by decide) one.popped_eq one.target_eq one.shown_eq one.taken_eq rfl one.out_eq (by simp [records, one.rest, one.children, vec_lit])
     (.step two.time_eq (by decide) two.popped_eq two.target_eq two.shown_eq two.taken_eq rfl two.out_eq (by simp [records, two.rest, two.children, vec_lit])
-      (.stop rest_eq (by decide)))
+      (.stop (t := some 1000#u64) rest_eq (by decide)))
 
 end DispatchProof.Accept.SprayTcp.Whole

@@ -47,7 +47,7 @@ def collectives : Slice CollectiveKey := Slice.from [] (Nat.zero_le _)
 def rs := Vec.new RoceTrafficKey
 
 private def declaration : FlowSetKey :=
-  ⟨16#u64, 0#u8, ⟨0#u64, 0#u64, 1460#u64, .Bytes 23360#u64, .Tcp .Cubic⟩, .Random⟩
+  ⟨16#u64, 0#u8, ⟨0#u64, 0#u64, 1460#u64, .Bytes 23360#u64, .Tcp .Cubic false⟩, .Random⟩
 
 def sets : Slice FlowSetKey := Slice.from [declaration] (by simp; scalar_tac)
 

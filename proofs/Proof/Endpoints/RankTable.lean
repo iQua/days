@@ -177,12 +177,26 @@ private theorem ranks_at (lib : Library ops state)
 termination_by recorded.length - rank.length
 decreasing_by omega
 
+/-- Cloning the table preserves the optional PLB values inside the box. -/
+private theorem clone_key (r : RoceTrafficKey) :
+    RoceTrafficKey.Insts.CoreCloneClone.clone r = ok r := by
+  have option (p : Option PlbKey) :
+      RustEndpoints.core.option.Option.Insts.CoreCloneClone.clone PlbKey.Insts.CoreCloneClone p = ok p := by
+    cases p <;> simp [RustEndpoints.core.option.Option.Insts.CoreCloneClone.clone,
+      PlbKey.Insts.CoreCloneClone.clone, RustEndpoints.days_executor.plb.PlbConfig.Insts.CoreCloneClone.clone]
+  have controller : RoceControlKey.Insts.CoreCloneClone.clone r.control = ok r.control := by
+    cases r.control <;> simp [RoceControlKey.Insts.CoreCloneClone.clone, SwiftTrafficKey.Insts.CoreCloneClone.clone,
+      DcqcnTrafficKey.Insts.CoreCloneClone.clone, HpccTrafficKey.Insts.CoreCloneClone.clone, option,
+      core.clone.impls.CloneU64.clone, core.clone.impls.CloneU32.clone, core.clone.impls.CloneU8.clone, lift]
+  simp [RoceTrafficKey.Insts.CoreCloneClone.clone, controller, RoceRecoveryKey.Insts.CoreCloneClone.clone,
+    KeyFlag.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone, lift]
+
 /-- Build the table and all dense ranks, including repeated recorded keys. -/
 theorem ranks_refines (lib : Library ops state) (recorded : Slice RoceTrafficKey) :
     ∃ sorted rank, ranks ops state recorded = ok (sorted, rank) ∧
       RankSpec.Ranking roceWords recorded.val sorted.val (rank.val.map (·.val)) := by
   obtain ⟨copy, copy_run, same⟩ := Protocols.success
-    (alloc.slice.Slice.to_vec_spec RoceTrafficKey.Insts.CoreCloneClone recorded (by intros; rfl))
+    (alloc.slice.Slice.to_vec_spec RoceTrafficKey.Insts.CoreCloneClone recorded (fun k _ => clone_key k))
   obtain ⟨ordered, sort_run, perm, ord⟩ := lib.sort copy.slice
   obtain ⟨sorted, dedup_run, sub, adjacent, keeps⟩ := lib.dedup ⟨ordered⟩ ord
   have native := ord.sublist sub

@@ -28,7 +28,7 @@ theorem brought_of {im : Image} (each : ∀ e ∈ im.initial_events.val, Start.B
   obtain ⟨data, f, mem, own, step, leaves⟩ := way goes
   refine ⟨f.route.deref, f.target, ⟨f, mem, own, ?_, ?_⟩, leaving_some leaves, .inr ⟨step, leaves⟩⟩
   all_goals
-    cases kind : q.kind <;> simp [HostArm.forward, kind, image.PacketKind.is_data] at data <;>
+    cases kind : q.kind <;> simp [HostArm.forward, kind, kindOf] at data <;>
       simp [validate.packet_terminal, validate.packet_route]
 
 set_option hygiene false in
@@ -42,6 +42,8 @@ theorem tables : Tabled compiled := by
     all_goals exact ⟨_, empty_table, by simp [lit_val, HostArm.recordsOf, vec_val]⟩
   · each []
     all_goals exact ⟨_, empty_table, by simp [lit_val, SwitchArm.recordsOf, vec_val]⟩
+  · look [HostArm.optionsOf, SwitchArm.replyIn]
+  · look [SwitchArm.optionsOf, SwitchArm.replyIn]
 theorem policy : ∀ s ∈ compiled.switch_states.val, ∀ q ∈ s.queues.val, QueueRole.Admitted q.drop_mark := by
   look [QueueRole.Admitted]
   try compute [lit_sat]
@@ -52,14 +54,15 @@ theorem lanes : Lanes compiled := by
   all_goals look [Brings, kindOf]
 theorem stands : Stands compiled fun _ => none := by
   constructor
-  · look [heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held]
+  · look [heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held, Completion.waitingPackets, Completion.high]
   · refine brought_of ?_
     look [Brings, kindOf, HostArm.forward, image.PacketKind.is_data]
     try compute
   · look [kindOf]
   · look [kindOf]
+  · look [Raised, Completion.high]
 theorem fit : Fit compiled := by unfold Fit; look []
-theorem paced : Paced compiled := by
+theorem clocked : Clocked compiled := by
   constructor
   · exact ⟨flowAt compiled, by look [flowAt], by look []⟩
   · exact ⟨_, by compute; rfl, by look []⟩)

@@ -75,25 +75,6 @@ noncomputable def credited (via : Paths) : Policy where
 
 /-! ## The shipped start -/
 
-/-- `checked_sub` answers when the subtraction fits. -/
-theorem less_some {a b c : U64} (enough : ¬a < b) (run : a - b = ok c) : U64.checked_sub a b = some c := by
-  have spec := U64.checked_sub_bv_spec a b
-  have fits : b.val ≤ a.val := by simpa [UScalar.lt_equiv] using enough
-  obtain ⟨z, ran, val⟩ := Protocols.success (U64.sub_spec fits)
-  cases same (run.symm.trans ran)
-  cases h : U64.checked_sub a b with
-  | none => rw [h] at spec; omega
-  | some d =>
-    rw [h] at spec
-    exact congrArg some (UScalar.eq_of_val_eq (spec.2.1.trans val.1.symm))
-
-theorem less_none {a b : U64} (short : a < b) : U64.checked_sub a b = none := by
-  have spec := U64.checked_sub_bv_spec a b
-  have short : a.val < b.val := by simpa [UScalar.lt_equiv] using short
-  cases h : U64.checked_sub a b with
-  | none => rfl
-  | some d => rw [h] at spec; omega
-
 /-- The queue removes the packet at a position. -/
 theorem removed {queue left : Library.Ids} {pos : Usize} {o : Option event.PayloadId}
     (run : waitingOps.remove queue pos = ok (o, left)) :
@@ -353,6 +334,49 @@ theorem bare_clock (kept : Kept) (seen : List Seen) (i : Nat) (parent : event.Ev
     simp only [servesHead] at old new
     cases h : q.scheduler <;> cases h' : scheduler <;> simp_all
 
+/-- A port with credits has no high FIFO. -/
+theorem low_credited {kept : Kept} (paid : ∀ q, kept.queues = [q] → ∃ c, creditOf q.pfc = some c) : headers kept = 0 := by
+  unfold headers
+  split
+  · rename_i q one
+    obtain ⟨c, which⟩ := paid q one
+    rcases h : q.pfc with _ | (_ | _ | _ | _ | _ | _ | _) <;> rw [h] at which <;> first | rfl | cases which
+  · rfl
+
+/-! A new credit state changes no other part of the link control. -/
+
+theorem compatible_withCredit (control : Option RustTime.image.SwitchLinkControl) (c : RustTime.image.CreditQueueState) :
+    SwitchArm.Compatible (withCredit control c) := by
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | _) <;> exact trivial
+
+theorem optionsOf_withCredit {control : Option RustTime.image.SwitchLinkControl} {c : RustTime.image.CreditQueueState}
+    (which : creditOf control = some c) (c' : RustTime.image.CreditQueueState) :
+    optionsOf (withCredit control c') = optionsOf control := by
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | _) <;> first | rfl | cases which
+
+theorem tuningOf_withCredit {q q' : RustTime.image.SwitchQueueState} {c : RustTime.image.CreditQueueState}
+    (which : creditOf q.pfc = some c) (c' : RustTime.image.CreditQueueState) (mark : q'.drop_mark = q.drop_mark := by rfl)
+    (pfc : q'.pfc = withCredit q.pfc c' := by rfl) : tuningOf q' = tuningOf q := by
+  unfold tuningOf
+  rw [mark, pfc]
+  revert which
+  rcases q.pfc with _ | (_ | _ | _ | _ | _ | _ | _) <;> intro which <;> first | rfl | cases which
+
+/-- A port with credits has no high FIFO, whatever its credits are. -/
+theorem high_paid {control : Option RustTime.image.SwitchLinkControl} {c : RustTime.image.CreditQueueState}
+    (which : creditOf control = some c) : high control = [] := by
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | _) <;> first | rfl | cases which
+
+/-- A start keeps the discipline of the port, or its queue has no order to keep. -/
+theorem credited_order (via : Paths) {kept : Kept} {seen : List Seen} {i : Nat} {parent : event.Event} {q' : RustTime.image.SwitchQueueState}
+    (one' : ((credited via).start kept seen i parent).queues = [q']) :
+    ∃ q, kept.queues = [q] ∧ (q'.scheduler = q.scheduler ∨ Unsorted q'.scheduler) := by
+  rcases credited_start via kept seen i parent with eq | ⟨q, plan, c, one, run, eq⟩ <;> rw [eq] at one'
+  · exact bare_order one'
+  · obtain ⟨q0, one0, same⟩ := bare_order one
+    obtain rfl := List.singleton_inj.mp one'
+    exact ⟨q0, one0, same⟩
+
 theorem credited_starts (via : Paths) : Starts (credited via) (Credited HPCC image net) where
   keeps {kept seen i parent} good := by
     rcases credited_start via kept seen i parent with eq | ⟨q, plan, c, one, run, eq⟩ <;> rw [eq] <;> intro q' one'
@@ -372,21 +396,25 @@ theorem credited_starts (via : Paths) : Starts (credited via) (Credited HPCC ima
     rcases credited_start via kept seen i parent with eq | ⟨q, plan, c, one, run, eq⟩ <;> rw [eq]
     · exact bare_clock kept seen i parent
     · rw [← bare_clock kept seen i parent]; simp only [wfqOf, one]
-  order {kept seen i parent} _ := .turn fun q' one' => by
+  mixed {kept seen i parent} good mix := by
+    intro q' one'
     rcases credited_start via kept seen i parent with eq | ⟨q, plan, c, one, run, eq⟩ <;> rw [eq] at one'
-    · exact bare_order one'
+    · obtain ⟨q0, one0, pfc, _⟩ := bare_port one'
+      rw [pfc]; exact mix q0 one0
     · obtain rfl := List.singleton_inj.mp one'
-      obtain ⟨q0, one0, same⟩ := bare_order one
-      exact ⟨q0, one0, same⟩
+      exact compatible_withCredit _ _
+  order {kept queue seen i parent} good _ _ := ⟨.turn fun _ => credited_order via, behind_low (low_credited fun q one => (good q one).imp fun _ h => h.1) _ _ _⟩
   wires {kept seen i parent} good := by
     rcases credited_start via kept seen i parent with eq | ⟨q, plan, c, one, run, eq⟩ <;> rw [eq]
     · exact bare_wires ..
     · rw [← bare_wires kept seen i parent, one]
       obtain ⟨q0, one0, pfc, _⟩ := bare_port one
       obtain ⟨c0, is, _⟩ := good q0 one0
-      rw [pfc]
-      rcases h : q0.pfc with _ | (_ | _ | _ | _ | _) <;> simp only [h, creditOf] at is <;>
-        first | (simp only [HostArm.wiresOf, List.map_cons, List.map_nil, pfc, h]; rfl) | cases is
+      rw [← pfc] at is
+      have stays : (withCredit q.pfc c).isSome = q.pfc.isSome := by
+        rcases h : q.pfc with _ | (_ | _ | _ | _ | _ | _ | _) <;> rw [h] at is <;> first | rfl | cases is
+      simp only [HostArm.wiresOf, List.map_cons, List.map_nil, stays,
+        tuningOf_withCredit (q' := { q with pfc := withCredit q.pfc c }) is c]
   classes {kept queue seen i parent cursor later} good _ _ _ _ _ _ := by
     intro q' control one' which
     exfalso

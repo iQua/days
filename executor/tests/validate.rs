@@ -1952,20 +1952,11 @@ fn a_timer_token_without_its_queue_pair_is_refused() {
     }
 }
 
-/// The packet kinds of the protocols that are not implemented yet.
+/// An unimplemented kind and a TCP option without a TCP sender.
 #[test]
-fn packets_of_reserved_kinds_are_refused_by_name() {
-    use days_executor::{PacketKind, RoceNsccAckHeader, RoceTrimmedHeader, TcpSackAckHeader};
+fn unsupported_and_unowned_feedback_are_refused_by_name() {
+    use days_executor::{PacketKind, RoceNsccAckHeader, TcpSackAckHeader};
     let kinds = [
-        (
-            PacketKind::RoceTrimmed(RoceTrimmedHeader {
-                psn: 0,
-                sent_time_ns: 0,
-                retransmission: false,
-                last_hop: false,
-            }),
-            "roce_trimmed needs packet trimming",
-        ),
         (
             PacketKind::RoceNsccAck(RoceNsccAckHeader {
                 sack_bitmap: 0,
@@ -1974,7 +1965,7 @@ fn packets_of_reserved_kinds_are_refused_by_name() {
                 sent_plus_service_ns: 0,
                 meta: 0,
             }),
-            "roce_nscc_ack needs NSCC",
+            "packet PayloadId(0) of kind roce_nscc_ack needs NSCC, which no engine supports yet",
         ),
         (
             PacketKind::TcpSackAck(TcpSackAckHeader {
@@ -1982,7 +1973,7 @@ fn packets_of_reserved_kinds_are_refused_by_name() {
                 echoed_sent_time_ns: 0,
                 block_count: 0,
             }),
-            "tcp_sack_ack needs TCP selective acknowledgments",
+            "TCP packet PayloadId(0) for flow FlowId(0) requires a TCP generator",
         ),
     ];
     let mut image = valid_image();
@@ -1994,10 +1985,7 @@ fn packets_of_reserved_kinds_are_refused_by_name() {
             Backend::Metal,
             Backend::Cuda,
         ] {
-            assert_eq!(
-                rejection(&image, backend),
-                format!("packet PayloadId(0) of kind {needs}, which no engine supports yet")
-            );
+            assert_eq!(rejection(&image, backend), needs);
         }
     }
 }

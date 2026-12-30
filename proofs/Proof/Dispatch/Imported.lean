@@ -18,7 +18,8 @@ origin cursors (`reserved`):
 * `services`: an LP serves at most one packet.
 * `oracle`: the identity of a packet has its id and its size.
 * `stores`: each LP's store lists the owners of its packets once.
-* `marks`: `Marking` says which imported packets may have the CE bit. -/
+* `marks`: `Marking` says which imported packets may have the CE bit.
+* `copies`: the selected cut map satisfies the initial ownership checks. -/
 
 namespace DispatchProof.Start
 
@@ -30,6 +31,21 @@ open HostArm (kindOf)
 
 /-- What the model reads of a stored packet. The CE bit is not part of it. -/
 def identityOf (d : Packet) : PacketIdentity := ⟨d.id.val, d.flow.val, d.size_bytes.val, kindOf d.kind⟩
+
+/-- A checkpoint can hold the shortened copy of an attempt. The identity
+in the ownership table is still that of its original transmission. -/
+def originalOf (im : Image) (d : Packet) : PacketIdentity :=
+  let t := (factsOf d).original im
+  ⟨d.id.val, d.flow.val, t.size.val, t.kind⟩
+
+theorem originalOf_intact {im : Image} {d : Packet} (h : kindOf d.kind ≠ .roceTrimmed) :
+    originalOf im d = identityOf d := by
+  simp only [originalOf, Facts.intact (show (factsOf d).kind ≠ .roceTrimmed from h)]
+  rfl
+
+theorem originalOf_header {im : Image} {d : Packet} (h : kindOf d.kind = .roceTrimmed) :
+    (originalOf im d).kind = .data := by
+  simp [originalOf, Facts.original, factsOf, h]
 
 /-! ## The stores -/
 
@@ -151,7 +167,9 @@ structure Imports (bits : SentBits) (im : Image) (c : Caches)
   events : net.initialEvents = im.initial_events.val.map (project (bitOf im))
   ids : ∀ p, (net.packetIdentity p).id = p
   /-- A TCP segment that is on no wire is not stored, so the run does not name it. -/
-  packets : ∀ d ∈ imported im, net.packetIdentity d.id.val = identityOf d
+  packets : ∀ d ∈ imported im, net.packetIdentity d.id.val = originalOf im d
+  original : ∀ p, (net.packetIdentity p).kind ≠ .roceTrimmed
+  copies : InitialCopiesValid net
   bytes : ∀ p, net.payloadBytes p = (net.packetIdentity p).sizeBytes
   marked : ∀ p, net.initialCE p = (imageTable im p).any Resident.marked
   /-- A packet in service has left the queue with the bit that the image stores. -/
@@ -297,8 +315,32 @@ theorem Imports.marks_iff (h : Imports bits im c net) {k : NodeKind} {r : Row (R
     · exact .inl ⟨waits, mark⟩
     · exact .inr ⟨served, (bit served).trans mark⟩
 
-/-- **Four of the conditions that D1m's `Residual` names**, for the model image of
-    an accepted image. The fifth, `reserved`, is about the origin cursors. -/
+/-- The imported descriptor is the copy that the first service sees. -/
+theorem Imports.entries (h : Imports bits im c net)
+    (loaded : ∀ d ∈ imported im, net.cut d.id.val = some .imported ↔ kindOf d.kind = .roceTrimmed)
+    (size : ∀ t, net.trimming = some t → ∀ d ∈ imported im, kindOf d.kind = .roceTrimmed →
+      min t.sizeBytes (originalOf im d).sizeBytes = d.size_bytes.val) :
+    ∀ d ∈ imported im, initialCopy net d.id.val = copyOf d.id.val d := by
+  intro d mem
+  have cut := loaded d mem
+  unfold initialCopy
+  rw [h.packets d mem]
+  cases setting : net.trimming with
+  | none =>
+    have no : kindOf d.kind ≠ .roceTrimmed := fun eq => by
+      have := cut.mpr eq
+      simp [SimulationImage.cut, setting] at this
+    exact originalOf_intact no
+  | some t =>
+    simp only [SimulationImage.cut, setting, Option.bind_some] at cut
+    by_cases header : kindOf d.kind = .roceTrimmed
+    · simp only [cut.mpr header, beq_self_eq_true, ite_true, PacketIdentity.header, size t setting d mem header]
+      simp only [originalOf, copyOf, factsOf, header]
+    · simp only [beq_iff_eq, cut, header, ite_false, originalOf_intact header]
+      rfl
+
+/-- All the remaining static conditions except the origin cursors
+come from the projection, the cut map and the validator. -/
 theorem Imports.residual (h : Imports bits im c net) (one : OneQueue im) (owned : ExactStateOwnership net)
     (unique : UniqueEventKeys net.initialEvents) (marks : Marking im)
     (claims : validate.ownership.unique_payloads im.nodes.deref im.host_states.deref im.switch_states.deref
@@ -311,8 +353,12 @@ theorem Imports.residual (h : Imports bits im c net) (one : OneQueue im) (owned 
   have carries {p : Nat} (mark : (imageTable im p).any Resident.marked = true) :
       (net.packetIdentity p).kind.carriesMark = true := by
     obtain ⟨d, mem, rfl, bit⟩ := marked_packet mark
-    rw [h.packets d mem]; exact marks.kinds d (List.mem_filter.mp mem).1 bit
-  refine ⟨?_, fun p => ⟨h.ids p, (h.bytes p).symm⟩, ⟨?_, ?_⟩, reserved, ?_, ?_, ?_⟩
+    rw [h.packets d mem]
+    by_cases header : kindOf d.kind = .roceTrimmed
+    · rw [originalOf_header header]; rfl
+    · rw [originalOf_intact header]
+      exact marks.kinds d (List.mem_filter.mp mem).1 bit
+  refine ⟨?_, fun p => ⟨h.ids p, (h.bytes p).symm, h.original p⟩, ⟨?_, ?_⟩, reserved, ⟨?_, ?_, ?_⟩, h.copies⟩
   · intro k s mem
     obtain ⟨n, own, rfl, here⟩ := owner_of owned mem
     exact (List.nodup_append.mp (once own here)).2.1
@@ -334,8 +380,9 @@ theorem Imports.residual (h : Imports bits im c net) (one : OneQueue im) (owned 
       · refine ⟨carries mark, .inl ⟨by simp [project, wire, kindA, EventProof.kind], ?_⟩⟩
         obtain ⟨d, inside, eq, _⟩ := marked_packet mark
         change (net.packetIdentity a.payload.val).kind = _
-        rw [← eq, h.packets d inside]
-        exact marks.inputs a own kindA d (List.mem_filter.mp inside).1 (UScalar.eq_of_val_eq eq)
+        have data := marks.inputs a own kindA d (List.mem_filter.mp inside).1 (UScalar.eq_of_val_eq eq)
+        rw [← eq, h.packets d inside, originalOf_intact (by rw [data]; decide)]
+        exact data
       all_goals exact ⟨carries mark, .inr (by simp [project, wire, kindA, EventProof.kind])⟩
     · intro carries
       rw [h.marked]

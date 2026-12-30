@@ -19,10 +19,10 @@ theorem tick_serial : ∃ g' c, swiftly (z ticks) n₀ .HostPacingTimer paces (a
   ⟨_, _, by swift_runs, by simp [told, vlit]⟩
 theorem timeout_serial : ∃ g' c, swiftly (z ticks) n₀ .HostRetransmissionTimeout expires (alloc.vec.Vec.new _) = ok (.Ok (), g', c) ∧ told c = [] :=
   ⟨_, _, by swift_runs, by simp [told, vlit]⟩
-theorem start_serial : ∃ g' c, swiftly (z queues) n₀ .HostTxReady serves (alloc.vec.Vec.new _) = ok (.Ok (), g', c) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14000, 9)] :=
-  ⟨_, _, by swift_runs, by simp [told, vlit]⟩
-theorem frame_serial : ∃ g' c, swiftly (z turns) n₀ .HostTxReady serves (alloc.vec.Vec.new _) = ok (.Ok (), g', c) ∧ told c = [(.TxComplete, 14000, 12), (.RemoteArrival, 14000, 12)] :=
-  ⟨_, _, by swift_runs, by simp [told, vlit]⟩
+theorem start_serial : ∃ g' c, swiftly (z queues) n₀ .HostTxReady serves (alloc.vec.Vec.new _) = ok (.Ok (), g', c) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14000, 9)] ∧ ¬Tabled g' :=
+  ⟨_, _, by swift_runs, by simp [told, vlit], by simp [Tabled, HostArm.states, vlit]⟩
+theorem frame_serial : ∃ g' c, swiftly (z turns) n₀ .HostTxReady serves (alloc.vec.Vec.new _) = ok (.Ok (), g', c) ∧ told c = [(.TxComplete, 14000, 12), (.RemoteArrival, 14000, 12)] ∧ ¬Tabled g' :=
+  ⟨_, _, by swift_runs, by simp [told, vlit], by simp [Tabled, HostArm.states, vlit]⟩
 theorem data_serial : ∃ g' c, swiftly (z ticks) n₀ .HostRemoteArrival brings (alloc.vec.Vec.new _) = ok (.Ok (), g', c) ∧ told c = [(.TxReady, 13000, 12), (.PacingTimer, 14000, 11)] :=
   ⟨_, _, by swift_runs, by simp [told, vlit]⟩
 theorem ack_serial : ∃ g' c, swiftly (z ticks) n₀ .HostRemoteArrival replies (alloc.vec.Vec.new _) = ok (.Ok (), g', c) ∧ told c = [(.RetransmissionTimeout, 21000, 7)] :=
@@ -69,9 +69,10 @@ theorem part₀ (line : ∀ p ∈ waiting (z₀ h), p = 9) : Part n₀ (z h) (z�
   orders := nofun
   store := swift_store h
   lstore := by stores [z₀, token', data, waits, answer]
+  bare := uncut
   rests := nofun
-  held := five (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd (line _ w) (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd (line _ w) (by decide))
-    (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd (line _ w) (by decide)) (gone fun w => absurd (line _ w) (by decide))
+  held := five (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd (line _ w) (by decide)) (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd (line _ w) (by decide))
+    (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd (line _ w) (by decide)) (gone fun w => absurd (line _ w) (by decide))
     fun p x y z' w v => by
       have out := fun w => z' (line p w)
       revert out; generalize (p ∈ waiting (z₀ h)) = m; intro out
@@ -99,8 +100,9 @@ theorem part₁ : Part n₁ (z h) z₁ where
   orders := nofun
   store := swift_store h
   lstore := by stores [z₁, comes]
+  bare := uncut
   rests := nofun
-  held := five (gone (by decide)) (gone (by decide)) (gone (by decide)) (gone (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) fun p x y z' w v => by
+  held := five (gone (by decide)) (gone (by decide)) (gone (by decide)) (gone (by decide)) (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) fun p x y z' w v => by
     rw [show waiting z₁ = [] from rfl]; simp only [z, z₁, swift_entries]
     simp [token', data, waits, answer, comes, Ne.symm x, Ne.symm y, Ne.symm z', Ne.symm w, Ne.symm v]; exact gone (by simp)
 
@@ -135,20 +137,20 @@ theorem roots₀ (own : ∀ v ∈ h.generators.val, v.flow = 0#u64) : Roots (z h
 theorem own₀ : (∀ v ∈ queues.generators.val, v.flow = 0#u64) ∧ ∀ v ∈ turns.generators.val, v.flow = 0#u64 := by simp [queues, turns, w₀, vec_val, source']
 
 /-- The time of the sender has come, and it asks for its turn at the card. -/
-theorem tick_case : ∃ g' l' c, Handles true (z ticks) n₀ .HostPacingTimer paces g' c ∧ Handles true (z₀ ticks) n₀ .HostPacingTimer paces l' c ∧ told c ≠ [] ∧ Part n₀ g' l' ∧ Part n₁ g' z₁ := by
+theorem tick_case : ∃ g' l' c, Handles true false false (z ticks) n₀ .HostPacingTimer paces g' c ∧ Handles true false false (z₀ ticks) n₀ .HostPacingTimer paces l' c ∧ told c ≠ [] ∧ Part n₀ g' l' ∧ Part n₁ g' z₁ := by
   obtain ⟨g', c, serial, told⟩ := tick_serial
   obtain ⟨l', c', local', _⟩ := tick_local
   have P := part₀ ticks (line₀ (.inl rfl))
-  obtain ⟨rfl, T⟩ := swift_pacing_same (F := true) P rfl rfl rfl nofun (idle₀ _ _) (by decide) nofun serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, swift_pacing_elsewhere (F := true) (part₁ _) P apart₀ (share _) (fun _ => rfl) rfl rfl rfl nofun (idle₀ _ _) (by decide) nofun serial local'⟩
+  obtain ⟨rfl, T⟩ := swift_pacing_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl rfl nofun (idle₀ _ _) (by decide) (fun _ => rfl) nofun serial local'
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, swift_pacing_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) (fun _ => rfl) rfl rfl rfl (lone uncut) (fun _ => rfl) nofun (idle₀ _ _) (by decide) nofun serial local'⟩
 
 /-- The oldest packet of the sender is lost, and it starts again there. -/
-theorem timeout_case : ∃ g' l' c, Handles true (z ticks) n₀ .HostRetransmissionTimeout expires g' c ∧ Handles true (z₀ ticks) n₀ .HostRetransmissionTimeout expires l' c ∧ Part n₀ g' l' ∧ Part n₁ g' z₁ := by
+theorem timeout_case : ∃ g' l' c, Handles true false false (z ticks) n₀ .HostRetransmissionTimeout expires g' c ∧ Handles true false false (z₀ ticks) n₀ .HostRetransmissionTimeout expires l' c ∧ Part n₀ g' l' ∧ Part n₁ g' z₁ := by
   obtain ⟨g', c, serial, told⟩ := timeout_serial
   obtain ⟨l', c', local', _⟩ := timeout_local
   have P := part₀ ticks (line₀ (.inl rfl))
-  obtain ⟨rfl, T⟩ := swift_timeout_same (F := true) P rfl rfl nofun (chosen₀ _ rfl) (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) serial local'
-  exact ⟨g', l', c, serial, local', T.part, swift_timeout_elsewhere (F := true) (part₁ _) P apart₀ (share _) rfl rfl nofun (chosen₀ _ rfl) (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) serial local'⟩
+  obtain ⟨rfl, T⟩ := swift_timeout_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl nofun (chosen₀ _ rfl) (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) serial local'
+  exact ⟨g', l', c, serial, local', T.part, swift_timeout_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) rfl (lone uncut) rfl nofun (chosen₀ _ rfl) (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) serial local'⟩
 
 /-- What host 0 has in service, as `Serving` says it. -/
 theorem serving {l : scalar.TransitionState} {q : ℕ} (is : sending l = some q) (r : ℕ) : Serving l r ↔ r = q := by
@@ -160,48 +162,52 @@ theorem serving {l : scalar.TransitionState} {q : ℕ} (is : sending l = some q)
   exact eq
 
 /-- The link of host 0 starts packet 9. Both tables keep it with the same header, which has the departure time now. -/
-theorem start_case : ∃ g' l' c, Handles true (z queues) n₀ .HostTxReady serves g' c ∧ Handles true (z₀ queues) n₀ .HostTxReady serves l' c ∧ told c ≠ [] ∧
+theorem start_case : ∃ g' l' c, Handles true false false (z queues) n₀ .HostTxReady serves g' c ∧ Handles true false false (z₀ queues) n₀ .HostTxReady serves l' c ∧ told c ≠ [] ∧
     (∃ x y, packets g' 9 = some x ∧ packets l' 9 = some y ∧ y.descriptor = x.descriptor) ∧ Part n₀ g' l' ∧ Part n₁ g' z₁ := by
-  obtain ⟨g', c, serial, told⟩ := start_serial
+  obtain ⟨g', c, serial, told, plain⟩ := start_serial
   obtain ⟨l', c', local', _, sends⟩ := start_local
   have P := part₀ queues line₁
-  obtain ⟨rfl, T, leaves⟩ := swift_ready_same (F := true) P rfl rfl (by decide) (roots₀ _ own₀.1) (needless rfl) nofun serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, (leaves 9 ((serving sends _).mpr rfl)).2, T.part,
-    swift_ready_elsewhere (F := true) (part₁ _) P apart₀ (share _) (fun q h => by rw [(serving sends q).mp h]; rfl) rfl rfl (by decide) (roots₀ _ own₀.1) (needless rfl) nofun serial local'⟩
+  obtain ⟨rfl, y, moved, T, leaves⟩ := swift_ready_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl (by decide) (roots₀ _ own₀.1) (needless rfl) uncut nofun nofun serial local'
+  cases (moved.handed T.whole).bare plain
+  obtain ⟨y, moved, Q⟩ := swift_ready_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) (fun q h => by rw [(serving sends q).mp h]; rfl) rfl rfl (by decide) (roots₀ _ own₀.1) (needless rfl) uncut nofun nofun serial local'
+  cases (moved.handed Q.whole).bare plain
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, (leaves 9 ((serving sends _).mpr rfl)).2, T.part, Q⟩
 
 /-- It is the turn of the sender: the host builds its next frame, and the link starts it. -/
-theorem frame_case : ∃ g' l' c, Handles true (z turns) n₀ .HostTxReady serves g' c ∧ Handles true (z₀ turns) n₀ .HostTxReady serves l' c ∧ told c ≠ [] ∧
+theorem frame_case : ∃ g' l' c, Handles true false false (z turns) n₀ .HostTxReady serves g' c ∧ Handles true false false (z₀ turns) n₀ .HostTxReady serves l' c ∧ told c ≠ [] ∧
     (∃ x y, packets g' 12 = some x ∧ packets l' 12 = some y ∧ y.descriptor = x.descriptor) ∧ Part n₀ g' l' ∧ Part n₁ g' z₁ := by
-  obtain ⟨g', c, serial, told⟩ := frame_serial
+  obtain ⟨g', c, serial, told, plain⟩ := frame_serial
   obtain ⟨l', c', local', _, sends⟩ := frame_local
   have P := part₀ turns (line₀ (.inr rfl))
-  obtain ⟨rfl, T, leaves⟩ := swift_ready_same (F := true) P rfl rfl (by decide) (roots₀ _ own₀.2) (needless rfl) nofun serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, (leaves 12 ((serving sends _).mpr rfl)).2, T.part,
-    swift_ready_elsewhere (F := true) (part₁ _) P apart₀ (share _) (fun q h => by rw [(serving sends q).mp h]; rfl) rfl rfl (by decide) (roots₀ _ own₀.2) (needless rfl) nofun serial local'⟩
+  obtain ⟨rfl, y, moved, T, leaves⟩ := swift_ready_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl (by decide) (roots₀ _ own₀.2) (needless rfl) uncut nofun nofun serial local'
+  cases (moved.handed T.whole).bare plain
+  obtain ⟨y, moved, Q⟩ := swift_ready_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) (fun q h => by rw [(serving sends q).mp h]; rfl) rfl rfl (by decide) (roots₀ _ own₀.2) (needless rfl) uncut nofun nofun serial local'
+  cases (moved.handed Q.whole).bare plain
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, (leaves 12 ((serving sends _).mpr rfl)).2, T.part, Q⟩
 
 /-- Data arrives, and the receiver of host 0 answers it. -/
-theorem data_case : ∃ g' l' c, Handles true (z ticks) n₀ .HostRemoteArrival brings g' c ∧ Handles true (z₀ ticks) n₀ .HostRemoteArrival brings l' c ∧ told c ≠ [] ∧ Part n₀ g' l' ∧ Part n₁ g' z₁ := by
+theorem data_case : ∃ g' l' c, Handles true false false (z ticks) n₀ .HostRemoteArrival brings g' c ∧ Handles true false false (z₀ ticks) n₀ .HostRemoteArrival brings l' c ∧ told c ≠ [] ∧ Part n₀ g' l' ∧ Part n₁ g' z₁ := by
   obtain ⟨g', c, serial, told⟩ := data_serial
   obtain ⟨l', c', local', _⟩ := data_local
   have P := part₀ ticks (line₀ (.inl rfl))
-  obtain ⟨rfl, T⟩ := swift_arrival_same (F := true) P rfl rfl rfl nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, swift_arrival_elsewhere (F := true) (part₁ _) P apart₀ (share _) (fun _ h => by cases h) rfl rfl rfl nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'⟩
+  obtain ⟨rfl, T⟩ := swift_arrival_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl rfl (unpicked rfl) nofun nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, swift_arrival_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) (fun _ h => by cases h) rfl rfl rfl (unpicked rfl) nofun (lone uncut) nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'⟩
 
 /-- An acknowledgment arrives, and the sender of host 0 changes its windows and its deadline. -/
-theorem ack_case : ∃ g' l' c, Handles true (z ticks) n₀ .HostRemoteArrival replies g' c ∧ Handles true (z₀ ticks) n₀ .HostRemoteArrival replies l' c ∧ told c ≠ [] ∧ Part n₀ g' l' ∧ Part n₁ g' z₁ := by
+theorem ack_case : ∃ g' l' c, Handles true false false (z ticks) n₀ .HostRemoteArrival replies g' c ∧ Handles true false false (z₀ ticks) n₀ .HostRemoteArrival replies l' c ∧ told c ≠ [] ∧ Part n₀ g' l' ∧ Part n₁ g' z₁ := by
   obtain ⟨g', c, serial, told⟩ := ack_serial
   obtain ⟨l', c', local', _⟩ := ack_local
   have P := part₀ ticks (line₀ (.inl rfl))
-  obtain ⟨rfl, T⟩ := swift_arrival_same (F := true) P rfl rfl rfl nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, swift_arrival_elsewhere (F := true) (part₁ _) P apart₀ (share _) (fun _ h => by cases h) rfl rfl rfl nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'⟩
+  obtain ⟨rfl, T⟩ := swift_arrival_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl rfl (unpicked rfl) nofun nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, swift_arrival_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) (fun _ h => by cases h) rfl rfl rfl (unpicked rfl) nofun (lone uncut) nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'⟩
 
 /-- A packet without a transport arrives at host 1. The serial engine uses the dispatcher of Swift, and the worker the common one. -/
-theorem plain_case : ∃ g' l' c, Handles true (z ticks) n₁ .HostRemoteArrival reaches g' c ∧ Handles false z₁ n₁ .HostRemoteArrival reaches l' c ∧ Part n₁ g' l' ∧ Part n₀ g' (z₀ ticks) := by
+theorem plain_case : ∃ g' l' c, Handles true false false (z ticks) n₁ .HostRemoteArrival reaches g' c ∧ Handles false false false z₁ n₁ .HostRemoteArrival reaches l' c ∧ Part n₁ g' l' ∧ Part n₀ g' (z₀ ticks) := by
   obtain ⟨g', c, serial, _⟩ := plain_serial
   obtain ⟨l', c', local', _⟩ := plain_local
   have fresh : ∀ y, packets z₁ reaches.payload.val = some y → y.resident.transmitters = 0 := fun _ h => by cases h; rfl
-  obtain ⟨rfl, T⟩ := swift_arrival_same (F := false) (part₁ _) rfl rfl rfl (fun _ => without₁ _) (chosen₁ _) fresh (by decide) serial local'
-  exact ⟨g', l', c, serial, local', T.part, swift_arrival_elsewhere (F := false) (part₀ _ (line₀ (.inl rfl))) (part₁ _) apart₁ (fun p => Nat.add_comm _ _ ▸ share _ p) (fun _ h => by cases h) rfl rfl rfl
-    (fun _ => without₁ _) (chosen₁ _) fresh (by decide) serial local'⟩
+  obtain ⟨rfl, T⟩ := swift_arrival_same (F := false) (S := false) (D := false) (D' := false) (part₁ _) rfl rfl rfl (unpicked rfl) nofun (fun _ => without₁ _) (chosen₁ _) fresh (by decide) serial local'
+  exact ⟨g', l', c, serial, local', T.part, swift_arrival_elsewhere (F := false) (S := false) (D := false) (D' := false) (part₀ _ (line₀ (.inl rfl))) (part₁ _) apart₁ (fun p => Nat.add_comm _ _ ▸ share _ p) (fun _ h => by cases h) rfl rfl rfl
+    (unpicked rfl) nofun (lone uncut) (fun _ => without₁ _) (chosen₁ _) fresh (by decide) serial local'⟩
 
 end LocalCase.Swift

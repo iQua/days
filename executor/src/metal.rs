@@ -1022,6 +1022,12 @@ impl MetalExecutor {
     /// compile the pipelines they need.
     pub fn for_image(image: &SimulationImage) -> Result<Self, MetalError> {
         let flags = mechanism_flags(image);
+        // Report the conflicting mechanisms before selecting a library.
+        if flags & crate::kernel_modules::MECHANISM_TCP_SACK != 0 && kernel_module(flags).is_none()
+        {
+            crate::validate(image, Backend::Metal)
+                .map_err(|error| MetalError::Validation(error.to_string()))?;
+        }
         Self::cached(flags, LibraryKind::for_service(flags))
     }
 
@@ -2106,7 +2112,8 @@ impl MetalPlan {
                                         .unwrap_or(usize::MAX),
                                 );
                             }
-                            crate::DropMarkPolicy::EcnRamp(policy) => {
+                            crate::DropMarkPolicy::EcnRamp(policy)
+                            | crate::DropMarkPolicy::EcnRampAtDeparture(policy) => {
                                 queue_caps[slot] = crate::device_sizing::ecn_queue_packet_bound(
                                     aggregate_queue_packets[slot],
                                     policy,
@@ -2322,6 +2329,15 @@ impl MetalPlan {
             }
         }
         let observation_slots = checked_sum_usize(&observation_capacities, "observation slots")?;
+        crate::device_sizing::append_high_queues(
+            image,
+            &mut queue_caps,
+            &aggregate_queue_packets,
+            &minimum_queue_packet_bytes,
+            config.max_queue_packets_per_lp,
+            config.capacity_caps.queue_packets_per_lp,
+            config.capacity_floors.queue_packets_per_lp,
+        );
         let queue_slots = checked_sum_usize(&queue_caps, "queue slots")?;
         let (inbound, max_controllers) =
             crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc, has_credit);
@@ -2368,7 +2384,11 @@ impl MetalPlan {
         // Admit the entire upload before allocating any capacity-sized plane.
         let dimensions = crate::device_sizing::PlanDimensions {
             control: CONTROL_STORAGE_WORDS,
-            params: if image.has_spray() || hpcc_region_plan.is_some() {
+            params: if image.trim_config().is_some() || image.marks_at_departure() {
+                PARAM_SPRAY_OFFSET + 4
+            } else if image.has_sack() {
+                PARAM_SPRAY_OFFSET + 2
+            } else if image.has_spray() || hpcc_region_plan.is_some() {
                 PARAM_SPRAY_OFFSET + 1
             } else {
                 PARAM_STAGE_OFFSET + 1
@@ -2403,7 +2423,7 @@ impl MetalPlan {
         }
 
         let mut fel_meta = vec![0_u64; node_count * ARENA_META_WORDS];
-        let mut queue_meta = vec![0_u64; node_count * QUEUE_META_WORDS];
+        let mut queue_meta = vec![0_u64; queue_caps.len() * QUEUE_META_WORDS];
         let fel_slots = assign_arena_offsets(&mut fel_meta, &fel_caps)?;
         assign_queue_offsets(&mut queue_meta, &queue_caps)?;
         let mut fel_records = zero_words(fel_slots, EVENT_WORDS)?;
@@ -2536,8 +2556,17 @@ impl MetalPlan {
                     node_state[base + 9] = state.departed_packets;
                     node_state[base + 10] = state.physical_switch;
                     if let Some(queue) = queue {
-                        for payload in &queue.queue {
-                            let packet = packet_for(&initial_by_payload, *payload)?;
+                        if let Some(port) = queue.trim_state() {
+                            // Switches in this module never use the folded service clock.
+                            node_state[base + 6] = port.trimmed_packets;
+                        }
+                        for payload in queue.waiting() {
+                            let packet = packet_for(&initial_by_payload, payload)?;
+                            let ring = if queue.trim_state().is_some() && !packet.kind.is_data() {
+                                node_count + slot
+                            } else {
+                                slot
+                            };
                             let mut record = packet_record(packet);
                             record[4] = crate::device_pfc::packet_monitor(
                                 image,
@@ -2548,7 +2577,7 @@ impl MetalPlan {
                             );
                             record[10] |= crate::device_spray::encode_spray_bits(image, packet.id);
                             queue_push_host(
-                                slot,
+                                ring,
                                 record,
                                 true,
                                 &mut queue_meta,
@@ -2736,6 +2765,17 @@ impl MetalPlan {
             params.resize(PARAM_SPRAY_OFFSET + 1, 0);
             params[PARAM_SPRAY_OFFSET] = spray_offset as u64;
         }
+        if let Some(trim) = image.trim_config() {
+            params.resize(PARAM_SPRAY_OFFSET + 1, NONE);
+            params.extend([
+                trim.size_bytes,
+                trim.trimmed_capacity_bytes,
+                trim.control_capacity_bytes,
+            ]);
+        } else if image.marks_at_departure() {
+            params.resize(PARAM_SPRAY_OFFSET + 1, NONE);
+            params.extend([0; 3]);
+        }
 
         if node_count.div_ceil(config.round_threads_per_threadgroup) > u32::MAX as usize {
             return Err(MetalError::Validation(
@@ -2815,7 +2855,7 @@ fn add_flow_route_capacities(
         return;
     }
     let flow = &image.flows[flow_index];
-    for (link_id, target) in image.route_hops(flow, !packet_kind.is_data()) {
+    for (link_id, target) in image.route_hops(flow, !packet_kind.travels_forward()) {
         let target_slot = target.0 as usize;
         let burst = flow_link_fel_bound(
             image,
@@ -2843,9 +2883,13 @@ fn add_flow_route_capacities(
             let queue = image.switch_states[image.nodes[target_slot].state_slot as usize]
                 .queues
                 .first();
-            let contribution = if queue
-                .is_some_and(|queue| matches!(queue.drop_mark, crate::DropMarkPolicy::EcnRamp(_)))
-            {
+            let contribution = if queue.is_some_and(|queue| {
+                matches!(
+                    queue.drop_mark,
+                    crate::DropMarkPolicy::EcnRamp(_)
+                        | crate::DropMarkPolicy::EcnRampAtDeparture(_)
+                )
+            }) {
                 capacity_context.horizon_queue_packet_bound(
                     image,
                     flow_index,
@@ -2990,7 +3034,10 @@ fn derived_remote_capacities(
         // per-link charge for both data and feedback.
         let window = concurrency.and_then(|concurrency| concurrency.window_packets(index));
         for (packet_count, packet_kind) in route_counts(data_count, feedback_count) {
-            for link_id in image.link_union(flow, !packet_kind.is_data()).iter() {
+            for link_id in image
+                .link_union(flow, !packet_kind.travels_forward())
+                .iter()
+            {
                 let producer = image.links[link_id.0 as usize].source.0 as usize;
                 let bound = flow_link_round_bound(
                     image,
@@ -3289,7 +3336,7 @@ fn derived_channel_stream_capacities(
             if packet_count == 0 {
                 continue;
             }
-            for (link_id, target) in image.route_hops(flow, !packet_kind.is_data()) {
+            for (link_id, target) in image.route_hops(flow, !packet_kind.travels_forward()) {
                 let channel = channels.get(&(link_id, target)).copied().ok_or_else(|| {
                     MetalError::Validation(format!(
                         "no stream classification for link {link_id:?} to node {target:?}"
@@ -3497,7 +3544,11 @@ fn prepare_tcp_state(
             .ok_or_else(|| MetalError::Validation("TCP receiver owner is missing".into()))?;
         for receiver in &state.tcp_receivers {
             let flow = receiver.flow.0 as usize;
-            let capacity = tcp_capacity_floors.planned_receiver(receiver.flow);
+            let capacity = if image.sack_sender(receiver.flow).is_some() {
+                0
+            } else {
+                tcp_capacity_floors.planned_receiver(receiver.flow)
+            };
             let range_offset = next;
             next += capacity * TCP_RANGE_WORDS;
             let base = receiver_offset + flow * TCP_RECEIVER_WORDS;
@@ -3571,6 +3622,10 @@ fn prepare_tcp_state(
         ),
         None => None,
     };
+    if let Some(start) = hpcc_offset.filter(|_| image.has_sack()) {
+        crate::device_sack::append(image, start, &mut words, tcp_capacity_floors);
+    }
+    debug_assert_eq!(words.len(), storage.total_words);
     Ok(PreparedTcpState {
         words,
         layout: TcpStateLayout {
@@ -4076,8 +4131,10 @@ impl MetalBuffers {
             }
         };
         let hpcc_offset = plan.hpcc_offset;
+        let sack = hpcc_offset.is_some_and(|i| plan.tcp_state[i] == 0);
         if let Some(offset) = hpcc_offset {
-            plan.params.resize(PARAM_HPCC_OFFSET, NONE);
+            plan.params
+                .resize(PARAM_HPCC_OFFSET + usize::from(sack), NONE);
             plan.params.push(offset as u64);
         }
         let round_capacity = plan.round_capacity;
@@ -4136,7 +4193,17 @@ impl MetalBuffers {
         .collect::<Result<Vec<_>, _>>()?;
         // Packing appends to each queue from slot zero. Ignore any trailing test counters.
         let packets = planes[10].raw.contents().cast::<u64>().as_ptr();
-        let meta = &planes[9].as_slice()[..node_count * QUEUE_META_WORDS];
+        let rows = if !sack
+            && planes[1]
+                .as_slice()
+                .get(PARAM_SPRAY_OFFSET + 1)
+                .is_some_and(|&size| size != 0)
+        {
+            2 * node_count
+        } else {
+            node_count
+        };
+        let meta = &planes[9].as_slice()[..rows * QUEUE_META_WORDS];
         let (queues, _) = meta.as_chunks::<QUEUE_META_WORDS>();
         for queue in queues {
             if queue[3] == 0 {
@@ -4435,12 +4502,13 @@ impl MetalBuffers {
                 )
             },
         )?;
+        let queue_rows = crate::device_sizing::queue_rows(image);
         let queue_plan = arena_compaction_plan(
             "queue record",
             CompactionShape::Ring,
             EVENT_WORDS,
             live_plane(&planes, 10).words,
-            node_count,
+            queue_rows,
             |lp| {
                 let base = lp * QUEUE_META_WORDS;
                 (
@@ -4605,11 +4673,15 @@ impl MetalBuffers {
             let base = lp * NODE_WORDS;
             let queue = read_queue(&queue_plan, lp, &queue_records);
             if has_spray {
-                let qbase = queue_plan.destination(lp);
-                for index in 0..queue_plan.count(lp) {
-                    let rec = read_record(&queue_records, qbase + index);
-                    if let Some(val) = crate::device_spray::decode_spray_bits(rec[10]) {
-                        live_spray_choices.insert(PayloadId(rec[7]), val);
+                let high = (node.kind == NodeKind::Switch && queue_rows > node_count)
+                    .then_some(node_count + lp);
+                for row in std::iter::once(lp).chain(high) {
+                    let qbase = queue_plan.destination(row);
+                    for index in 0..queue_plan.count(row) {
+                        let rec = read_record(&queue_records, qbase + index);
+                        if let Some(val) = crate::device_spray::decode_spray_bits(rec[10]) {
+                            live_spray_choices.insert(PayloadId(rec[7]), val);
+                        }
                     }
                 }
             }
@@ -4787,6 +4859,16 @@ impl MetalBuffers {
                     let state = &mut switch_states[node.state_slot as usize];
                     if let Some(switch_queue) = state.queues.first_mut() {
                         switch_queue.queue = queue.iter().map(|packet| packet.id).collect();
+                        if let Some(crate::SwitchLinkControl::Trim(port)) = &mut switch_queue.pfc {
+                            let row = node_count + lp;
+                            port.high.clear();
+                            for packet in read_queue(&queue_plan, row, &queue_records) {
+                                port.high.push_back(packet.id);
+                                resident.insert(packet.id, packet);
+                            }
+                            port.high_bytes = queue_meta[row * QUEUE_META_WORDS + 4];
+                            port.trimmed_packets = node_state[base + 6];
+                        }
                         switch_queue.in_service = service.map(|packet| packet.id);
                         switch_queue.tx_ready_pending = node_state[base + 3] != 0;
                         restore_device_scheduler(lp, image.seed, &scheduler_state, switch_queue)
@@ -4981,12 +5063,11 @@ impl MetalBuffers {
             // per-LP live prefixes, concatenated in LP order.
             for words in observed_words.as_chunks::<OBSERVED_WORDS>().0 {
                 let packet = decode_packet_words(words)?;
-                observed_packets
-                    .entry(packet.id)
-                    .and_modify(|existing: &mut PacketDescriptor| {
-                        crate::device_mechanism::merge_observed_packet(existing, packet);
-                    })
-                    .or_insert(packet);
+                crate::device_mechanism::merge_observed_packet(
+                    observed_packets.entry(packet.id).or_insert(packet),
+                    packet,
+                )
+                .map_err(|error| MetalError::Validation(error.to_string()))?;
             }
             let mut keyed_departures = Vec::new();
             let mut keyed_arrivals = Vec::new();
@@ -5002,12 +5083,11 @@ impl MetalBuffers {
                 if has_spray {
                     spray_choices.extend(crate::device_spray::observed_choice(&packet, words[8]));
                 }
-                observed_packets
-                    .entry(packet.id)
-                    .and_modify(|existing| {
-                        crate::device_mechanism::merge_observed_packet(existing, packet);
-                    })
-                    .or_insert(packet);
+                crate::device_mechanism::merge_observed_packet(
+                    observed_packets.entry(packet.id).or_insert(packet),
+                    packet,
+                )
+                .map_err(|error| MetalError::Validation(error.to_string()))?;
                 keyed_departures.push((
                     key,
                     PacketDeparture {
@@ -5028,12 +5108,11 @@ impl MetalBuffers {
                 if has_spray {
                     spray_choices.extend(crate::device_spray::observed_choice(&packet, words[9]));
                 }
-                observed_packets
-                    .entry(packet.id)
-                    .and_modify(|existing| {
-                        crate::device_mechanism::merge_observed_packet(existing, packet);
-                    })
-                    .or_insert(packet);
+                crate::device_mechanism::merge_observed_packet(
+                    observed_packets.entry(packet.id).or_insert(packet),
+                    packet,
+                )
+                .map_err(|error| MetalError::Validation(error.to_string()))?;
                 keyed_arrivals.push((
                     key,
                     PacketArrivalObservation {
@@ -5485,6 +5564,7 @@ fn decode_disposition(value: u64) -> Result<ArrivalDisposition, MetalError> {
         1 => Ok(ArrivalDisposition::Dropped),
         2 => Ok(ArrivalDisposition::Delivered),
         3 => Ok(ArrivalDisposition::Feedback),
+        4 => Ok(ArrivalDisposition::Trimmed),
         _ => Err(MetalError::DeviceExecution {
             code: 95,
             node: None,
@@ -5854,6 +5934,9 @@ impl DirectMetal {
                 Some(pipeline) => pipeline,
                 None => {
                     let flags = match buffers.hpcc_offset {
+                        Some(_) if self.hpcc_table.is_none() => {
+                            crate::kernel_modules::KERNEL_MODULES[16].0
+                        }
                         Some(_) => MECHANISM_HPCC,
                         None => 0,
                     };
@@ -6165,15 +6248,22 @@ fn compile_library(
     kind: LibraryKind,
     flags: u64,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
+    let kernel_source = if flags & crate::kernel_modules::MECHANISM_TCP_SACK != 0 {
+        include_str!(concat!(env!("OUT_DIR"), "/metal_sack.metal"))
+    } else if flags & crate::kernel_modules::MECHANISM_PLB != 0 {
+        include_str!(concat!(env!("OUT_DIR"), "/metal_plb.metal"))
+    } else {
+        KERNEL_SOURCE
+    };
     #[cfg(feature = "metal-test-hooks")]
     let instrumented_source = format!(
         "#define DAYS_DOMINANT_ARENA_HIGH_WATER 1\n#define DAYS_MERGE_AUDIT 1\n{}",
-        KERNEL_SOURCE
+        kernel_source
     );
     #[cfg(feature = "metal-test-hooks")]
     let source = instrumented_source.as_str();
     #[cfg(not(feature = "metal-test-hooks"))]
-    let source = KERNEL_SOURCE;
+    let source = kernel_source;
     let mut prefix = String::new();
     if kind == LibraryKind::ChannelHighWater {
         prefix.push_str("#define DAYS_CHANNEL_HIGH_WATER 1\n");

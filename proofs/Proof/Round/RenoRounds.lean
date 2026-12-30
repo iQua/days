@@ -17,6 +17,10 @@ namespace DispatchProof.Accept.Reno.Whole
 
 /-! ## The workers at the start -/
 
+/-- Neither host nor any switch queue starts with SACK replies. -/
+theorem ordered_is : SackOrdered compiled := by
+  look [SackOrdered, LocalProof.hostRows, LocalProof.portRows, HostArm.optionsOf, SwitchArm.optionsOf]
+
 /-- The packets of an LP: the first packet is at its source. -/
 def given (n : image.NodeDescriptor) : List image.PacketDescriptor := if n.id.val = 0 then packets else []
 
@@ -26,14 +30,6 @@ noncomputable def locals (n : image.NodeDescriptor) : Start.State := match n.id.
 
 /-- No worker pins a packet. -/
 abbrev none' : image.NodeDescriptor → Nat → Prop := fun _ _ => False
-
-theorem opened_ok {n : image.NodeDescriptor} {ps segments : List image.PacketDescriptor} {x : Start.State} (run : opened n ps segments = ok x) :
-    scalar.TransitionState.new_local (TcpProof.Bank.Model.iterator image.PacketDescriptor) compiled n ps (lit segments) .Summary = ok (.Ok x) := by
-  unfold opened at run
-  obtain ⟨r, new, same⟩ := Start.bound run
-  cases r with
-  | Err => simp at same
-  | Ok => cases Start.same same; exact new
 
 theorem starts : ∀ n ∈ compiled.nodes.val, TcpProof.Bank.Reads (TcpProof.Bank.Model.iterator image.PacketDescriptor) (given n) (given n) ∧
     scalar.TransitionState.new_local (TcpProof.Bank.Model.iterator image.PacketDescriptor) compiled n (given n) (lit (given n)) .Summary = ok (.Ok (locals n)) := by
@@ -54,7 +50,7 @@ theorem handed {left : Nat → Prop} : Handed compiled left given none' fun n =>
     have : imported compiled = packets := by look [imported, Start.placed, arriving, hostWire, switchWire, isTcpData, port]
     rw [this]; unfold given at here; split at here <;> [exact here; cases here]
   waits := by
-    have : ∀ n ∈ compiled.nodes.val, waitsAt compiled n = [] := by look [waitsAt, lined, home]
+    have : ∀ n ∈ compiled.nodes.val, waitsAt compiled n = [] := by look [waitsAt, lined, Completion.waitingPackets, Completion.high, home]
     intro n mem q here
     rw [this n mem] at here; cases here
   reason n _ p here := by
@@ -76,8 +72,10 @@ theorem handed {left : Nat → Prop} : Handed compiled left given none' fun n =>
     rw [mem] at kind; rcases kind with kind | kind | kind <;> cases kind
   hosts on := by rw [spray_is] at on; cases on
   segments := by
+    have plain : ∀ f, Start.sacked compiled f = false := RoundProof.Opening.unsacked (by look [image.TcpReceivers.sack])
     have : ∀ n ∈ compiled.nodes.val, n.kind = .Host → given n = seeds compiled n := by
-      look [given, seeds, isTcpData, owns, LocalProof.hosts, fits]
+      simp only [seeds, seeding, plain, Bool.not_false, Bool.and_true]
+      look [given, isTcpData, owns, LocalProof.hosts, fits]
     intro n mem kind
     rw [lit_val _ (by unfold given; split <;> rfl)]
     exact this n mem kind
@@ -88,8 +86,13 @@ theorem handed {left : Nat → Prop} : Handed compiled left given none' fun n =>
 theorem enters {l : Start.State} {v} (small : l.packets = .Small v) (d : image.PacketDescriptor) : ∃ l', Puts l l' d := by
   by_cases inv : Stored l
   · by_cases there : SwitchArm.packets l d.id.val = none
-    · obtain ⟨ps, _, inv', table⟩ := StoreProof.packet_store_ops.insert l.packets ⟨d, none, 0#u64, false⟩ inv (fun _ => by rw [small]; trivial)
-      refine ⟨{ l with packets := ps }, ps, rfl, fun _ => ⟨inv', fun q => ?_⟩⟩
+    · obtain ⟨ps, _, inv', table⟩ := StoreProof.packet_store_ops.insert l.packets
+        { descriptor := d, source_time_ns := none, transmitters := 0#u64, before_trim := 0#u32, terminal := false }
+        inv (fun _ => by rw [small]; trivial)
+      have absent : StoreProof.storeView l.packets d.id.val = none := by
+        simpa [SwitchArm.packets, StoreProof.specOf] using there
+      have kept := SwitchArm.saved_put table (by simp [SwitchArm.saved, absent])
+      refine ⟨{ l with packets := ps }, ps, rfl, fun _ => ⟨inv', fun q => ?_, congrFun kept⟩⟩
       unfold StoreProof.specOf at there ⊢
       rw [table]
       by_cases eq : q = d.id.val
@@ -99,7 +102,7 @@ theorem enters {l : Start.State} {v} (small : l.packets = .Small v) (d : image.P
       · rw [ite_eq_right (fun h => eq h.1)]
         simp only [StoreSpec.Map.put, eq, ite_false]
         rfl
-    · refine ⟨l, l.packets, rfl, fun _ => ⟨inv, fun q => ?_⟩⟩
+    · refine ⟨l, l.packets, rfl, fun _ => ⟨inv, fun q => ?_, fun _ => rfl⟩⟩
       rw [ite_eq_right (fun h : q = d.id.val ∧ _ => there (h.1 ▸ h.2))]
   · exact ⟨l, l.packets, rfl, fun h => absurd h inv⟩
 
@@ -120,7 +123,14 @@ theorem order : EventProof.key two.event.key ≤ EventProof.key timer.key ∧ Ev
 noncomputable def sender : Seat := ⟨{ second.state with packets := second.handed.2 }, [FelProof.Live.project m ending, FelProof.Live.project m timer]⟩
 
 /-- The message to the switch port. -/
-def message : Mail := ⟨arrival, ⟨0#u64, 0#u64, 1000#u64, false, .TcpData ⟨0#u64, 0#u64, false⟩⟩, none, none⟩
+def message : Mail where
+  event := arrival
+  packet := {
+    id := 0#u64, flow := 0#u64, size_bytes := 1000#u64, ecn_marked := false,
+    kind := .TcpData { sequence := 0#u64, sent_time_ns := 0#u64, retransmission := false } }
+  choice := none
+  record := none
+  option := none
 
 theorem before_round (n : image.NodeDescriptor) : (seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n).events =
     if n.id.val = 0 then [FelProof.Live.project m one.event] else [] := by
@@ -134,11 +144,11 @@ theorem before_round (n : image.NodeDescriptor) : (seated m (canonicalizeEvents 
 /-- **The host with the sender handles its two events before the horizon**, and sends one message. -/
 theorem host_turns : Turns m false false false 1 (fun _ => False) one.node ⟨local0, [FelProof.Live.project m one.event]⟩ ([] ++ ([message] ++ [])) (sender m) := by
   refine .turn (a := one.event) (y := ⟨first.state, [FelProof.Live.project m two.event, FelProof.Live.project m timer]⟩) (by decide)
-    ⟨first.after, first.after, none, one.node, one.children.val, rfl,
-      ⟨⟨one.handler, first.children, one.target_eq, ⟨_, first.shown_eq⟩, rfl⟩, fun _ h => absurd h List.not_mem_nil⟩, .inr ⟨id, rfl, rfl⟩, ?_, ?_⟩
+    ⟨first.after, first.after, first.state, none, one.node, one.children.val, rfl,
+      ⟨⟨one.handler, first.children, one.target_eq, ⟨_, first.shown_eq⟩, rfl⟩, fun _ h => absurd h List.not_mem_nil⟩, .inr ⟨id, rfl, rfl⟩, ?_, .nil _, ?_⟩
     (.turn (a := two.event) (y := sender m) (by decide)
-      ⟨second.after, second.after, none, two.node, two.children.val, rfl,
-        ⟨⟨two.handler, second.children, two.target_eq, ⟨_, second.shown_eq⟩, rfl⟩, fun f h => by rw [List.mem_singleton.mp h]; rfl⟩, .inr ⟨id, rfl, rfl⟩, ?_, ?_⟩
+      ⟨second.after, second.after, (sender m).state, none, two.node, two.children.val, rfl,
+        ⟨⟨two.handler, second.children, two.target_eq, ⟨_, second.shown_eq⟩, rfl⟩, fun f h => by rw [List.mem_singleton.mp h]; rfl⟩, .inr ⟨id, rfl, rfl⟩, ?_, .keep rfl rfl (.nil _), ?_⟩
       (.over ?_))
   · have : (one.children.val.filter fun b => b.target ≠ one.node.id) = [] := by rw [first_children]; rfl
     rw [this]; exact .nil _
@@ -237,7 +247,8 @@ theorem one_round : ∃ w, Rounds m false false compiled.nodes.val none' (some 1
       generalize x port3 = s at a b
       cases s; simp only at a b; subst a; subst b; rfl
     rw [at3]
-    exact ⟨[], local3, .refl _, .nil _, [], local3, .refl _, .nil _, .cons puts (.nil _)⟩
+    exact ⟨[], local3, [], local3, .refl _, .nil _, .refl _, .nil _,
+      [], local3, .refl _, .nil _, .cons puts (.nil _)⟩
   · intro t mem
     rw [lit_val _ rfl] at mem
     cases Option.some.inj (List.mem_singleton.mp mem)
@@ -273,7 +284,7 @@ theorem reno_multicore :
   obtain ⟨w, rounds⟩ := one_round r.c.marks
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log)
   let _ : Ord FelProof.Live.Lists.L := ⟨fun _ _ => .eq⟩
-  obtain ⟨after, point, whole⟩ := accepted_multicore accepts new (checks.driven accepts) (checks.agree accepts) rfl
+  obtain ⟨after, point, whole⟩ := accepted_multicore accepts ordered_is new (checks.driven accepts) (checks.agree accepts) rfl
     (started_up (HPCC := false) (SPRAY := false) (SWIFT := false) (horizon := 500#u64) (log := log) started start.out_eq)
     calls memory starts handed (fun t cut => by cases cut; decide) (delay := some 1#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl rounds
   exact ⟨w, after, rounds, point, whole⟩

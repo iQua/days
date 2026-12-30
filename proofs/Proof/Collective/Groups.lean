@@ -35,17 +35,19 @@ structure LookupOk {T : Type} (LI : scenario.compile.groups.Lookup T) (lookup : 
 /-- The documented rules for one dependent's `after` list `names`: each name listed once and
 known, a listed collective with at least two ranks, each listed group whose hosts are not the
 dependent's own list meets a start, every start runs a listed group unless one runs on the
-dependent's own list, and a collective with a list follows a compute group. -/
-structure Rules (F : String → Option scenario.compile.groups.Found) (names : List String)
+dependent's own list. A rendezvous may gate a subset of its hosts. A collective with a list follows a compute group. -/
+structure GroupRules (rendezvous : Bool) (F : String → Option scenario.compile.groups.Found) (names : List String)
     (hosts starts : List Nat) (collective : Bool) : Prop where
   once : names.Nodup
   known : ∀ nm ∈ names, ∃ f, F nm = some f ∧ staged f
   meets : ∀ nm ∈ names, ∀ f, F nm = some f → theirsOf f ≠ hosts →
     ∃ h ∈ starts, h ∈ theirsOf f
-  covers : names ≠ [] → (∀ nm ∈ names, ∀ f, F nm = some f → theirsOf f ≠ hosts) →
+  covers : rendezvous = false → names ≠ [] → (∀ nm ∈ names, ∀ f, F nm = some f → theirsOf f ≠ hosts) →
     ∀ h ∈ starts, ∃ nm ∈ names, ∃ f, F nm = some f ∧ h ∈ theirsOf f
   gated : collective = true → names ≠ [] →
     ∃ nm ∈ names, ∃ f, F nm = some f ∧ isComputeFound f = true
+
+abbrev Rules := GroupRules false
 
 /-! ## The small loops -/
 
@@ -323,12 +325,12 @@ theorem take_succ_eq {α} (l : List α) (i : Nat) (h : i < l.length) :
 /-- The final checks once every name is read. -/
 theorem dependent_final {T : Type} (LI : scenario.compile.groups.Lookup T) (lookup : T)
     (F : String → Option scenario.compile.groups.Found) (hL : LookupOk LI lookup F)
-    (names : Slice String) (collective : Bool) (hosts starts : Slice U64) (fc : Bool)
+    (names : Slice String) (collective rendezvous : Bool) (hosts starts : Slice U64) (fc : Bool)
     (others : alloc.vec.Vec (alloc.vec.Vec U64))
     (inv : DepInv LI lookup F names.val (ulist hosts.val) (ulist starts.val) fc others) :
-    ∃ r, scenario.compile.groups.dependent_loop LI lookup names collective hosts starts fc
+    ∃ r, scenario.compile.groups.dependent_loop LI lookup names collective rendezvous hosts starts fc
         others (UScalar.ofNatCore names.val.length (by have := names.property; scalar_tac)) =
-      ok r ∧ (r = .Ok () ↔ Rules F names.val (ulist hosts.val) (ulist starts.val) collective) := by
+      ok r ∧ (r = .Ok () ↔ GroupRules rendezvous F names.val (ulist hosts.val) (ulist starts.val) collective) := by
   rw [scenario.compile.groups.dependent_loop.eq_def]
   have nl : ¬ (UScalar.ofNatCore names.val.length (by have := names.property; scalar_tac) :
       Usize) < Slice.len names := by
@@ -373,9 +375,15 @@ theorem dependent_final {T : Type} (LI : scenario.compile.groups.Lookup T) (look
           F nm = some f ∧ h ∈ theirsOf f),
       (collective = true → names.val ≠ [] →
         ∃ nm ∈ names.val, ∃ f, F nm = some f ∧ isComputeFound f = true) →
-      Rules F names.val (ulist hosts.val) (ulist starts.val) collective :=
-    fun cov g => ⟨inv.once, inv.known, inv.meets, cov, g⟩
-  simp only [alloc.vec.Vec.is_empty, bind_ok]
+      GroupRules rendezvous F names.val (ulist hosts.val) (ulist starts.val) collective :=
+    fun cov g => ⟨inv.once, inv.known, inv.meets, fun _ => cov, g⟩
+  cases rendezvous
+  case true =>
+    obtain ⟨r, hr, rv⟩ := gated
+    refine ⟨r, hr, ?_⟩
+    rw [rv]
+    exact ⟨fun g => ⟨inv.once, inv.known, inv.meets, by simp, g⟩, fun h => h.gated⟩
+  simp only [Bool.false_eq_true, ite_false, alloc.vec.Vec.is_empty, bind_ok]
   by_cases he : others.length = 0
   · simp only [he, decide_true, ite_true]
     obtain ⟨r, hr, rv⟩ := gated
@@ -440,7 +448,7 @@ theorem dependent_final {T : Type} (LI : scenario.compile.groups.Lookup T) (look
         intro h hh
         have hne : names.val ≠ [] := by
           intro e; rw [e] at lv; simp at lv; exact he (by simpa [alloc.vec.Vec.length] using lv)
-        exact (members h).mpr (R.covers hne other h (by simpa using hh))
+        exact (members h).mpr (R.covers rfl hne other h (by simpa using hh))
     · simp only [hlen, ite_false]
       obtain ⟨r, hr, rv⟩ := gated
       refine ⟨r, hr, ?_⟩
@@ -525,14 +533,14 @@ theorem DepInv.extend {T : Type} {LI : scenario.compile.groups.Lookup T} {lookup
 accepts a dependent's list exactly when it meets the documented rules. -/
 theorem dependent_loop_spec {T : Type} (LI : scenario.compile.groups.Lookup T) (lookup : T)
     (F : String → Option scenario.compile.groups.Found) (hL : LookupOk LI lookup F)
-    (names : Slice String) (collective : Bool) (hosts starts : Slice U64) :
+    (names : Slice String) (collective rendezvous : Bool) (hosts starts : Slice U64) :
     ∀ (index : Usize) (fc : Bool) (others : alloc.vec.Vec (alloc.vec.Vec U64)),
       index.val ≤ names.val.length →
       DepInv LI lookup F (names.val.take index.val) (ulist hosts.val) (ulist starts.val) fc
         others →
-      ∃ r, scenario.compile.groups.dependent_loop LI lookup names collective hosts starts fc
+      ∃ r, scenario.compile.groups.dependent_loop LI lookup names collective rendezvous hosts starts fc
           others index = ok r ∧
-        (r = .Ok () ↔ Rules F names.val (ulist hosts.val) (ulist starts.val) collective) := by
+        (r = .Ok () ↔ GroupRules rendezvous F names.val (ulist hosts.val) (ulist starts.val) collective) := by
   intro index fc others hle inv
   by_cases hl : index.val < names.val.length
   · rw [scenario.compile.groups.dependent_loop.eq_def]
@@ -543,7 +551,7 @@ theorem dependent_loop_spec {T : Type} (LI : scenario.compile.groups.Lookup T) (
     have tk := take_succ_eq names.val index.val hl
     have notRules_once : ∀ i (hi : i < names.val.length), i = index.val →
         names.val[i] ∈ names.val.take i →
-        ¬ Rules F names.val (ulist hosts.val) (ulist starts.val) collective := by
+        ¬ GroupRules rendezvous F names.val (ulist hosts.val) (ulist starts.val) collective := by
       intro i hi ei hin R
       subst ei
       have nd := R.once
@@ -583,7 +591,7 @@ theorem dependent_loop_spec {T : Type} (LI : scenario.compile.groups.Lookup T) (
               let b1 ← scenario.compile.groups.same_hosts th hosts
               if b1 = true then do
                   let index1 ← index + 1#usize
-                  scenario.compile.groups.dependent_loop LI lookup names collective hosts starts
+                  scenario.compile.groups.dependent_loop LI lookup names collective rendezvous hosts starts
                     fc' others index1
                 else do
                   let sorted ← LI.sorted lookup th
@@ -591,10 +599,10 @@ theorem dependent_loop_spec {T : Type} (LI : scenario.compile.groups.Lookup T) (
                   if b2 = true then do
                       let others1 ← alloc.vec.Vec.push others sorted
                       let index1 ← index + 1#usize
-                      scenario.compile.groups.dependent_loop LI lookup names collective hosts
+                      scenario.compile.groups.dependent_loop LI lookup names collective rendezvous hosts
                         starts fc' others1 index1
                     else ok (core.result.Result.Err (scenario.compile.groups.Unmet.Disjoint index)))
-              = ok r ∧ (r = .Ok () ↔ Rules F names.val (ulist hosts.val) (ulist starts.val)
+              = ok r ∧ (r = .Ok () ↔ GroupRules rendezvous F names.val (ulist hosts.val) (ulist starts.val)
                 collective) := by
           intro th thv fc' hfc hs
           rw [same_hosts_spec]
@@ -604,7 +612,7 @@ theorem dependent_loop_spec {T : Type} (LI : scenario.compile.groups.Lookup T) (
             have inv' := inv.extend x hrep f hF hs
               (fun hne => absurd (thv ▸ eq) hne) others (by simp [← thv, eq])
             rw [← take2, ← hfc] at inv'
-            exact dependent_loop_spec LI lookup F hL names collective hosts starts i2 fc' others
+            exact dependent_loop_spec LI lookup F hL names collective rendezvous hosts starts i2 fc' others
               (by simp at i2v; omega) inv'
           · simp only [eq, decide_false, Bool.false_eq_true, ite_false]
             obtain ⟨v, hv, vlen, vc⟩ := hL.sorted th
@@ -626,7 +634,7 @@ theorem dependent_loop_spec {T : Type} (LI : scenario.compile.groups.Lookup T) (
                   rw [← thv]; simp only [eq, ite_false]
                   exact ⟨v, o1v, fun h => by rw [vc h, thv]⟩)
               rw [← take2, ← hfc] at inv'
-              exact dependent_loop_spec LI lookup F hL names collective hosts starts i2 fc' o1
+              exact dependent_loop_spec LI lookup F hL names collective rendezvous hosts starts i2 fc' o1
                 (by simp at i2v; omega) inv'
             · simp only [mt, decide_false, Bool.false_eq_true, ite_false]
               refine ⟨.Err (.Disjoint index), by simp, ?_⟩
@@ -654,17 +662,17 @@ theorem dependent_loop_spec {T : Type} (LI : scenario.compile.groups.Lookup T) (
       UScalar.eq_of_val_eq (by simp [e])
     rw [e, List.take_length] at inv
     rw [ie]
-    exact dependent_final LI lookup F hL names collective hosts starts fc others inv
+    exact dependent_final LI lookup F hL names collective rendezvous hosts starts fc others inv
 termination_by index => names.val.length - index.val
 decreasing_by all_goals (simp_wf; scalar_tac)
 
 theorem dependent_spec {T : Type} (LI : scenario.compile.groups.Lookup T) (lookup : T)
     (F : String → Option scenario.compile.groups.Found) (hL : LookupOk LI lookup F)
-    (names : Slice String) (collective : Bool) (hosts starts : Slice U64) :
-    ∃ r, scenario.compile.groups.dependent LI lookup (hosts, starts) names collective = ok r ∧
-      (r = .Ok () ↔ Rules F names.val (ulist hosts.val) (ulist starts.val) collective) := by
+    (names : Slice String) (collective rendezvous : Bool) (hosts starts : Slice U64) :
+    ∃ r, scenario.compile.groups.dependent LI lookup (hosts, starts) names collective rendezvous = ok r ∧
+      (r = .Ok () ↔ GroupRules rendezvous F names.val (ulist hosts.val) (ulist starts.val) collective) := by
   unfold scenario.compile.groups.dependent
-  apply dependent_loop_spec LI lookup F hL names collective hosts starts 0#usize false _ (by simp)
+  apply dependent_loop_spec LI lookup F hL names collective rendezvous hosts starts 0#usize false _ (by simp)
   refine ⟨by simp, by simp, by simp, by simp, by simp [keptSets, alloc.vec.Vec.new], ?_⟩
   intro j hj; simp [alloc.vec.Vec.new] at hj
 

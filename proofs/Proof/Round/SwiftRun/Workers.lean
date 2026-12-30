@@ -22,6 +22,15 @@ def opened (n : image.NodeDescriptor) (resident : List image.PacketDescriptor) :
   | .Ok x => ok x
   | .Err _ => fail .panic
 
+/-- A successful evaluation witnesses the call of the shipped local constructor. -/
+theorem opened_ok {n : image.NodeDescriptor} {ps : List image.PacketDescriptor} {x : Start.State} (run : opened n ps = ok x) :
+    scalar.TransitionState.new_local (TcpProof.Bank.Model.iterator image.PacketDescriptor) compiled n ps (lit []) .Summary = ok (.Ok x) := by
+  unfold opened at run
+  obtain ⟨r, new, same⟩ := Start.bound run
+  cases r with
+  | Err => simp at same
+  | Ok => cases Start.same same; exact new
+
 evaluation local0 := opened { id := #0, kind := .Host, state_slot := #0 } [packets[0]] using [opened, table_built, TcpProof.Bank.Model.iterator, host_again, switch_again, Reno.Whole.part_lit, List.slice, Reno.Whole.owner_lit, Reno.Whole.single_lit]
 evaluation local1 := opened { id := #1, kind := .Host, state_slot := #1 } [packets[1]] using [opened, table_built, TcpProof.Bank.Model.iterator, host_again, switch_again, Reno.Whole.part_lit, List.slice, Reno.Whole.owner_lit, Reno.Whole.single_lit]
 evaluation local2 := opened { id := #2, kind := .Switch, state_slot := #0 } [] using [opened, table_built, TcpProof.Bank.Model.iterator, host_again, switch_again, Reno.Whole.part_lit, List.slice, Reno.Whole.owner_lit, Reno.Whole.single_lit]

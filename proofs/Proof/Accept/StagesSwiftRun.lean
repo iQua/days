@@ -93,7 +93,7 @@ theorem checks : Checks compiled written where
   hosts := by look []
   switches := by look []
 
-theorem accepts : Accepted false false true compiled written := accepted_with noted_at (imagePath_off rfl) (.off rfl)
+theorem accepts : Accepted false false true false compiled written := accepted_with noted_at (imagePath_off rfl) (.off rfl)
 
 /-! ## The start and the two steps -/
 
@@ -148,7 +148,7 @@ theorem swift_run :
     look [descriptor] at member
     rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> first | rfl | exact absurd target (by decide)
   subst here
-  obtain ⟨_, _, p⟩ := accepts.premises.1
+  obtain ⟨_, p⟩ := accepts.premises.1
   obtain ⟨swift, seq, number, tick⟩ := OnSpec.swift_ticks p accepts.checked start' (checks.driven accepts) init run List.mem_cons_self (a := one.event) rfl (token := packets[1])
     (by look [imported, isTcpData]) (by rfl) (by look [HostArm.kindOf]) (s₀ := hosts[1]) (i := 0) (g₀ := hosts[1].generators.val[0]'(by look [])) (by look []) (by look []) (by look []) rfl
   exact ⟨_, _, _, seq, rfl, number, swift, tick⟩

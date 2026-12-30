@@ -1,6 +1,6 @@
 import Proof.Dispatch.ArmSpec
 import Proof.Dispatch.Fresh
-import Proof.Dispatch.Facts
+import Proof.Dispatch.LinkCopy
 import Proof.Dispatch.PfcChoice
 
 /-! # The invariant of all arms, and what the two completion arms share
@@ -76,7 +76,7 @@ theorem _root_.DispatchProof.Model.Completes.resides {X T V W : Type} {reads : R
     (call : Completes image disc h n a mark (s.localState n) seq rows req r)
     (same : ∀ p, reads.content y p = reads.content x p)
     (logs : reads.once x → (∀ p, reads.listed x p → Below image reads.counter s p) →
-      reads.once y ∧ ∀ p, reads.listed y p → reads.listed x p ∨ p ∈ r.nextState.serviceQueue) :
+      reads.once y ∧ ∀ p, reads.listed y p → reads.listed x p ∨ p ∈ r.nextState.serviceQueue ∧ n.kind = .host) :
     Resides image reads x y s n (wire a mark) r := by
   obtain ⟨done, queue, _, free, _, child⟩ := call.shape
   have done : (wire a mark).kind = .txComplete := congrArg kind done
@@ -125,7 +125,7 @@ def Inv (sentBits : SentBits) (image : SimulationImage (family (Role H))) (hosts
     (good : Kept → Prop) (course : Course) (payloads : RoleState (family (Role H)) .host → Nat)
     (reached : Reached H) (x : Rust) (s : MachineState (family (Role H))) : Prop :=
   Real (storage sentBits hosts) x ∧ Good sentBits hosts good x ∧ Sound image s ∧ OnCourse image course s ∧
-    Ticking image s ∧ Issued image (counters payloads) s ∧ Lining image s ∧ reached x s
+    Ticking image s ∧ Issued image (counters payloads) s ∧ (Lining image s ∧ SavedCopies image x s) ∧ reached x s
 
 /-! ## One completion, in rows -/
 
@@ -150,6 +150,7 @@ structure Released {k : NodeKind} (S : Storage Rust (Role H)) (x y : Rust) (slot
   room : reserved R next = true → seq.val < U64.max
   sent : out.val = if reserved R next then
     [(Host.wake { a with payload := next.getD a.payload } seq).event] else []
+  raw : FinishedAt x.packets y.packets a.payload.val
   stored : packets x a.payload.val = some e
   table : packets y = fun p => if p = a.payload.val then
     (if e.resident.transmitters = 1 ∧ e.resident.terminal = true then none
@@ -163,7 +164,7 @@ structure Released {k : NodeKind} (S : Storage Rust (Role H)) (x y : Rust) (slot
   records : HostArm.held y = HostArm.held x
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
   timers : S.timers y = S.timers x
-  wrote : Completion.Wrote [.departed e.descriptor a.key] x y
+  wrote : Completion.Wrote [.departed (transmitted x a.payload.val e.descriptor) a.key] x y
 
 /-- The completion shows the same packets. One that it drops had ended. -/
 theorem Released.content {k : NodeKind} {S : Storage Rust (Role H)} {x y : Rust} {slot : Nat} {a : Raw}
@@ -201,6 +202,25 @@ theorem Released.same (p : Nat) (e' : StoreSpec.Entry RustTime.image.PacketDescr
     · obtain rfl := Option.some.inj now; exact ⟨e, E.stored, .refl _⟩
   · simp only [here, ite_false] at now; exact ⟨e', now, .refl _⟩
 
+/-- Two distinct rows cannot account for a single transmitter. -/
+private theorem Released.more (real : Real (storage sentBits hosts) x) (j : NodeKind) (i : Nat)
+    (r : Row (Role H j)) (at' : ((storage sentBits hosts).rows x j)[i]? = some r)
+    (other : ¬(j = k ∧ i = slot)) (sends : r.busy = some a.payload.val) :
+    e.resident.transmitters ≠ 1 := by
+  intro last
+  have most := real.counted _ e E.stored
+  have one := countP_one (P := fun r => decide (r.busy = some a.payload.val)) at'
+    (by simpa using sends)
+  have mine := countP_one (P := fun r => decide (r.busy = some a.payload.val)) E.old
+    (by simpa using E.busy)
+  simp only [serving, last] at most
+  by_cases kinds : j = k
+  · subst kinds
+    have two := countP_two (P := fun r => decide (r.busy = some a.payload.val)) at' E.old
+      (fun eq => other ⟨rfl, eq⟩) (by simpa using sends) (by simpa using E.busy)
+    cases j <;> omega
+  · cases j <;> cases k <;> first | exact kinds rfl | omega
+
 /-- **The shared packet table.** No other LP decodes a packet this one drops. -/
 theorem Released.others (real : Real (storage sentBits hosts) x) (j : NodeKind) (i : Nat)
     (r : Row (Role H j)) (at' : ((storage sentBits hosts).rows x j)[i]? = some r)
@@ -217,20 +237,29 @@ theorem Released.others (real : Real (storage sentBits hosts) x) (j : NodeKind) 
       rcases List.mem_append.mp mem with waits | sends
       · exact real.idle _ e E.stored gone.2 j r (List.mem_of_getElem? at') waits
       · have sends : r.busy = some a.payload.val := by simpa using sends
-        have most := real.counted _ e E.stored
-        have one := countP_one (P := fun r => decide (r.busy = some a.payload.val)) at'
-          (by simpa using sends)
-        have mine := countP_one (P := fun r => decide (r.busy = some a.payload.val)) E.old
-          (by simpa using E.busy)
-        simp only [serving, gone.1] at most
-        by_cases kinds : j = k
-        · subst kinds
-          have two := countP_two (P := fun r => decide (r.busy = some a.payload.val)) at' E.old
-            (fun eq => other ⟨rfl, eq⟩) (by simpa using sends) (by simpa using E.busy)
-          cases j <;> omega
-        · cases j <;> cases k <;> first | exact kinds rfl | omega
+        exact E.more real j i r at' other sends gone.1
     · rfl
   · simp [here]
+
+/-- Clearing an upstream length cannot change a different busy slot. -/
+theorem Released.others_active {s : MachineState (family (Role H))}
+    (real : Real (storage sentBits hosts) x) (copies : SavedCopies image x s) (j : NodeKind) (i : Nat)
+    (r : Row (Role H j)) (at' : ((storage sentBits hosts).rows x j)[i]? = some r)
+    (other : ¬(j = k ∧ i = slot)) (p : Nat) (mem : p ∈ r.busy.toList) :
+    ((storage sentBits hosts).table y).serving p = ((storage sentBits hosts).table x).serving p := by
+  change (packets y p).map (active y p) = (packets x p).map (active x p)
+  by_cases here : p = a.payload.val
+  · subst p
+    have more := E.more real j i r at' other (by simpa using mem)
+    have zero : saved x.packets a.payload.val = 0#u32 := by
+      by_contra h
+      exact more (copies.single _ e E.stored h).1
+    rw [E.table]
+    beta_reduce
+    rw [ite_eq_left rfl, ite_eq_right (fun h => more h.1), E.stored, Option.map_some, Option.map_some,
+      active_zero (copies.cleared E.raw), active_zero zero]
+    rfl
+  · exact active_same (E.raw.other p here)
 
 /-- **`Real` survives a completion.** -/
 theorem Released.real (real : Real (storage sentBits hosts) x) : Real (storage sentBits hosts) y := by
@@ -295,7 +324,7 @@ end Rows
 
 /-- The decoded input of an arm is the row at its slot. -/
 theorem input {before : MachineState (family (Role H))} {m : NodeDescriptor} {R : Row (Role H m.kind)}
-    {t : Nat → Option Model.Resident} {rows : List (Row (Role H m.kind))}
+    {t : Model.Table} {rows : List (Row (Role H m.kind))}
     (read : (rows.map (decode (R := Role H) t))[m.stateSlot]? = some (before.localState m))
     (old : rows[m.stateSlot]? = some R) : before.localState m = decode t R := by
   rw [List.getElem?_map, old] at read
@@ -304,16 +333,16 @@ theorem input {before : MachineState (family (Role H))} {m : NodeDescriptor} {R 
 /-- **A completion records the same in both.** The bit of the table may be newer than that of the event;
     the record then has it already. -/
 theorem departed_booked {image : SimulationImage (family (Role H))} {a : Raw} {mark : Bool} {d : RustTime.image.PacketDescriptor}
-    {s : MachineState (family (Role H))} (identity : image.packetIdentity a.payload.val =
+    {s : MachineState (family (Role H))} (identity : image.wirePacket (wire a mark) =
       ⟨a.payload.val, (factsOf d).flow.val, (factsOf d).size.val, (factsOf d).kind⟩)
     (named : d.id.val = a.payload.val) (wf : MachineWellFormed image s)
     (bit : d.ecn_marked = mark ∨ Trace.Marked s.observedPackets a.payload.val) :
     Ledger.Booked HostArm.kindOf s.observedPackets [.departed d a.key]
-      { summary := Trace.departed (image.packetIdentity a.payload.val).sizeBytes
-        packets := [(image.packetIdentity a.payload.val).toDescriptor mark]
+      { summary := Trace.departed (image.wirePacket (wire a mark)).sizeBytes
+        packets := [(image.wirePacket (wire a mark)).toDescriptor mark]
         departures := [⟨(wire a mark).key, a.payload.val, (wire a mark).key.timeNs⟩], arrivals := [] } := by
   have base : Trace.descriptor HostArm.kindOf d =
-      { (image.packetIdentity a.payload.val).toDescriptor mark with ecnMarked := d.ecn_marked } := by
+      { (image.wirePacket (wire a mark)).toDescriptor mark with ecnMarked := d.ecn_marked } := by
     rw [identity]; simp only [Trace.descriptor, PacketIdentity.toDescriptor, named]; rfl
   refine ⟨?_, fun sorted => ?_, ?_, rfl⟩
   · rw [identity]
@@ -350,7 +379,7 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     (E : Released (storage sentBits hosts) x y m.stateSlot a R N next e seq children)
     (token : next.map (·.val) = disc.token m.kind R.rest a R.queue
       (R.queue.map fun p => ((storage sentBits hosts).table x p).map Resident.seen))
-    (finish : N.rest = disc.finish m.kind R.rest [some (resident e).seen] a)
+    (finish : N.rest = disc.finish m.kind R.rest [some (active x a.payload.val e)] a)
     (fine : Good sentBits hosts good y)
     (counts : counters payloads (decode (R := Role H) ((storage sentBits hosts).table x) R) ≤
       counters payloads (decode (R := Role H) ((storage sentBits hosts).table y) N))
@@ -361,8 +390,10 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     (told : (∀ e ∈ children.val, e.key.origin_node.val = m.id ∧
       before.nextOriginSeq m.id ≤ e.key.origin_seq.val) → ∀ e ∈ children.val,
         marks e = (reads (H := H) SPRAY net fits payloads).bit y e)
-    (identity : image.packetIdentity a.payload.val =
-      ⟨a.payload.val, (factsOf e.descriptor).flow.val, (factsOf e.descriptor).size.val, (factsOf e.descriptor).kind⟩)
+    {source : Nat → Option CutSource} {oldHeader newHeader known : Nat → Prop} {events : List Event}
+    (call : CutCall image course source before m (wire a (marks a)) events oldHeader newHeader known)
+    (names : reserved R next = true → (next.getD a.payload).val ∈ R.queue ∨
+      m.kind = .host ∧ next.getD a.payload = a.payload)
     (stays : ∀ {seq rows req r}, Completes image disc h m a (marks a) (before.localState m) seq rows req r →
       seq.val = before.nextOriginSeq m.id → children.val = rows.map Recorded.event →
       (∀ row ∈ rows, marks row.event = row.marked) → (storage sentBits hosts).timers y = req.toList →
@@ -371,7 +402,7 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
       reached y (materializeScalarResult image m (project marks a) r before)) :
     ∃ seq rows req r, Shown buf image (Completes image disc) marks before x y m h a children
       seq rows req r := by
-  obtain ⟨_, range, real, _, sound, on, ticking, issued, lining, _⟩ := sync.valid
+  obtain ⟨_, range, real, _, sound, on, ticking, issued, ⟨lining, copies⟩, _⟩ := sync.valid
   obtain ⟨id, k, place⟩ := m
   have doneW : (project marks a).kind = .txComplete := congrArg kind done
   have phase : a.key.phase.val = 1 := by
@@ -398,11 +429,24 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     intro i mem
     change (packets y i).map resident = (packets x i).map resident
     rw [E.table]; simp [show i ≠ a.payload.val from fun eq => absent (eq ▸ mem)]
-  have sending : p.serving = [some (resident e).seen] := by
-    have entry : (storage sentBits hosts).table x a.payload.val = some (resident e) :=
-      congrArg (Option.map resident) E.stored
-    change (R.busy.toList.map fun i => ((storage sentBits hosts).table x i).map Resident.seen) = _
-    rw [busyR]; simp [entry]
+  have sending : p.serving = [some (active x a.payload.val e)] := by
+    change R.busy.toList.map (fun i => (packets x i).map (active x i)) = _
+    rw [busyR]; simp [E.stored]
+  have order : Egress.CompletionOrder image mid a (marks a) R.queue seq reserve (next.getD a.payload) := by
+    have h := copies.completionOrder (token := next.getD a.payload) (reserve := reserve) (seq := seq)
+      ids call mem doneW phase (by rw [read]; exact names)
+    rw [read] at h
+    exact h
+  have use : CutHistory.PortUse image mid (project marks a) (before.localState mid) result := by
+    intro sw c inside _ _
+    simp only [result, Egress.finishFrame] at inside
+    split at inside
+    · rename_i sending
+      obtain rfl := List.mem_singleton.mp inside
+      rcases names sending with queued | ⟨host, _⟩
+      · exact .inl (by rw [read]; exact queued)
+      · exact absurd (host.symm.trans sw) (by decide)
+    · contradiction
   have written : decode (R := Role H) ((storage sentBits hosts).table y) N = result.nextState := by
     have waitingN : (R.queue.map fun i => ((storage sentBits hosts).table y i).map Resident.seen) =
         R.queue.map fun i => ((storage sentBits hosts).table x i).map Resident.seen :=
@@ -431,14 +475,15 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
   have body : Completes image disc h mid a (marks a) (before.localState mid) seq
       (if reserve then [Host.wake { a with payload := next.getD a.payload } seq] else []) none
       result := by
-    refine ⟨p, R.queue, marked, next, reserve, mem, owner, done, role, phase, E.room, ?_, snapshot, ?_,
+    refine ⟨p, R.queue, marked, next, reserve, mem, owner, done, role, phase, ⟨E.room, order⟩, ?_, snapshot, ?_,
       token, rfl, rfl, rfl, rfl⟩
     · rw [read]; simp only [decode, busyR, p, marked, Option.toList_some]
     · rw [read]; exact holds
   have stateN : Wrote (storage sentBits hosts) x y mid N :=
     { own := E.own
       kinds := E.kinds
-      others := fun j i r at' other => .of fun i' mem => E.others real j i r at' other i' mem }
+      others := fun j i r at' other => .of (E.others real j i r at' other)
+        (E.others_active real copies j i r at' other) }
   have declared := cursorAt_declared (S := storage sentBits hosts) ids range mem
   have size : (if reserve then [Host.wake { a with payload := next.getD a.payload } seq]
       else []).length = if reserve then 1 else 0 := by cases reserve <;> rfl
@@ -465,6 +510,9 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
     cases on : reserve <;> simp only [on, ite_true, Bool.false_eq_true, ite_false, List.mem_singleton,
       List.not_mem_nil] at inside
     subst inside; exact told
+  have identity : image.wirePacket (wire a (marks a)) =
+      copyOf a.payload.val (transmitted x a.payload.val e.descriptor) :=
+    copies.serving _ live.1 doneW e E.stored
   refine ⟨seq, _, none, result, ⟨body, start, batch, marked', ?_, ?_, ?_, ?_, fun sees => ?_, .none E.paths (firstSent_own (fun q inside => ?_) (.inr doneW))⟩⟩
   rotate_right
   · obtain rfl := List.mem_singleton.mp inside
@@ -496,7 +544,9 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
       · intro c inside kind'
         rw [(body.shape.2.2.2.2.2 c inside).1] at kind'; cases kind'
     rw [rest']
-    refine ⟨stateN.range range, E.real real, fine, ?_, on', ?_, issued', lining.step (written ▸ lined),
+    refine ⟨stateN.range range, E.real real, fine, ?_, on', ?_, issued',
+      ⟨lining.step (written ▸ lined), copies.finish wf.1 live.1 doneW
+        (fun c child => ⟨(body.shape.2.2.2.2.2 c child).1, (body.shape.2.2.2.2.2 c child).2.2⟩) E.raw⟩,
       stays body cursor batch marked' (E.timers.trans sync.valid.1)
         (stores still E.net E.quiet E.paths E.store E.same (by rw [read, ← written]; exact counts)
           (fun p waits => body.shape.2.1 ▸ waits) (fun _ _ _ => .inl (by rw [E.records]))
@@ -509,19 +559,21 @@ theorem Released.shown {A Y : Type} {d : Driver A Rust Y} {disc : Discipline (Ro
           (fun c inside kind => by
             have idle := (body.shape.2.2.2.2.2 c inside).1
             rw [kind] at idle; cases idle)
-          mem (body.resides (reads := reads SPRAY net fits payloads) (x := x) (y := y) fun p => congrFun E.content p)) moves⟩
+          mem use (body.resides (reads := reads SPRAY net fits payloads) (x := x) (y := y) fun p => congrFun E.content p)) moves⟩
     · exact sound.step wf.1 ids mem live.1 owner
         (Completes.effects oracle body before).wire body.keeps
     · exact ticking.step wf.1 mem live.1 (least_first live)
         ⟨written ▸ clock, written ▸ behind, fun c inside => (body.shape.2.2.2.2.2 c inside).2.2.ge⟩
   · -- Rust records the packet with the CE bit that the table has now.
-    have named : e.descriptor.id.val = a.payload.val := stored_id real.store E.stored
+    have named : (transmitted x a.payload.val e.descriptor).id.val = a.payload.val := by
+      rw [transmitted_id]; exact stored_id real.store E.stored
     have bit := sees.serves _ live.1 doneW e E.stored
-    refine Reports.step sees wf (es := [.departed e.descriptor a.key]) (departed_booked identity named wf bit) E.wrote ?_
+    refine Reports.step sees wf (es := [.departed (transmitted x a.payload.val e.descriptor) a.key])
+      (departed_booked identity named wf (by rw [transmitted_mark]; exact bit)) E.wrote ?_
       fun c inside kind' => by rw [(body.shape.2.2.2.2.2 c inside).1] at kind'; cases kind'
     intro p e' stored
-    have own : ((image.packetIdentity a.payload.val).toDescriptor (marks a)).id = a.payload.val := by rw [identity]; rfl
-    have sole : ∀ q ∈ result.observedPackets, q = (image.packetIdentity a.payload.val).toDescriptor (marks a) :=
+    have own : ((image.wirePacket (wire a (marks a))).toDescriptor (marks a)).id = a.payload.val := by rw [identity]; rfl
+    have sole : ∀ q ∈ result.observedPackets, q = (image.wirePacket (wire a (marks a))).toDescriptor (marks a) :=
       fun q mem => List.mem_singleton.mp mem
     rw [E.table] at stored
     by_cases here' : p = a.payload.val

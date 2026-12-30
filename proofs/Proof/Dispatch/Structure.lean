@@ -66,5 +66,6 @@ structure Residual (image : SimulationImage S) : Prop where
   stores : InitialPacketStoresWellFormed image
   reserved : InitialOriginSequencesReserved image
   marks : InitialMarksValid image
+  copies : InitialCopiesValid image
 
 end DispatchProof

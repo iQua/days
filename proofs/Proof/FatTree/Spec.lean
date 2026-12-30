@@ -62,6 +62,10 @@ switch hop, down to the target host.
   priority, ring channel 0, random pairing and a disabled RoCE window add no
   words, so flows without these features keep their hashes. The TCP tags spell
   `TPC_RENO`, `TPC_CUBI` and `TPC_DCTC` (the per-flow DCTCP profile of RFC 8257 §4.1).
+  Selective acknowledgement inserts `TCP_SACK` immediately before the controller tag.
+  Swift contributes its 15 settings. Only when PLB is enabled, append the tag
+  `PLB_CFG`, the target multiplier and congestion threshold in Q16, then the
+  consecutive-round threshold.
 * The feedback (ACKs and NACKs) follows the reversed forward path. A real
   fabric would hash the reverse header independently.
 * A routed flow whose source or target host attaches to a switch other than an
@@ -246,11 +250,15 @@ structure Swift where
   ema : Nat
   rxTarget : Nat
   feedbackPriority : Nat
+  plb : Option (Nat × Nat × Nat) := none
 
 def Swift.words (s : Swift) : List Nat :=
   [s.baseTarget, s.hop, s.flowScale, s.minCwnd, s.maxCwndPackets, s.initialCwnd,
     s.rxPackets, s.rxBytes, s.rxServiceBps, s.ai, s.beta, s.maxCut, s.ema,
-    s.rxTarget, s.feedbackPriority]
+    s.rxTarget, s.feedbackPriority] ++
+    match s.plb with
+    | none => []
+    | some (multiplier, threshold, attempts) => [tag "PLB_CFG", multiplier, threshold, attempts]
 
 structure Hpcc where
   baseRttNs : Nat
@@ -311,9 +319,9 @@ inductive Termination where
 /-- The transports of a fat-tree flow key. -/
 inductive Kind where
   | constant
-  | reno
-  | cubic
-  | dctcp
+  | reno (sack : Bool)
+  | cubic (sack : Bool)
+  | dctcp (sack : Bool)
   | roce (r : Roce)
 
 structure Traffic where
@@ -330,9 +338,9 @@ def Traffic.words (t : Traffic) : List Nat :=
     | .duration ns => [tag "DURATION", ns]) ++
   (match t.kind with
     | .constant => []
-    | .reno => [tag "TPC_RENO"]
-    | .cubic => [tag "TPC_CUBI"]
-    | .dctcp => [tag "TPC_DCTC"]
+    | .reno sack => (if sack then [tag "TCP_SACK"] else []) ++ [tag "TPC_RENO"]
+    | .cubic sack => (if sack then [tag "TCP_SACK"] else []) ++ [tag "TPC_CUBI"]
+    | .dctcp sack => (if sack then [tag "TCP_SACK"] else []) ++ [tag "TPC_DCTC"]
     | .roce r => r.words)
 
 inductive Pairing where

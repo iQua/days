@@ -1,5 +1,6 @@
 import Proof.Accept.Readers
 import Proof.Dispatch.HostCard
+import Proof.Dispatch.PauseSound
 import Proof.Dispatch.Unrecorded
 import Proof.Swift.Validate
 

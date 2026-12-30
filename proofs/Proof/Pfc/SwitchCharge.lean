@@ -21,7 +21,7 @@ structure Billed {K : Type} (contents : K → List U64) (b : pfc.egress.Buffer K
     (cursor : U64) (q : List Traffic) (x : Traffic) (a : Threshold.Arrival)
     (bill : Charge) (actual : Threshold.Signals)
     (out : pfc.egress.Admission) (b' : pfc.egress.Buffer K) (drops : U64) : Prop where
-  choice : out.choice.map Threshold.policyAction = a.policy
+  choice : out.choice = a.policy.map Threshold.raw
   kept : out.kept = bill.kept
   mark : out.mark = bill.mark
   token : out.token.map UScalar.val = bill.token
@@ -67,7 +67,7 @@ theorem reserve_refines (counts : Counts ctrl sets m)
     cases Pfc.eligible m p.val <;> exact ⟨_, _, rfl, rfl, rfl⟩
 
 theorem flags (choice : Option QueueAdmissionAction)
-    : choice.map Threshold.policyAction = a.policy →
+    : choice = a.policy.map Threshold.raw →
     (match choice with
     | none => ok (none, false, false)
     | some action => do
@@ -75,11 +75,29 @@ theorem flags (choice : Option QueueAdmissionAction)
         | .Enqueue => ok (true, false)
         | .Mark => ok (true, true)
         | .Drop => ok (false, false)
+        | .High => ok (true, false)
+        | .Trim => ok (true, false)
       ok (choice, keep, mark)) =
       ok (choice, admitted a, decide (a.policy = some .mark)) := by
   intro view
-  rw [admitted, ← view]
-  rcases choice with _ | (_ | _ | _) <;> simp [Threshold.policyAction, bind_ok, uncurry]
+  rw [view, admitted]
+  rcases a.policy with _ | (_ | _ | _) <;> simp [Threshold.raw]
+
+private theorem ordinary_choice (choice : Option QueueAdmissionAction)
+    : choice = a.policy.map Threshold.raw →
+    (match choice with
+    | none => ok (none, false)
+    | some action => do
+      let high ← match action with
+        | .Enqueue => ok false
+        | .Mark => ok false
+        | .Drop => ok false
+        | .High => ok true
+        | .Trim => ok true
+      ok (choice, high)) = ok (choice, false) := by
+  intro view
+  rw [view]
+  rcases a.policy with _ | (_ | _ | _) <;> simp [Threshold.raw]
 
 abbrev Policy (T : Type) := core.ops.function.FnOnce T Unit Threshold.Decision
 
@@ -98,7 +116,7 @@ theorem charge_refines (counts : Counts ctrl sets m)
     {choice : Option QueueAdmissionAction} {signals : Threshold.Signals}
     (threshold : pfc.threshold.arrive policy (lookup b.ingresses l)
       (trigger e packet p) ctx = ok (.Ok (choice, signals), i))
-    (view : choice.map Threshold.policyAction = a.policy)
+    (view : choice = a.policy.map Threshold.raw)
     (output : Threshold.Output (lookup b.ingresses l) i p h signals a.update) :
     let bill := account (port m q busy pending cursor) link.isSome x a b.bytes.val drops.val
     ∃ result, pfc.egress.arrive lanes ctrl policy e 0#u64 packet flow l b
@@ -146,6 +164,10 @@ theorem charge_refines (counts : Counts ctrl sets m)
     obtain ⟨next, raw, gate, rawEq, nextEq⟩ :=
       reserve_refines counts h id priority link busy pending cursor q keep
     simp only [↓reduceIte, gate, bind_ok, uncurry]
+    conv =>
+      enter [1, result, 1, 1, 1]
+      tactic => exact ordinary_choice choice view
+    simp only [bind_ok, uncurry, Bool.false_eq_true, ↓reduceIte]
     have checked := U64.checked_add_bv_spec b.bytes packet.size_bytes
     have bounded : drops.val ≤ maxWord := U64.le_max _
     cases add : U64.checked_add b.bytes packet.size_bytes with

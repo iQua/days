@@ -164,7 +164,7 @@ theorem install_back {packet : Packet} {rec : hpcc.HpccPacketInt} {W' : Way} (A 
     cases control : q.pfc with
     | none => simp only [control, portRecords] at mem; cases mem
     | some c =>
-    rcases c with p | c | u | ⟨p, u⟩ | ⟨c, u⟩
+    rcases c with p | c | u | ⟨p, u⟩ | ⟨c, u⟩ | t | ⟨r, p, _ | u, t⟩
     · simp only [control, portRecords] at mem; cases mem
     · simp only [control, portRecords] at mem; cases mem
     · simp only [control, portRecords] at full
@@ -179,5 +179,11 @@ theorem install_back {packet : Packet} {rec : hpcc.HpccPacketInt} {W' : Way} (A 
       obtain ⟨run, full'⟩ := install_due full due
       refine ⟨_, ?_, done (c' := .CreditInt ⟨c, thinInt (without (W.port (home n).val slot.val) rec) u⟩) (by rw [control]) (by rw [control]; exact full')⟩
       simp only [bind_ok, image.SwitchQueueState.int_state_mut, thinControl, thinInt, uncurry, run, ite_true, whole']
+    · simp only [control, portRecords] at mem; cases mem
+    · simp only [control, portRecords] at mem; cases mem
+    · simp only [control, portRecords, Option.map_some, Option.getD_some] at full
+      obtain ⟨run, full'⟩ := install_due full due
+      refine ⟨_, ?_, done (c' := .Sack ⟨r, p, some (thinInt (without (W.port (home n).val slot.val) rec) u), t⟩) (by rw [control]; rfl) (by rw [control]; exact full')⟩
+      simp only [bind_ok, image.SwitchQueueState.int_state_mut, thinControl, thinInt, uncurry, run, ite_true, whole', Option.map_some]
 
 end LocalProof

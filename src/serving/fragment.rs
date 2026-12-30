@@ -27,6 +27,7 @@ fn collective(
         uniform_floor: false,
         seeded,
         issue_ordinal: Some(ordinal),
+        rendezvous: None,
     })
 }
 

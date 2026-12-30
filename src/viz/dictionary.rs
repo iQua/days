@@ -106,7 +106,9 @@ fn packet_links(image: &SimulationImage, lps: &[Lp]) -> Result<Vec<Link>, String
                     queue.queue_capacity_packets,
                     u8::from(queue.queue_capacity_packets != 0),
                 ),
-                DropMarkPolicy::EcnRamp(policy) => (policy.capacity_bytes, 2),
+                DropMarkPolicy::EcnRamp(policy) | DropMarkPolicy::EcnRampAtDeparture(policy) => {
+                    (policy.capacity_bytes, 2)
+                }
             };
             egresses.insert(id, capacity);
         }
@@ -129,6 +131,15 @@ fn packet_links(image: &SimulationImage, lps: &[Lp]) -> Result<Vec<Link>, String
 }
 
 fn routes(image: &SimulationImage, links: &[Link]) -> Result<Vec<Route>, String> {
+    if image.trim_config().is_some() {
+        return Err("the viewer does not support switch.trim".to_owned());
+    }
+    if image.has_sack() {
+        return Err("the viewer does not support TCP SACK".to_owned());
+    }
+    if image.has_plb() {
+        return Err("the viewer does not support PLB".to_owned());
+    }
     if image.has_spray() {
         return Err("the viewer draws one route per flow and does not support Spray".to_owned());
     }
@@ -176,17 +187,20 @@ fn stages(image: &SimulationImage) -> Vec<Stage> {
         let Some(stage) = stage else { continue };
         let flow = generator.flow.0;
         stages.push(match stage.role {
-            StageRole::Collective(c) => Stage {
-                flow,
-                op: c.collective_id,
-                role: 0,
-                algorithm: c.algorithm as u8,
-                phase: c.phase as u8,
-                rank: c.rank,
-                channel: c.channel,
-                step: c.step,
-                stream: stream(StageOperation::Collective(c.collective_id)),
-            },
+            StageRole::Collective(c) => {
+                let (phase, channel, rank, step) = c.flow_position();
+                Stage {
+                    flow,
+                    op: c.collective_id,
+                    role: 0,
+                    algorithm: c.algorithm as u8,
+                    phase,
+                    rank,
+                    channel,
+                    step,
+                    stream: stream(StageOperation::Collective(c.collective_id)),
+                }
+            }
             StageRole::Compute(c) => Stage {
                 flow,
                 op: c.compute_id,
@@ -196,7 +210,10 @@ fn stages(image: &SimulationImage) -> Vec<Stage> {
                 rank: c.rank,
                 channel: 0,
                 step: 0,
-                stream: stream(StageOperation::Compute(c.compute_id)),
+                stream: stream(c.consumption_of().map_or(
+                    StageOperation::Compute(c.compute_id),
+                    StageOperation::Collective,
+                )),
             },
         });
     }
@@ -427,6 +444,10 @@ mod tests {
             wire::{Body, Decoder},
         };
         for (path, expected) in [
+            (
+                "configs/collective_rendezvous.toml",
+                vec![((0, 6), 36), ((0, 7), 36)],
+            ),
             (
                 "tests/fixtures/tree_witness.toml",
                 vec![((5, 4), 20), ((5, 5), 20)],

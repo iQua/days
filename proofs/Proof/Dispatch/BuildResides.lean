@@ -20,7 +20,7 @@ theorem Built.resides {reads : Reads (family R) X T V W} {x y : X}
     (call : Built image drafts h n a mark (s.localState n) seq rows req r p q marks from' to' d timers mid due dest next)
     (same : ∀ u, u ≠ d.packet.id.val → reads.content y u = reads.content x u)
     (logs : reads.once x → (∀ u, reads.listed x u → Below image reads.counter s u) →
-      reads.once y ∧ ∀ u, reads.listed y u → reads.listed x u ∨ u ∈ r.nextState.serviceQueue) :
+      reads.once y ∧ ∀ u, reads.listed y u → reads.listed x u ∨ u ∈ r.nextState.serviceQueue ∧ n.kind = .host) :
     Resides image reads x y s n (wire a mark) r := by
   obtain ⟨queue, idle, serves, arrival, done⟩ := call.goes
   obtain ⟨_, _, _, _, sent⟩ := call.sent

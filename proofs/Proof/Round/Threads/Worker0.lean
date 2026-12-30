@@ -30,7 +30,7 @@ theorem ran₂' : cpu.rounds.run_process process ⟨0#usize, n₂, ThreadCase.sw
     ⟨v [RoundCase.empty, RoundCase.empty], v [], none, 0#u64⟩ = ok (.Ok (2#u64, 1#u64), { ran₂.2.1 with transitions := starts₂ }, RoundCase.idle, ran₂.2.2.2) := ran₂_eq
 theorem hosts₂ : ThreadCase.switch₂.hosts = .Empty := rfl
 /-- Host 1 has one packet. -/
-theorem packets₁ : RoundCase.host₁.packets = .Small (vec [⟨⟨8#u64, 1#u64, 1000#u64, false, .Data⟩, none, 0#u64, false⟩]) := rfl
+theorem packets₁ : RoundCase.host₁.packets = .Small (vec [⟨⟨8#u64, 1#u64, 1000#u64, false, .Data⟩, none, 0#u64, 0#u32, false⟩]) := rfl
 
 value take₀ := take start₀ (.Batch batch₁) ThreadCase.owners ⟨comes₀.tail, [.Batch batch₁], [], []⟩ by outside [least₀]
 value take₁ := take take₀.2.1 (.Command (.Run 13500#u64 0#u64)) ThreadCase.owners (after take₀.2.2 (.Command (.Run 13500#u64 0#u64))) by outside [take₀]

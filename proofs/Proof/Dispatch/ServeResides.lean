@@ -55,6 +55,21 @@ theorem Serves.pairs (call : Serves image port h n a mark (s.localState n) seq r
         · exact ⟨_, here, rfl, rfl, early⟩
         · obtain rfl := List.mem_singleton.mp mem; cases done
 
+/-- A service can introduce a control frame ahead of its data.
+Only the selected queue entry can name a data event. -/
+theorem Serves.portUse (call : Serves image port h n a mark (s.localState n) seq rows req r) :
+    CutHistory.PortUse image n (wire a mark) (s.localState n) r := by
+  intro _ b mem _ data
+  obtain ⟨_, _, _, ⟨none, _⟩ |
+    ⟨i, v, d, arr, next, f, _, at', _, _, children, _, control, _⟩⟩ := call.shape
+  · rw [none] at mem; cases mem
+  rw [children] at mem
+  rcases List.mem_append.mp mem with ahead | pair
+  · obtain ⟨x, here, rfl⟩ := List.mem_map.mp ahead
+    exact absurd (by rw [data]; rfl) (control x (Option.mem_toList.mp here)).lane
+  · simp only [servicePair, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at pair
+    rcases pair with rfl | rfl <;> exact .inl (List.mem_of_getElem? at')
+
 /-- **`Resides` for a `tx_ready` arm.** The call changes the content of no packet except those that
     it sends (`same`), and these have not ended (`alive`). -/
 theorem Serves.resides {reads : Reads (family R) X T V W} {x y : X}
@@ -62,7 +77,7 @@ theorem Serves.resides {reads : Reads (family R) X T V W} {x y : X}
     (same : ∀ p, (∀ c ∈ r.children, c.payload ≠ p) → reads.content y p = reads.content x p)
     (alive : ∀ c ∈ r.children, Arrives c → reads.content y c.payload ≠ none)
     (logs : reads.once x → (∀ p, reads.listed x p → Below image reads.counter s p) →
-      reads.once y ∧ ∀ p, reads.listed y p → reads.listed x p ∨ p ∈ r.nextState.serviceQueue) :
+      reads.once y ∧ ∀ p, reads.listed y p → reads.listed x p ∨ p ∈ r.nextState.serviceQueue ∧ n.kind = .host) :
     Resides image reads x y s n (wire a mark) r := by
   obtain ⟨kinds, serves, pairs⟩ := call.pairs
   -- Each packet that the call sends arrives at the next LP.

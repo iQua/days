@@ -15,20 +15,21 @@ open Aeneas.Std Result alloc.vec RustEndpoints.scenario.compile
   RustEndpoints.scenario.compile.flow_sets EndpointProof KeyProof
 open private termWords term_cmp from Proof.Endpoints.KeyCompare
 
-private def kind : TrafficKind → List Nat
+def kind : TrafficKind → List Nat
   | .Constant => [0]
-  | .Tcp .Reno => [1]
-  | .Tcp .Cubic => [2]
-  | .Tcp .Dctcp => [3]
+  | .Tcp .Reno sack => [1, sack.toNat]
+  | .Tcp .Cubic sack => [2, sack.toNat]
+  | .Tcp .Dctcp sack => [3, sack.toNat]
   | .Roce i => [5, i.val]
 
-private theorem compare_kind (a b : TrafficKind) :
+/-- The SACK flag breaks ties within each TCP algorithm, including mixed tables. -/
+theorem compare_kind (a b : TrafficKind) :
     Compares (TrafficKind.Insts.CoreCmpOrd.cmp a b) (kind a) (kind b) := by
   cases a <;> cases b
-  all_goals repeat' cases_type TcpAlgorithm
+  all_goals repeat' first | cases_type TcpAlgorithm | cases_type KeyFlag
   all_goals
     simp [Compares, TrafficKind.Insts.CoreCmpOrd.cmp, TcpAlgorithm.Insts.CoreCmpOrd.cmp,
-      TrafficKind.read_discriminant, TcpAlgorithm.read_discriminant, kind,
+      TrafficKind.read_discriminant, TcpAlgorithm.read_discriminant, kind, flag_cmp, bind_ok,
       List.compare_cons_cons, Nat.compare_eq_ite_lt]
   all_goals rfl
 

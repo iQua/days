@@ -775,11 +775,68 @@ fn every_image_finds_the_module_of_its_mechanisms() {
         ),
         ("days_cuda_kernels_hpcc", &[hpcc]),
         ("days_cuda_kernels_hpcc_credit", &[credit, hpcc]),
+        (
+            "days_cuda_kernels_trim",
+            &[
+                selective,
+                spray,
+                swift,
+                "DAYS_TRIM",
+                "DAYS_MARK_AT_DEPARTURE",
+            ],
+        ),
+        (
+            "days_cuda_kernels_plb",
+            &[
+                selective,
+                spray,
+                swift,
+                "DAYS_MARK_AT_DEPARTURE",
+                "DAYS_PLB",
+            ],
+        ),
+        ("days_cuda_kernels_sack", &[spray, "DAYS_SACK"]),
     ];
     for (module, (file, macros)) in expected.into_iter().enumerate() {
         assert_eq!(names(module), (file, macros.to_vec()), "module {module}");
     }
     assert_eq!(KERNEL_MODULES[PARTITIONED_MODULE].1, expected[2].0);
+
+    assert_eq!(MECHANISM_MARK_AT_DEPARTURE, 65536);
+    let departure = MECHANISM_MARK_AT_DEPARTURE | MECHANISM_ROCE_SELECTIVE;
+    assert_eq!(kernel_module(departure), Some(14));
+    assert_eq!(kernel_module(departure | MECHANISM_SWIFT), Some(14));
+    assert_eq!(kernel_module(departure | MECHANISM_CREDIT), None);
+    assert_eq!(kernel_module(MECHANISM_MARK_AT_DEPARTURE), None);
+    for spray in [0, MECHANISM_SPRAY] {
+        let flags = MECHANISM_TRIM | MECHANISM_ROCE_SELECTIVE | spray;
+        assert_eq!(kernel_module(flags), Some(14));
+        assert_eq!(kernel_module(flags | MECHANISM_CREDIT), None);
+    }
+
+    assert_eq!(MECHANISM_TCP_SACK, 32768);
+    for flags in [MECHANISM_TCP_SACK, MECHANISM_TCP_SACK | MECHANISM_SPRAY] {
+        assert_eq!(kernel_module(flags), Some(16));
+        for neighbor in [
+            MECHANISM_CREDIT,
+            MECHANISM_ROCE_SELECTIVE,
+            MECHANISM_HPCC,
+            MECHANISM_SWIFT,
+            MECHANISM_PLB,
+        ] {
+            assert_eq!(kernel_module(flags | neighbor), None);
+        }
+    }
+    let plb = MECHANISM_PLB | MECHANISM_SWIFT | MECHANISM_SPRAY;
+    assert_eq!(kernel_module(plb), Some(15));
+    assert_eq!(kernel_module(plb | departure), Some(15));
+    assert_eq!(kernel_module(plb | MECHANISM_ROCE_SELECTIVE), Some(15));
+    assert_eq!(kernel_module(plb | MECHANISM_MARK_AT_DEPARTURE), None);
+    assert_eq!(kernel_module(plb | MECHANISM_CREDIT), None);
+    assert_eq!(kernel_module(plb | MECHANISM_TRIM), None);
+    assert_eq!(kernel_module(plb | MECHANISM_HPCC), None);
+    assert_eq!(kernel_module(MECHANISM_PLB | MECHANISM_SPRAY), None);
+    assert_eq!(kernel_module(MECHANISM_PLB | MECHANISM_SWIFT), None);
 
     let module = |credit, selective, spray, swift, hpcc| {
         // Flags without a macro do not take part in the choice.
@@ -869,5 +926,29 @@ fn metal_keeps_the_large_round_helpers_out_of_line() {
     ] {
         let definition = format!("\n[[gnu::noinline]]\ninline bool {helper}(");
         assert_eq!(METAL.matches(&definition).count(), 1, "{helper}");
+    }
+}
+
+#[test]
+fn only_module_16_contains_sack() {
+    let mut cuda = cuda_source();
+    cuda.push_str(include_str!("../src/cuda_exchange_merge_body.inc"));
+    for (backend, source) in [("CUDA", cuda), ("Metal", metal_source())] {
+        for (index, &(flags, _)) in KERNEL_MODULES.iter().enumerate() {
+            let text = preprocess(&source, flags);
+            for symbol in [
+                "sack_step(",
+                "sack_ring(",
+                "sack_forward(",
+                "sack_merge(",
+                "TCP_SACK_ACK_PACKET",
+            ] {
+                assert_eq!(
+                    text.contains(symbol),
+                    index == 16,
+                    "{backend} module {index} and {symbol}"
+                );
+            }
+        }
     }
 }

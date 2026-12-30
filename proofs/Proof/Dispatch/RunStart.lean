@@ -37,9 +37,9 @@ noncomputable abbrev imageAt (sides : Sides) (SPRAY : Bool) (fits : SwitchArm.Fa
 
 /-- The run names each packet that `new` stores. -/
 theorem Starts.names (start : Starts im mode x) {d : Packet} (mem : d ∈ imported im) :
-    (valuesAt SPRAY fits im x log).identity d.id.val = some (factsOf d) := by
+    (valuesAt SPRAY fits im x log).identity d.id.val = some ((factsOf d).original im) := by
   obtain ⟨e, stored, rfl⟩ := start.stored mem
-  have held : (reads SPRAY im fits payloads).identity x e.descriptor.id.val = some (factsOf e.descriptor) := by
+  have held : (reads SPRAY im fits payloads).identity x e.descriptor.id.val = some ((factsOf e.descriptor).original im) := by
     change (packets x e.descriptor.id.val).map _ = _
     rw [stored]; rfl
   exact identified_iff.mpr ⟨by simp [first, held], .inl held⟩
@@ -98,9 +98,10 @@ theorem Starts.imports (start : Starts im mode x) (one : OneQueue im)
     (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length)
     (switches : Slots.Exact .Switch im.nodes.val im.switch_states.val.length)
     (ids : (im.nodes.val.map (·.id.val)).Nodup) (tokens : Tokens im)
-    (zero : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.size_bytes.val = 0) :
+    (zero : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.size_bytes.val = 0)
+    (made : ∀ t : SwitchArm.Facts, fits t → t.kind ≠ .roceTrimmed) :
     Imports (valuesAt SPRAY fits im x log).sent im (caches x) (imageAt sides SPRAY fits im x log) :=
-  runImage_imports ids (fun _ => start.names) (start.busy one served hosts switches) tokens zero
+  runImage_imports ids (fun _ => start.names) (valued_whole made) (start.busy one served hosts switches) tokens zero
 
 /-- **Each timer token of the model is loaded**, for `Loaded`. `plain` says
     which tokens the image has. -/
@@ -111,9 +112,14 @@ theorem Starts.tokens {Token : image.PacketKind → Prop} (start : Starts im mod
     ∃ u, (valuesAt SPRAY fits im x log).loaded p = some u ∧ Token u.2.kind := by
   obtain ⟨t, held, kind⟩ := runImage_tokens unmade token
   obtain ⟨e, stored, rfl⟩ := Option.map_eq_some_iff.mp
-    (show (packets x p).map (fun e => factsOf e.descriptor) = some t from held)
+    (show (packets x p).map (fun e => (factsOf e.descriptor).original im) = some t from held)
   obtain ⟨mem, _, live⟩ := start.entry stored
-  refine ⟨(e.sourceTime, e.descriptor), ?_, plain _ (image_packet mem) kind⟩
+  refine ⟨(e.sourceTime, e.descriptor), ?_, plain _ (image_packet mem) ?_⟩
+  rotate_left
+  · rw [Facts.original_kind] at kind
+    split at kind
+    · cases kind
+    · exact kind
   change content x p = _
   have stored : SwitchArm.packets x p = some e := stored
   simp [content, stored, live]
@@ -277,6 +283,6 @@ theorem Imports.static {bits : SentBits} {c : Caches} {net : SimulationImage Row
   have l := tables.facts nodes head.nodes
   exact ⟨⟨head.nodes, owned, rest.services, head.unique, head.ordered, l.unique, l.routes,
     head.targets, head.canonical, rest.oracle, rest.stores, rest.reserved, l.rates, l.endpoints,
-    l.bounds, l.channels, l.directed, rest.marks⟩, head.roles⟩
+    l.bounds, l.channels, l.directed, rest.marks, h.copies⟩, head.roles⟩
 
 end DispatchProof.Start

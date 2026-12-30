@@ -9,10 +9,14 @@ mod flow_sets;
 mod groups;
 mod hierarchy;
 mod identities;
+mod mark_point;
 mod notify;
 mod nvls;
 mod plan;
+mod plb;
 mod recursive;
+mod rendezvous;
+mod rendezvous_join;
 mod roce_keys;
 mod routes;
 #[cfg(feature = "serving")]
@@ -20,8 +24,10 @@ pub(crate) mod serving;
 mod spray;
 mod stages;
 mod trees;
+mod trim;
 mod witnesses;
 
+pub use rendezvous::SourceRendezvous;
 use roce_keys::canonical_roce_keys;
 use stages::{CollectiveLayout, collective_stage_count};
 pub use witnesses::LoweringWitnesses;
@@ -186,6 +192,8 @@ fn parse_error(content: &str, error: toml::de::Error) -> CompileError {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceSwitch {
+    trim: Option<trim::SourceTrim>,
+    ecn_mark: Option<String>,
     port_rate: Option<ExactDecimal>,
     capacity: u64,
     discipline: Option<String>,
@@ -368,6 +376,7 @@ struct SourceFlowSet {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceCollective {
+    rendezvous: Option<Box<rendezvous::SourceRendezvous>>,
     /// Stage-group name that `after` fields may reference.
     name: Option<String>,
     /// Stage groups whose rank-r stages gate this collective's rank-r root stages: one name, or a
@@ -476,6 +485,7 @@ fn explicit_flow_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::E
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceCollectiveSet {
+    rendezvous: Option<Box<rendezvous::SourceRendezvous>>,
     /// Source ranks in head-slot order, full chunk width and modeled reduction latency.
     nvls_heads: Option<Box<[u32]>>,
     nvls_chunk_bytes: Option<std::num::NonZeroU64>,
@@ -550,10 +560,16 @@ struct SourceSwift {
     beta: Option<ExactDecimal>,
     max_cut: Option<ExactDecimal>,
     ema_alpha: Option<ExactDecimal>,
-    rx_packets: Option<u64>,
+    #[serde(default = "swift_rx_packets")]
+    rx_packets: u64,
     rx_bytes: Option<u64>,
     rx_service_gbps: Option<ExactDecimal>,
     rx_target: Option<u8>,
+    plb: Option<Box<plb::SourcePlb>>,
+}
+
+fn swift_rx_packets() -> u64 {
+    64
 }
 
 impl<'de> Deserialize<'de> for SourceTraffic {
@@ -699,6 +715,7 @@ struct SourceDcqcn {
 #[serde(deny_unknown_fields)]
 struct SourceTcp {
     cc_algorithm: String,
+    sack: Option<bool>,
     ecn: Option<bool>,
     cubic: Option<Box<SourceCubic>>,
 }
@@ -720,7 +737,7 @@ enum Termination {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum TrafficKind {
     Constant,
-    Tcp(TcpAlgorithm),
+    Tcp(TcpAlgorithm, KeyFlag),
     /// The ordinal of the flow's [`RoceTrafficKey`] among the scenario's sorted distinct RoCE
     /// keys ([`SupportedModel::roce_keys`]). The mapping is order-isomorphic, so flows order
     /// exactly as they would with the key inline, while every `TrafficKind` keeps its size:
@@ -748,7 +765,7 @@ impl PartialOrd for KeyFlag {
 
 /// The full semantic key of one RoCE queue pair: its congestion control and pacer, and its
 /// Go-back-N or selective reliability.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct RoceTrafficKey {
     control: RoceControlKey,
     retransmit_timeout_ns: u64,
@@ -785,7 +802,7 @@ struct HpccTrafficKey {
 
 /// A queue pair's congestion control. Keeping `Dcqcn` first preserves the ordering of DCQCN keys
 /// under the derived comparison.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum RoceControlKey {
     /// The DCQCN controller and the feedback class of the queue pair.
     Dcqcn(DcqcnTrafficKey),
@@ -799,17 +816,24 @@ enum RoceControlKey {
 }
 
 impl RoceControlKey {
+    fn plb(&self) -> Option<&days_executor::plb::PlbConfig> {
+        match self {
+            Self::Swift(swift) => swift.plb.as_ref().map(|PlbKey(config)| &**config),
+            _ => None,
+        }
+    }
+
     /// The class of the pair's ACKs and NACKs.
-    const fn feedback_priority(self) -> u8 {
+    const fn feedback_priority(&self) -> u8 {
         match self {
             Self::Dcqcn(dcqcn) => dcqcn.feedback_priority,
-            Self::LineRate { feedback_priority } => feedback_priority,
+            Self::LineRate { feedback_priority } => *feedback_priority,
             Self::Swift(swift) => swift.feedback_priority,
             Self::Hpcc(hpcc) => hpcc.feedback_priority,
         }
     }
 
-    const fn hpcc_int_bytes_per_hop(self) -> Option<u64> {
+    const fn hpcc_int_bytes_per_hop(&self) -> Option<u64> {
         match self {
             Self::Hpcc(hpcc) => Some(hpcc.int_bytes_per_hop),
             _ => None,
@@ -817,13 +841,30 @@ impl RoceControlKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+/// Keep the settings out of line and compare the three words directly.
+/// Aeneas cannot translate the standard library's ordering of boxes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PlbKey(Box<days_executor::plb::PlbConfig>);
+
+impl Ord for PlbKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (*self.0).cmp(&other.0)
+    }
+}
+
+impl PartialOrd for PlbKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct SwiftTrafficKey {
     base_target_ns: u64,
     hop_ns: u64,
     flow_scale_ns: u64,
     min_cwnd_q16: u64,
-    max_cwnd_packets: u64,
+    max_cwnd_packets: u32,
     initial_cwnd_q16: u64,
     rx_packets: u64,
     rx_bytes: u64,
@@ -834,16 +875,17 @@ struct SwiftTrafficKey {
     ema_q16: u32,
     rx_target: u8,
     feedback_priority: u8,
+    plb: Option<PlbKey>,
 }
 
 impl SwiftTrafficKey {
-    const fn seed_words(self) -> [u64; 15] {
+    const fn seed_words(&self) -> [u64; 15] {
         [
             self.base_target_ns,
             self.hop_ns,
             self.flow_scale_ns,
             self.min_cwnd_q16,
-            self.max_cwnd_packets,
+            self.max_cwnd_packets as u64,
             self.initial_cwnd_q16,
             self.rx_packets,
             self.rx_bytes,
@@ -895,7 +937,7 @@ impl TrafficKey {
     fn feedback_priority(&self, priority: u8, roce_keys: &[RoceTrafficKey]) -> u8 {
         match self.kind {
             TrafficKind::Roce(ordinal) => roce_key(roce_keys, ordinal).control.feedback_priority(),
-            TrafficKind::Constant | TrafficKind::Tcp(_) => priority,
+            TrafficKind::Constant | TrafficKind::Tcp(..) => priority,
         }
     }
 
@@ -903,7 +945,7 @@ impl TrafficKey {
     fn feedback_frame(&self, roce_keys: &[RoceTrafficKey]) -> Option<(u64, &'static str)> {
         match self.kind {
             TrafficKind::Constant => None,
-            TrafficKind::Tcp(_) => Some((40, "ACK")),
+            TrafficKind::Tcp(..) => Some((40, "ACK")),
             TrafficKind::Roce(ordinal) => {
                 Some((roce_key(roce_keys, ordinal).ack_size_bytes, "ACK or NACK"))
             }
@@ -912,8 +954,8 @@ impl TrafficKey {
 }
 
 /// The RoCE key a lowered `TrafficKind::Roce` ordinal names.
-fn roce_key(roce_keys: &[RoceTrafficKey], ordinal: u64) -> RoceTrafficKey {
-    *entry(roce_keys, ordinal)
+fn roce_key(roce_keys: &[RoceTrafficKey], ordinal: u64) -> &RoceTrafficKey {
+    entry(roce_keys, ordinal)
 }
 
 /// The entry a lowered ordinal names. Every lowered ordinal indexes its table.
@@ -1002,9 +1044,15 @@ impl From<FatTreeEcmpTrafficKey> for TrafficKey {
             },
             kind: match value.transport {
                 FatTreeEcmpTransport::Constant => TrafficKind::Constant,
-                FatTreeEcmpTransport::TcpReno => TrafficKind::Tcp(TcpAlgorithm::Reno),
-                FatTreeEcmpTransport::TcpCubic => TrafficKind::Tcp(TcpAlgorithm::Cubic),
-                FatTreeEcmpTransport::TcpDctcp => TrafficKind::Tcp(TcpAlgorithm::Dctcp),
+                FatTreeEcmpTransport::TcpReno => {
+                    TrafficKind::Tcp(TcpAlgorithm::Reno, KeyFlag(false))
+                }
+                FatTreeEcmpTransport::TcpCubic => {
+                    TrafficKind::Tcp(TcpAlgorithm::Cubic, KeyFlag(false))
+                }
+                FatTreeEcmpTransport::TcpDctcp => {
+                    TrafficKind::Tcp(TcpAlgorithm::Dctcp, KeyFlag(false))
+                }
             },
         }
     }
@@ -1099,6 +1147,7 @@ struct CollectiveKey {
     /// A ring in `sinks` order, uniform all-to-all or send/recv uses `None`.
     shape: Option<Box<CollectiveShapeKey>>,
     chunk: CollectiveChunkPolicy,
+    rendezvous: Option<Box<rendezvous::Config>>,
 }
 
 /// Only these schedules carry additional per-group data. A plain ring, a uniform
@@ -1186,7 +1235,7 @@ enum FlowKey {
     CollectiveStage {
         collective: u64,
         duplicate_ordinal: u64,
-        stage: CollectiveStagePosition,
+        stage: rendezvous::StagePlace,
     },
     /// `compute` is the ordinal of the stage's [`ComputeKey`] among the scenario's sorted compute
     /// keys, which [`CanonicalFlows::computes`] holds; names are unique, so the mapping is
@@ -1321,12 +1370,12 @@ impl routes::Switch for NodeIndex {
 
 /// A predecessor can only be a collective or compute stage. Its 32-byte key maps uniquely to a
 /// [`FlowKey`] without storing the semantic keys of explicit flows or flow sets.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum StageKey {
     Collective {
         collective: u64,
         duplicate_ordinal: u64,
-        stage: CollectiveStagePosition,
+        stage: rendezvous::StagePlace,
     },
     Compute {
         compute: u64,
@@ -1362,6 +1411,14 @@ enum PredecessorKeys {
 }
 
 impl PredecessorKeys {
+    fn slice(&self) -> &[StageKey] {
+        match self {
+            Self::None => &[],
+            Self::One(k) => std::slice::from_ref(k),
+            Self::Many(keys) => keys,
+        }
+    }
+
     fn is_none(&self) -> bool {
         matches!(self, Self::None)
     }
@@ -1765,6 +1822,7 @@ fn compile_text_impl<const ROUTES: bool, const STAGES: bool>(
 }
 
 struct SupportedModel {
+    trim: Option<trim::SourceTrim>,
     seed: u64,
     stop_time_ns: u64,
     nodes: Vec<SourceNode>,
@@ -1775,6 +1833,7 @@ struct SupportedModel {
     queue_capacity_packets: u64,
     scheduler: SchedulerKind,
     drop_mark: DropMarkPolicy,
+    mark_at_departure: bool,
     /// Select an ECN ramp by the egress LP's link rate, overriding `drop_mark`.
     ecn_by_rate: Option<BTreeMap<u64, EcnRampPolicy>>,
     pfc: Option<PfcLowering>,
@@ -2207,6 +2266,43 @@ impl SupportedModel {
             &mut collectives,
         );
 
+        let mark_at_departure = mark_point::parse_ecn_mark(
+            source.switch.ecn_mark.as_deref(),
+            ecn_by_rate.is_some() || matches!(drop_mark, DropMarkPolicy::EcnRamp(_)),
+            credit.is_some(),
+        )? == days_executor::mark_point::MarkPoint::Departure;
+        if mark_at_departure
+            && !roce_keys
+                .iter()
+                .any(|key| matches!(key.recovery, RoceRecoveryKey::Selective { .. }))
+        {
+            return Err(CompileError::Invalid(
+                "`switch.ecn_mark = \"departure\"` needs a RoCE flow with `recovery = \"selective\"`".into(),
+            ));
+        }
+        if source.switch.trim.is_some() {
+            if pfc.is_some() || credit.is_some() {
+                return Err(CompileError::Invalid(
+                    "switch.trim does not support link.pfc or link credits".into(),
+                ));
+            }
+            if roce_keys.iter().any(|key| {
+                matches!(
+                    key.control,
+                    RoceControlKey::Swift(_) | RoceControlKey::Hpcc(_)
+                )
+            }) {
+                return Err(CompileError::Invalid(
+                    "switch.trim does not support Swift or HPCC".into(),
+                ));
+            }
+        }
+        let has_plb = roce_keys.iter().any(|key| key.control.plb().is_some());
+        if has_plb && credit.is_some() {
+            return Err(CompileError::Unsupported(
+                "PLB does not support link credits".into(),
+            ));
+        }
         let routing = match source.routing.as_ref() {
             None => RoutingPolicy::ShortestPath,
             Some(routing) => match routing.policy.as_str() {
@@ -2223,6 +2319,11 @@ impl SupportedModel {
                     RoutingPolicy::SimAiEcmp
                 }
                 "Spray" => RoutingPolicy::Spray(spray::parse_spray_config(routing)?),
+                "Adaptive" if has_plb => {
+                    return Err(CompileError::Unsupported(
+                        "PLB does not support Adaptive routing".into(),
+                    ));
+                }
                 unsupported => {
                     return Err(CompileError::Unsupported(format!(
                         "unsupported `routing.policy` `{unsupported}`; Days lowering supports \
@@ -2251,9 +2352,11 @@ impl SupportedModel {
             nodes: source.nodes,
             edge_attributes: link.edge_attributes,
             rate_bps,
+            trim: source.switch.trim,
             queue_capacity_packets: source.switch.capacity,
             scheduler,
             drop_mark,
+            mark_at_departure,
             ecn_by_rate,
             pfc,
             credit,
@@ -2539,7 +2642,14 @@ fn validate_explicit_flow(
         )));
     }
     let priority = flow.priority.unwrap_or(0);
-    let traffic = validate_traffic(flow.traffic, flow_kind, priority, scenario_text, roce_keys)?;
+    let traffic = validate_traffic(
+        flow.traffic,
+        flow_kind,
+        priority,
+        scenario_text,
+        roce_keys,
+        "flow.traffic.swift",
+    )?;
     Ok(ExplicitFlowKey {
         source,
         target,
@@ -2569,6 +2679,7 @@ fn validate_flow_set(
         priority,
         scenario_text,
         roce_keys,
+        "flow_set.traffic.swift",
     )?;
     Ok(FlowSetKey {
         flow_count: flow_set.flow_count,
@@ -2696,6 +2807,7 @@ fn collective_key(
         priority.unwrap_or(0),
         scenario_text,
         roce_keys,
+        "collective.traffic.swift",
     )?;
     if let TrafficKind::Roce(ordinal) = traffic.kind {
         if matches!(
@@ -2934,8 +3046,11 @@ fn validate_collective(
     let (name, after) = (source.name, source.after);
     let (channels, chunk, alltoall) = (source.channels, source.chunk, source.alltoall);
     let issue_ordinal = source.issue_ordinal;
+    let algorithm = collective_algorithm(&source.collective_type)?;
+    let rendezvous =
+        rendezvous::options(source.rendezvous.as_deref(), algorithm, source.flow_count)?;
     let mut key = collective_key(
-        collective_algorithm(&source.collective_type)?,
+        algorithm,
         source.flow_type.as_deref(),
         source.flow_count,
         source.sources,
@@ -2952,6 +3067,7 @@ fn validate_collective(
     )?;
     key.name = name;
     key.after = after;
+    key.rendezvous = rendezvous.map(Box::new);
     key.issue_order = issue_ordinal_key(issue_ordinal)?;
     let seeded = alltoall
         .map(|table| seeded_all_to_all(*table))
@@ -3196,6 +3312,12 @@ impl declare::Declare<CompileError> for Operations<'_, '_> {
         key.name = Some(name);
         key.after = after;
         key.issue_order = issue_ordinal_key(collective.issue_ordinal)?;
+        key.rendezvous = rendezvous::options(
+            collective.rendezvous.as_deref(),
+            key.algorithm,
+            key.flow_count,
+        )?
+        .map(Box::new);
         let chunk = chunk.map(|uniform_floor| {
             if uniform_floor {
                 "UniformFloor"
@@ -3220,6 +3342,8 @@ fn expand_collective_set(
     collectives: &mut Vec<CollectiveKey>,
 ) -> Result<(), CompileError> {
     let algorithm = source.collective_type;
+    let rendezvous =
+        rendezvous::options(source.rendezvous.as_deref(), algorithm, source.flow_count)?;
     nvls::options(
         algorithm,
         source.nvls_heads.as_deref(),
@@ -3280,6 +3404,7 @@ fn expand_collective_set(
             source.priority.unwrap_or(0),
             scenario_text,
             &mut Vec::new(),
+            "collective_set.traffic.swift",
         )?;
         return Ok(());
     }
@@ -3290,6 +3415,7 @@ fn expand_collective_set(
     let mut sources = source.sources.take().into_iter().flatten();
     let mut sinks = source.sinks.take().into_iter().flatten();
     let mut members = SetMembers {
+        rendezvous,
         source: &source,
         scenario_text,
         roce_keys,
@@ -3300,6 +3426,7 @@ fn expand_collective_set(
 /// A collective set's members, validated as the same `[[collective]]` table would be
 /// ([`declare::Members`]).
 struct SetMembers<'a, 'b> {
+    rendezvous: Option<rendezvous::Config>,
     source: &'b SourceCollectiveSet,
     scenario_text: &'b str,
     roce_keys: &'a mut Vec<RoceTrafficKey>,
@@ -3328,6 +3455,7 @@ impl declare::Members<CompileError> for SetMembers<'_, '_> {
             self.scenario_text,
             self.roce_keys,
         )?;
+        key.rendezvous = self.rendezvous.map(Box::new);
         // Each member is shaped as the same `[[collective]]` block without `channels`, `chunk`
         // or `[collective.alltoall]` is (an all-to-all's UniformFloor chunk, a ring's
         // EqualRemainderLast), which a set cannot declare.
@@ -3595,6 +3723,7 @@ fn swift_traffic_key(
     total_bytes: u64,
     feedback_priority: u8,
     scenario_text: &str,
+    swift_table: &str,
 ) -> Result<SwiftTrafficKey, CompileError> {
     let ns = |value: Option<&ExactDecimal>, default: &str, label: &str| {
         optional_scaled_decimal(scenario_text, value, default, 1, label)
@@ -3691,7 +3820,7 @@ fn swift_traffic_key(
             "Swift `ema_alpha` must be in `(0, 1]`".to_owned(),
         ));
     }
-    let rx_packets = swift.rx_packets.unwrap_or(64);
+    let rx_packets = swift.rx_packets;
     if rx_packets == 0 || rx_packets > SWIFT_MAX_RX_PACKETS {
         return Err(CompileError::Invalid(format!(
             "Swift `rx_packets` must be in 1..={SWIFT_MAX_RX_PACKETS}, got {rx_packets}"
@@ -3733,11 +3862,17 @@ fn swift_traffic_key(
         )));
     }
     Ok(SwiftTrafficKey {
+        plb: swift
+            .plb
+            .as_deref()
+            .map(|options| plb::parse_plb_config(options, swift_table, scenario_text))
+            .transpose()?
+            .map(|config| PlbKey(Box::new(config))),
         base_target_ns,
         hop_ns,
         flow_scale_ns,
         min_cwnd_q16,
-        max_cwnd_packets,
+        max_cwnd_packets: max_cwnd_packets as u32,
         initial_cwnd_q16,
         rx_packets,
         rx_bytes,
@@ -3759,7 +3894,26 @@ fn validate_traffic(
     priority: u8,
     scenario_text: &str,
     roce_keys: &mut Vec<RoceTrafficKey>,
+    swift_table: &str,
 ) -> Result<TrafficKey, CompileError> {
+    if !matches!(flow_kind, SourceFlowKind::Tcp)
+        && traffic.tcp.as_ref().is_some_and(|tcp| tcp.sack.is_some())
+    {
+        return Err(CompileError::Unsupported(
+            "sack requires TCP traffic".into(),
+        ));
+    }
+    if traffic.swift.as_deref().is_some_and(|s| s.plb.is_some())
+        && (!matches!(flow_kind, SourceFlowKind::Roce)
+            || !matches!(
+                traffic.roce.as_deref().and_then(|r| r.congestion_control),
+                Some(SourceCongestionControl::Swift)
+            ))
+    {
+        return Err(CompileError::Unsupported(
+            "PLB requires Swift on a RoCE flow".into(),
+        ));
+    }
     if traffic.size.is_some() == traffic.duration.is_some() {
         return Err(CompileError::Invalid(
             "traffic must specify exactly one of `size` or `duration`".to_owned(),
@@ -3886,7 +4040,11 @@ fn validate_traffic(
             }
             // Closed-loop TCP owns all post-start send timing. The legacy `arr_dist` field is
             // accepted for source-file compatibility but has no executor semantic effect.
-            (TrafficKind::Tcp(algorithm), 0, Termination::Bytes(size))
+            (
+                TrafficKind::Tcp(algorithm, KeyFlag(tcp.sack.unwrap_or(false))),
+                0,
+                Termination::Bytes(size),
+            )
         }
         SourceFlowKind::Roce => {
             if traffic.tcp.is_some() {
@@ -4014,6 +4172,7 @@ fn validate_traffic(
                         size,
                         feedback_priority,
                         scenario_text,
+                        swift_table,
                     )?;
                     RoceControlKey::Swift(key)
                 }
@@ -4209,6 +4368,12 @@ fn validate_traffic(
                     }
                 }
             };
+            let interval_ns = match control {
+                RoceControlKey::Dcqcn(controller) => controller.pacing_interval_ns,
+                RoceControlKey::LineRate { .. }
+                | RoceControlKey::Swift(_)
+                | RoceControlKey::Hpcc(_) => 0,
+            };
             let key = RoceTrafficKey {
                 control,
                 retransmit_timeout_ns,
@@ -4221,12 +4386,6 @@ fn validate_traffic(
                 recovery,
             };
             let ordinal = roce_keys::intern(roce_keys, key);
-            let interval_ns = match control {
-                RoceControlKey::Dcqcn(controller) => controller.pacing_interval_ns,
-                RoceControlKey::LineRate { .. }
-                | RoceControlKey::Swift(_)
-                | RoceControlKey::Hpcc(_) => 0,
-            };
             (
                 TrafficKind::Roce(u64::try_from(ordinal).expect("key count fits u64")),
                 interval_ns,
@@ -4503,7 +4662,15 @@ pub(crate) fn workload_transport_mtu(
     // As in workload_keys, the operation supplies the transfer size. The MTU is
     // independent of that size, including for a transfer shorter than one packet.
     traffic.size = Some(1);
-    Ok(validate_traffic(traffic, kind, priority, text, &mut Vec::new())?.packet_size_bytes)
+    Ok(validate_traffic(
+        traffic,
+        kind,
+        priority,
+        text,
+        &mut Vec::new(),
+        "workload.traffic.swift",
+    )?
+    .packet_size_bytes)
 }
 
 fn constant_packet_size_bytes(
@@ -5359,7 +5526,38 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         seeded: seeded_all_to_alls,
         streams: stage_streams,
     } = canonical;
+    let has_plb = roce_keys.iter().any(|key| key.control.plb().is_some());
+    #[cfg(feature = "serving")]
+    if has_plb && serving.is_some() {
+        return Err(CompileError::Unsupported(
+            "serving grafts do not support PLB".into(),
+        ));
+    }
+    if (ROUTES || model.credit.is_some())
+        && flows
+            .iter()
+            .any(|flow| matches!(flow.traffic.kind, TrafficKind::Tcp(_, KeyFlag(true))))
+    {
+        return Err(CompileError::Unsupported(
+            if ROUTES {
+                "ECMP manifest export does not support SACK"
+            } else {
+                "SACK does not support link credits"
+            }
+            .into(),
+        ));
+    }
     if ROUTES {
+        if has_plb {
+            return Err(CompileError::Unsupported(
+                "ECMP manifest export does not support PLB".into(),
+            ));
+        }
+        if model.trim.is_some() {
+            return Err(CompileError::Unsupported(
+                "ECMP manifest export does not support switch.trim".into(),
+            ));
+        }
         if !STAGES && model.routing == RoutingPolicy::ShortestPath {
             return Err(CompileError::Unsupported(
                 "ECMP manifest export requires `routing.policy = \"FatTreeEcmp\"` or \"SimAiEcmp\""
@@ -5451,7 +5649,6 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         ),
         routes::Refusal::Unreachable(index) => unreachable_flow(&flows[index]),
     };
-    let mut spray_image = None;
     match model.routing {
         RoutingPolicy::ShortestPath => {}
         RoutingPolicy::SimAiEcmp => {
@@ -5491,29 +5688,38 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             flow_descriptors.as_mut_slice(),
         )
         .map_err(refused)?,
-        RoutingPolicy::Spray(spray_config) => {
+        RoutingPolicy::Spray(_) =>
+        {
             #[cfg(feature = "serving")]
             if serving.is_some() {
                 return Err(CompileError::Unsupported(
                     "serving grafts do not support `routing.policy = \"Spray\"`".to_owned(),
                 ));
             }
-            spray_image = Some(spray::build_spray_image(
-                spray_config,
-                model.seed,
-                profile,
-                graph,
-                host_topology_ids,
-                host_attachment_switches,
-                ids,
-                &flows,
-                &collective_table,
-                &compute_table,
-                &roce_keys,
-                flow_descriptors.as_mut_slice(),
-            )?);
         }
     }
+    let spray_image = if has_plb || matches!(model.routing, RoutingPolicy::Spray(_)) {
+        let config = match model.routing {
+            RoutingPolicy::Spray(config) => config,
+            _ => days_executor::SprayConfig::STATIC,
+        };
+        Some(spray::build_spray_image(
+            config,
+            model.seed,
+            profile,
+            graph,
+            host_topology_ids,
+            host_attachment_switches,
+            ids,
+            &flows,
+            &collective_table,
+            &compute_table,
+            &roce_keys,
+            flow_descriptors.as_mut_slice(),
+        )?)
+    } else {
+        None
+    };
     validate_input_bounds(&flows)?;
 
     // Payload IDs need only the stride. Materialize node slots at their first use below.
@@ -5550,7 +5756,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     counts.roce_receivers += 1;
                 }
             }
-            TrafficKind::Tcp(_) => counts.tcp_receivers += 1,
+            TrafficKind::Tcp(..) => counts.tcp_receivers += 1,
             TrafficKind::Constant => {}
         }
     }
@@ -5641,8 +5847,12 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     }
                 }
             };
-            let (identity, dependencies) =
-                collective_stage_record(stage, &flow_ids, &mut stage_joins)?;
+            let (identity, dependencies) = collective_stage_record(
+                stage,
+                rendezvous_join::identity(&flow.key, &collective_table),
+                &flow_ids,
+                &mut stage_joins,
+            )?;
             generators_by_source
                 .get_mut(&source)
                 .expect("every source host's tables were counted")
@@ -5790,7 +6000,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             let Termination::Bytes(total) = flow.traffic.termination else {
                 unreachable!("RoCE validation requires byte termination")
             };
-            if let RoceControlKey::Swift(swift) = roce.control {
+            if let RoceControlKey::Swift(ref swift) = roce.control {
                 if model.stop_time_ns > SWIFT_MAX_TIME_NS {
                     return Err(CompileError::Invalid(format!(
                         "Swift requires simulation stop time <= {SWIFT_MAX_TIME_NS} ns"
@@ -5893,7 +6103,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     inter_packet_gap_ns: 0,
                     last_send_ns: 0,
                     min_cwnd_q16: swift.min_cwnd_q16,
-                    max_cwnd_packets: swift.max_cwnd_packets,
+                    max_cwnd_packets: u64::from(swift.max_cwnd_packets),
                     ai_q16: swift.ai_q16,
                     beta_q16: swift.beta_q16,
                     max_cut_q16: swift.max_cut_q16,
@@ -6144,14 +6354,14 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 CompileError::Invalid(format!("initial payload sequence overflow at {source:?}"))
             })?;
             let initial_size_bytes = match (flow.traffic.kind, &flow.traffic.termination) {
-                (TrafficKind::Tcp(_), Termination::Bytes(total_bytes)) => {
+                (TrafficKind::Tcp(..), Termination::Bytes(total_bytes)) => {
                     flow.traffic.packet_size_bytes.min(*total_bytes)
                 }
                 _ => flow.traffic.packet_size_bytes,
             };
             let packet_kind = match flow.traffic.kind {
                 TrafficKind::Constant => PacketKind::Data,
-                TrafficKind::Tcp(_) => PacketKind::TcpData(TcpDataHeader {
+                TrafficKind::Tcp(..) => PacketKind::TcpData(TcpDataHeader {
                     sequence: 0,
                     sent_time_ns: flow.traffic.initial_delay_ns,
                     retransmission: false,
@@ -6181,7 +6391,14 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         let collective_stage = flow
             .collective
             .as_deref()
-            .map(|stage| collective_stage_record(stage, &flow_ids, &mut stage_joins))
+            .map(|stage| {
+                collective_stage_record(
+                    stage,
+                    rendezvous_join::identity(&flow.key, &collective_table),
+                    &flow_ids,
+                    &mut stage_joins,
+                )
+            })
             .transpose()?;
         generators_by_source
             .get_mut(&source)
@@ -6223,7 +6440,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                                     },
                                 })
                             }
-                            TrafficKind::Tcp(algorithm) => {
+                            TrafficKind::Tcp(algorithm, _) => {
                                 let Termination::Bytes(total_bytes) = flow.traffic.termination
                                 else {
                                     unreachable!("TCP validation requires byte termination")
@@ -6322,6 +6539,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         }
     }
     drop(table_counts);
+    let mut sack_flows = Vec::new();
     for (flow, descriptor) in flows.iter().zip(&flow_descriptors) {
         if flow.notify_delay_ns().is_some() {
             // A stage notify needs no receiver state: its one arrival carries the whole chunk.
@@ -6383,7 +6601,10 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 }
             }
         }
-        if matches!(flow.traffic.kind, TrafficKind::Tcp(_)) {
+        if let TrafficKind::Tcp(_, KeyFlag(sack)) = flow.traffic.kind {
+            if sack && flow.routed() {
+                sack_flows.push(descriptor.id);
+            }
             tcp_receivers_by_target
                 .get_mut(&LpKey::Host(flow.target))
                 .expect("every TCP target's receivers were counted")
@@ -6455,6 +6676,12 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
     };
     #[cfg(not(feature = "serving"))]
     let (mut switch_states, links) = fabric.ports(model, graph)?;
+    let path_row = |index: usize| {
+        spray_image
+            .as_ref()
+            .map(|plan| &plan.flows[index])
+            .filter(|sf| sf.routed())
+    };
     let mut pair_hops = spray_image
         .as_ref()
         .map(|spray| spray::PairHopCache::new(&spray.fabric));
@@ -6464,10 +6691,11 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         if packet_count(&input.traffic) == 0 || input.notify_delay_ns().is_some() {
             continue;
         }
+        let mut trim_size = None;
         let data_min_size = match input.traffic.kind {
             // Both controllers may fill the exact remaining congestion-window bytes, so even a
             // byte-aligned total/MSS pair can legally produce a one-byte intermediate segment.
-            TrafficKind::Tcp(_) => 1,
+            TrafficKind::Tcp(..) => 1,
             // A queue pair's packets are a full MTU or the short last one, retransmissions
             // included, so its channels keep the exact bound.
             TrafficKind::Roce(ordinal) => {
@@ -6479,6 +6707,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     tail => tail,
                 };
                 let roce = roce_key(&roce_keys, ordinal);
+                if matches!(roce.recovery, RoceRecoveryKey::Selective { .. }) {
+                    trim_size = model.trim.map(trim::SourceTrim::size);
+                }
                 let overhead = roce
                     .control
                     .hpcc_int_bytes_per_hop()
@@ -6488,11 +6719,12 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             }
             TrafficKind::Constant => input.traffic.packet_size_bytes,
         };
-        if let (Some(spray), Some(cache)) = (spray_image.as_ref(), pair_hops.as_mut()) {
-            let sf = &spray.flows[flow_idx];
-            if !sf.routed {
-                continue;
-            }
+        // A header can first appear on the first switch egress. Replies never shrink.
+        let minimum = |link: &LinkDescriptor, back: bool, bytes: u64| match trim_size {
+            Some(size) if !back && link.source != flow.source => size.min(bytes),
+            _ => bytes,
+        };
+        if let (Some(sf), Some(cache)) = (path_row(flow_idx), pair_hops.as_mut()) {
             let data = (false, flow.target, data_min_size, "data");
             let reply = input
                 .traffic
@@ -6514,6 +6746,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     })?;
                     let target = next_link.map_or(end, |next| links[next.0 as usize].source);
                     channel_keys.insert((link_id, target));
+                    let size = minimum(link, back, size);
                     min_packet_size_by_link
                         .entry(link_id)
                         .and_modify(|s| *s = (*s).min(size))
@@ -6554,6 +6787,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     .get(index + 1)
                     .map_or(terminal, |next| links[next.0 as usize].source);
                 channel_keys.insert((*link_id, target));
+                let packet_size_bytes = minimum(link, terminal == flow.source, packet_size_bytes);
                 min_packet_size_by_link
                     .entry(*link_id)
                     .and_modify(|size| *size = (*size).min(packet_size_bytes))
@@ -6637,15 +6871,12 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     }
                     _ => mtu,
                 };
-                if let (Some(spray), Some(cache)) = (spray_image.as_ref(), pair_hops.as_mut()) {
-                    let sf = &spray.flows[flow_idx];
-                    if sf.routed {
-                        for &(link_id, _) in cache.edges(sf.slots(false)) {
-                            max_frame_by_link_priority
-                                .entry((link_id, priority))
-                                .and_modify(|maximum| *maximum = (*maximum).max(data_size))
-                                .or_insert(data_size);
-                        }
+                if let (Some(sf), Some(cache)) = (path_row(flow_idx), pair_hops.as_mut()) {
+                    for &(link_id, _) in cache.edges(sf.slots(false)) {
+                        max_frame_by_link_priority
+                            .entry((link_id, priority))
+                            .and_modify(|maximum| *maximum = (*maximum).max(data_size))
+                            .or_insert(data_size);
                     }
                 } else {
                     for link_id in &descriptor.route {
@@ -6660,19 +6891,21 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             let feedback = input.traffic.feedback_frame(&roce_keys);
             if let Some((feedback_size, _)) = feedback.filter(|_| pfc.xoff[feedback_priority] != 0)
             {
-                let feedback_size = feedback_size.saturating_add(hpcc_overhead);
+                let feedback_size =
+                    if matches!(input.traffic.kind, TrafficKind::Tcp(_, KeyFlag(true))) {
+                        feedback_size + days_executor::sack::option_bytes(4)
+                    } else {
+                        feedback_size.saturating_add(hpcc_overhead)
+                    };
                 let mut note = |link_id| {
                     max_frame_by_link_priority
                         .entry((link_id, feedback_priority))
                         .and_modify(|maximum| *maximum = (*maximum).max(feedback_size))
                         .or_insert(feedback_size);
                 };
-                if let (Some(plan), Some(cache)) = (&spray_image, &mut pair_hops) {
-                    let pair = &plan.flows[flow_idx];
-                    if pair.routed {
-                        for &(link, _) in cache.edges(pair.slots(true)) {
-                            note(link);
-                        }
+                if let (Some(sf), Some(cache)) = (path_row(flow_idx), pair_hops.as_mut()) {
+                    for &(link, _) in cache.edges(sf.slots(true)) {
+                        note(link);
                     }
                 } else {
                     descriptor.reverse_route.iter().copied().for_each(note);
@@ -6687,10 +6920,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                         NodeKind::Host => pfc.host_links,
                     }
             };
-            if let (Some(spray), Some(cache)) = (spray_image.as_ref(), pair_hops.as_mut()) {
-                let sf = &spray.flows[flow_idx];
+            if let (Some(sf), Some(cache)) = (path_row(flow_idx), pair_hops.as_mut()) {
                 for reply in [false, true] {
-                    if !sf.routed || (reply && feedback.is_none()) {
+                    if reply && feedback.is_none() {
                         continue;
                     }
                     for &(from, to) in cache.edges(sf.slots(reply)) {
@@ -6835,11 +7067,10 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     &switch_states,
                 )?;
             }
-            if let (Some(spray), Some(cache)) = (spray_image.as_ref(), pair_hops.as_mut()) {
-                let sf = &spray.flows[flow_idx];
+            if let (Some(sf), Some(cache)) = (path_row(flow_idx), pair_hops.as_mut()) {
                 let feedback = input.traffic.feedback_frame(&roce_keys);
                 for reply in [false, true] {
-                    if !sf.routed || (reply && feedback.is_none()) {
+                    if reply && feedback.is_none() {
                         continue;
                     }
                     for &(from, to) in cache.edges(sf.slots(reply)) {
@@ -6987,6 +7218,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                     },
                 }))
             }
+            Some(SwitchLinkControl::Trim(_) | SwitchLinkControl::Sack(_)) => {
+                unreachable!("trim and SACK state are installed after INT")
+            }
             Some(SwitchLinkControl::Int(mut int)) => {
                 int.stamps |= stamps;
                 SwitchLinkControl::Int(int)
@@ -7068,7 +7302,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         channels.extend(packet_channels);
     }
     drop(pair_hops);
-    let image = SimulationImage {
+    let mut image = SimulationImage {
         stop_time_ns: model.stop_time_ns,
         nodes,
         host_states,
@@ -7084,6 +7318,35 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         stage_streams: stage_streams.into_boxed_slice(),
         spray: spray_image.map(Box::new),
     };
+    // The same point applies to the shared ramp and to every per-rate ramp.
+    if model.mark_at_departure {
+        for queue in image.switch_states.iter_mut().flat_map(|s| &mut s.queues) {
+            if let DropMarkPolicy::EcnRamp(ramp) = queue.drop_mark {
+                queue.drop_mark = DropMarkPolicy::EcnRampAtDeparture(ramp);
+            }
+        }
+    }
+    if let Some(table) = &model.trim {
+        let config = trim::parse_trim_config(table, &days_executor::validate::trim::facts(&image))?;
+        for state in &mut image.switch_states {
+            for queue in &mut state.queues {
+                queue.pfc = Some(days_executor::SwitchLinkControl::Trim(Box::new(
+                    days_executor::trim::TrimQueueState::new(config),
+                )));
+            }
+        }
+    }
+    #[cfg(feature = "serving")]
+    if !sack_flows.is_empty() {
+        if let Some(tables) = cached {
+            image.switch_states = tables.switches.clone();
+        }
+    }
+    for id in sack_flows {
+        image
+            .enable_sack(id)
+            .map_err(|e| CompileError::Invalid(e.into()))?;
+    }
     Ok(image)
 }
 
@@ -7250,9 +7513,9 @@ fn build_routing_inputs(
         },
         kind: match traffic.kind {
             TrafficKind::Constant => EcmpTrafficKindInputs::Constant,
-            TrafficKind::Tcp(TcpAlgorithm::Reno) => EcmpTrafficKindInputs::TcpReno,
-            TrafficKind::Tcp(TcpAlgorithm::Cubic) => EcmpTrafficKindInputs::TcpCubic,
-            TrafficKind::Tcp(TcpAlgorithm::Dctcp) => EcmpTrafficKindInputs::TcpDctcp,
+            TrafficKind::Tcp(TcpAlgorithm::Reno, _) => EcmpTrafficKindInputs::TcpReno,
+            TrafficKind::Tcp(TcpAlgorithm::Cubic, _) => EcmpTrafficKindInputs::TcpCubic,
+            TrafficKind::Tcp(TcpAlgorithm::Dctcp, _) => EcmpTrafficKindInputs::TcpDctcp,
             TrafficKind::Roce(ordinal) => {
                 let roce = roce_key(roce_keys, ordinal);
                 match roce.control {
@@ -7278,13 +7541,13 @@ fn build_routing_inputs(
                             variable_window: roce.variable_window.0,
                         }
                     }
-                    RoceControlKey::Swift(swift) => EcmpTrafficKindInputs::RoceSwift {
+                    RoceControlKey::Swift(ref swift) => EcmpTrafficKindInputs::RoceSwift {
                         swift: super::EcmpSwiftInputs {
                             base_target_ns: swift.base_target_ns,
                             hop_ns: swift.hop_ns,
                             flow_scale_ns: swift.flow_scale_ns,
                             min_cwnd_q16: swift.min_cwnd_q16,
-                            max_cwnd_packets: swift.max_cwnd_packets,
+                            max_cwnd_packets: u64::from(swift.max_cwnd_packets),
                             initial_cwnd_q16: swift.initial_cwnd_q16,
                             ai_q16: swift.ai_q16,
                             beta_q16: swift.beta_q16,
@@ -7361,14 +7624,15 @@ fn build_routing_inputs(
                 } => {
                     let semantic = &collectives[usize::try_from(*collective)
                         .expect("collective ordinal indexes the in-memory collective table")];
+                    let (phase, channel, rank, step) = stage.seed_fields();
                     (
                         EcmpFlowKeyInputs::CollectiveStage {
                             flow_count: semantic.flow_count,
                             duplicate_ordinal: *duplicate_ordinal,
-                            phase: stage.phase as u8,
-                            channel: stage.channel,
-                            rank: stage.rank,
-                            step: stage.step,
+                            phase,
+                            channel,
+                            rank,
+                            step,
                         },
                         Some(traffic_inputs(&semantic.traffic)),
                     )
@@ -7400,10 +7664,11 @@ fn build_routing_inputs(
 /// The stage identity and pristine prerequisite state of one collective stage.
 fn collective_stage_record(
     stage: &CollectiveStageInput,
+    task: Option<days_executor::RendezvousStage>,
     flow_ids: &CanonicalFlowIds<'_>,
     stage_joins: &mut Vec<FlowId>,
 ) -> Result<(CollectiveStageIdentity, StageDependencies), CompileError> {
-    identities::record(flow_ids, stage, stage_joins).map_err(unstored)
+    identities::record(flow_ids, stage, task, stage_joins).map_err(unstored)
 }
 
 /// Model a collective message between ranks on one server as a delayed notification. The NVLink
@@ -7659,7 +7924,19 @@ fn canonical_flows<const CAPTURE: bool>(
     let tools = AdmissionTools { hosts };
     let mut needs_matrix_certificates = false;
     let nvls_id_fits = collectives.len() <= 1 << 30;
+    let mut has_rendezvous = false;
     for semantic in &mut collectives {
+        if semantic.rendezvous.is_some() {
+            has_rendezvous = true;
+            needs_matrix_certificates = true;
+            if semantic.traffic.initial_delay_ns > 0
+                && !after_names(semantic.after.as_ref()).is_empty()
+            {
+                return Err(CompileError::Invalid(
+                    "rendezvous cannot combine a positive initial_delay with after".into(),
+                ));
+            }
+        }
         admission::participants(semantic, &tools).map_err(|refusal| {
             CompileError::Invalid(match refusal {
                 admission::Rejection::HostCount => format!(
@@ -7703,9 +7980,13 @@ fn canonical_flows<const CAPTURE: bool>(
             )));
         }
     }
+    let broadcast_locality = match profile {
+        TopologyProfile::Rail(rail) if has_rendezvous => Some(ServerLocality::new(rail)),
+        _ => None,
+    };
     // Validate the DAG with its declared kinds. A folded ring may neither bypass the
     // compute-gate rule nor satisfy it for a successor. Only the references change.
-    let mut groups = resolve_stage_groups(&collectives, &computes)?;
+    let mut groups = resolve_stage_groups(&collectives, &computes, broadcast_locality)?;
     let mut folded = BTreeMap::new();
     if let TopologyProfile::Rail(rail) = profile {
         let locality = ServerLocality::new(rail);
@@ -7713,13 +7994,19 @@ fn canonical_flows<const CAPTURE: bool>(
             .iter()
             .any(|key| single_server_ring(key, locality))
         {
+            if collectives
+                .iter()
+                .any(|key| key.rendezvous.is_some() && single_server_ring(key, locality))
+            {
+                return Err(rendezvous::Refusal::Local.into());
+            }
             drop(groups);
             collectives =
                 single_server_delays::<CAPTURE>(collectives, &mut computes, locality, &mut folded)?;
             computes.sort_unstable();
             // The fold keeps every name, host list and `after` list, so the folded plan passes
             // the same rules; checking it again gives the expansions a resolved plan.
-            groups = resolve_stage_groups(&collectives, &computes)?;
+            groups = resolve_stage_groups(&collectives, &computes, broadcast_locality)?;
         }
     }
     // The folded rings are gone and a single rank has no stages, so these rings have some.
@@ -7830,6 +8117,9 @@ fn canonical_flows<const CAPTURE: bool>(
         flows.capacity(),
         "the flow table was reserved at its exact length"
     );
+    if has_rendezvous {
+        rendezvous_join::expand(&mut flows, stage_start, &plan, &collectives, profile)?;
+    }
     // Explicit flows and set members already have their final IDs. Both kinds of
     // stage key sort after them. CanonicalFlowIds::new checks the complete order.
     flows[stage_start..].sort_unstable_by(|left, right| left.key.cmp(&right.key));
@@ -7986,6 +8276,7 @@ enum StageGroup<'a> {
 
 /// The stage groups in order, collectives then compute groups ([`plan::Plan`]).
 struct GroupPlan<'a> {
+    rail_broadcasts: BTreeMap<usize, Vec<u64>>,
     collectives: &'a [CollectiveKey],
     computes: &'a [ComputeKey],
 }
@@ -8014,9 +8305,16 @@ impl plan::Plan for GroupPlan<'_> {
 
     fn hosts(&self, group: usize) -> &[u64] {
         match self.group(group) {
-            StageGroup::Collective(collective) => plan::entry_hosts(collective),
+            StageGroup::Collective(collective) => plan::entry_hosts(
+                collective,
+                self.rail_broadcasts.get(&group).map(Vec::as_slice),
+            ),
             StageGroup::Compute(compute) => &compute.hosts,
         }
+    }
+
+    fn rendezvous(&self, group: usize) -> bool {
+        matches!(self.group(group), StageGroup::Collective(c) if c.rendezvous.is_some())
     }
 
     fn algorithm(&self, group: usize) -> Option<CollectiveAlgorithm> {
@@ -8113,14 +8411,23 @@ fn afters_of<'a>(group: &StageGroup<'a>) -> &'a [String] {
     }
 }
 
-/// Resolve `after` dependencies to distinct known groups and check for cycles. Each starting host
-/// must run at least one listed predecessor, and each predecessor must run on at least one
-/// starting host. A send/recv starts only at its sender. Other groups start on all their hosts.
+/// Resolve `after` dependencies to distinct known groups and check for cycles.
+/// Each predecessor must run on at least one starting host.
 fn resolve_stage_groups<'a>(
     collectives: &'a [CollectiveKey],
     computes: &'a [ComputeKey],
+    broadcast_locality: Option<ServerLocality>,
 ) -> Result<BTreeMap<&'a str, StageGroup<'a>>, CompileError> {
+    let mut rail_broadcasts = BTreeMap::new();
+    if let Some(locality) = broadcast_locality {
+        for (group, key) in collectives.iter().enumerate() {
+            if key.algorithm == CollectiveAlgorithm::Broadcast && key.rendezvous.is_some() {
+                rail_broadcasts.insert(group, broadcast::entry_hosts(key, locality));
+            }
+        }
+    }
     let plan = GroupPlan {
+        rail_broadcasts,
         collectives,
         computes,
     };
@@ -8211,7 +8518,7 @@ fn validate_input_bounds(flows: &[FlowInput]) -> Result<(), CompileError> {
 
     for flow in flows {
         let count = packet_count(&flow.traffic);
-        if matches!(flow.traffic.kind, TrafficKind::Tcp(_)) {
+        if matches!(flow.traffic.kind, TrafficKind::Tcp(..)) {
             let Termination::Bytes(total_bytes) = flow.traffic.termination else {
                 unreachable!("closed-loop validation requires byte termination")
             };
@@ -8300,7 +8607,7 @@ impl PacerError {
 /// Use the DCQCN controller when configured, otherwise a controller with the line rate. The interval
 /// is the time of a full packet at the highest rate of the controller, rounded up.
 fn roce_pacer(
-    roce: RoceTrafficKey,
+    roce: &RoceTrafficKey,
     traffic: &TrafficKey,
     line_rate_bps: u64,
 ) -> Result<RocePacerKey, PacerError> {
@@ -8349,7 +8656,7 @@ struct RoceOpening {
 /// stays zero until release and no timer is scheduled yet.
 #[allow(clippy::too_many_arguments)]
 fn initial_roce(
-    key: RoceTrafficKey,
+    key: &RoceTrafficKey,
     pacer: RocePacerKey,
     flow: FlowId,
     token: PayloadId,
@@ -8402,7 +8709,11 @@ fn initial_roce(
     }
 }
 
-fn initial_roce_receiver(flow: FlowId, total_bytes: u64, key: RoceTrafficKey) -> RoceReceiverState {
+fn initial_roce_receiver(
+    flow: FlowId,
+    total_bytes: u64,
+    key: &RoceTrafficKey,
+) -> RoceReceiverState {
     RoceReceiverState {
         flow,
         total_bytes,
@@ -8417,7 +8728,7 @@ fn initial_roce_receiver(flow: FlowId, total_bytes: u64, key: RoceTrafficKey) ->
 }
 
 fn packet_count(traffic: &TrafficKey) -> u64 {
-    if matches!(traffic.kind, TrafficKind::Tcp(_) | TrafficKind::Roce(_)) {
+    if matches!(traffic.kind, TrafficKind::Tcp(..) | TrafficKind::Roce(_)) {
         let Termination::Bytes(bytes) = traffic.termination else {
             unreachable!("closed-loop validation requires byte termination")
         };
@@ -8507,13 +8818,14 @@ fn generator_seed<C: ComputeNames + ?Sized>(
             state = mix_seed(state ^ 0x434f_4c4c_4543_5449);
             state = mix_seed(state ^ semantic.flow_count);
             state = mix_seed(state ^ *duplicate_ordinal);
-            state = mix_seed(state ^ u64::from(stage.phase as u8));
+            let (phase, channel, rank, step) = stage.seed_fields();
+            state = mix_seed(state ^ u64::from(phase));
             // Channel 0 mixes nothing, so every single-ring stage keeps its seed.
-            if stage.channel != 0 {
-                state = mix_seed(state ^ (u64::from(stage.channel) << 32));
+            if channel != 0 {
+                state = mix_seed(state ^ (u64::from(channel) << 32));
             }
-            state = mix_seed(state ^ u64::from(stage.rank));
-            state = mix_seed(state ^ u64::from(stage.step));
+            state = mix_seed(state ^ u64::from(rank));
+            state = mix_seed(state ^ u64::from(step));
             state = mix_traffic_seed(state, &semantic.traffic, roce_keys);
         }
         FlowKey::ComputeStage { compute, rank } => {
@@ -8540,11 +8852,14 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
             mix_seed(state ^ duration_ns)
         }
     };
+    if matches!(traffic.kind, TrafficKind::Tcp(_, KeyFlag(true))) {
+        state = mix_seed(state ^ 0x5443_505f_5341_434b); // TCP_SACK
+    }
     match traffic.kind {
         TrafficKind::Constant => state,
-        TrafficKind::Tcp(TcpAlgorithm::Reno) => mix_seed(state ^ 0x5450_435f_5245_4e4f),
-        TrafficKind::Tcp(TcpAlgorithm::Cubic) => mix_seed(state ^ 0x5450_435f_4355_4249),
-        TrafficKind::Tcp(TcpAlgorithm::Dctcp) => mix_seed(state ^ 0x5450_435f_4443_5443),
+        TrafficKind::Tcp(TcpAlgorithm::Reno, _) => mix_seed(state ^ 0x5450_435f_5245_4e4f),
+        TrafficKind::Tcp(TcpAlgorithm::Cubic, _) => mix_seed(state ^ 0x5450_435f_4355_4249),
+        TrafficKind::Tcp(TcpAlgorithm::Dctcp, _) => mix_seed(state ^ 0x5450_435f_4443_5443),
         // The key's content, not its ordinal, so a queue pair's seed and ECMP route do not
         // depend on the other RoCE keys of the scenario.
         TrafficKind::Roce(ordinal) => {
@@ -8558,9 +8873,21 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
                     state,
                     &[0x4e4f_4343_4c49_4e45, u64::from(feedback_priority)],
                 ),
-                RoceControlKey::Swift(swift) => {
+                RoceControlKey::Swift(ref swift) => {
                     state = mix_seed(state ^ 0x5357_4946_545f_4343);
-                    mix_words(state, &swift.seed_words())
+                    state = mix_words(state, &swift.seed_words());
+                    if let Some(PlbKey(plb)) = &swift.plb {
+                        state = mix_words(
+                            state,
+                            &[
+                                0x504c_425f_4346_4700,
+                                plb.target_multiplier_q16 as u64,
+                                plb.congestion_threshold_q16 as u64,
+                                plb.attempt_threshold as u64,
+                            ],
+                        );
+                    }
+                    state
                 }
                 RoceControlKey::Hpcc(h) => mix_words(
                     state,
@@ -10040,7 +10367,7 @@ hosts = [0]
         assert!(std::mem::size_of::<SourceRoce>() <= 128);
         assert!(std::mem::size_of::<SourceTraffic>() <= 544);
         assert!(std::mem::size_of::<SourceFlow>() <= 720);
-        assert!(std::mem::size_of::<RoceTrafficKey>() <= 160);
+        assert_eq!(std::mem::size_of::<RoceTrafficKey>(), 160);
     }
 
     /// Lowering copies a key per group. Keep optional channel rings and seeded sizes behind a

@@ -35,7 +35,7 @@ pub(super) fn descriptors<N: Nodes>(
             } else {
                 flow.priority
             },
-            dctcp: routed && matches!(flow.traffic.kind, TrafficKind::Tcp(TcpAlgorithm::Dctcp)),
+            dctcp: routed && matches!(flow.traffic.kind, TrafficKind::Tcp(TcpAlgorithm::Dctcp, _)),
             route: Vec::new(),
             reverse_route: Vec::new(),
         });

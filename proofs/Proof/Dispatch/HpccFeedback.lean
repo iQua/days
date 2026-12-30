@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.Handover
 import Proof.Dispatch.RoceFeedback
 
@@ -262,43 +263,13 @@ theorem hpcc_routed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a
     (run : scalar.host.TransitionState.host_remote_arrival true SPRAY x node a blank = ok (.Ok (), y, out)) :
     scalar.host.TransitionState.host_hpcc_feedback_arrival x node a e.descriptor header nack blank =
       ok (.Ok (), y, out) := by
-  unfold scalar.host.TransitionState.host_remote_arrival at run
-  obtain ⟨r, read, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok packet =>
-  obtain ⟨e', stored', rfl⟩ := packet_read store read
-  obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   unfold HpccSays at spoken
-  split at run
-  · obtain ⟨⟨r1, x1, out1⟩, selective, run⟩ := bound run
-    unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at selective
-    cases nack <;>
-    · simp only [Bool.false_eq_true, ite_false, ite_true] at spoken
-      rw [spoken] at selective
-      cases same selective
-      simp only [uncurry, bind_ok, Bool.false_eq_true, ite_false] at run
-      obtain ⟨r2, _, run⟩ := bound run
-      cases r2 with
-      | Err e => simp at run
-      | Ok flow =>
-      simp only [bind_ok, spoken, ite_true] at run
-      obtain ⟨r3, _, run⟩ := bound run
-      cases r3 with
-      | Err e => simp at run
-      | Ok _ => simpa only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] using run
-  · obtain ⟨r2, _, run⟩ := bound run
-    cases r2 with
-    | Err e => simp at run
-    | Ok flow =>
-    cases nack <;>
-    · simp only [Bool.false_eq_true, ite_false, ite_true] at spoken
-      simp only [bind_ok, spoken, ite_true] at run
-      obtain ⟨r3, _, run⟩ := bound run
-      cases r3 with
-      | Err e => simp at run
-      | Ok _ => simpa only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] using run
+  cases nack <;>
+  · simp only [Bool.false_eq_true, ite_false, ite_true] at spoken
+    kind_lookup store stored (fun _ => unselected (by rw [spoken]; rfl)) spoken at run with flow look last
+    simp only [ite_true] at last
+    arrival_read ended ends at last
+    exact last
 
 /-- **`host_hpcc_feedback_arrival` on the shipped code** is the reaction `hpccHears`, the question to the card, and the end of
     the pair. -/
@@ -450,7 +421,7 @@ def HpccFeedback (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop
     off. -/
 theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival true SPRAY)) (plain : SPRAY = false)
@@ -474,6 +445,6 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
   intro x y before n a old children _ real case own _ ran
   obtain ⟨blank, empty, ran⟩ := routes ran
   obtain ⟨e, header, nack, stored, said⟩ := case
-  exact ⟨blank, empty, hpcc_heard (sentBits := sentBits) real own stored said (hpcc_routed real.store stored said ran)⟩
+  exact ⟨_, blank, .inl rfl, empty, hpcc_heard (sentBits := sentBits) real own stored said (hpcc_routed real.store stored said ran)⟩
 
 end DispatchProof.HostArm

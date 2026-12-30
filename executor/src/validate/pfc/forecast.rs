@@ -81,7 +81,7 @@ pub(in crate::validate) fn sizes(
         FlowGeneratorKind::Tcp(tcp)
             if executable || tcp.bytes_in_flight != 0 || transport.live_tcp(flow.id) =>
         {
-            tcp.ack_size_bytes
+            transport.reply_size(flow)
         }
         FlowGeneratorKind::Roce(roce)
             if executable

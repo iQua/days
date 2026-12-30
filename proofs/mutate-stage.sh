@@ -5,6 +5,7 @@ if [[ $# == 0 ]]; then
   failed=0
   "$0" inclusive-stop || failed=1
   "$0" arrival || failed=1
+  "$0" slot-reuse || failed=1
   exit $failed
 fi
 # shellcheck source=compiler-mutation.sh
@@ -16,5 +17,8 @@ case "$#:$1" in
   1:arrival)
     mutate arrival executor/src/scalar/stage.rs Expiry.arrival_refines \
       'advance: chunk,' 'advance: 0,' 'Tactic `rfl` failed' ;;
-  *) echo "usage: $0 [inclusive-stop|arrival]" >&2; exit 2 ;;
+  1:slot-reuse)
+    mutate slot-reuse executor/src/validate/rendezvous.rs Slots.window_spec \
+      '    if grants.len() <= slots {' '    if grants.len() < slots {' 'Tactic `rewrite` failed' ;;
+  *) echo "usage: $0 [inclusive-stop|arrival|slot-reuse]" >&2; exit 2 ;;
 esac

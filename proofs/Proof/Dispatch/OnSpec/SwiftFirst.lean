@@ -1,5 +1,3 @@
-import Proof.Accept.Checked
-import Proof.Accept.Swift
 import Proof.Dispatch.OnSpec.SwiftRun
 import Proof.Dispatch.OnSpec.SwiftStart
 
@@ -28,8 +26,18 @@ variable {x : Rust} {mode : scalar.ObservationMode}
 /-- The host `slot` in the first state `x`. Its transmitter is idle and its queue is empty. -/
 noncomputable def host (x : Rust) (slot : Nat) (s : image.HostState) : RoleState Rows .host :=
   { privateState := { wake := false, departed := 0, cursor := 0, waiting := [], serving := []
-                      rest := { state := HostArm.erase s, index := (HostArm.indices x.hosts)[slot]?, segments := [], net := compiled, records := fun _ => none } }
+                      rest := { state := HostArm.erase s, index := (HostArm.indices x.hosts)[slot]?, segments := [], net := compiled,
+                                records := fun _ => none, options := fun _ => none } }
     serviceQueue := [], committedService := [] }
+
+/-- The compiled image has one Swift receiver, with an empty ring of two slots. -/
+private theorem initial_rings :
+    ∀ s ∈ compiled.host_states.val, ∀ r ∈ (HostArm.receiversOf s).swift, SwiftProof.RingInv r := by
+  intro s member r held
+  simp only [compiled, vec_val, hosts, List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with rfl | rfl <;> simp [HostArm.receiversOf, slice_val'] at held
+  subst r
+  constructor <;> decide
 
 /-- The first state of a host is one of the run, and it is good. -/
 theorem begins (start : Start.Starts compiled mode x) {id slot : Nat} (one : slot < 2) :
@@ -42,9 +50,9 @@ theorem begins (start : Start.Starts compiled mode x) {id slot : Nat} (one : slo
   have copy := (List.forall₂_iff_get.mp start.hosts).2 slot (List.getElem?_eq_some_iff.mp at').1 inside
   simp only [List.get_eq_getElem, (List.getElem?_eq_some_iff.mp at').2] at copy
   refine ⟨_, copy, List.getElem?_eq_getElem inside, ⟨x, _, approved.toPassed.still start, List.getElem?_eq_getElem inside, rfl, rfl, rfl⟩, ?_⟩
-  obtain ⟨_, accepted⟩ := Accept.Swift.image_accepted
-  refine OnSpec.Healthy.start approved.bound accepted.checked.rings (List.mem_of_getElem? at') ?_ ?_ <;>
+  refine OnSpec.Healthy.start approved.bound initial_rings (List.mem_of_getElem? at') ?_ ?_ <;>
     (simp only [host, HostArm.erase]; rw [copy.1])
+  exact OnSpec.receiverSide_withoutOptions _
 
 /-- The Swift receiver of the image. -/
 def receiver : image.SwiftReceiverState := ((hosts[1].swift_receivers).get (by simp [hosts])).receivers.val[0]'(by simp [hosts, slice_val'])

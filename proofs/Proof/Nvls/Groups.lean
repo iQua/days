@@ -44,6 +44,7 @@ def key : CollectiveProof.Key where
   after := afterOf group.after
   shape := some (.Nvls plan)
   chunk := .EqualRemainderLast
+  rendezvous := none
 
 def layout : Layout := { rings := vec [], positions := vec [], pair_bytes := vec [] }
 

@@ -38,7 +38,7 @@ theorem Way.lane {v : Option spray.DecodedPath} {q : Packet} {path : Slice event
   | some p =>
     have data := route.1
     rw [HostArm.forward_kind] at data
-    left; rw [of_decide_eq_true data]; rfl
+    left; rcases of_decide_eq_true data with kind | kind <;> rw [kind] <;> rfl
   | none =>
     cases kind : q.kind <;> rw [kind] at route <;>
       first
@@ -72,6 +72,7 @@ structure Stands (im : Image) (via : Wiring.Choices) : Prop where
     ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id
   served : ∀ e ∈ im.initial_events.val, e.kind = .TxComplete → ∀ q ∈ im.initial_packets.val,
     q.id = e.payload → ∀ h, kindOf q.kind ≠ .pfc h
+  raised : Raised im
 
 /-- The course of an imported packet that goes over links is its way. -/
 def Follows (im : Image) (via : Wiring.Choices) (course : Course) : Prop :=
@@ -85,9 +86,9 @@ theorem leaving_some {links : Slice image.LinkDescriptor} {path : Slice event.Li
   intro none
   simp [none] at here
 
-/-- A packet at an LP is on a wire. -/
+/-- A packet at an LP is on a wire, or it waits in the high FIFO of a switch. -/
 theorem held_placed {d : image.NodeDescriptor} {q : Packet} {w : Bool} (own : (q.id.val, w) ∈ heldAt im d) :
-    q.id ∈ placed im := by
+    q.id ∈ placed im ∨ ∃ s ∈ im.switch_states.val, ∃ u ∈ s.queues.val, q.id ∈ Completion.high u.pfc := by
   have look {waiting : List event.PayloadId} {busy : Option event.PayloadId}
       (mem : (q.id.val, w) ∈ Owners.held waiting busy) : q.id ∈ port waiting busy := by
     rcases List.mem_append.mp mem with mem | mem <;> obtain ⟨p, mem, same'⟩ := List.mem_map.mp mem <;>
@@ -102,7 +103,7 @@ theorem held_placed {d : image.NodeDescriptor} {q : Packet} {w : Bool} (own : (q
     | none => rw [here] at own; exact nomatch own
     | some h =>
       rw [here] at own
-      exact List.mem_append_left _ (List.mem_append_right _
+      exact .inl <| List.mem_append_left _ (List.mem_append_right _
         (List.mem_flatMap.mpr ⟨h, List.mem_of_getElem? here, look own⟩))
   | Switch =>
     change _ ∈ (im.switch_states.val[slot.val]?).elim [] Owners.switchHeld at own
@@ -111,8 +112,20 @@ theorem held_placed {d : image.NodeDescriptor} {q : Packet} {w : Bool} (own : (q
     | some s =>
       rw [here] at own
       obtain ⟨port, mq, own⟩ := List.mem_flatMap.mp own
-      exact List.mem_append_right _ (List.mem_flatMap.mpr ⟨s, List.mem_of_getElem? here,
-        List.mem_flatMap.mpr ⟨port, mq, look own⟩⟩)
+      rcases List.mem_append.mp (look own) with waits | serves
+      · rcases List.mem_append.mp waits with first | plain
+        · exact .inr ⟨s, List.mem_of_getElem? here, port, mq, first⟩
+        · exact .inl <| List.mem_append_right _ (List.mem_flatMap.mpr ⟨s, List.mem_of_getElem? here,
+            List.mem_flatMap.mpr ⟨port, mq, List.mem_append_left _ plain⟩⟩)
+      · exact .inl <| List.mem_append_right _ (List.mem_flatMap.mpr ⟨s, List.mem_of_getElem? here,
+          List.mem_flatMap.mpr ⟨port, mq, List.mem_append_right _ serves⟩⟩)
+
+/-- **A packet at an LP is imported.** -/
+theorem held_import (raised : Raised im) {d : image.NodeDescriptor} {q : Packet} {w : Bool} (mem : q ∈ im.initial_packets.val)
+    (own : (q.id.val, w) ∈ heldAt im d) : q ∈ imported im := by
+  rcases held_placed own with on | ⟨s, ms, u, mu, first⟩
+  · exact placed_import mem on
+  · exact List.mem_filter.mpr ⟨mem, by simp [raised s ms u mu q mem first]⟩
 
 section Places
 
@@ -150,7 +163,7 @@ theorem Stands.home : ∀ d ∈ im.nodes.val, ∀ y ∈ heldAt im d, d.id.val �
   obtain ⟨q, mem, id, lane, path, terminal, step, way, leaves⟩ := stands.holds outside ends own holds
   change d.id.val ∈ course p
   rw [← id]
-  have mem := placed_import mem (held_placed (w := w) (by rw [id]; exact holds))
+  have mem := held_import stands.raised (w := w) mem (by rw [id]; exact holds)
   exact Placed.leaving_on leaves (follows q mem lane path terminal way (leaving_some leaves))
 
 include stands follows in
@@ -183,6 +196,18 @@ end Places
 
 /-! ## The course of a way -/
 
+theorem originalOf_forward (im : Image) (d : Packet) : decide ((originalOf im d).kind = .data) = forward d.kind := by
+  rw [HostArm.forward_kind]
+  by_cases header : kindOf d.kind = .roceTrimmed
+  · rw [originalOf_header header, header]; rfl
+  · rw [originalOf_intact header]
+    exact decide_eq_decide.mpr ⟨.inl, fun h => h.resolve_right header⟩
+
+theorem originalOf_lane (im : Image) (d : Packet) : (originalOf im d).kind.deliveryLane = (kindOf d.kind).deliveryLane := by
+  by_cases header : kindOf d.kind = .roceTrimmed
+  · rw [originalOf_header header, header]; rfl
+  · rw [originalOf_intact header]; rfl
+
 /-- **`courseOf` follows the ways** of the packets that go over links. -/
 theorem follows {bits : SentBits} {c : Caches} {net : SimulationImage (family (Role HostArm.Kept))}
     (h : Imports bits im c net) (ids : (im.flows.val.map (·.id.val)).Nodup) :
@@ -196,9 +221,9 @@ theorem follows {bits : SentBits} {c : Caches} {net : SimulationImage (family (R
     rw [hit, List.inj_on_of_nodup_map ids (List.mem_of_find?_eq_some hit) mf
       ((by simpa using List.find?_some hit : g.id.val = q.flow.val).trans (congrArg UScalar.val id.symm))]
   have data : decide ((net.packetIdentity q.id.val).kind = .data) = forward q.kind := by
-    rw [h.packets q mem, HostArm.forward_kind]; rfl
+    rw [h.packets q mem]; exact originalOf_forward im q
   have flow : (net.packetIdentity q.id.val).flow = q.flow.val := by rw [h.packets q mem]; rfl
-  have served : (net.packetIdentity q.id.val).kind.deliveryLane = some .service := by rw [h.packets q mem]; exact lane
+  have served : (net.packetIdentity q.id.val).kind.deliveryLane = some .service := by rw [h.packets q mem, originalOf_lane]; exact lane
   rw [Wiring.course_travels served (flow ▸ pick), Wiring.chosen_eq, data, trip]
   simp only [some', ite_false]
 
@@ -239,7 +264,7 @@ theorem Stands.positions {T1 : Type} {siblings : core.ops.function.Fn T1 (Raw ×
   rw [← id]
   obtain ⟨d, own, target⟩ : ∃ d ∈ im.nodes.val, d.id.val = a.target.val :=
     ⟨_, List.getElem_mem (declared a ma), dense _ _ (List.getElem?_eq_getElem (declared a ma))⟩
-  have mem' := placed_import mem (held_placed (by rw [id]; exact serving a ma kind d own target))
+  have mem' := held_import stands.raised mem (by rw [id]; exact serving a ma kind d own target)
   refine follows q mem' ?_ path terminal way some'
   rcases way.lane some' with lane | ⟨h, frame⟩
   · exact lane
@@ -250,7 +275,7 @@ theorem Stands.positions {T1 : Type} {siblings : core.ops.function.Fn T1 (Raw ×
 variable {mode : scalar.ObservationMode} {x : State}
 
 /-- **What `validate_live_packet_choices` checks**: each packet of a sprayed flow that waits or
-    is on a link has its choice, and the engine decodes it. A choice belongs to a packet that
+    is on a link has its choice, and the engine decodes it. A choice belongs to a packet of such a flow that
     waits, is in service or is on a link, and that is data or an answer (`packet_needs_spray_choice`). -/
 structure Decodes (SPRAY : Bool) (im : Image) (x : State) : Prop where
   paths : ∀ q ∈ im.initial_packets.val, ((∃ d ∈ im.nodes.val, (q.id.val, true) ∈ heldAt im d) ∨
@@ -259,7 +284,7 @@ structure Decodes (SPRAY : Bool) (im : Image) (x : State) : Prop where
   listed : ∀ plan, im.spray = some plan → ∀ c ∈ plan.packet_choices.val, ∃ q ∈ im.initial_packets.val, q.id = c.payload ∧
     ((∃ d ∈ im.nodes.val, ∃ w, (q.id.val, w) ∈ heldAt im d) ∨
       ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id) ∧
-      (kindOf q.kind).deliveryLane = some .service
+      (kindOf q.kind).deliveryLane = some .service ∧ sprays im q = true
 
 theorem choices_listed {p : Nat} (l : List spray.SprayPacketChoice) (has : choices l p ≠ none) :
     ∃ c ∈ l, c.payload.val = p := by
@@ -277,12 +302,12 @@ theorem choices_listed {p : Nat} (l : List spray.SprayPacketChoice) (has : choic
       · exact .inl (by simpa [StoreSpec.Map.put, Ne.symm here] using old)
     · exact .inr ⟨d, List.mem_cons_of_mem _ mem, eq⟩
 
-/-- Each choice at the start is one that the image lists, for a packet of the service lane that waits, is in service or is
+/-- Each choice at the start is one that the image lists, for a packet of a sprayed flow in the service lane that waits, is in service or is
     on a link. -/
 theorem Starts.listed_choice {SPRAY : Bool} (start : Starts im mode x)
     (few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30) (decoded : Decodes SPRAY im x) {p : Nat} (has : Noted x p) :
     ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ ((∃ d ∈ im.nodes.val, ∃ w, (q.id.val, w) ∈ heldAt im d) ∨
-      ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id) ∧ (kindOf q.kind).deliveryLane = some .service := by
+      ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id) ∧ (kindOf q.kind).deliveryLane = some .service ∧ sprays im q = true := by
   obtain ⟨id, rfl, drawn⟩ := has
   have sprayed := start.sprayed few
   unfold Sprayed at sprayed
@@ -301,12 +326,12 @@ theorem Starts.listed_choice {SPRAY : Bool} (start : Starts im mode x)
 
 /-- **`Stage.start`'s `steered`**: a packet with a choice goes over links in the service lane. -/
 theorem Starts.steered {SPRAY : Bool} (start : Starts im mode x)
-    (few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30) (decoded : Decodes SPRAY im x) {p : Nat} (has : Noted x p) :
+    (few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30) (decoded : Decodes SPRAY im x) (raised : Raised im) {p : Nat} (has : Noted x p) :
     ∃ t, (SwitchArm.packets x p).map (factsOf ·.descriptor) = some t ∧ t.travels := by
-  obtain ⟨q, own, rfl, where', lane⟩ := start.listed_choice few decoded has
+  obtain ⟨q, own, rfl, where', lane, _⟩ := start.listed_choice few decoded has
   have placed : q ∈ imported im := by
     rcases where' with ⟨d, _, w, held⟩ | ⟨e, mem, is, eq⟩
-    · exact placed_import own (held_placed held)
+    · exact held_import raised own held
     · exact placed_import own (eq ▸ brought_placed mem (.inl is))
   obtain ⟨e, stored, rfl⟩ := start.stored placed
   exact ⟨factsOf e.descriptor, by rw [show SwitchArm.packets x e.descriptor.id.val = some e from stored]; rfl, lane⟩
@@ -387,7 +412,7 @@ theorem Starts.waits {SPRAY : Bool} (start : Starts im mode x) (h : Imports bits
   obtain ⟨d, md, _, _, queue, _⟩ := h.toProjects.opening (fallback := fallback) owned one declared
   have own := (queue p).mp waits
   obtain ⟨q, mem, rfl, lane, _⟩ := stands.holds outside ends md own
-  obtain ⟨e, stored, rfl⟩ := start.stored (placed_import mem (held_placed own))
+  obtain ⟨e, stored, rfl⟩ := start.stored (held_import stands.raised mem own)
   replace stored : SwitchArm.packets x e.descriptor.id.val = some e := stored
   exact ⟨⟨factsOf e.descriptor, by rw [stored]; rfl, lane⟩, start.path stored (decoded.paths _ mem (.inl ⟨d, md, own⟩))⟩
 
@@ -427,15 +452,26 @@ theorem Matched.packet {table : Slice hpcc.HpccPacketInt} (matched : Matched im 
   obtain ⟨q, mq, id, kind⟩ := each e me
   exact ⟨q, mq, id.trans same', kind⟩
 
-/-- Each table of telemetry records in the image was checked. -/
+/-- The packets that have a row of SACK blocks. -/
+def optioned : image.PacketKind → Bool
+  | .TcpSackAck _ => true
+  | _ => false
+
+/-- Each table of telemetry records and of SACK options in the image was checked. -/
 structure Tabled (im : Image) : Prop where
   hosts : ∀ s ∈ im.host_states.val, ∃ table, Matched im table ∧ table.val = HostArm.recordsOf s.pfc
   switches : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∃ table, Matched im table ∧
     table.val = SwitchArm.recordsOf q.pfc
+  /-- A live SACK option at a host is that of a SACK acknowledgment of the image (`validate::sack`). -/
+  options : ∀ s ∈ im.host_states.val, ∀ p, replyIn (HostArm.optionsOf s.tcp_receivers) p ≠ none →
+    ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ optioned q.kind = true
+  /-- The same at a port of a switch. -/
+  ports : ∀ s ∈ im.switch_states.val, ∀ u ∈ s.queues.val, ∀ p, replyIn (SwitchArm.optionsOf u.pfc) p ≠ none →
+    ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ optioned q.kind = true
 
-/-- **An LP has a record only of an HPCC packet of the image.** -/
-theorem Starts.recorded (start : Starts im mode x) (tabled : Tabled im) {m : NodeDescriptor} {p : Nat}
-    (has : HostArm.held x m p ≠ none) : ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ telemetry q.kind = true := by
+/-- An LP has a telemetry record only of an HPCC packet of the image. -/
+theorem Starts.recorded_int (start : Starts im mode x) (tabled : Tabled im) {m : NodeDescriptor} {p : Nat}
+    (has : (HostArm.held x m p).1 ≠ none) : ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ telemetry q.kind = true := by
   have packet {table : Slice hpcc.HpccPacketInt} (matched : Matched im table)
       (has : recordIn table.val p ≠ none) : ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ telemetry q.kind = true := by
     obtain ⟨hops, found⟩ := Option.ne_none_iff_exists'.mp has
@@ -447,16 +483,18 @@ theorem Starts.recorded (start : Starts im mode x) (tabled : Tabled im) {m : Nod
   · cases here : (HostArm.states x.hosts)[m.stateSlot]? with
     | none => simp [here] at has
     | some s =>
-      rw [here, Option.bind_some] at has
+      rw [here] at has
+      dsimp only [Option.bind_some] at has
       obtain ⟨H, own, copy⟩ := start.host here
       obtain ⟨table, matched, same'⟩ := tabled.hosts H (List.mem_of_getElem? own)
       refine packet matched ?_
       rw [same', ← show s.pfc = H.pfc from congrArg (·.pfc) copy.1]
       exact has
   · cases here : x.switch_states.val[m.stateSlot]? with
-    | none => simp [here] at has
+    | none => simp [here, SwitchArm.recordsOf, recordIn] at has
     | some s =>
-      rw [here, Option.bind_some] at has
+      rw [here] at has
+      dsimp only [Option.bind_some] at has
       obtain ⟨inside, rfl⟩ := List.getElem?_eq_some_iff.mp here
       have count := start.switches.length_eq
       have copy := start.switches.get (count ▸ inside) inside
@@ -475,7 +513,57 @@ theorem Starts.recorded (start : Starts im mode x) (tabled : Tabled im) {m : Nod
           | cons one _ =>
           obtain ⟨table, matched, same'⟩ := tabled.switches _ own Q (by rw [first]; exact List.mem_cons_self ..)
           refine packet matched ?_
-          rw [same', ← show q.pfc = Q.pfc from congrArg (·.pfc) one.1]
+          rw [same', ← (copied_control Q.pfc).2.2.1, ← one.fields.2.2.2.1]
           simpa [ports] using has
+
+/-- An LP has live SACK blocks only of a SACK acknowledgment of the image. -/
+theorem Starts.recorded_option (start : Starts im mode x) (tabled : Tabled im) {m : NodeDescriptor} {p : Nat}
+    (has : (HostArm.held x m p).2 ≠ none) : ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ optioned q.kind = true := by
+  unfold HostArm.held at has
+  split at has
+  · cases here : (HostArm.states x.hosts)[m.stateSlot]? with
+    | none => simp [here] at has
+    | some s =>
+      rw [here] at has
+      dsimp only [Option.bind_some] at has
+      obtain ⟨H, own, copy⟩ := start.host here
+      refine tabled.options H (List.mem_of_getElem? own) p ?_
+      rw [← show s.tcp_receivers = H.tcp_receivers from congrArg (·.tcp_receivers) copy.1]
+      exact has
+  · cases here : x.switch_states.val[m.stateSlot]? with
+    | none => simp [here, SwitchArm.optionsOf, replyIn] at has
+    | some s =>
+      rw [here] at has
+      dsimp only [Option.bind_some] at has
+      obtain ⟨inside, rfl⟩ := List.getElem?_eq_some_iff.mp here
+      have count := start.switches.length_eq
+      have copy := start.switches.get (count ▸ inside) inside
+      have own := List.getElem_mem (count ▸ inside : m.stateSlot < im.switch_states.val.length)
+      cases ports : (x.switch_states.val[m.stateSlot]).queues.val with
+      | nil => simp [ports, SwitchArm.optionsOf, replyIn] at has
+      | cons q rest =>
+        have queues : List.Forall₂ QueueCopy (im.switch_states.val[m.stateSlot]'(count ▸ inside)).queues.val
+          (x.switch_states.val[m.stateSlot]).queues.val := copy.2
+        rw [ports] at queues
+        cases first : (im.switch_states.val[m.stateSlot]'(count ▸ inside)).queues.val with
+        | nil => rw [first] at queues; cases queues
+        | cons Q _ =>
+          rw [first] at queues
+          cases queues with
+          | cons one _ =>
+          refine tabled.ports _ own Q (by rw [first]; exact List.mem_cons_self ..) p ?_
+          rw [← (copied_control Q.pfc).2.2.2, ← one.fields.2.2.2.1]
+          simpa [ports] using has
+
+/-- **An LP has a record only of an HPCC packet or of a SACK acknowledgment of the image.** -/
+theorem Starts.recorded (start : Starts im mode x) (tabled : Tabled im) {m : NodeDescriptor} {p : Nat}
+    (has : HostArm.held x m p ≠ (none, none)) : ∃ q ∈ im.initial_packets.val, q.id.val = p ∧
+      (((HostArm.held x m p).1 ≠ none ∧ telemetry q.kind = true) ∨ ((HostArm.held x m p).2 ≠ none ∧ optioned q.kind = true)) := by
+  by_cases first : (HostArm.held x m p).1 ≠ none
+  · obtain ⟨q, mq, id, is⟩ := start.recorded_int tabled first
+    exact ⟨q, mq, id, .inl ⟨first, is⟩⟩
+  · have second : (HostArm.held x m p).2 ≠ none := fun none' => has (Prod.ext (not_not.mp first) none')
+    obtain ⟨q, mq, id, is⟩ := start.recorded_option tabled second
+    exact ⟨q, mq, id, .inr ⟨second, is⟩⟩
 
 end DispatchProof.Start

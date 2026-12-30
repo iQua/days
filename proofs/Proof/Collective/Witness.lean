@@ -263,7 +263,7 @@ def plainTraffic (total : Nat) : scenario.compile.TrafficKey where
   interval_ns := w64 1
   packet_size_bytes := w64 500
   termination := .Bytes (w64 total)
-  kind := .Tcp .Reno
+  kind := .Tcp .Reno false
 
 def vec {α : Type} (l : List α) : alloc.vec.Vec α :=
   if h : l.length ≤ 4294967295 then alloc.vec.Vec.from l (le_trans h usize_ge)
@@ -290,6 +290,7 @@ def keyOf (g : Group) : Key where
   shape := if g.channels = [] then none else
     some (.Rings (vec (g.channels.map fun ring => vec (ring.map w32))))
   chunk := if g.algorithm = 3 ∨ g.uniform then .UniformFloor else .EqualRemainderLast
+  rendezvous := none
 
 /-- A captured all-to-all's uniform pair table; no pairs otherwise. -/
 def pairsOf (g : Group) : List Nat := if g.algorithm = 3 then uniformPairs g.total g.n else []

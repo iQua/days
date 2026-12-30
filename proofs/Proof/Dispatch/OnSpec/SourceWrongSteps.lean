@@ -27,7 +27,7 @@ theorem other_constant_refused (on : a.kind = .PacketArrival)
     exact other.elim (· state) (·.elim (· children) (· timer))
   case tcpFirst row' =>
     obtain ⟨rfl, rfl⟩ := wire_injective eq
-    obtain ⟨_, _, header, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, is, _⟩ := row'
+    obtain ⟨_, _, header, _, _, _, _, _, _, _, _, _, _, _, _, came, is, _⟩ := row'
     exact segment_departure_refused came is row
   case hostIdle why =>
     obtain ⟨rfl, rfl⟩ := wire_injective eq

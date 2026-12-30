@@ -48,8 +48,8 @@ def Declared (c : Fixture) : Prop :=
   scenario.compile.admission.endpoints k.algorithm k.flow_count
     (some k.sources.slice) none false = ok (.Ok ()) ∧
   scenario.compile.admission.key (k.algorithm, k.flow_count) (k.sources, k.sinks)
-    k.priority k.traffic = ok (.Ok ⟨0#u32,k.algorithm,k.flow_count,k.sources,
-      k.sinks,k.priority,k.traffic,none,none,none,.EqualRemainderLast⟩) ∧
+    k.priority k.traffic = ok (.Ok
+      (initialKey k.algorithm k.flow_count k.sources k.sinks k.priority k.traffic)) ∧
   scenario.compile.admission.participants c.tools c.raw () = ok (.Ok (),c.raw) ∧
   Calls k c.grid (w32 c.stride) (w64 c.p.total)
 

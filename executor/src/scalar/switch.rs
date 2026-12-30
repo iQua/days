@@ -8,7 +8,11 @@ use crate::SwitchLinkControl;
 mod tests;
 
 impl TransitionState<'_> {
-    pub(super) fn switch_remote_arrival<const HPCC: bool, const SPRAY: bool>(
+    pub(super) fn switch_remote_arrival<
+        const HPCC: bool,
+        const SPRAY: bool,
+        const TRIM_OR_DEPARTURE: bool,
+    >(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
@@ -25,7 +29,7 @@ impl TransitionState<'_> {
             PacketKind::CreditReturn(header) => {
                 self.switch_credit_return_arrival(node, parent, header, children)
             }
-            _ => self.queued_arrival::<HPCC, SPRAY>(
+            _ => self.queued_arrival::<HPCC, SPRAY, TRIM_OR_DEPARTURE>(
                 node,
                 parent,
                 packet,
@@ -38,7 +42,7 @@ impl TransitionState<'_> {
 
     /// The arrival of a packet that waits in a queue: data and feedback.
     #[inline(always)]
-    fn queued_arrival<const HPCC: bool, const SPRAY: bool>(
+    fn queued_arrival<const HPCC: bool, const SPRAY: bool, const TRIM_OR_DEPARTURE: bool>(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
@@ -60,15 +64,22 @@ impl TransitionState<'_> {
             return Ok(());
         }
         let queue_bytes = self.switch_queue_bytes[state_slot][queue_slot];
-        let admission =
-            self.decide_arrival::<HPCC, SPRAY>(node, parent, packet, state_slot, queue_slot)?;
+        let admission = self.decide_arrival::<HPCC, SPRAY, TRIM_OR_DEPARTURE>(
+            node, parent, packet, state_slot, queue_slot,
+        )?;
         self.debug_assert_switch_queue_aux(node, state_slot, queue_slot);
         #[cfg(feature = "viz")]
         if admission.mark {
             tap.mark();
         }
         let (pfc_plan, pfc_transition) = admission.update;
-        if egress::record(self, pfc_transition) {
+        if egress::record(self, pfc_transition)
+            && (!TRIM_OR_DEPARTURE
+                || packet.kind.is_data()
+                || self.switch_states[state_slot].queues[queue_slot]
+                    .trim_state()
+                    .is_none())
+        {
             self.observe_ramp(
                 parent,
                 state_slot,
@@ -78,14 +89,7 @@ impl TransitionState<'_> {
                 admission.choice,
             );
         }
-        record::decided(
-            self,
-            node.id,
-            parent,
-            packet,
-            admission.kept,
-            admission.mark,
-        )?;
+        self.record_admission::<TRIM_OR_DEPARTURE>(node.id, parent, packet, &admission)?;
         if !admission.kept {
             self.drop_arrival::<HPCC, SPRAY>(state_slot, queue_slot, packet)?;
         }
@@ -99,9 +103,25 @@ impl TransitionState<'_> {
         )
     }
 
+    #[inline(always)]
+    fn record_admission<const TRIM_OR_DEPARTURE: bool>(
+        &mut self,
+        node: NodeId,
+        parent: Event,
+        packet: PacketDescriptor,
+        admission: &egress::Admission,
+    ) -> Result<(), ExecutionError> {
+        if TRIM_OR_DEPARTURE && matches!(admission.choice, Some(QueueAdmissionAction::Trim)) {
+            // The resident copy has already been shortened. Keep the original in the trace.
+            let size = self.packet(packet.id)?.size_bytes;
+            return record::trimmed(self, node, packet, parent.key, size);
+        }
+        record::decided(self, node, parent, packet, admission.kept, admission.mark)
+    }
+
     /// The queue's decision on an arrival, and the packet's place in the queue when it is kept.
     #[inline(always)]
-    fn decide_arrival<const HPCC: bool, const SPRAY: bool>(
+    fn decide_arrival<const HPCC: bool, const SPRAY: bool, const TRIM_OR_DEPARTURE: bool>(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
@@ -127,6 +147,19 @@ impl TransitionState<'_> {
             .ok_or(ExecutionError::CounterOverflow(node.id))?;
         let queue = &mut state.queues[queue_slot];
         let bytes = &mut self.switch_queue_bytes[state_slot][queue_slot];
+        let decided = if TRIM_OR_DEPARTURE && queue.trim_state().is_some() {
+            Some(queue::trim(
+                self.image,
+                queue,
+                parent,
+                packet,
+                *bytes,
+                queue_id,
+                &mut self.packets,
+            )?)
+        } else {
+            None
+        };
         let mut unmonitored = [];
         let admission = match SwitchLinkControl::pfc_in_mut::<HPCC>(&mut queue.pfc) {
             None => queue::arrive(
@@ -152,6 +185,7 @@ impl TransitionState<'_> {
                 &mut state.dropped_packets,
                 &mut queue.queue,
                 place,
+                decided,
             )?,
             Some(pfc) => queue::arrive(
                 parent,
@@ -180,6 +214,7 @@ impl TransitionState<'_> {
                 &mut state.dropped_packets,
                 &mut queue.queue,
                 place,
+                None,
             )?,
         };
         if admission.kept {
@@ -226,17 +261,27 @@ impl TransitionState<'_> {
         choice: Option<QueueAdmissionAction>,
     ) {
         let queue = &self.switch_states[state_slot].queues[queue_slot];
-        if let (crate::DropMarkPolicy::EcnRamp(policy), Some(action)) = (&queue.drop_mark, choice) {
-            let row = queue::aqm_record(
-                parent,
-                queue_slot as u64,
-                queue_bytes,
-                packet,
-                *policy,
-                action,
-            );
-            self.aqm_transitions.push(row);
-        }
+        let Some(action) = choice else { return };
+        let policy = match queue.drop_mark {
+            crate::DropMarkPolicy::EcnRamp(policy) => policy,
+            crate::DropMarkPolicy::EcnRampAtDeparture(policy)
+                if matches!(
+                    action,
+                    QueueAdmissionAction::Drop | QueueAdmissionAction::Trim
+                ) =>
+            {
+                policy
+            }
+            _ => return,
+        };
+        self.aqm_transitions.push(queue::aqm_record(
+            parent,
+            queue_slot as u64,
+            queue_bytes,
+            packet,
+            policy,
+            action,
+        ));
     }
 
     /// A dropped packet leaves the network here, with its INT prefix under HPCC.
@@ -247,6 +292,15 @@ impl TransitionState<'_> {
         queue_slot: usize,
         packet: PacketDescriptor,
     ) -> Result<(), ExecutionError> {
+        if matches!(packet.kind, PacketKind::TcpSackAck(_)) {
+            if let Some(SwitchLinkControl::Sack(port)) =
+                &mut self.switch_states[state_slot].queues[0].pfc
+            {
+                port.live
+                    .remove(&packet.id)
+                    .ok_or(ExecutionError::UnknownPacket(packet.id))?;
+            }
+        }
         if HPCC
             && self.switch_states[state_slot].queues[queue_slot]
                 .int_state()
@@ -358,6 +412,9 @@ impl TransitionState<'_> {
             queue_slot as u64,
         )?;
         let single = match action {
+            QueueAdmissionAction::High | QueueAdmissionAction::Trim => {
+                return Err(ExecutionError::InvalidSchedulerState(node.id));
+            }
             QueueAdmissionAction::Drop => false,
             QueueAdmissionAction::Enqueue | QueueAdmissionAction::Mark => {
                 let now = parent.key.time_ns;
@@ -530,19 +587,25 @@ impl TransitionState<'_> {
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
         if image_has_hpcc(self.image) {
-            self.switch_tx_ready_with::<true, SPRAY>(node, parent, children, None)
+            self.switch_tx_ready_with::<true, SPRAY, true>(node, parent, children, None)?;
         } else {
-            self.switch_tx_ready_with::<false, SPRAY>(node, parent, children, None)
+            self.switch_tx_ready_with::<false, SPRAY, true>(node, parent, children, None)?;
         }
+        Ok(())
     }
 
-    pub(super) fn switch_tx_ready_with<const HPCC: bool, const SPRAY: bool>(
+    /// Returns whether the ramp marked the selected packet at this service.
+    pub(super) fn switch_tx_ready_with<
+        const HPCC: bool,
+        const SPRAY: bool,
+        const TRIM_OR_DEPARTURE: bool,
+    >(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
         children: &mut Vec<Event>,
         hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<bool, ExecutionError> {
         // The wakeup names the port, not the packet to serve: a resume or a priority change can
         // select a different one.
         let (state_slot, queue_slot) = self.switch_port(node, parent.payload)?;
@@ -559,45 +622,140 @@ impl TransitionState<'_> {
             egress_link,
         };
         if SwitchLinkControl::credit_in::<HPCC>(&queue.pfc).is_some() {
-            return self.switch_credit_tx_ready::<HPCC, SPRAY>(
+            self.switch_credit_tx_ready::<HPCC, SPRAY>(
                 node,
                 parent,
                 port,
                 children,
                 hpcc_outbound,
-            );
+            )?;
+            return Ok(false);
         }
         let Some(ServedPacket {
-            packet,
+            mut packet,
             target,
             update: (pfc_plan, pfc_transition),
             row,
-        }) = self.serve::<HPCC, SPRAY>(node, parent, port)?
+        }) = self.serve::<HPCC, SPRAY, TRIM_OR_DEPARTURE>(node, parent, port)?
         else {
-            return Ok(());
+            return Ok(false);
         };
         self.debug_assert_switch_queue_aux(node, state_slot, queue_slot);
+        let mut marked = false;
+        if TRIM_OR_DEPARTURE {
+            let queue = &self.switch_states[state_slot].queues[queue_slot];
+            if let crate::DropMarkPolicy::EcnRampAtDeparture(policy) = queue.drop_mark {
+                if queue.trim_state().is_none() || packet.kind.is_data() {
+                    marked = self.mark_leaving(parent, port, &mut packet, policy)?;
+                }
+            }
+        }
         self.observe_service(node, parent, queue_slot, &packet, pfc_transition, row)?;
+        if TRIM_OR_DEPARTURE && matches!(packet.kind, PacketKind::TcpSackAck(_)) {
+            self.forward_sack(node, &target, packet.id)?;
+        }
         let suffix = self.launch::<HPCC>(node, parent, port, packet, target, hpcc_outbound)?;
-        self.publish_switch_children(state_slot, parent, pfc_plan, suffix, children)
+        self.publish_switch_children(state_slot, parent, pfc_plan, suffix, children)?;
+        Ok(marked)
     }
 
     /// Moves the packet that the port may serve now, if there is one, from the queue to the wire.
     #[inline(always)]
-    fn serve<const HPCC: bool, const SPRAY: bool>(
+    fn serve<const HPCC: bool, const SPRAY: bool, const TRIM_OR_DEPARTURE: bool>(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
         port: SwitchPort,
     ) -> Result<Option<ServedPacket>, ExecutionError> {
         let queue = &self.switch_states[port.state_slot].queues[port.queue_slot];
-        if !scheduler_serves_head(&queue.scheduler) {
+        let high = if TRIM_OR_DEPARTURE {
+            match queue.trim_state() {
+                Some(port) => crate::trim::next_high(port),
+                None => None,
+            }
+        } else {
+            None
+        };
+        if let Some(head) = high {
+            Ok(Some(self.serve_high::<SPRAY>(parent, port, head)?))
+        } else if !scheduler_serves_head(&queue.scheduler) {
             self.serve_round_robin::<HPCC, SPRAY>(node, parent, port)
         } else if SwitchLinkControl::pfc_in::<HPCC>(&queue.pfc).is_some() {
             self.serve_first::<HPCC, SPRAY>(node, parent, port)
         } else {
             self.serve_head::<SPRAY>(parent, port)
         }
+    }
+
+    /// All disciplines have debited the chosen packet. The wake token may
+    /// name another packet, so use the actual payload for both draw and row.
+    #[inline(never)]
+    fn mark_leaving(
+        &mut self,
+        parent: Event,
+        port: SwitchPort,
+        packet: &mut PacketDescriptor,
+        policy: crate::EcnRampPolicy,
+    ) -> Result<bool, ExecutionError> {
+        use crate::ecn_ramp::{EcnRampAction, ecn_draw, ecn_queue_key};
+        let behind = self.switch_queue_bytes[port.state_slot][port.queue_slot];
+        let queue_id = port.queue_slot as u64;
+        let action = crate::mark_point::leaving(&policy, behind, packet.kind.is_data(), || {
+            ecn_draw(
+                ecn_queue_key(self.image.seed, parent.target.0, queue_id),
+                packet.id.0,
+            )
+        });
+        let before = *packet;
+        let decision = match action {
+            EcnRampAction::Mark => {
+                *packet = record::marked(self, packet.id, *packet)?;
+                QueueAdmissionAction::Mark
+            }
+            EcnRampAction::Enqueue => QueueAdmissionAction::Enqueue,
+            EcnRampAction::Drop => {
+                return Err(ExecutionError::InvalidSchedulerState(parent.target));
+            }
+        };
+        if self.observation_mode == ObservationMode::Full {
+            record::observe(self, *packet)?;
+            self.aqm_transitions.push(queue::aqm_record(
+                parent, queue_id, behind, before, policy, decision,
+            ));
+        }
+        Ok(action == EcnRampAction::Mark)
+    }
+
+    /// The high FIFO shares the wire but never spends a data class's turn.
+    #[inline(never)]
+    fn serve_high<const SPRAY: bool>(
+        &mut self,
+        parent: Event,
+        port: SwitchPort,
+        head: PayloadId,
+    ) -> Result<ServedPacket, ExecutionError> {
+        let queue = &mut self.switch_states[port.state_slot].queues[port.queue_slot];
+        egress::claim(
+            parent,
+            port.egress_link,
+            queue.in_service,
+            &mut queue.tx_ready_pending,
+        )?;
+        let packet = residency::start(&mut self.packets, parent.target, head)?;
+        let Some(high) = SwitchLinkControl::trim_mut(&mut queue.pfc) else {
+            return Err(ExecutionError::InvalidSchedulerState(parent.target));
+        };
+        if crate::trim::take_high(high, packet.size_bytes) != Some(head) {
+            return Err(ExecutionError::InvalidSchedulerState(parent.target));
+        }
+        queue.in_service = Some(head);
+        let step = self.packet_step::<SPRAY>(packet, port.egress_link)?;
+        Ok(ServedPacket {
+            packet,
+            target: step.target,
+            update: (None, None),
+            row: None,
+        })
     }
 
     /// Records a service: the PFC threshold it crossed, the round-robin choice, and the packet with
@@ -885,6 +1043,26 @@ impl TransitionState<'_> {
         // the queue head and no per-packet inspection is observable.
         let (next, reads) = match &queue.pfc {
             None | Some(SwitchLinkControl::Int(_)) => (queue.queue.front().copied(), 0),
+            Some(SwitchLinkControl::Trim(port)) => match crate::trim::next_high(port) {
+                Some(head) => (Some(head), 0),
+                None => (queue.queue.front().copied(), 0),
+            },
+            Some(SwitchLinkControl::Sack(port)) => {
+                if let Some(pfc) = &port.pfc {
+                    let (first, reads) =
+                        self.pfc_first_eligible(node, state_slot, queue_slot, queue, pfc)?;
+                    (first.map(|(_, payload)| payload), reads)
+                } else {
+                    let high = match &port.trim {
+                        Some(state) => crate::trim::next_high(state),
+                        None => None,
+                    };
+                    match high {
+                        Some(head) => (Some(head), 0),
+                        None => (queue.queue.front().copied(), 0),
+                    }
+                }
+            }
             Some(SwitchLinkControl::Pfc(pfc)) => {
                 let (first, reads) =
                     self.pfc_first_eligible(node, state_slot, queue_slot, queue, pfc)?;

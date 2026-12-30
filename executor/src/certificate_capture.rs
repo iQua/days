@@ -64,6 +64,10 @@ pub enum CertificateCaptureError {
     Execution(ExecutionError),
     /// Resumed or checkpoint images are outside the from-zero capture contract.
     ResumedImageUnsupported { reason: &'static str },
+    /// The TailDrop and ECMP formats require one waiting queue and a fixed frame size per hop.
+    TrimmingUnsupported,
+    /// Fixed routes in the ECMP manifest cannot describe per-packet labels.
+    PlbManifestUnsupported,
     /// The capture did not request the plane required for formatting.
     PlaneNotCaptured { plane: &'static str },
     /// An internal reconciliation check failed between Scalar events and `RunResult`.
@@ -81,6 +85,13 @@ impl fmt::Display for CertificateCaptureError {
                     "certificate capture requires a from-zero image: {reason}"
                 )
             }
+            Self::PlbManifestUnsupported => {
+                write!(formatter, "ECMP manifest witnesses do not support PLB")
+            }
+            Self::TrimmingUnsupported => write!(
+                formatter,
+                "TailDrop and ECMP certificates do not support switch.trim"
+            ),
             Self::PlaneNotCaptured { plane } => {
                 write!(formatter, "certificate plane `{plane}` was not captured")
             }
@@ -663,6 +674,9 @@ pub fn run_scalar_with_certificate_capture(
     request: CaptureRequest,
 ) -> Result<(RunResult, ScalarCertificateCapture), CertificateCaptureError> {
     ensure_from_zero_image(image)?;
+    if (request.taildrop || request.ecmp) && image.trim_config().is_some() {
+        return Err(CertificateCaptureError::TrimmingUnsupported);
+    }
 
     let mut taildrop_events = Vec::new();
     let mut taildrop_upstream_txs = Vec::new();
@@ -1327,7 +1341,7 @@ pub fn taildrop_transitions_csv(
                     queue.queue_capacity_packets.to_string(),
                     String::new(),
                 ),
-                DropMarkPolicy::EcnRamp(ecn) => {
+                DropMarkPolicy::EcnRamp(ecn) | DropMarkPolicy::EcnRampAtDeparture(ecn) => {
                     ("ecn_ramp", String::new(), ecn.capacity_bytes.to_string())
                 }
             };
@@ -1629,6 +1643,7 @@ pub fn ecmp_transitions_csv(
             ArrivalDisposition::Dropped => "dropped",
             ArrivalDisposition::Delivered => "delivered",
             ArrivalDisposition::Feedback => "feedback",
+            ArrivalDisposition::Trimmed => "trimmed",
         };
         writeln!(
             csv,

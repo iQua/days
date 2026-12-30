@@ -146,12 +146,14 @@ fn same(a: StageKey, b: StageKey) -> bool {
                 stage: other_stage,
             },
         ) => {
+            let a = stage.seed_fields();
+            let b = other_stage.seed_fields();
             collective == other
                 && duplicate_ordinal == other_duplicate
-                && stage.phase as u8 == other_stage.phase as u8
-                && stage.channel == other_stage.channel
-                && stage.rank == other_stage.rank
-                && stage.step == other_stage.step
+                && a.0 == b.0
+                && a.1 == b.1
+                && a.2 == b.2
+                && a.3 == b.3
         }
         (
             StageKey::Compute { compute, rank },
@@ -223,12 +225,12 @@ fn final_key(ordinal: u64, phase: CollectivePhase, channel: u32, rank: u32, step
     StageKey::Collective {
         collective: ordinal,
         duplicate_ordinal: 0,
-        stage: CollectiveStagePosition {
+        stage: super::rendezvous::StagePlace::Message(CollectiveStagePosition {
             phase,
             channel,
             rank,
             step,
-        },
+        }),
     }
 }
 
@@ -490,35 +492,52 @@ pub(super) fn compute<G: Groups>(
     let mut rank = 0;
     while (rank as usize) < compute.hosts.len() {
         let host = compute.hosts[rank as usize];
-        let (local, inbound, inbound_predecessor_bytes) =
-            entry(groups, after, &ranks, (rank, host))?;
-        flows.push(FlowInput {
-            key: FlowKey::ComputeStage {
-                compute: compute_id,
-                rank,
-            },
-            source: host,
-            target: host,
-            priority: 0,
-            traffic: TrafficKey {
-                initial_delay_ns: 0,
-                interval_ns: compute.duration_ns,
-                packet_size_bytes: 0,
-                termination: Termination::Bytes(0),
-                kind: TrafficKind::Constant,
-            },
-            collective: None,
-            compute: Some(Box::new(ComputeStageInput {
-                compute_id,
-                group_size,
-                rank,
-                duration_ns: compute.duration_ns,
-                local,
-                inbound,
-                inbound_predecessor_bytes,
-            })),
-        });
+        let waits = entry(groups, after, &ranks, (rank, host))?;
+        let key = FlowKey::ComputeStage {
+            compute: compute_id,
+            rank,
+        };
+        flows.push(timer(
+            key,
+            host,
+            (compute_id, group_size, rank),
+            compute.duration_ns,
+            waits,
+        ));
         rank += 1;
     }
     Ok(flows)
+}
+
+/// An ordinary compute delay, a local reduction or a receiver emptying one slot.
+pub(super) fn timer(
+    key: FlowKey,
+    host: u64,
+    (compute_id, group_size, rank): (u64, u32, u32),
+    duration_ns: u64,
+    (local, inbound, inbound_predecessor_bytes): Waits,
+) -> FlowInput {
+    FlowInput {
+        key,
+        source: host,
+        target: host,
+        priority: 0,
+        traffic: TrafficKey {
+            initial_delay_ns: 0,
+            interval_ns: duration_ns,
+            packet_size_bytes: 0,
+            termination: Termination::Bytes(0),
+            kind: TrafficKind::Constant,
+        },
+        collective: None,
+        compute: Some(Box::new(ComputeStageInput {
+            compute_id,
+            group_size,
+            rank,
+            duration_ns,
+            local,
+            inbound,
+            inbound_predecessor_bytes,
+        })),
+    }
 }

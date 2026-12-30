@@ -18,7 +18,9 @@ fn main() {
     println!("cargo:rerun-if-changed=src/kernels");
 
     if env::var_os("CARGO_FEATURE_METAL").is_some() {
-        let source = assemble_metal();
+        assemble_metal(false, true, "metal_sack.metal");
+        assemble_metal(true, false, "metal_plb.metal");
+        let source = assemble_metal(false, false, "metal_kernels.metal");
         if env::var_os("CARGO_FEATURE_VIZ").is_some() {
             assemble_observed_metal(source);
         }
@@ -133,15 +135,42 @@ fn require_success(nvcc: &OsString, operation: &str, output: Output) {
 
 /// Writes the Metal source with the text of `src/kernels` in place of its includes, because Metal
 /// compiles a string and finds no files. Both kernels include each of these texts.
-fn assemble_metal() -> String {
+fn assemble_metal(plb: bool, sack: bool, output: &str) -> String {
     println!("cargo:rerun-if-changed=src/metal_kernels.metal");
     let source = PathBuf::from(
         env::var_os("CARGO_MANIFEST_DIR").expect("Cargo provides CARGO_MANIFEST_DIR"),
     )
     .join("src");
     let read = |name: &str| {
-        fs::read_to_string(source.join(name))
-            .unwrap_or_else(|error| panic!("failed to read src/{name}: {error}"))
+        let text = fs::read_to_string(source.join(name))
+            .unwrap_or_else(|error| panic!("failed to read src/{name}: {error}"));
+        // Keep the source of earlier libraries byte-identical, including the original
+        // guarded PLB arithmetic. Only the new call sites have to drop out.
+        if name == "kernels/plb.inc" {
+            return text;
+        }
+        let mut depth = 0;
+        let source = text
+            .split_inclusive('\n')
+            .filter(|line| {
+                let directive = line.trim();
+                if depth == 0 {
+                    let omit = (!plb && matches!(directive, "#if DAYS_PLB" | "#ifndef DAYS_PLB"))
+                        || (!sack && matches!(directive, "#if DAYS_SACK" | "#ifndef DAYS_SACK"));
+                    if !omit {
+                        return true;
+                    }
+                    depth = 1;
+                } else if directive.starts_with("#if") {
+                    depth += 1;
+                } else if directive.starts_with("#endif") {
+                    depth -= 1;
+                }
+                false
+            })
+            .collect();
+        assert_eq!(depth, 0, "unclosed mechanism guard in {name}");
+        source
     };
     let mut assembled = String::new();
     for line in read("metal_kernels.metal").split_inclusive('\n') {
@@ -154,8 +183,7 @@ fn assemble_metal() -> String {
         }
     }
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
-    fs::write(out_dir.join("metal_kernels.metal"), &assembled)
-        .expect("Metal shader source must be written");
+    fs::write(out_dir.join(output), &assembled).expect("Metal shader source must be written");
     assembled
 }
 
@@ -199,6 +227,10 @@ fn assemble_observed_metal(mut source: String) {
         (
             "if (DAYS_MECHANISMS && resume_ingress != NONE && !emit_pfc_frame(",
             "viz_service(viz_owner(error, node, params), event[E_TIME], departure_time, selected[PK_SIZE]);",
+        ),
+        (
+            "selected[PK_KIND] |= PK_ECN_FLAG;",
+            "viz_owner(error, node, params).marks += 1;",
         ),
         (
             "event[PK_KIND] |= PK_ECN_FLAG;",

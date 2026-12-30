@@ -28,6 +28,7 @@ mod device_mechanism;
 mod device_pfc;
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 mod device_plane;
+mod device_sack;
 mod device_scheduler;
 pub mod device_sizing;
 mod device_spray;
@@ -44,12 +45,14 @@ pub mod image;
 // `build.rs` and each backend use a part of it.
 #[allow(dead_code)]
 mod kernel_modules;
+pub mod mark_point;
 mod mechanism_trace;
 
 /// Shared vocabulary for the lowering manifest and the runtime stage certificate.
 pub mod collective_csv {
     pub use crate::mechanism_trace::{
-        channel_policy, chunk_policy, collective_algorithm, collective_phase, seeded_matrix,
+        channel_policy, chunk_policy, collective_algorithm, collective_phase, flow_phase,
+        seeded_matrix,
     };
 }
 
@@ -71,10 +74,12 @@ pub mod partition;
 pub mod phase_marks;
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 mod planner_capacity;
+pub mod plb;
 pub mod recursive;
 mod result;
 mod roce;
 pub mod roce_selective;
+pub mod sack;
 pub mod safe_horizon;
 pub mod scalar;
 mod seeded_matrix;
@@ -90,6 +95,7 @@ mod tcp_ledger_ring;
 pub mod tcp_trace;
 pub mod time;
 pub mod trees;
+pub mod trim;
 pub mod validate;
 
 /// Optional driver-thread observer. Workers and kernels never access the sink.
@@ -167,11 +173,12 @@ pub use image::{
     FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, GeneratorFeedbackState, GeneratorStatus,
     GeneratorTermination, HostLinkExtra, HostPfcState, HostState, LinkDescriptor, NodeDescriptor,
     PacketDescriptor, PacketKind, PfcHeader, PfcIngressState, PfcQueueState, RemoteChannel,
-    RoceAckHeader, RoceCongestionControl, RoceDataHeader, RoceGenerator, RoceNackMark,
-    RoceNackReason, RoceNsccAckHeader, RocePacer, RoceReceiverState, RoceSelectiveNackHeader,
-    RoceTrimmedHeader, ScheduledEmission, SeededCollective, SimulationImage, StageDependencies,
-    StageOperation, StagePredecessors, StageRole, StageStream, SwiftAckHeader, SwiftDataHeader,
-    SwiftGenerator, SwiftHostReceivers, SwiftReceiverState, SwiftRxReservation, SwitchLinkControl,
+    RendezvousStage, RendezvousTask, RoceAckHeader, RoceCongestionControl, RoceDataHeader,
+    RoceGenerator, RoceNackMark, RoceNackReason, RoceNsccAckHeader, RocePacer, RoceReceiverState,
+    RoceSelectiveNackHeader, RoceTrimmedHeader, SackHost, SackPort, SackReplies, SackReply,
+    ScheduledEmission, SeededCollective, SimulationImage, StageDependencies, StageOperation,
+    StagePredecessors, StageRole, StageStream, SwiftAckHeader, SwiftDataHeader, SwiftGenerator,
+    SwiftHostReceivers, SwiftReceiverState, SwiftRxReservation, SwitchLinkControl,
     SwitchQueueState, SwitchState, TcpAckHeader, TcpDataHeader, TcpGenerator, TcpReceiveRange,
     TcpReceiverState, TcpReceivers, TcpSackAckHeader, TcpTimerState, default_propagation_ns,
 };

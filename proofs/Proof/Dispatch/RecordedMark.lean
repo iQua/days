@@ -43,14 +43,14 @@ theorem Marked.install {xs : List PacketDescriptor} {k : Nat} (h : Marked xs k) 
   obtain ⟨q, found, mark⟩ := h
   rw [Marked, Trace.install sorted, found]
   split
-  · exact ⟨_, rfl, by simp [retain, mark]⟩
+  · exact ⟨_, rfl, by simp [retain, joinedObservation, mark]⟩
   · exact ⟨q, rfl, mark⟩
 
 /-- A record of a marked packet leaves the mark. -/
 theorem Marked.new {xs : List PacketDescriptor} (sorted : Sorted xs) {p : PacketDescriptor}
     (mark : p.ecnMarked = true) : Marked (installDescriptor p xs) p.id := by
   rw [Marked, Trace.install sorted, if_pos rfl]
-  exact ⟨_, rfl, by cases lookup p.id xs <;> simp [retain, mark]⟩
+  exact ⟨_, rfl, by cases lookup p.id xs <;> simp [retain, joinedObservation, mark]⟩
 
 theorem Marked.fold {k : Nat} (ps : List PacketDescriptor) {xs : List PacketDescriptor} (h : Marked xs k)
     (sorted : Sorted xs) : Marked (ps.foldl (fun xs p => installDescriptor p xs) xs) k := by
@@ -95,7 +95,8 @@ theorem Marked.same {xs : List PacketDescriptor} {p : PacketDescriptor} (h : Mar
     by_cases hit : p.id = x.id
     · rw [if_pos hit] at found
       cases found
-      simp [hit, mark]
+      by_cases h : x.kind = .roceTrimmed ∧ p.kind ≠ .roceTrimmed <;>
+        simp [hit, mark, joinedObservation, h]
     · rw [if_neg hit] at found
       have order := List.pairwise_cons.mp sorted
       by_cases first : descriptorLE p x

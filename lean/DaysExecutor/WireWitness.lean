@@ -14,6 +14,20 @@ theorem RemoteEnvelope.service_mark_iff
   rw [hcoherent, PacketIdentity.ecnMarked_toDescriptor]
   exact h.service_snapshot hchild (.inr hremote)
 
+/-- A remote service copies exactly the selected payload's service-time
+bit, including a new CE decision at this port. -/
+theorem RemoteEnvelope.service_mark_iff_of_wireStep
+    {image : SimulationImage State} {node : NodeDescriptor} {event : Event}
+    {before : RoleState State node.kind} {result : TransitionResult State node.kind}
+    (h : WireStepValid image node event before result)
+    {envelope : RemoteEnvelope} (hcoherent : envelope.Coherent image)
+    (hchild : envelope.event ∈ result.children) (hremote : envelope.event.kind = .remoteArrival) :
+    envelope.packet.ecnMarked = true ↔ envelope.event.payload ∈ before.marked ∨
+      MarkableDeparture image node event before result envelope.event.payload ∧
+      envelope.event.payload ∈ result.nextState.marked := by
+  exact (RemoteEnvelope.service_mark_iff h.1 hcoherent hchild hremote).trans
+    (serviceSnapshot_marked_iff _)
+
 namespace WireProbe
 
 /-!
@@ -46,15 +60,24 @@ private def forwarded : Event := ⟨⟨87000, 0, 9, 23⟩, 3, .remoteArrival, 50
 private def envelope : RemoteEnvelope := ⟨9, forwarded, data.markEcn⟩
 
 private def receive (node : NodeDescriptor) (e : Event) (next : RoleState Ports node.kind)
-    (how : ArrivalDisposition) : TransitionResult Ports node.kind :=
+    (how : ArrivalDisposition) (trimBytes : Nat := 64) : TransitionResult Ports node.kind :=
   { nextState := next, children := [], decisions := []
     packetReferenceIncrements := stateReferenceIncrements image node empty next
     packetReferenceConsumptions := eventPacketReferences image e
     observedPackets := [data.markEcn], departures := []
     arrivals := [⟨e.key, ⟨50, e.key.timeNs, how⟩⟩]
-    summaryDelta := if how = .delivered then
-        { RunSummary.zero with receivedPackets := 1, receivedBytes := 1000 }
-      else { RunSummary.zero with admittedPackets := 1, admittedBytes := 1000 } }
+    summaryDelta := match how with
+      | .delivered => { RunSummary.zero with receivedPackets := 1, receivedBytes := data.sizeBytes }
+      | .admitted => { RunSummary.zero with admittedPackets := 1, admittedBytes := data.sizeBytes }
+      | .dropped => { RunSummary.zero with droppedPackets := 1, droppedBytes := data.sizeBytes }
+      | .feedback => { RunSummary.zero with feedbackPackets := 1, feedbackBytes := data.sizeBytes }
+      | .trimmed =>
+        if node.kind = .switch then
+          { RunSummary.zero with admittedPackets := 1, admittedBytes := min trimBytes data.sizeBytes }
+        else RunSummary.zero }
+
+example : (receive port ingress queued .trimmed).summaryDelta.admittedBytes = 64 ∧
+    (receive receiver forwarded empty .trimmed).summaryDelta = RunSummary.zero := by decide
 
 private def admission := receive port ingress queued .admitted
 private def reception := receive downstream forwarded queued .admitted
@@ -228,7 +251,6 @@ theorem delivered_before_wakeup (ce : Bool) :
   cases ce <;> refine ⟨?_, by decide, ?_, by decide⟩
   all_goals
     unfold MachineWellFormed CanonicalPending DescriptorStoreCoherent DescriptorStoreSorted
-      DescriptorListCoherent
     decide
 
 /-- Add an unarmed imported timeout to the same two-host cut. At 5 ns the

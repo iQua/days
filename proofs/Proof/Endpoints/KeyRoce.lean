@@ -41,12 +41,28 @@ theorem dcqcn_cmp (a b : DcqcnTrafficKey) :
   refine ⟨?_, fun _ _ => trivial⟩
   repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
 
+theorem plb_cmp (a b : Option PlbKey) :
+    Compares (RustEndpoints.core.option.Option.Insts.CoreCmpOrd.cmp
+      PlbKey.Insts.CoreCmpOrd a b) (plbWords a) (plbWords b) := by
+  cases a <;> cases b
+  case some.some =>
+    simp only [Compares, RustEndpoints.core.option.Option.Insts.CoreCmpOrd.cmp,
+      PlbKey.Insts.CoreCmpOrd.cmp,
+      RustEndpoints.days_executor.plb.PlbConfig.Insts.CoreCmpOrd.cmp, lift, bind_ok,
+      core.cmp.impls.OrdU32.cmp, plbWords, List.cons_append, List.nil_append,
+      List.compare_cons_cons, List.compare_nil_nil, Ordering.then_eq, Ordering.then_assoc,
+      show compare (1 : Nat) 1 = .eq from rfl, Ordering.eq_then]
+    refine ⟨?_, fun _ _ => trivial⟩
+    repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
+  all_goals exact ⟨rfl, fun _ _ => rfl⟩
+
 theorem swift_cmp (a b : SwiftTrafficKey) :
-    Compares (SwiftTrafficKey.Insts.CoreCmpOrd.cmp a b) (swift a).seedWords (swift b).seedWords := by
+    Compares (SwiftTrafficKey.Insts.CoreCmpOrd.cmp a b) (swiftWords a) (swiftWords b) := by
+  have tail := plb_cmp a.plb b.plb
   simp only [Compares, SwiftTrafficKey.Insts.CoreCmpOrd.cmp, lift, bind_ok,
     core.cmp.impls.OrdU64.cmp, core.cmp.impls.OrdU32.cmp, core.cmp.impls.OrdU8.cmp,
-    swift, SwiftInputs.seedWords, List.cons_append, List.nil_append, List.compare_cons_cons,
-    List.compare_nil_nil, Ordering.then_eq, Ordering.then_assoc]
+    swiftWords, swift, SwiftInputs.seedWords, List.cons_append, List.nil_append,
+    tail.1, tail.2, List.compare_cons_cons, Ordering.then_assoc]
   refine ⟨?_, fun _ _ => trivial⟩
   repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
 
@@ -58,25 +74,6 @@ theorem hpcc_cmp (a b : HpccTrafficKey) :
     List.compare_nil_nil, Ordering.then_eq, Ordering.then_assoc]
   refine ⟨?_, fun _ _ => trivial⟩
   repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
-
-private def recoveryWords (r : RoceRecoveryKey) : List Nat := (recovery r).ordWords
-
-private def controlWords : RoceControlKey → List Nat
-  | .Dcqcn d => 5 :: (dcqcn d).seedWords
-  | .LineRate p => [6, p.val]
-  | .Swift s => 7 :: (swift s).seedWords
-  | .Hpcc h => 8 :: (hpcc h).ordWords
-
-private def qpWords (r : RoceTrafficKey) : List Nat :=
-  [r.retransmit_timeout_ns.val, r.ack_every_packets.val, r.nack_interval_ns.val,
-    r.duplicate_ack.toNat, r.ack_size_bytes.val, r.window_bytes.val, r.variable_window.toNat] ++
-    recoveryWords r.recovery
-
-private theorem split_roce (r : RoceTrafficKey) :
-    roceWords r = controlWords r.control ++ qpWords r := by
-  unfold roceWords roce
-  cases r.control <;> simp [controlWords, qpWords, recoveryWords, FlowSpec.kindWords, TrafficInputs.ordKey,
-    List.append_assoc]
 
 private theorem recovery_cmp (a b : RoceRecoveryKey) :
     Compares (RoceRecoveryKey.Insts.CoreCmpOrd.cmp a b) (recoveryWords a) (recoveryWords b) := by
@@ -122,7 +119,7 @@ theorem roce_compares (a b : RoceTrafficKey) :
   have ctrl := control_cmp a.control b.control
   have recov := recovery_cmp a.recovery b.recovery
   simp only [Compares, RoceTrafficKey.Insts.CoreCmpOrd.cmp, ctrl.1, recov.1, flag_cmp, lift, bind_ok,
-    core.cmp.impls.OrdU64.cmp, split_roce, List.append_assoc, ctrl.2, qpWords, List.cons_append,
+    core.cmp.impls.OrdU64.cmp, roceWords, List.append_assoc, ctrl.2, qpWords, List.cons_append,
     List.nil_append, List.compare_cons_cons, Ordering.then_assoc, recov.2]
   refine ⟨?_, fun _ _ => trivial⟩
   repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
@@ -146,11 +143,27 @@ theorem dcqcn_eq (a b : DcqcnTrafficKey) :
   apply Bool.eq_iff_iff.mpr
   simp [and_left_comm, and_comm]
 
+theorem plb_eq (a b : Option PlbKey) :
+    RustEndpoints.core.option.Option.Insts.CoreCmpPartialEqOption.eq
+      PlbKey.Insts.CoreCmpPartialEqPlbKey a b = ok (decide (a = b)) := by
+  cases a <;> cases b
+  case some.some a b =>
+    cases a
+    cases b
+    simp only [RustEndpoints.core.option.Option.Insts.CoreCmpPartialEqOption.eq,
+      PlbKey.Insts.CoreCmpPartialEqPlbKey.eq,
+      RustEndpoints.days_executor.plb.PlbConfig.Insts.CoreCmpPartialEqPlbConfig.eq, equalField]
+    congr 1
+    apply Bool.eq_iff_iff.mpr
+    simp
+  all_goals simp [RustEndpoints.core.option.Option.Insts.CoreCmpPartialEqOption.eq,
+    read_discriminant]
+
 theorem swift_eq (a b : SwiftTrafficKey) :
     SwiftTrafficKey.Insts.CoreCmpPartialEqSwiftTrafficKey.eq a b = ok (decide (a = b)) := by
   cases a
   cases b
-  simp only [SwiftTrafficKey.Insts.CoreCmpPartialEqSwiftTrafficKey.eq, equalField]
+  simp only [SwiftTrafficKey.Insts.CoreCmpPartialEqSwiftTrafficKey.eq, plb_eq, equalField]
   congr 1
   apply Bool.eq_iff_iff.mpr
   simp [and_left_comm, and_comm]
@@ -194,11 +207,19 @@ theorem dcqcn_words (a b : DcqcnTrafficKey) :
   cases b
   simp [dcqcn, DcqcnInputs.seedWords, UScalar.eq_equiv, bool_nat]
 
+private theorem plb_words (a b : Option PlbKey) : plbWords a = plbWords b ↔ a = b := by
+  cases a <;> cases b
+  case some.some a b =>
+    cases a
+    cases b
+    simp [plbWords, UScalar.eq_equiv]
+  all_goals simp [plbWords]
+
 theorem swift_words (a b : SwiftTrafficKey) :
-    (swift a).seedWords = (swift b).seedWords ↔ a = b := by
+    swiftWords a = swiftWords b ↔ a = b := by
   cases a
   cases b
-  simp [swift, SwiftInputs.seedWords, UScalar.eq_equiv]
+  simp [swiftWords, swift, SwiftInputs.seedWords, UScalar.eq_equiv, plb_words]
 
 theorem hpcc_words (a b : HpccTrafficKey) :
     (hpcc a).ordWords = (hpcc b).ordWords ↔ a = b := by
@@ -215,7 +236,7 @@ private theorem recovery_words (a b : RoceRecoveryKey) :
 
 theorem roceWords_injective {a b : RoceTrafficKey} (same : roceWords a = roceWords b) :
     a = b := by
-  rw [split_roce, split_roce, ← Std.compare_eq_iff_eq, (control_cmp _ _).2] at same
+  rw [roceWords, roceWords, ← Std.compare_eq_iff_eq, (control_cmp _ _).2] at same
   cases a
   cases b
   simpa [control_words, qpWords, recoveryWords, recovery_words, UScalar.eq_equiv, bool_nat] using same

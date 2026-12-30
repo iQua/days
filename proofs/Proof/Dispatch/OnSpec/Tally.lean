@@ -17,7 +17,8 @@ open Model Completion SwitchArm HostArm Assembly
 def Tally (HPCC : Bool) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
-  ∃ (packet : image.PacketDescriptor) (count : U64), Brings content a packet ∧ Tallied HPCC k.state.roce_selective.isSome packet.kind ∧
+  ∃ (packet : image.PacketDescriptor) (count : U64), Brings content a packet ∧
+    Tallied HPCC k.state.roce_selective.isSome (sacked k.state.tcp_receivers packet.flow true) packet.kind ∧
     ((∃ (position : Usize) (g : image.FlowGeneratorState), k.state.generators.val[position.val]? = some g ∧ g.flow = packet.flow ∧
         count.val = g.feedback.arrivals.val + 1 ∧
         Follows input a mark seq (quietly input (resend k position { g with feedback := { g.feedback with arrivals := count } })) res) ∨

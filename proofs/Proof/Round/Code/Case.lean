@@ -219,11 +219,11 @@ theorem holds : Holds lists owners (worker switch₂ switch₃) seat pin where
       change b ∈ (v [empty, empty]).val ++ (v []).val at mem
       rwa [vlit _ rfl, vlit _ rfl, List.append_nil] at mem
     have : b = empty := by simpa using mem
-    subst this; exact ⟨vlit _ rfl, rfl, rfl⟩
+    subst this; exact ⟨vlit _ rfl, rfl, rfl, rfl⟩
 
 /-- **The premises of `run_round` have a case.** For this call the theorem gives the round: what each switch did, the messages and the reply. -/
 theorem round_case : ∃ w' z fs bs r, (∀ lp ∈ (worker switch₂ switch₃).lps.val,
-      Turns m false false (flag false (seat lp.node).state) 13500 (pin lp.node) lp.node (seat lp.node) (fs lp.node) (z lp.node)) ∧
+      Turns m false false (flag (HPCC := false) (seat lp.node).state) 13500 (pin lp.node) lp.node (seat lp.node) (fs lp.node) (z lp.node)) ∧
     Holds lists owners w' z pin ∧ Told owners (worker switch₂ switch₃) 13500#u64 fs z bs r ∧ bs.length = 1 ∧ w'.counters.events = 2#u64 := by
   obtain ⟨w', t', run, one, two⟩ := round_runs
   obtain ⟨z, fs, bs, r, turns, holds', sent, _, told, _⟩ := RoundCode.run_round (HPCC := false) (S := false) wires (·.1) (·.2) pushes wired holds (fun no => nomatch no) run

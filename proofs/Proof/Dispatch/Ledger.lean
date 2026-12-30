@@ -4,7 +4,7 @@ import Proof.Dispatch.RecordedMark
 
 `Records` ([Record.lean](../Queue/Record.lean)) is what the engine has recorded: the summary
 counters and, in Full observation, the retained descriptors, the arrivals and the departures.
-Each of the four shipped functions of `executor/src/scalar/record.rs` writes one `Entry`
+Each recording function of `executor/src/scalar/record.rs` writes one `Entry`
 ([Recording.lean](Recording.lean)).
 
 `Booked` says that the entries of a call are those that its event records in the model, and
@@ -16,22 +16,36 @@ namespace DispatchProof.Ledger
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor QueueRecord
 
-/-- One record: a host injects a packet, a transmission ends, or an arrival is processed. -/
+/-- One record: a host injects a packet, a transmission ends, an arrival is processed, or a port that
+marks at departure looks at the packet that it starts. The last one counts nothing. -/
 inductive Entry
   | sourced (packet : image.PacketDescriptor)
   | departed (packet : image.PacketDescriptor) (key : event.EventKey)
   | arrived (packet : image.PacketDescriptor) (key : event.EventKey) (disposition : scalar.ArrivalDisposition)
+  | cut (packet : image.PacketDescriptor) (key : event.EventKey) (bytes : U64)
+  | noted (packet : image.PacketDescriptor)
 
 /-- What one record changes. The packet counts in every mode; the rest is for Full observation. -/
 inductive Entry.Writes : Entry → Records Unit → Records Unit → Prop
-  | sourced {r : Records Unit} {p s} (count : (totalsOf r.totals).source (QueueRole.packetOf p) = some (totalsOf s)) :
+  | sourced {r : Records Unit} {p s}
+      (count : (totalsOf r.totals).source (QueueRole.packetOf p) = some (totalsOf s))
+      (valid : r.full → Compatible r p) :
       Entry.Writes (.sourced p) r (r.counted p s)
   | departed {r : Records Unit} {p k s}
-      (count : (totalsOf r.totals).depart (QueueRole.packetOf p) = some (totalsOf s)) :
+      (count : (totalsOf r.totals).depart (QueueRole.packetOf p) = some (totalsOf s))
+      (valid : r.full → Compatible r p) :
       Entry.Writes (.departed p k) r (if r.full then (r.counted p s).departed p k else r.counted p s)
   | arrived {r : Records Unit} {p k d s}
-      (count : (totalsOf r.totals).receive (dispOf d) p.size_bytes.val = some (totalsOf s)) :
+      (count : Trace.receive (totalsOf r.totals) d p.size_bytes.val = some (totalsOf s))
+      (valid : r.full → Compatible r p) :
       Entry.Writes (.arrived p k d) r (if r.full then (r.counted p s).arrived p k d else r.counted p s)
+  | cut {r : Records Unit} {p k size s}
+      (count : (totalsOf r.totals).receive .admitted (size : U64).val = some (totalsOf s))
+      (valid : r.full → Compatible r p) :
+      Entry.Writes (.cut p k size) r
+        (if r.full then (r.counted p s).arrived p k .Trimmed else r.counted p s)
+  | noted {r : Records Unit} {p} (valid : r.full → Compatible r p) :
+      Entry.Writes (.noted p) r (r.counted p r.totals)
 
 /-- `s` is `r` after the records `es`. -/
 inductive Entries : List Entry → Records Unit → Records Unit → Prop
@@ -67,6 +81,11 @@ def Entry.note (classify : Trace.Classify) : Entry → Notes → Notes
       summary := (Trace.received d p.size_bytes.val).add n.summary
       packets := Trace.descriptor classify p :: n.packets
       arrivals := ⟨EventProof.key k, p.id.val, k.time_ns.val, Trace.disposition d⟩ :: n.arrivals }
+  | .cut p k size, n => { n with
+      summary := (Trace.received .Admitted size.val).add n.summary
+      packets := Trace.descriptor classify p :: n.packets
+      arrivals := ⟨EventProof.key k, p.id.val, k.time_ns.val, .trimmed⟩ :: n.arrivals }
+  | .noted p, n => { n with packets := Trace.descriptor classify p :: n.packets }
 
 /-- What the records `es` are in the model. -/
 def notes (classify : Trace.Classify) (es : List Entry) : Notes := es.foldr (Entry.note classify) {}
@@ -86,9 +105,9 @@ structure Sees (classify : Trace.Classify) (r : Records Unit) (o : DispatchSpec.
 
 private theorem Entry.Writes.full {e : Entry} {r s : Records Unit} (one : e.Writes r s) : s.full = r.full := by
   cases one with
-  | sourced => simp only [Records.counted]; split <;> rfl
+  | sourced | noted => simp only [Records.counted]; split <;> rfl
   | departed => split <;> simp only [Records.departed, Records.counted] <;> split <;> rfl
-  | arrived => split <;> simp only [Records.arrived, Records.counted] <;> split <;> rfl
+  | arrived | cut => split <;> simp only [Records.arrived, Records.counted] <;> split <;> rfl
 
 private theorem plain (a b : RunSummary) : a.add (b.add .zero) = a.add b := by
   simp [RunSummary.add, RunSummary.zero]
@@ -98,7 +117,7 @@ private theorem Entry.Writes.sees {classify : Trace.Classify} {e : Entry} {r s :
     {o : DispatchSpec.Observations} (one : e.Writes r s) (sees : Sees classify r o) (sorted : Trace.Sorted o.packets) :
     Sees classify s ((e.note classify {}).add o) := by
   cases one with
-  | @sourced _ p s count =>
+  | @sourced _ p s count valid =>
     have sum : Trace.summary (totalsOf s) = o.summary.add (Trace.sourced p.size_bytes.val) := by
       rw [← sees.counts]
       simp only [QueueSpec.Totals.source, QueueSpec.count] at count
@@ -109,9 +128,9 @@ private theorem Entry.Writes.sees {classify : Trace.Classify} {e : Entry} {r s :
     · simp only [Entry.note, Notes.add, plain]
       rw [← sum]; simp only [Records.counted]
     · have full : r.full = true := by simp only [Records.counted] at full; split at full <;> assumption
-      have := (sees.rows full).count sorted p s _ sum
+      have := (sees.rows full).count sorted p s _ sum (valid full)
       simpa only [Trace.counted, Entry.note, Notes.add, plain, List.foldl_cons, List.foldl_nil] using this
-  | @departed _ p k s count =>
+  | @departed _ p k s count valid =>
     have sum : Trace.summary (totalsOf s) = o.summary.add (Trace.departed p.size_bytes.val) := by
       rw [← sees.counts]
       simp only [QueueSpec.Totals.depart, QueueSpec.count] at count
@@ -121,28 +140,52 @@ private theorem Entry.Writes.sees {classify : Trace.Classify} {e : Entry} {r s :
     refine ⟨?_, fun full => ?_⟩
     · simp only [Entry.note, Notes.add, plain]
       rw [← sum]; split <;> rfl
-    · have full : r.full = true := (Entry.Writes.departed count).full ▸ full
-      have mid := (sees.rows full).count sorted p s _ sum
+    · have full : r.full = true := (Entry.Writes.departed (k := k) count valid).full ▸ full
+      have mid := (sees.rows full).count sorted p s _ sum (valid full)
       rw [if_pos full]
-      refine ⟨mid.full, by simp only [Entry.note, Notes.add, plain]; exact mid.counts, mid.packets, ?_, mid.arrivals⟩
+      refine ⟨mid.full, by simp only [Entry.note, Notes.add, plain]; exact mid.counts, mid.packets, ?_, mid.arrivals, mid.forms⟩
       simp only [Records.departed, List.foldl_append, mid.departures]
       rfl
-  | @arrived _ p k d s count =>
+  | @arrived _ p k d s count valid =>
     have sum : Trace.summary (totalsOf s) = o.summary.add (Trace.received d p.size_bytes.val) := by
       rw [← sees.counts]; exact Trace.receive_summary d count
     refine ⟨?_, fun full => ?_⟩
     · simp only [Entry.note, Notes.add, plain]
       rw [← sum]; split <;> rfl
-    · have full : r.full = true := (Entry.Writes.arrived count).full ▸ full
-      have mid := (sees.rows full).count sorted p s _ sum
+    · have full : r.full = true := (Entry.Writes.arrived (k := k) count valid).full ▸ full
+      have mid := (sees.rows full).count sorted p s _ sum (valid full)
       rw [if_pos full]
-      refine ⟨mid.full, by simp only [Entry.note, Notes.add, plain]; exact mid.counts, mid.packets, mid.departures, ?_⟩
+      refine ⟨mid.full, by simp only [Entry.note, Notes.add, plain]; exact mid.counts, mid.packets, mid.departures, ?_, mid.forms⟩
       simp only [Records.arrived, List.foldl_append, mid.arrivals]
       rfl
 
+  | @cut _ p k size s count valid =>
+    have sum : Trace.summary (totalsOf s) = o.summary.add (Trace.received .Admitted size.val) := by
+      rw [← sees.counts]; exact Trace.receive_summary .Admitted count
+    refine ⟨?_, fun full => ?_⟩
+    · simp only [Entry.note, Notes.add, plain]
+      rw [← sum]; split <;> rfl
+    · have full : r.full = true := (Entry.Writes.cut (k := k) count valid).full ▸ full
+      have mid := (sees.rows full).count sorted p s _ sum (valid full)
+      rw [if_pos full]
+      refine ⟨mid.full, by simp only [Entry.note, Notes.add, plain]; exact mid.counts, mid.packets, mid.departures, ?_, mid.forms⟩
+      simp only [Records.arrived, List.foldl_append, mid.arrivals]
+      rfl
+
+  | @noted _ p valid =>
+    have sum : Trace.summary (totalsOf r.totals) = o.summary.add .zero := by
+      rw [sees.counts]; simp [RunSummary.add, RunSummary.zero]
+    refine ⟨?_, fun full => ?_⟩
+    · simp only [Entry.note, Notes.add]
+      rw [← sum]; simp only [Records.counted]
+    · have full : r.full = true := by simp only [Records.counted] at full; split at full <;> assumption
+      have := (sees.rows full).count sorted p r.totals _ sum (valid full)
+      simpa only [Trace.counted, Entry.note, Notes.add, List.foldl_cons, List.foldl_nil] using this
+
 private theorem note_add {classify : Trace.Classify} (e : Entry) (n : Notes) (o : DispatchSpec.Observations) :
     (e.note classify n).add o = n.add ((e.note classify {}).add o) := by
-  cases e <;> simp only [Entry.note, Notes.add, plain, List.foldl_cons, List.foldl_nil, RunSummary.add_assoc]
+  have none' (a : RunSummary) : a.add .zero = a := by simp [RunSummary.add, RunSummary.zero]
+  cases e <;> simp only [Entry.note, Notes.add, plain, none', List.foldl_cons, List.foldl_nil, RunSummary.add_assoc]
 
 /-- The records of a call, in both. -/
 theorem Entries.sees {classify : Trace.Classify} {es : List Entry} {r s : Records Unit}
@@ -190,6 +233,6 @@ theorem Booked.after {S : StateFamily} {image : SimulationImage S} {n : NodeDesc
     {r s : Records Unit} (booked : Booked classify before.observedPackets es t.notes) (wrote : Entries es r s)
     (wf : MachineWellFormed image before) (sees : Sees classify r (DispatchSpec.observe before)) :
     Sees classify s (DispatchSpec.observe (materializeScalarResult image n e t before)) :=
-  Booked.sees (n := t.notes) booked wrote sees wf.2.2.2.2.2.2.1
+  Booked.sees (n := t.notes) booked wrote sees ((observedListCoherent_iff ..).mp wf.2.2.2.2.2.2).1
 
 end DispatchProof.Ledger

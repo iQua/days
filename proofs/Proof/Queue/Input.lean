@@ -39,9 +39,9 @@ def kindPresent (r : Row) : Prop := ∃ k, kindName k = r.packetKind
 def executes (r : Row) : Prop :=
   ∃ (p : model.EcnRampPolicy) (q : U64) (pkt : image.PacketDescriptor) (seed node queue : U64),
     inputs r p q pkt seed node queue pkt.id = r ∧
-    r.eventPhase = 0 ∧ 0 < pkt.size_bytes.val ∧ ecn_ramp.ecn_ramp_policy_check p = ok (.Ok ()) ∧
+    pointOk (inputs r p q pkt seed node queue pkt.id) ∧ 0 < pkt.size_bytes.val ∧ ecn_ramp.ecn_ramp_policy_check p = ok (.Ok ()) ∧
     r.ecnAfter = expectedEcnAfter pkt.ecn_marked r.action ∧
-    scalar.ecn_ramp_action p q pkt seed node queue pkt.id = ok (admission r.action)
+    scalar.ecn_ramp_action p q (operand r pkt) seed node queue pkt.id = ok (admission r.action.ramp)
 
 theorem executes_iff (r : Row) :
     executes r ↔ checkRow decision r = .ok () ∧
@@ -62,7 +62,8 @@ theorem executes_iff (r : Row) :
     obtain ⟨id, hi⟩ := word _ node
     obtain ⟨slot, hj⟩ := word _ queue
     obtain ⟨token, ht⟩ := word _ payload
-    let pkt : image.PacketDescriptor := ⟨token, 0#u64, bytes, r.ecnBefore, k⟩
+    let pkt : image.PacketDescriptor :=
+      { id := token, flow := 0#u64, size_bytes := bytes, ecn_marked := r.ecnBefore, kind := k }
     have eq : inputs r p q pkt s id slot pkt.id = r := by
       simp only [cfg, Row.config, Aqm.RampConfig.mk.injEq] at hp
       obtain ⟨pc, pl, ph, pn, pd⟩ := hp

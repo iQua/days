@@ -94,7 +94,8 @@ theorem thin_none {t : Telemetry} : thin (fun _ => none) t = t := alloc.vec.Vec.
 theorem link_none {l : Option image.HostPfcState} : thinLink (fun _ => none) l = l := by
   rcases l with _ | ⟨_, _, _ | _ | _ | _⟩ <;> simp only [thinLink, thinPfc, thinExtra, thinHpcc, thin_none]
 theorem control_none {c : Option image.SwitchLinkControl} : thinControl (fun _ => none) c = c := by
-  rcases c with _ | _ | _ | _ | _ | _ <;> simp only [thinControl, thinInt, thin_none]
+  have same : thinInt (fun _ => none) = id := funext fun s => by simp only [thinInt, thin_none, id]
+  rcases c with _ | _ | _ | _ | _ | _ | _ <;> first | (simp only [thinControl, thinInt, thin_none]; done) | simp only [thinControl, same, Option.map_id, id]
 
 /-- No record on its way to any LP. -/
 def Way.still (W : Way) : Way := ⟨fun _ _ => none, fun i => ⟨fun _ _ => none, (W.port i).links⟩⟩

@@ -22,7 +22,8 @@ theorem stageKey_injective {a b : Edge} (h : p.valid = true)
   have n := rank_bound h
   have c := channel_bound h
   simp only [stageKey, DependencySpec.broadcastPosition] at eq
-  injection eq with _ _ pos
+  injection eq with _ _ place
+  injection place with pos
   injection pos with _ chan r j
   have channel := congrArg (fun x : U32 => x.val) chan
   have rank := congrArg (fun x : U32 => x.val) r

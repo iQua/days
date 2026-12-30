@@ -33,7 +33,8 @@ theorem key_refines (h : Geometry p grid stride) (stamp : Stamp) (e : Edge)
     ∃ key, scenario.compile.hierarchy.key stamp grid e.gather r j = ok key ∧
       KeyIs stamp key (hierarchyPosition p stride.val e) := by
   obtain ⟨pos,call,spec⟩ := position_refines h e hr hj
-  exact ⟨_,by simp only [scenario.compile.hierarchy.key,call,bind_ok],pos,rfl,spec⟩
+  exact ⟨_,by simp only [scenario.compile.hierarchy.key, scenario.compile.stages.Stamp.message,
+      scenario.compile.stages.Stamp.key,call,bind_ok],pos,rfl,spec⟩
 
 abbrev Roots (ops : scenario.compile.stages.Entries T E) (entries : T)
     (p : Profile) (ent : Nat → core.result.Result Waits E) :=

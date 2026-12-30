@@ -30,7 +30,7 @@ def routedOf (f : scenario.compile.FlowInput) : Bool :=
 Only a routed DCTCP flow has a receiver that echoes each CE bit. -/
 def dctcpOf (f : scenario.compile.FlowInput) : Bool :=
   routedOf f && match f.traffic.kind with
-    | .Tcp .Dctcp => true
+    | .Tcp .Dctcp _ => true
     | _ => false
 
 /-- The class a queue pair's ACKs and NACKs ride, as its RoCE key records it. -/
@@ -45,7 +45,7 @@ def ackClass (k : scenario.compile.RoceTrafficKey) : Nat :=
 def feedbackOf (roce : List scenario.compile.RoceTrafficKey) (t : scenario.compile.TrafficKey) :
     Feedback :=
   match t.kind with
-  | .Constant | .Tcp _ => .data
+  | .Constant | .Tcp _ _ => .data
   | .Roce o => match roce[o.val]? with
     | some k => .ack (ackClass k)
     | none => .data
@@ -74,7 +74,7 @@ theorem feedback_spec (roce : Slice scenario.compile.RoceTrafficKey) (f : scenar
   unfold scenario.compile.TrafficKey.feedback_priority
   cases hk : f.traffic.kind with
   | Constant => exact ⟨f.priority, by simp, fun h => by simp [feedbackClass, flowOf, feedbackOf, hk, h]⟩
-  | Tcp _ => exact ⟨f.priority, by simp, fun h => by simp [feedbackClass, flowOf, feedbackOf, hk, h]⟩
+  | Tcp _ _ => exact ⟨f.priority, by simp, fun h => by simp [feedbackClass, flowOf, feedbackOf, hk, h]⟩
   | Roce o =>
     have hlt : o.val < roce.val.length := hR o hk
     have lt : o < UScalar.cast .U64 (Slice.len roce) := by
@@ -170,7 +170,7 @@ theorem descriptors_loop_spec {N : Type} (NodesInst : scenario.compile.descripto
             alloc.vec.Vec.new days_executor.event.LinkId⟩ = ok acc1 := by
           rw [← hpush]; simp [d, e]
         cases hk : flow.traffic.kind
-        case' Tcp algorithm => cases algorithm
+        case' Tcp algorithm _ => cases algorithm
         all_goals
           simp [dctcpOf, hr, hk] at hpush'
           simp [lt, hf, lift, hns, hnt, routed_spec, hr, hp, hk, hpush', hi1]

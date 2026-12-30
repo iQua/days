@@ -1,5 +1,7 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.HostCase
 import Proof.Dispatch.HostRecords
+import Proof.Dispatch.SackRow
 
 /-! # The arrival of plain data, as a case of `host_remote_arrival`
 
@@ -16,19 +18,20 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
 /-- **Data without a branch of its own** in `host_remote_arrival`. A run without HPCC, or
-    without Swift, sends data of these transports to the plain handler too. -/
+    without Swift, sends data of these transports to the plain handler too. A packet that a switch cut is no data
+    (`HeaderArrival.lean`). -/
 def PlainKind (HPCC : Bool) : image.PacketKind → Prop
-  | .Data | .SwiftData _ | .RoceTrimmed _ => True
+  | .Data | .SwiftData _ => True
   | .HpccData _ => HPCC = false
   | _ => False
 
 theorem PlainKind.shape {HPCC : Bool} {kind : image.PacketKind} (plain : PlainKind HPCC kind) :
-    kind = .Data ∨ (∃ header, kind = .SwiftData header) ∨ (∃ header, kind = .RoceTrimmed header) ∨
+    kind = .Data ∨ (∃ header, kind = .SwiftData header) ∨
       ∃ header, kind = .HpccData header ∧ HPCC = false := by
   cases kind <;> simp_all [PlainKind]
 
 theorem PlainKind.data {HPCC : Bool} {kind : image.PacketKind} (plain : PlainKind HPCC kind) : kindOf kind = .data := by
-  rcases plain.shape with rfl | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl, _⟩ <;> rfl
+  rcases plain.shape with rfl | ⟨_, rfl⟩ | ⟨_, rfl, _⟩ <;> rfl
 
 /-- **What plain data does to its host**: the counter of received packets grows by one. -/
 def plainReplies (HPCC : Bool) (sent : Sent) : Replies (Role Kept)
@@ -46,42 +49,6 @@ def plainReplies (HPCC : Bool) (sent : Sent) : Replies (Role Kept)
 def PlainData (HPCC : Bool) (x : Rust) (n : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
   ∃ e s, packets x a.payload.val = some e ∧ PlainKind HPCC e.descriptor.kind ∧
     (states x.hosts)[n.state_slot.val]? = some s
-
-private theorem slice_read {v : alloc.vec.Vec image.HostState} {slot : Usize} {s : image.HostState}
-    (run : core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice image.HostState)
-      (alloc.vec.Vec.deref v) slot = ok (some s)) : v.val[slot.val]? = some s := by
-  simpa [core.slice.Slice.get, core.slice.index.SliceIndexUsizeSlice, core.slice.index.Usize.get,
-    alloc.vec.Vec.deref] using run
-
-/-- `host_state` reads the row of the host. -/
-theorem state_read {x : Rust} {node : image.NodeDescriptor} {s : image.HostState} (whole : x.local_node = none)
-    (run : scalar.TransitionState.host_state x node = ok (.Ok s)) :
-    (states x.hosts)[node.state_slot.val]? = some s := by
-  unfold scalar.TransitionState.host_state at run
-  simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok,
-    core.result.Result.Insts.CoreOpsTry.branch] at run
-  obtain ⟨o, read, run⟩ := bound run
-  cases o with
-  | none => simp [core.option.Option.ok_or] at run
-  | some t =>
-  have : t = s := by simpa [core.option.Option.ok_or] using run
-  subst this
-  have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  have zero : ∀ {k : Usize}, k = 0#usize → k.val = 0 := fun h => by rw [h]; rfl
-  rw [← at']
-  unfold scalar.HostStore.state at read
-  cases store : x.hosts with
-  | Empty => rw [store] at read; simp at read
-  | Local e =>
-    rw [store] at read; dsimp only at read; split at read
-    · rename_i h; cases same read; rw [zero h]; rfl
-    · simp at read
-  | Table t => rw [store] at read; exact slice_read read
-  | LocalSwift e =>
-    rw [store] at read; dsimp only at read; split at read
-    · rename_i h; cases same read; rw [zero h]; rfl
-    · simp at read
-  | TableSwift t => rw [store] at read; exact slice_read read
 
 /-- The end of `note_plain_packet`: the host counts a packet for which it is an endpoint. -/
 def tally (x : Rust) (node : image.NodeDescriptor) (expected : event.NodeId) (flow : event.FlowId) :
@@ -172,43 +139,24 @@ private theorem plain_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.Node
     (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
     out = blank ∧ ∃ flow how w, scalar.host.TransitionState.note_plain_packet x node flow e.descriptor = ok (.Ok how, w) ∧
       scalar.host.TransitionState.deliver SPRAY w node.id a e.descriptor how = ok (.Ok (), y) := by
-  unfold scalar.host.TransitionState.host_remote_arrival at run
-  obtain ⟨r, read, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok packet =>
-  obtain ⟨e', stored', rfl⟩ := packet_read store read
-  obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  rcases data.shape with found | ⟨header, found⟩ | ⟨header, found⟩ | ⟨header, found, rfl⟩ <;> split at run
-  case' inl.isTrue | inr.inl.isTrue | inr.inr.inl.isTrue | inr.inr.inr.isTrue =>
-    obtain ⟨⟨r1, x1, out1⟩, selective, run⟩ := bound run
-    unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at selective
-    rw [found] at selective
-    cases same selective
-    simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false] at run
-  all_goals
-    obtain ⟨r2, flowed, run⟩ := bound run
-    rcases r2 with flow | e
-    swap
-    · simp at run
-    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, found, Bool.false_eq_true, ite_false] at run
-  all_goals
-    obtain ⟨⟨r4, w⟩, count, run⟩ := bound run
-    cases r4 with
-    | Err e => simp at run
+  rcases data.shape with found | ⟨header, found⟩ | ⟨header, found, rfl⟩ <;>
+  · kind_lookup store stored (fun _ => unselected (by rw [found]; rfl)) found at run with flow look last
+    try simp only [Bool.false_eq_true, ite_false] at last
+    obtain ⟨⟨r, w⟩, count, last⟩ := bound last
+    cases r with
+    | Err e => simp at last
     | Ok how =>
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry,
-      image.PacketKind.Insts.CoreCmpPartialEqPacketKind.eq, Bool.false_eq_true, ite_false] at run
-    obtain ⟨⟨r6, z⟩, ends, run⟩ := bound run
-    cases same run
+      image.PacketKind.Insts.CoreCmpPartialEqPacketKind.eq, Bool.false_eq_true, ite_false] at last
+    obtain ⟨⟨r, z⟩, ends, last⟩ := bound last
+    cases same last
     exact ⟨rfl, flow, how, w, count, ends⟩
 
 /-- **Plain data at a host** is the step `plainReplies`, on the shipped
     `host_remote_arrival`, in every run. -/
 theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
@@ -234,6 +182,7 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
   obtain ⟨rfl, s0, total, hs, host', more, rfl, kept, state⟩ := tallied real.whole (counted data.data count)
   obtain rfl := Option.some.inj (host.symm.trans host')
   obtain ⟨settled, store, drop, paths⟩ := HostReply.delivered (x := { x with hosts := hs }) (.inl rfl) real.store ends
+  have lengths := HostReply.delivered_saved (x := { x with hosts := hs }) (.inl rfl) real.store ends
   have wrote := (HostReply.delivered_wrote (x := { x with hosts := hs }) real.store (.inl rfl) ends).frame (x := x) rfl rfl
   obtain ⟨hosts1, image1, node1, ledger1, timers1, flag1, switches1⟩ : shown.hosts = hs ∧
       shown.image = x.image ∧ shown.local_node = x.local_node ∧ shown.tcp_sent_segments = x.tcp_sent_segments ∧
@@ -243,14 +192,14 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have identity : fix.identity a.payload.val = some (factsOf e.descriptor) :=
-    run.known there _ _ (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)
+    run.known there _ _ (identity_whole stored (by rw [data.data]; decide))
   refine alone (SPRAY := SPRAY) (mark := none) (ops := []) (rows := []) (req := none) (timer := none)
     owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := { s with received_packets := total }) ⟨host, hosts1 ▸ state, hosts1 ▸ kept, switches1,
-      node1.trans real.whole, image1, ledger1, flag1, store, named ▸ drop, paths.around rfl rfl rfl rfl rfl, rfl, Nat.le_refl _,
+      node1.trans real.whole, image1, ledger1, flag1, store, named ▸ drop, paths.around rfl rfl rfl rfl rfl, lengths, rfl, fun _ _ => rfl, Nat.le_refl _,
       rfl, rfl, rfl, fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val { s with received_packets := total }).rest,
         rfl⟩⟩ empty (.nil ..) rfl (by simp) (Reception.renewed (net := x.image) (.same rfl rfl rfl)) trivial (by rw [timers1]; simp) (fun silent _ => ?_) ?_
-    (ends := some .Delivered) (logged := ⟨e, stored, wrote⟩)
+    (ends := some .Delivered) (logged := ⟨e, stored, wrote⟩) (untrimmed stored (by rw [data.data]; decide) nofun)
   · have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
       rw [listed.packet identity]; simp [factsOf, data.data]
     unfold FeedbackTimerEffect

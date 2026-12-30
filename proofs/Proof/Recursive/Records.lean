@@ -15,9 +15,14 @@ abbrev Dependencies := days_executor.image.StageDependencies
 abbrev Input := scenario.compile.CollectiveStageInput
 
 def forImport (s : Identity) : RecursiveProof.Stage :=
-  ⟨s.collective_id, s.algorithm, s.channel, s.group_size, s.declared_total_bytes,
-    s.rank, s.phase, s.step, s.chunk_policy, s.channel_policy,
-    s.chunk_offset_bytes, s.chunk_bytes⟩
+  { collective_id := s.collective_id, algorithm := s.algorithm, channel := s.channel
+    group_size := s.group_size, declared_total_bytes := s.declared_total_bytes
+    rank := s.rank, phase := s.phase, step := s.step
+    chunk_policy := s.chunk_policy, channel_policy := s.channel_policy
+    chunk_offset_bytes := s.chunk_offset_bytes, chunk_bytes := s.chunk_bytes
+    rendezvous := s.rendezvous.map fun tag =>
+      { task := tag.task, slots := tag.slots, consumes := tag.consumes
+        connection := tag.connection, chunk := tag.chunk } }
 
 def Stored (idf : SKey → Nat) (w : Waits) (j out : JoinTable) (d : Dependencies) : Prop :=
   d.inbound_predecessor_bytes = w.2.2 ∧ d.inbound_bytes_received.val = 0 ∧
@@ -27,12 +32,12 @@ def Stored (idf : SKey → Nat) (w : Waits) (j out : JoinTable) (d : Dependencie
 
 def Recorded {T : Type} (II : scenario.compile.identities.Ids T) (ids : T) (idf : SKey → Nat)
     (p : Profile) (stamp : Stamp) (e : Edge) (s : Input) (w : Waits) (j : JoinTable) : Prop :=
-  ∃ i d out, scenario.compile.identities.record II ids s j = ok (.Ok (i,d),out) ∧
+  ∃ i d out, scenario.compile.identities.record II ids s none j = ok (.Ok (i,d),out) ∧
     forImport i = stageOf p stamp.collective_id e ∧ Stored idf w j out d
 
 def Rejected {T : Type} (II : scenario.compile.identities.Ids T) (ids : T)
     (idf : SKey → Nat) (s : Input) (w : Waits) (j : JoinTable) : Prop :=
-  ∃ err out, scenario.compile.identities.record II ids s j = ok (.Err err,out) ∧
+  ∃ err out, scenario.compile.identities.record II ids s none j = ok (.Err err,out) ∧
     ((out = j ∧ Overfull idf w.1 j err) ∨
       (∃ loc, scenario.compile.identities.resolve II ids w.1 j = ok (.Ok loc,out) ∧
         FlowSpec.Stored ((keysOf w.1).map idf) (fvals j.val) (predOf loc) (fvals out.val) ∧
@@ -87,15 +92,15 @@ theorem record_outcome (h : Setup p key k v stamp S) (he : e ∈ edges p)
       rw [eq] at he; cases he
   have space : j.val.length + (predKeys s.local).length + (predKeys s.inbound).length ≤
       j.val.length + max 2 limit := by rw [loc, ins, pred_eq, pred_eq]; omega
-  obtain ⟨res, out, run, post⟩ := record_spec II ids hi s known' many j (space.trans room)
+  obtain ⟨res, out, run, post⟩ := record_spec II ids hi s none known' many j (space.trans room)
   cases res with
   | Ok data =>
     obtain ⟨ident,deps⟩ := data
-    obtain ⟨h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12,h13,h14,h15,h16⟩ := post ident deps rfl
+    obtain ⟨plain,h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12,h13,h14,h15,h16⟩ := post ident deps rfl
     rw [loc, ins, pred_eq, pred_eq] at h16
     refine .inl ⟨ident,deps,out,run,?_,?_,h14,h15,h16⟩
     · unfold forImport
-      rw [h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12]
+      rw [plain,h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12]
       subst f
       simp only [s, stageOf, Option.get_some, channel_policy h]
       simp only [stage, recursivePosition,

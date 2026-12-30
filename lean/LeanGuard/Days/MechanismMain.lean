@@ -5,6 +5,7 @@ import LeanGuard.Days.FifoEventLog
 import LeanGuard.Days.TailDropEventLog
 import LeanGuard.Days.EcmpEventLog
 import LeanGuard.Days.SprayEventLog
+import LeanGuard.Days.PlbEventLog
 
 open LeanGuard.Shared
 open LeanGuard.Days.MechanismEventLog
@@ -16,6 +17,7 @@ def usage : String :=
   "days_mechanisms_check fifo <events.csv> <pfc_events.csv> | " ++
   "days_mechanisms_check taildrop <events.csv> [--pfc <pfc.csv>] --fifo <fifo.csv> | " ++
   "days_mechanisms_check ecmp <events.csv> <manifest.csv> | " ++
+  "days_mechanisms_check plb <events.csv> | " ++
   "days_mechanisms_check spray <events.csv> | " ++
   "days_mechanisms_check replay <routing.csv> <fresh-dir> [<continuation-dir> ...]"
 
@@ -113,15 +115,16 @@ def main (args : List String) : IO UInt32 := do
       | .ok parsed =>
           match parsed.inputs with
           | [mechanism, path] =>
-              unless ["pfc", "drr", "wrr", "wfq", "fifo", "spray"].contains mechanism do
+              unless ["pfc", "drr", "wrr", "wfq", "fifo", "spray", "plb"].contains mechanism do
                 IO.eprintln s!"invalid mechanism: {mechanism}"
                 return 2
               if parsed.coverageOut.isSome &&
-                  (mechanism = "fifo" || mechanism = "spray") then
+                  (mechanism = "fifo" || mechanism = "spray" || mechanism = "plb") then
                 IO.eprintln usage
                 return 2
               let content ← IO.FS.readFile path
               match mechanism with
+              | "plb" => runChecked (PlbLog.parseCsv content) PlbLog.checkRows
               | "spray" => runChecked (SprayLog.parseCsv content) SprayLog.checkRows
               | "pfc" =>
                   runCheckedWithCoverage "days_mechanisms_check:pfc" parsed.coverageOut

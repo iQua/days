@@ -17,7 +17,7 @@ variable {im : Image} {bits : SentBits} {c : Caches} {net : SimulationImage (fam
 theorem Starts.reports (start : Starts im mode x) (h : Imports bits im c net) (init : InitialMachine net s) : Reports x s := by
   obtain ⟨pending, counts, packets, departures, arrivals, _⟩ := init
   have empty (p : Nat) : ¬Trace.lookup p s.observedPackets ≠ none := by rw [packets]; simp [Trace.lookup]
-  refine ⟨⟨?_, fun full => ⟨full, ?_, fun i => ?_, ?_, ?_⟩⟩, fun p e _ _ some' => absurd some' (empty p), fun b mem done e here => .inl ?_⟩
+  refine ⟨⟨?_, fun full => ⟨full, ?_, fun i => ?_, ?_, ?_, ⟨fun _ => rfl, fun _ => by simp [HostArm.kindOf]⟩⟩⟩, fun p e _ _ some' => absurd some' (empty p), fun b mem done e here => .inl ?_⟩
   · exact start.unused.summary.trans counts.symm
   · exact start.unused.summary.trans counts.symm
   · simp [Completion.ledger, observe, packets, start.unused.observed, Completion.retainedIn, Trace.lookup]
@@ -42,9 +42,9 @@ variable {H M A Y : Type} [Ord M] {ct : Containers H M A} {d : Driver A State Y}
 /-- **At the end of a run the engine has recorded what the model has**, for a run that starts in the
 state that `new` returns. -/
 theorem Passed.recorded {l : Launch H M A Y} {mode : scalar.ObservationMode} (p : Passed l.im via) (start : Starts l.im mode l.x)
-    {before : MachineState Assembly.Rows} (init : InitialMachine l.setting.image before)
+    (whole : ∀ t : SwitchArm.Facts, l.fits t → t.kind ≠ .roceTrimmed) {before : MachineState Assembly.Rows} (init : InitialMachine l.setting.image before)
     (run : Execution l.c l.d l.setting.image body l.setting.shape q before l.x y last final l.log frames after) :
     Ledger.Sees HostArm.kindOf (Completion.ledger final) (observe after) :=
-  (run.sees (start.reports (p.imports start) init)).same
+  (run.sees (start.reports (p.imports start whole) init)).same
 
 end DispatchProof.Start

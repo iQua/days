@@ -1,4 +1,5 @@
 import Proof.Dispatch.ControlFrame
+import Proof.Dispatch.SackHostSend
 
 /-! # What `switch_tx_ready` does to the real state
 
@@ -67,6 +68,7 @@ theorem noted (x : Rust) (node : image.NodeDescriptor) (slot : Usize) (key : eve
     | exact leads_ok ⟨_, rfl⟩
     | refine leads_bind fun _ => ?_
     | split
+    | dsimp only
 
 theorem observed {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event} {slot : Usize}
     {packet : image.PacketDescriptor}
@@ -186,7 +188,7 @@ theorem step_found {SPRAY : Bool} {x : Rust} {packet : image.PacketDescriptor} {
         exact last run
       · exact last run
     · exact last run
-  have plain : ∀ {b : Bool} {route : Slice event.LinkId}, image.PacketKind.is_data packet.kind = ok b →
+  have plain : ∀ {b : Bool} {route : Slice event.LinkId}, image.PacketKind.travels_forward packet.kind = ok b →
       route.val = (if b then f.route.val else f.reverse_route.val) →
       (route.val.idxOf egress < route.val.length ∧
         (match route.val[route.val.idxOf egress + 1]? with
@@ -356,21 +358,29 @@ def charged (bytes : Option (alloc.vec.Vec U64)) (seen : List Seen) (i : Nat) :
   | _, _ => bytes
 
 /-- What every discipline changes for the packet at position `i`: its bytes
-    leave the counter, and its record leaves with it. -/
+    leave the counter, and its record and its SACK blocks leave with it. -/
 def leaving (kept : Kept) (seen : List Seen) (i : Nat) : Kept :=
-  { kept with bytes := charged kept.bytes seen i, records := without kept.records seen[i]?.join }
+  { kept with
+    bytes := charged kept.bytes seen i, records := without kept.records seen[i]?.join
+    options := without kept.options seen[i]?.join }
 
 /-- The port serves its head. -/
 def heads : Policy where
   pick _ queue _ := if queue = [] then none else some 0
   start kept seen i _ := leaving kept seen i
 
-/-- The call as the dispatch interface sees it: Scalar passes no outbound list. -/
-def step (HPCC SPRAY : Bool) (x : Rust) (node : image.NodeDescriptor) (parent : event.Event)
+/-- The answer of a call without the bit that says if it marked. -/
+def settled : core.result.Result Bool scalar.ExecutionError → core.result.Result Unit scalar.ExecutionError
+  | .Ok _ => .Ok ()
+  | .Err e => .Err e
+
+/-- The call as the dispatch interface sees it: Scalar passes no outbound list. `TRIM` says that the image has a port
+    that trims, marks at departure or carries SACK options. -/
+def step (HPCC SPRAY TRIM : Bool) (x : Rust) (node : image.NodeDescriptor) (parent : event.Event)
     (before : alloc.vec.Vec event.Event) :
     Result (core.result.Result Unit scalar.ExecutionError × Rust × alloc.vec.Vec event.Event) := do
-  let (r, y, out, _) ← scalar.switch.TransitionState.switch_tx_ready_with HPCC SPRAY x node parent before none
-  ok (r, y, out)
+  let (r, y, out, _) ← scalar.switch.TransitionState.switch_tx_ready_with HPCC SPRAY TRIM x node parent before none
+  ok (settled r, y, out)
 
 /-- `index_mut` on a slice writes back its slot. -/
 theorem slice_taken {α : Type} {v : Slice α} {i : Usize} {a : α} {back : α → Slice α}
@@ -431,6 +441,7 @@ def intOf : Option image.SwitchLinkControl → Option hpcc.SwitchIntState
   | some (.Int int) => some int
   | some (.PfcInt both) => some both.int
   | some (.CreditInt both) => some both.int
+  | some (.Sack port) => port.int
   | _ => none
 
 /-- A link control with a new telemetry state. -/
@@ -438,11 +449,13 @@ def withInt : Option image.SwitchLinkControl → hpcc.SwitchIntState → Option 
   | some (.Int _), int => some (.Int int)
   | some (.PfcInt both), int => some (.PfcInt { both with int := int })
   | some (.CreditInt both), int => some (.CreditInt { both with int := int })
+  | some (.Sack port), int => some (.Sack { port with int := port.int.map fun _ => int })
   | control, _ => control
 
 /-- A link control with a new PFC state. -/
 def withPfc : Option image.SwitchLinkControl → image.PfcQueueState → Option image.SwitchLinkControl
   | some (.PfcInt both), p => some (.PfcInt { both with pfc := p })
+  | some (.Sack port), p => some (.Sack { port with pfc := some p })
   | _, p => some (.Pfc p)
 
 /-- A link control with a new credit state. -/
@@ -455,80 +468,83 @@ def Telemetric (HPCC : Bool) (control : Option image.SwitchLinkControl) : Prop :
 
 theorem pfc_read {HPCC : Bool} {control : Option image.SwitchLinkControl} (known : Telemetric HPCC control) :
     image.SwitchLinkControl.pfc_in HPCC control = ok (pfcOf control) := by
-  cases HPCC <;> rcases control with _ | (_ | _ | _ | _ | _) <;> first | rfl | cases known rfl
+  cases HPCC <;> rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> first
+    | rfl
+    | (cases known rfl; done)
+    | simp [image.SwitchLinkControl.pfc_in, core.option.Option.as_deref, core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref, pfcOf]
 
 theorem credit_read {HPCC : Bool} {control : Option image.SwitchLinkControl} (known : Telemetric HPCC control) :
     image.SwitchLinkControl.credit_in HPCC control = ok (creditOf control) := by
-  cases HPCC <;> rcases control with _ | (_ | _ | _ | _ | _) <;> first | rfl | cases known rfl
+  cases HPCC <;> rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> first | rfl | cases known rfl
 
 /-- The PFC state that a port lends, and what writing it back leaves. -/
 theorem pfc_lent {HPCC : Bool} {control : Option image.SwitchLinkControl} {p : image.PfcQueueState} {o back}
     (known : Telemetric HPCC control) (which : pfcOf control = some p)
     (run : image.SwitchLinkControl.pfc_in_mut HPCC control = ok (o, back)) :
     o = some p ∧ ∀ p', back (some p') = withPfc control p' := by
-  cases HPCC <;> rcases control with _ | (_ | _ | _ | _ | _) <;>
+  cases HPCC <;> rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;>
     first | (cases which; done) | (cases known rfl; done) | (cases same run; cases which; exact ⟨rfl, fun _ => rfl⟩)
 
 theorem credit_lent {HPCC : Bool} {control : Option image.SwitchLinkControl} {c : image.CreditQueueState} {o back}
     (known : Telemetric HPCC control) (which : creditOf control = some c)
     (run : image.SwitchLinkControl.credit_in_mut HPCC control = ok (o, back)) :
     o = some c ∧ ∀ c', back (some c') = withCredit control c' := by
-  cases HPCC <;> rcases control with _ | (_ | _ | _ | _ | _) <;>
+  cases HPCC <;> rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;>
     first | (cases which; done) | (cases known rfl; done) | (cases same run; cases which; exact ⟨rfl, fun _ => rfl⟩)
 
 /-- A port has PFC or credits, not both. -/
 theorem watched_free {control : Option image.SwitchLinkControl} {p : image.PfcQueueState}
     (which : pfcOf control = some p) : creditOf control = none := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> first | rfl | cases which
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> first | rfl | cases which
 
 theorem credit_alone {control : Option image.SwitchLinkControl} {c : image.CreditQueueState}
     (which : creditOf control = some c) : pfcOf control = none := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> first | rfl | cases which
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> first | rfl | cases which
 
 theorem withCredit_same {control : Option image.SwitchLinkControl} {c : image.CreditQueueState}
     (which : creditOf control = some c) : withCredit control c = control := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> cases which <;> rfl
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> cases which <;> rfl
 
 theorem unrecorded_withPfc (control : Option image.SwitchLinkControl) (p : image.PfcQueueState) :
     unrecorded (withPfc control p) = withPfc (unrecorded control) p := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> rfl
 
 theorem unrecorded_withCredit (control : Option image.SwitchLinkControl) (c : image.CreditQueueState) :
     unrecorded (withCredit control c) = withCredit (unrecorded control) c := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> rfl
 
 theorem pfcOf_with (control : Option image.SwitchLinkControl) (p : image.PfcQueueState) :
     pfcOf (withPfc control p) = some p := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> rfl
 
 theorem creditOf_with (control : Option image.SwitchLinkControl) (c : image.CreditQueueState) :
     creditOf (withCredit control c) = some c := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> rfl
 
 /-- A new PFC state leaves the telemetry of a PFC port alone. -/
 theorem withPfc_int {control : Option image.SwitchLinkControl} {p : image.PfcQueueState}
     (which : pfcOf control = some p) (p' : image.PfcQueueState) :
     intOf (withPfc control p') = intOf control ∧ recordsOf (withPfc control p') = recordsOf control := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> first | exact ⟨rfl, rfl⟩ | cases which
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> first | exact ⟨rfl, rfl⟩ | cases which
 
 theorem withCredit_int {control : Option image.SwitchLinkControl} {c : image.CreditQueueState}
     (which : creditOf control = some c) (c' : image.CreditQueueState) :
     intOf (withCredit control c') = intOf control ∧ recordsOf (withCredit control c') = recordsOf control := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> first | exact ⟨rfl, rfl⟩ | cases which
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> first | exact ⟨rfl, rfl⟩ | cases which
 
 /-- New telemetry leaves the PFC state and the credits alone. -/
 theorem pfcOf_int (control : Option image.SwitchLinkControl) (int : hpcc.SwitchIntState) :
     pfcOf (withInt control int) = pfcOf control := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> rfl
 
 theorem creditOf_int (control : Option image.SwitchLinkControl) (int : hpcc.SwitchIntState) :
     creditOf (withInt control int) = creditOf control := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> rfl
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> rfl
 
 /-- A port is telemetric with or without its records. -/
 theorem telemetric_unrecorded {HPCC : Bool} {control : Option image.SwitchLinkControl} :
     Telemetric HPCC (unrecorded control) ↔ Telemetric HPCC control := by
-  rcases control with _ | (_ | _ | _ | _ | _) <;> simp [Telemetric, unrecorded, intOf]
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> simp [Telemetric, unrecorded, intOf]
 
 /-- **What the service of the packet at position `i` leaves in the port**, before
     the children are sent. `q'` is the queue after it. -/
@@ -536,18 +552,24 @@ structure Started (SPRAY : Bool) (x y : Rust) (slot : Nat) (s : image.SwitchStat
     (q q' : image.SwitchQueueState) (egress : event.LinkId) (i : Nat) (payload : event.PayloadId)
     (e : StoreSpec.Entry image.PacketDescriptor)
     (target : core.result.Result event.NodeId scalar.ExecutionError) : Prop where
-  at' : q.queue.contents[i]? = some payload
+  at' : (waitingPackets q)[i]? = some payload
   fits : i ≤ Usize.max
-  left : q'.queue.contents = q.queue.contents.eraseIdx i
+  left : waitingPackets q' = (waitingPackets q).eraseIdx i
   busy : q'.in_service = some payload
   wake : q'.tx_ready_pending = false
   records : recordsOf q'.pfc = recordsOf q.pfc
+  options : optionsOf q'.pfc = optionsOf q.pfc
+  /-- The policy that marks at departure is still there, and so is the part that trims. -/
+  mark : q'.drop_mark = q.drop_mark
+  tuned : tuningOf q' = tuningOf q
   gauge : intOf q'.pfc = intOf q.pfc
   states : ∃ s', s'.queues.val = [q'] ∧ s' = { s with queues := s'.queues } ∧
     y.switch_states.val = x.switch_states.val.set slot s'
-  bytes : ∃ v b b' v', x.switch_queue_bytes.val[slot]? = some v ∧ v.val[0]? = some b ∧
+  /-- The bytes of a packet of the discipline leave the counter. A packet of the high FIFO is not in it. -/
+  bytes : (high q.pfc = [] ∧ ∃ v b b' v', x.switch_queue_bytes.val[slot]? = some v ∧ v.val[0]? = some b ∧
     U64.checked_sub b e.descriptor.size_bytes = some b' ∧ v'.val = v.val.set 0 b' ∧
-    y.switch_queue_bytes.val = x.switch_queue_bytes.val.set slot v'
+    y.switch_queue_bytes.val = x.switch_queue_bytes.val.set slot v') ∨
+    (high q.pfc ≠ [] ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧ (trimOf q.pfc).isSome = true)
   frame : ∃ states bytes ps orders probe, y = { x with
     switch_states := states, switch_queue_bytes := bytes, packets := ps, switch_pfc_orders := orders
     pfc_service_probe := probe }
@@ -555,6 +577,7 @@ structure Started (SPRAY : Bool) (x y : Rust) (slot : Nat) (s : image.SwitchStat
   stored : packets x payload.val = some e
   named : e.descriptor.id = payload
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
+  lengths : saved y.packets = saved x.packets
   table : packets y = fun p => if p = payload.val then
     some { e with resident := { e.resident with transmitters := e.resident.transmitters + 1 } }
     else packets x p
@@ -572,15 +595,19 @@ def Serving (SPRAY : Bool) (x y : Rust) (slot : Nat) (s : image.SwitchState) (q 
   | some v => ∃ i q' payload e, pick = some i ∧ after i v.update q' ∧ v.packet = e.descriptor ∧
       Started SPRAY x y slot s q q' egress i payload e v.target
 
+/-- No header waits: the discipline serves the port. -/
+theorem waits_low {q : image.SwitchQueueState} (low : high q.pfc = []) : waitingPackets q = q.queue.contents := by
+  rw [waitingPackets, low]; rfl
+
 theorem served_head {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : scalar.switch.SwitchPort}
     {s : image.SwitchState} {q : image.SwitchQueueState}
     {served : Option scalar.switch.ServedPacket}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
-    (zero : port.queue_slot.val = 0)
+    (zero : port.queue_slot.val = 0) (low : high q.pfc = [])
     (run : scalar.switch.TransitionState.serve_head SPRAY x parent port = ok (.Ok served, y)) :
     q.in_service = none ∧ Serving SPRAY x y port.state_slot.val s q port.egress_link
-      (if q.queue.contents.map (·.val) = [] then none else some 0)
+      (if (waitingPackets q).map (·.val) = [] then none else some 0)
       (fun i u q' => i = 0 ∧ u = (none, none) ∧ y.switch_pfc_orders = x.switch_pfc_orders ∧
         q' = { q with queue := q'.queue, in_service := q'.in_service, tx_ready_pending := false }) served := by
   unfold scalar.switch.TransitionState.serve_head at run
@@ -616,7 +643,7 @@ theorem served_head {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : s
   cases o with
   | none =>
     cases same run
-    exact ⟨by simp [List.head?_eq_none_iff.mp peek], _, _, by rw [fresh, free], rfl, rfl, writeState _⟩
+    exact ⟨by simp [waits_low low, List.head?_eq_none_iff.mp peek], _, _, by rw [fresh, free], rfl, rfl, writeState _⟩
   | some payload =>
   obtain ⟨rest, left⟩ : ∃ rest, q.queue.contents = payload :: rest := by
     cases h : q.queue.contents with
@@ -648,19 +675,175 @@ theorem served_head {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : s
   | Ok step' =>
   kept run
   cases same run
+  have lengths := HostArm.begun_saved store start'
+  have stays : waitingPackets { q with queue := waiting, in_service := some payload, tx_ready_pending := false } = waiting.contents := waits_low low
   refine ⟨0, { q with queue := waiting, in_service := some payload, tx_ready_pending := false }, payload, e,
-    by simp [left], ⟨rfl, rfl, rfl, rfl⟩, rfl, ?_⟩
-  exact { at' := by simp [left]
+    by simp [waits_low low, left], ⟨rfl, rfl, rfl, rfl⟩, rfl, ?_⟩
+  exact { at' := by simp [waits_low low, left]
           fits := Nat.zero_le _
-          left := by rw [tail, left]; rfl
-          busy := rfl, wake := rfl, records := rfl, gauge := rfl
+          left := by rw [stays, waits_low low, tail, left]; rfl
+          busy := rfl, wake := rfl, records := rfl, options := rfl, mark := rfl, tuned := rfl, gauge := rfl
           states := ⟨_, fresh _, rfl, writeState _⟩
-          bytes := ⟨v, b, b', putByte b', atBytes, by rw [zero] at atByte; exact atByte, less,
+          bytes := .inl ⟨low, v, b, b', putByte b', atBytes, by rw [zero] at atByte; exact atByte, less,
             by rw [writeByte, zero], writeBytes _⟩
           frame := ⟨_, _, _, _, _, rfl⟩
           orders := fun _ _ => rfl
-          stored := stored, named := named, store := inv, table := table
+          stored := stored, named := named, store := inv, lengths := lengths, table := table
           step := fun t l link aim => step_found step link aim }
+
+/-- `checked_sub` answers when the subtraction fits. -/
+theorem less_some {a b c : U64} (enough : ¬a < b) (run : a - b = ok c) : U64.checked_sub a b = some c := by
+  have spec := U64.checked_sub_bv_spec a b
+  have fits : b.val ≤ a.val := by simpa [UScalar.lt_equiv] using enough
+  obtain ⟨z, ran, val⟩ := Protocols.success (U64.sub_spec fits)
+  cases same (run.symm.trans ran)
+  cases h : U64.checked_sub a b with
+  | none => rw [h] at spec; omega
+  | some d =>
+    rw [h] at spec
+    exact congrArg some (UScalar.eq_of_val_eq (spec.2.1.trans val.1.symm))
+
+theorem less_none {a b : U64} (short : a < b) : U64.checked_sub a b = none := by
+  have spec := U64.checked_sub_bv_spec a b
+  have short : a.val < b.val := by simpa [UScalar.lt_equiv] using short
+  cases h : U64.checked_sub a b with
+  | none => rfl
+  | some d => rw [h] at spec; omega
+
+/-- The part that trims after the first header left, as a row shows it. -/
+def shorter (port : trim.TrimQueueState) (size : U64) : trim.TrimQueueState :=
+  { port with
+    high := ⟨port.high.contents.tail, 0⟩
+    high_bytes := (U64.checked_sub port.high_bytes size).getD port.high_bytes }
+
+/-- The link control of a port after the first header left. -/
+def shortened (size : U64) : Option image.SwitchLinkControl → Option image.SwitchLinkControl
+  | some (.Trim port) => some (.Trim (shorter port size))
+  | some (.Sack port) => some (.Sack { port with trim := port.trim.map (shorter · size) })
+  | control => control
+
+/-- `take_high` takes the head of the FIFO out, and its bytes. -/
+theorem taken_high {port port' : trim.TrimQueueState} {size : U64} {first : Option event.PayloadId}
+    (run : trim.take_high port size = ok (first, port')) : (∃ head, first = some head) →
+    first = port.high.contents.head? ∧ port'.high.contents = port.high.contents.tail ∧ highView port' = shorter port size ∧
+      port'.config = port.config := by
+  rintro ⟨head, rfl⟩
+  unfold trim.take_high at run
+  split at run
+  · cases (Prod.mk.inj (same run)).1
+  · rename_i fits
+    simp only [alloc.collections.vec_deque.VecDeque.pop_front, bind_ok, uncurry] at run
+    split at run
+    · obtain ⟨left, less, run⟩ := bound run
+      obtain ⟨one, two⟩ := Prod.mk.inj (same run)
+      subst two
+      have less' : U64.checked_sub port.high_bytes size = some left := less_some fits less
+      exact ⟨one.symm, rfl, by simp only [highView, shorter, less', Option.getD_some], rfl⟩
+    · rename_i none'
+      obtain ⟨one, _⟩ := Prod.mk.inj (same run)
+      rw [one] at none'; exact absurd rfl none'
+
+/-- **The high FIFO serves its head.** No byte of the data queue is charged. -/
+theorem served_high {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : scalar.switch.SwitchPort}
+    {s : image.SwitchState} {q : image.SwitchQueueState} {head : event.PayloadId} {rest : List event.PayloadId}
+    {served : scalar.switch.ServedPacket}
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
+    (zero : port.queue_slot.val = 0) (first : high q.pfc = head :: rest)
+    (run : scalar.switch.TransitionState.serve_high SPRAY x parent port head = ok (.Ok served, y)) :
+    q.in_service = none ∧ ∃ q' e, served.packet = e.descriptor ∧ served.update = (none, none) ∧
+      y.switch_pfc_orders = x.switch_pfc_orders ∧
+      erase q' = { erase q with pfc := shortened e.descriptor.size_bytes (erase q).pfc } ∧
+      Started SPRAY x y port.state_slot.val s q q' port.egress_link 0 head e served.target := by
+  unfold scalar.switch.TransitionState.serve_high at run
+  obtain ⟨⟨s0, putState⟩, readState, run⟩ := bound run
+  obtain ⟨⟨q0, putQueue⟩, readQueue, run⟩ := bound run
+  obtain ⟨atState, writeState⟩ := taken readState
+  obtain ⟨atQueue, writeQueue⟩ := taken readQueue
+  obtain rfl : s = s0 := Option.some.inj (read.symm.trans atState)
+  obtain rfl : q = q0 := by
+    rw [lone, zero] at atQueue; simpa using atQueue
+  have fresh : ∀ z, (putQueue z).val = [z] := by
+    intro z; rw [writeQueue, lone, zero]; rfl
+  obtain ⟨⟨r, wake⟩, claim, run⟩ := bound run
+  dsimp only at run claim
+  unfold scalar.pfc.egress.claim at claim
+  cases free : q.in_service with
+  | some id =>
+    simp only [free, core.option.Option.is_some, Option.isSome_some, ite_true] at claim
+    cases same claim
+    stopped run
+  | none =>
+  refine ⟨rfl, ?_⟩
+  simp only [free, core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ite_false] at claim
+  cases same claim
+  kept run
+  obtain ⟨⟨r, ps⟩, start, run⟩ := bound run
+  cases r with
+  | Err e => stopped run
+  | Ok packet =>
+  have start' : scalar.TransitionState.start_transmission x parent.target head =
+      ok (.Ok packet, { x with packets := ps }) := by
+    unfold scalar.TransitionState.start_transmission; rw [start, bind_ok]; rfl
+  obtain ⟨e, stored, rfl, named, _, inv, table⟩ := begun store start'
+  have lengths := HostArm.begun_saved store start'
+  kept run
+  obtain ⟨⟨o, back⟩, lend, run⟩ := bound run
+  cases o with
+  | none => cases (Prod.mk.inj (same run)).1
+  | some high =>
+  obtain ⟨⟨o, high'⟩, take, run⟩ := bound run
+  obtain ⟨other, differ, go⟩ := bound run
+  cases other with
+  | true => cases (Prod.mk.inj (same go)).1
+  | false =>
+  simp only [Bool.false_eq_true, ite_false] at go
+  obtain rfl : o = some head := by
+    cases o with
+    | none => simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+        core.option.Option.Insts.CoreCmpPartialEqOption.eq] at differ
+    | some p =>
+      by_cases eq : p = head
+      · rw [eq]
+      · have : p.val ≠ head.val := fun h => eq (UScalar.eq_of_val_eq h)
+        simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+          core.option.Option.Insts.CoreCmpPartialEqOption.eq, event.PayloadId.Insts.CoreCmpPartialEqPayloadId.eq, this] at differ
+  obtain ⟨_, left, view, config⟩ := taken_high take ⟨_, rfl⟩
+  -- Only the part that trims is new.
+  obtain ⟨tops, tail, record, reply, gauge, trims, trimmed, eq, sacks, cuts⟩ : DispatchProof.Completion.high q.pfc = high.high.contents ∧
+      DispatchProof.Completion.high (back (some high')) = high'.high.contents ∧ recordsOf (back (some high')) = recordsOf q.pfc ∧
+      optionsOf (back (some high')) = optionsOf q.pfc ∧ intOf (back (some high')) = intOf q.pfc ∧
+      (trimOf (back (some high'))).isSome = true ∧ (trimOf q.pfc).isSome = true ∧
+      unrecorded (back (some high')) = shortened e.descriptor.size_bytes (unrecorded q.pfc) ∧
+      (match back (some high') with | some (.Sack _) => true | _ => false) = (match q.pfc with | some (.Sack _) => true | _ => false) ∧
+      (trimOf (back (some high'))).map (·.config.size_bytes) = (trimOf q.pfc).map (·.config.size_bytes) := by
+    clear go run
+    rcases control : q.pfc with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _, _ | _⟩) <;> rw [control] at lend <;>
+      simp only [image.SwitchLinkControl.trim_mut] at lend <;> cases same lend <;>
+      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl, (by simp only [trimOf, Option.map_some, config])⟩ <;>
+      simp only [unrecorded, shortened, Option.map_some, view] <;> rfl
+  obtain ⟨r, step, go⟩ := bound go
+  cases r with
+  | Err e => stopped go
+  | Ok step' =>
+  kept go
+  cases same go
+  have waits : waitingPackets q = head :: (rest ++ q.queue.contents) := by rw [waitingPackets, first]; rfl
+  have shorter' : high'.high.contents = rest := by rw [left, ← tops, first]; rfl
+  refine ⟨{ q with pfc := back (some high'), in_service := some head, tx_ready_pending := false }, e, rfl, rfl, rfl, ?_, ?_⟩
+  · simp only [erase, eq]
+  · exact { at' := by rw [waits]; rfl
+            fits := Nat.zero_le _
+            left := by rw [waits]; simp only [waitingPackets, tail, shorter']; rfl
+            busy := rfl, wake := rfl, records := record, options := reply, mark := rfl
+            tuned := by simp only [tuningOf, trims, trimmed, cuts]; exact congrArg (fun b => Tuning.mk _ true b _) sacks
+            gauge := gauge
+            states := ⟨_, fresh _, rfl, writeState _⟩
+            bytes := .inr ⟨by simp [first], rfl, trimmed⟩
+            frame := ⟨_, _, _, _, _, rfl⟩
+            orders := fun _ _ => rfl
+            stored := stored, named := named, store := inv, lengths := lengths, table := table
+            step := fun t l link aim => step_found step link aim }
 
 /-- **What the publication of a start does.** The control frame, if there is one, comes
     first and stores its packet. The switch state keeps only the new cursor. -/
@@ -672,6 +855,7 @@ def Published (x y : Rust) (slot : Nat) (parent : event.Event) (suffix : scalar.
     (∀ f ∈ frame, packets x f.1.event.payload.val = none) ∧
     y = { x with switch_states := states, packets := ps } ∧
     StoreProof.StoreInv StoreProof.payloadOf ps ∧ packets y = joined parent (packets x) frame ∧
+    saved ps = saved x.packets ∧
     states.val = x.switch_states.val.set slot { s with next_origin_seq := last }
 
 theorem published {x y : Rust} {slot : Usize} {parent : event.Event} {plan : Option scalar.PfcFramePlan}
@@ -696,7 +880,7 @@ theorem published {x y : Rust} {slot : Usize} {parent : event.Event} {plan : Opt
   | none =>
     obtain ⟨⟨r', last', sent'⟩, emit, publish⟩ := bound publish
     cases same publish
-    exact ⟨before, _, last, _, _, .nil .., emit, fun _ no => (by cases no), rfl, store, rfl, write _⟩
+    exact ⟨before, _, last, _, _, .nil .., emit, fun _ no => (by cases no), rfl, store, rfl, rfl, write _⟩
   | some plan =>
     obtain ⟨⟨r', cursor, ps, mid⟩, deliver, publish⟩ := bound publish
     replace publish := passed publish
@@ -705,13 +889,13 @@ theorem published {x y : Rust} {slot : Usize} {parent : event.Event} {plan : Opt
     · failed publish
     obtain ⟨⟨r', last', sent'⟩, emit, publish⟩ := bound publish
     cases same publish
-    obtain ⟨frame, spoke, wrote, free, kept, table⟩ :=
+    obtain ⟨frame, spoke, wrote, free, kept, table, lengths⟩ :=
       delivered (net := x.image) (by simp [alloc.vec.Vec.deref, Slice.from_val]) counted store deliver
     have spoke' : frameOf x.image (some plan) parent s.next_origin_seq =
         some (frame, pfcPacket plan frame.event.payload) := by
       simp only [frameOf, Option.bind_some, spoke, Option.map_some]
     rw [spoke']
-    refine ⟨mid, cursor, last, _, _, .cons wrote (.nil ..), emit, ?_, rfl, kept, table, write _⟩
+    refine ⟨mid, cursor, last, _, _, .cons wrote (.nil ..), emit, ?_, rfl, kept, table, lengths, write _⟩
     intro f mem
     obtain rfl := Option.some.inj mem
     exact free

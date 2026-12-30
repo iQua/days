@@ -20,7 +20,7 @@ kept told₁ := take taken₀.2.1 (.Command (.Run 1096#u64 1#u64)) shares (after
 kept round₁ := round told₁.2.1 1096#u64 shares told₁.2.2 by acts [told₁, round₀_state0, taken₀_state0, local3]
 kept early₁ := early round₁.2.1 1096#u64 shares round₁.2.2 by acts [round₁]
 /-- Port 3 has only the packet that it sends. -/
-theorem holds₃ : round₁_state1.packets = .Small ⟨lit [⟨first', none, 1#u64, false⟩]⟩ := rfl
+theorem holds₃ : round₁_state1.packets = .Small ⟨lit [⟨first', none, 1#u64, 0#u32, false⟩]⟩ := rfl
 kept taken₁ := take early₁.2.1 (.Batch own₁) shares (after early₁.2.2 (.Batch own₁)) by acts [early₁, own₁, first', second', holds₃]
 kept end₀ := take taken₁.2.1 (.Command (.Finish 1#u64)) shares (after taken₁.2.2 (.Command (.Finish 1#u64))) by acts [taken₁]
 

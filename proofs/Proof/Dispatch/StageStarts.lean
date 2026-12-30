@@ -38,6 +38,15 @@ theorem Ensues.queued {net : image.SimulationImage} {node : event.NodeId} {now :
   · exact ⟨rfl, rfl⟩
   · exact opens.queued
 
+/-- Each wake of the starts is for a packet of the queue. -/
+theorem Ensues.woken {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c : Board} {ms : List Begun}
+    (one : Ensues net node now b ms c) (even : b.port.queue.1.length = b.port.queue.2.length) {l : List image.FlowGeneratorState}
+    {seq last : U64} (begins : AllBegin net node now l seq ms last) :
+    ∀ o ∈ ms.flatMap Begun.ops, o.kind = .TxReady → o.payload.val ∈ c.port.queue.1 := by
+  rcases one with ⟨_, rfl, rfl⟩ | ⟨_, opens⟩
+  · intro o mem; cases mem
+  · exact opens.woken even begins
+
 /-- **The stages that start in one event**, for the packets that they make. -/
 theorem Ensues.begets {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
     (all : Ensues net node now b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
@@ -147,6 +156,8 @@ structure StageStarts (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) 
   writes : Writes a s.next_origin_seq last before out (ms.flatMap Begun.ops)
   notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments (ms.flatMap Begun.burst)
   issued : (boardOf x s i causes).Ids x.image.nodes.val.length → c.Ids x.image.nodes.val.length
+  /-- The senders still agree with their scoreboards. -/
+  agreed : Boarded s.generators.val (scores s.tcp_receivers) → Boarded c.senders.val (scores (c.host s q last).tcp_receivers)
 
 /-- **The end of an event that has counted for its stages**, on the shipped code. -/
 theorem stages_started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {causes : scalar.PendingCauses}
@@ -158,9 +169,10 @@ theorem stages_started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
   rcases rest with ⟨none', rfl, rfl⟩ | ⟨some', ordinal, z, work, act, traced, rfl⟩
   · exact ⟨boardOf _ s i causes, [], s.queue, s.next_origin_seq,
       { follows := .inl ⟨none', rfl, rfl⟩, keeps := .refl _, begins := .nil, begets := by simp, timers := by simp [boardOf], stays := fun at' _ _ => at'
-        row := by rw [List.flatMap_nil, drawing_nil]; exact .refl host index
-        port := rfl, holds := ⟨supplied.store, by simp, fun _ _ => rfl, by simp⟩
-        writes := ⟨[], .nil _ _, by simp [emits], rfl⟩, notes := .refl _ _ _, issued := id }⟩
+        row := by rw [List.flatMap_nil, drawing_nil, Board.host_same rfl]; exact .refl host index
+        port := by rw [Board.host_same rfl]; rfl, holds := ⟨supplied.store, by simp, fun _ _ => rfl, by simp, rfl⟩
+        writes := ⟨[], .nil _ _, by simp [emits], rfl⟩, notes := .refl _ _ _, issued := id
+        agreed := fun old => by rw [Board.host_same rfl]; exact old }⟩
   · obtain ⟨c, ms, q, last, opens, _, R, port, H, W, N⟩ :=
       launched (work := workFrom node a causes before) supplied owner host index act
     obtain ⟨K, _, begins, timers⟩ := opens.kept supplied.sound supplied.low supplied.counted supplied.unreleased
@@ -170,12 +182,15 @@ theorem stages_started {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
     refine ⟨c, ms, q, last,
       { follows := .inr ⟨some', opens⟩, keeps := K, begins, timers, begets := opens.begets supplied.sound supplied.low supplied.counted supplied.unreleased
         row := by have := R.trans R'; rwa [List.append_nil, List.append_nil] at this
-        port := port.trans (same'.port rfl rfl rfl rfl).symm
+        port := port.trans (same'.port rfl rfl rfl rfl rfl).symm
         stays := fun at' kind begun => opens.stays supplied.sound supplied.low supplied.counted supplied.unreleased at' kind begun
         holds := ⟨by rw [same'.1]; exact H.store, fun p mem => by rw [eq]; exact H.fresh p mem,
-          fun id other => by rw [eq]; exact H.kept id other, H.distinct⟩
+          fun id other => by rw [eq]; exact H.kept id other, H.distinct, by rw [same'.1]; exact H.lengths⟩
         writes := W, notes := by rw [same'.2]; exact N
-        issued := opens.issued supplied.sound supplied.low supplied.counted supplied.unreleased }⟩
+        issued := opens.issued supplied.sound supplied.low supplied.counted supplied.unreleased
+        agreed := fun old => by
+          have shows : c.port.boards = scores (c.host s q last).tcp_receivers := congrArg TcpBurst.Port.boards port
+          rw [← shows]; exact opens.agreed supplied.sound supplied.low supplied.counted supplied.unreleased old }⟩
 
 /-! ## Stages after the answer of a sender or a receiver -/
 
@@ -186,6 +201,7 @@ def portAfter (input : RoleState (family (Role Kept)) .host) (first : Plan Kept)
   wake := first.wake
   sourced := first.rest.state.sourced_packets
   sent := ⟨first.rest.segments⟩
+  boards := scores first.rest.state.tcp_receivers
 
 /-- **The tables of the host after the plan `first`**, with the causes `causes`. `slot` is the place of the host. -/
 def boardAfter (input : RoleState (family (Role Kept)) .host) (first : Plan Kept) (slot : stage_index.HostStageSlot)
@@ -274,7 +290,8 @@ theorem Keeps'.renewed {x : Rust} {ledger ledger' : Ledger} {slot : Nat} {s s' :
     (senders : s'.generators = c.senders) (stages : s'.stages = c.stages) (sel : s'.roce_selective = s.roce_selective)
     (receivers : receiversOf s' = receiversOf s)
     (port : waitingOf s'.pfc = waitingOf s.pfc ∧ ∀ n, turnsOf n s'.pfc = turnsOf n s.pfc := by exact ⟨rfl, fun _ => rfl⟩)
-    (ids : (boardOf x s i noCauses).Ids x.image.nodes.val.length → ∀ g ∈ s'.generators.val, IdsIssued x.image.nodes.val.length s'.next_payload_seq.val g) :
+    (ids : (boardOf x s i noCauses).Ids x.image.nodes.val.length → ∀ g ∈ s'.generators.val, IdsIssued x.image.nodes.val.length s'.next_payload_seq.val g)
+    (agreed : Boarded s.generators.val (scores s.tcp_receivers) → Boarded s'.generators.val (scores s'.tcp_receivers)) :
     Renewed (row sentBits (indices x.hosts) ledger x.image slot s).rest (row sentBits marks ledger' x.image slot s').rest where
   rests := by
     intro j g there idle
@@ -302,10 +319,13 @@ theorem Keeps'.renewed {x : Rust} {ledger ledger' : Ledger} {slot : Nat} {s s' :
     change Viewed joins s'.generators.val.length s'.stages.val _
     rw [senders, stages]; exact this
   received := fun all => by
-    change ∀ r ∈ (receiversOf s').roce, _
-    rw [receivers]; exact all
-  replies := congrArg (·.fixed) receivers
+    change ∀ r ∈ (receiversOf (erase s')).roce, _
+    rw [receivers_erased, receivers, ← receivers_erased s]; exact all
+  replies := by
+    change (receiversOf (erase s')).fixed = (receiversOf (erase s)).fixed
+    rw [receivers_erased, receivers_erased, receivers]
   issued _ := ids
+  boarded := by simpa only [row, erase, scores_withoutOptions] using agreed
   attended := .still ((congrArg (·.val.map standing) senders).trans K.stands)
     ((waiting_unrecorded _).trans (port.1.trans (waiting_unrecorded _).symm))
     fun n round => (turns_unrecorded n _).trans ((port.2 n).trans ((turns_unrecorded n _).symm.trans round))

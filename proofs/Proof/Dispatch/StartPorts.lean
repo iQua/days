@@ -96,6 +96,23 @@ structure Linking (HPCC : Bool) (im : Image) (claimed : List (Nat × Nat × Nat)
   homed : ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
     ∀ q ∈ s.queues.val, ∃ egress l, q.egress_link = some egress ∧ HostArm.linkOf im egress = some l ∧ l.source = n.id
 
+/-- **What the validator checks of the options of the switch ports**: trimming, the mark at departure and SACK.
+    `TRIM` is the flag that the driver takes from the image (`scalar::port_options`). -/
+structure Choosing (TRIM : Bool) (im : Image) : Prop where
+  /-- Without the flag no port trims, none marks at departure and none has SACK. -/
+  plain : TRIM = false → ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, atDeparture q.drop_mark = none ∧ trimOf q.pfc = none ∧
+    (tuningOf q).sacks = false
+  /-- All ports trim to one size, or none trims (`validate::trim::alike`). -/
+  alike : ∃ size : Option U64, ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, (trimOf q.pfc).map (·.config.size_bytes) = size
+  /-- The size is positive (`validate::trim::allow`). -/
+  positive : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ p, trimOf q.pfc = some p → 0 < p.config.size_bytes.val
+  /-- A port that trims has no WFQ (`validate::trim::allow`). -/
+  fifo : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, trimOf q.pfc ≠ none → ∀ w, q.scheduler ≠ .WeightedFairQueue w
+  /-- With the flag no port has credits. -/
+  uncredited : TRIM = true → ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, creditOf q.pfc = none
+  /-- No port with SACK mixes trimming with PFC or telemetry (`validate::sack`). -/
+  mix : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, Compatible q.pfc
+
 /-- The engine finds a link that stands at its id. -/
 theorem link_found {id : event.LinkId} {l : image.LinkDescriptor} (at' : im.links.val[id.val]? = some l) (named : l.id = id) :
     HostArm.linkOf im id = some l := by
@@ -201,6 +218,11 @@ theorem restore_fifo {packets : Store} {node : event.NodeId} {q : image.SwitchQu
           cases control with
           | Pfc p => exact ⟨p, rfl⟩
           | PfcInt both => exact ⟨both.pfc, rfl⟩
+          | Sack port =>
+            dsimp only at which
+            cases paused : port.pfc with
+            | none => rw [paused] at which; cases same which
+            | some p => exact ⟨p, paused⟩
           | _ => cases same which
 
 /-- **Only a FIFO queue with PFC has a class order at the start.** -/
@@ -217,8 +239,11 @@ theorem Starts.fifo (start : Starts im mode x) {i : Nat} {s : image.SwitchState}
   cases copy with
   | cons first rest =>
     simp at port; subst port
-    have := restore_fifo paused
-    rwa [first.1] at this
+    obtain ⟨fifo, p, is⟩ := restore_fifo paused
+    rw [first.1] at fifo is
+    refine ⟨fifo, p, ?_⟩
+    rw [← is]
+    rcases q.pfc with _ | (_ | _ | _ | _ | _ | _ | _) <;> rfl
 
 /-- **Each monitor has its declared channel.** -/
 theorem Linking.reaches {HPCC : Bool} {t : ChannelTable d net im.links.deref} (linking : Linking HPCC im t.controls.owners)
@@ -247,12 +272,12 @@ theorem Linking.reaches {HPCC : Bool} {t : ChannelTable d net im.links.deref} (l
     rw [eq, channelAt, lane_claimed control (listed ▸ List.mem_map_of_mem (f := Prod.snd) claimed)]
 
 /-- **Each switch port of the image satisfies `Ported`**, with HPCC on or off. -/
-theorem Starts.ported {HPCC : Bool} (start : Starts im mode x) {t : ChannelTable d net im.links.deref}
-    (linking : Linking HPCC im t.controls.owners) (facts : Facts net im.links.deref.val t.channels.val t.control t.notify)
+theorem Starts.ported {HPCC TRIM : Bool} (start : Starts im mode x) {t : ChannelTable d net im.links.deref}
+    (linking : Linking HPCC im t.controls.owners) (choosing : Choosing TRIM im) (facts : Facts net im.links.deref.val t.channels.val t.control t.notify)
     (ends : ∀ l ∈ im.links.deref.val, (∃ n ∈ net.nodes, n.id = l.source.val) ∧ ∃ n ∈ net.nodes, n.id = l.target.val)
     (channels : t.channels = im.channels.deref)
     (one : OneQueue im) (placed : ∀ i < im.switch_states.val.length, ∃ n ∈ im.nodes.val, n.kind = .Switch ∧ n.state_slot.val = i) :
-    ∀ r ∈ imageRows bits im (caches x) .switch, Ported HPCC net im r.rest := by
+    ∀ r ∈ imageRows bits im (caches x) .switch, Ported HPCC TRIM net im r.rest := by
   intro r mem
   obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp mem
   obtain ⟨s, found, rfl⟩ := DispatchProof.Start.indexed (f := row bits (caches x).bytes (caches x).orders im) at'
@@ -271,12 +296,16 @@ theorem Starts.ported {HPCC : Bool} (start : Starts im mode x) {t : ChannelTable
     intro q' one'
     simp only [row, lone, List.map_cons, List.map_nil, List.cons.injEq, and_true] at one'
     exact one'.symm
-  constructor
+  refine ⟨?_, ?_, ?_⟩
   · have mine := fun p => (pfcOf_unrecorded q.pfc).trans (b := pfcOf q.pfc) (c := p)
     have lent := fun c => (creditOf_unrecorded q.pfc).trans (b := creditOf q.pfc) (c := c)
     cases credits : creditOf q.pfc with
     | some credit =>
-      refine .inr fun q' one' => ⟨credit, by rw [queues q' one']; exact lent _ credits, by rw [queues q' one']; exact told, ?_⟩
+      have off : TRIM = false := by
+        cases TRIM with
+        | false => rfl
+        | true => exact absurd (credits.symm.trans (choosing.uncredited rfl s inS q inQ)) nofun
+      refine .inr ⟨off, fun q' one' => ⟨credit, by rw [queues q' one']; exact lent _ credits, by rw [queues q' one']; exact told, by
       intro egress' l' out' linked' m mem'
       rw [queues q' one'] at out'
       cases out.symm.trans out'
@@ -284,7 +313,7 @@ theorem Starts.ported {HPCC : Bool} (start : Starts im mode x) {t : ChannelTable
       rw [home]
       exact reach (m := (m.control_channel_index, m.controlled_link)) (by
         simp only [watches, credits, Option.toList, List.flatMap_cons, List.flatMap_nil, List.append_nil]
-        exact List.mem_append_right _ (List.mem_map_of_mem mem'))
+        exact List.mem_append_right _ (List.mem_map_of_mem mem'))⟩⟩
     | none =>
       cases paused : pfcOf q.pfc with
       | none =>
@@ -323,6 +352,11 @@ theorem Starts.ported {HPCC : Bool} (start : Starts im mode x) {t : ChannelTable
   · intro q' one'
     rw [queues q' one', order]
     exact ⟨linking.policy s inS q inQ, told, fun _ is => (fifo is).1⟩
+  · intro q' one'
+    rw [queues q' one']
+    refine fun trims => choosing.fifo s inS q inQ fun none' => trims ?_
+    have := congrArg Tuning.trims (tuningOf_erase q)
+    simpa [tuningOf, none'] using this
 
 end Start
 

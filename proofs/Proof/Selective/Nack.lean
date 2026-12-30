@@ -4,7 +4,7 @@ import Proof.Selective.Ack
 # A NACK at a sender with selective recovery
 
 `selective::feedback_nack` is `onNack` of the specification, together with `control` for the rate. A NACK names one packet. The
-sender sends just that packet again, or it gives up if the retries of its first missing packet are used up.
+sender schedules at most that packet for repair and keeps its current retry count.
 -/
 
 namespace SelectiveProof

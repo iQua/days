@@ -339,6 +339,8 @@ policy = "ShortestPath" # or "FatTreeEcmp", "SimAiEcmp", "Spray"
 
 `ShortestPath` is the default. It takes the first minimum-cost path it finds in a fixed search order. Every flow between the same switches uses it. Across all pairs of edge switches in different pods, the default FatTree uses only 2 of 4 cores at `k = 4` and 2 of 9 at `k = 6`. On a FatTree or on Spectrum-X, many flows can then share one uplink while others stay idle, and runs with much traffic between leaves end later. Choose `FatTreeEcmp`, `SimAiEcmp` or `Spray` there, unless you want a single path. On the other topologies it is the only policy. `FatTreeEcmp` selects a deterministic equal-cost FatTree route from semantic flow identity. It requires a switch graph that is a k-ary fat tree: the FatTree builder's, or a custom graph with exactly its switches and cables in any order and orientation. Any other graph is refused before any flow. Every routed flow's hosts must attach to edge switches; the first routed flow in flow order that does not is refused. The edge switch picks aggregation switch `h mod (k/2)` of its pod, and across pods that switch picks core `⌊h / 2^32⌋ mod (k/2)` of its row; feedback follows the reversed path. `SimAiEcmp` requires Spectrum-X; see [SimAI ECMP](#simai-ecmp).
 
+A [Swift pair with PLB](/docs/configuration/flows#protective-load-balancing) chooses its paths using its current flow label on a fat tree or a Spectrum-X rail. The policy above still applies to every other flow.
+
 ### Per-packet spraying
 
 `Spray` chooses an equal-cost path for each data packet instead of each flow. It follows Ultra Ethernet 1.0.2 §§3.6.16.3 and 3.6.16.4 and requires a FatTree or Spectrum-X topology.
@@ -361,7 +363,7 @@ Every choice depends only on the scenario seed, the flow and its sends, so all e
 
 TCP can mistake reordering for loss. On a FatTree with `k = 8`, 128 Reno flows of 400,000 bytes each need 51,200 data packets of 1,000 bytes. With `SwitchOffsetHalf` and seed 26, `permute` sent 56,474 data packets (10.3% extra) and `FatTreeEcmp` sent 51,456. Neither run dropped a packet.
 
-RoCE flows need `recovery = "selective"` under `Spray`, because Go-Back-N treats reordered packets as losses. Partitioned runs, the viewer and the LeanGuard ECMP manifest do not support `Spray` and refuse it.
+Sprayed RoCE flows need `recovery = "selective"` because Go-back-N treats reordered packets as losses. A Swift pair can share this image only if it uses PLB. Its replies echo the label and use a separate reverse-direction hash. Partitioned runs, the viewer and the LeanGuard ECMP manifest do not support `Spray` and refuse it.
 
 Do not combine root `[routing]` with per-flow `routing` or `path`, or with `flow_set.routing`. Collective lowering derives its own deterministic routes.
 

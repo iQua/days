@@ -58,7 +58,7 @@ theorem arrived : ∃ out b, Arrival out b := by
     arrive_refines (e := pauseEvent) (v := crossed) (hop := incoming) (l := some 5#u64)
       (policy := policy) (ctx := ()) at_pause (counts BoundedSet.empty) Storage.bounded_rings room
       (some 14#u64) (some 19#u64) false 0#u64 rfl rfl (by decide) (by decide) rfl
-      (.Ok .Enqueue) (fun _ _ _ _ => rfl)
+      (.Ok .Enqueue) rfl (fun _ _ _ _ => rfl)
   have classEq : p = 3#usize := UScalar.eq_of_val_eq cls
   subst p
   simp only [AdmissionView, ← show input = traffic incoming crossed from rfl, update] at view

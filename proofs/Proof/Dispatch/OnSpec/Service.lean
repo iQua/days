@@ -15,14 +15,14 @@ variable {k : NodeKind}
 
 /-- **The packet at place `i` of the queue starts its service.** `Leaves` fixes its link, its next LP, and the times at which it has left
     and arrives. A control frame of the link (`ahead`) goes first. The packet leaves the queue, the port keeps the state `rest`, and the
-    wake-up is spent. -/
+    wake-up is spent. The marks include any CE bit that the port sets at departure. -/
 def Departs (image : SimulationImage Rows) (port : Model.Port (Role HostArm.Kept)) (a : Raw) (seq : U64) (input : RoleState Rows k) (i : Nat)
     (rest : Role HostArm.Kept k) (res : TransitionResult Rows k) : Prop :=
   let p := input.privateState
   let first := port.ahead k p.rest p.waiting i a seq
   ∃ s d arr next, Leaves image port a seq p input.serviceQueue input.marked i s d arr next first ∧
     res.nextState = ⟨{ started p rest i s.seq.val with serving := port.sends k p.waiting[i]?.toList a }, input.serviceQueue.eraseIdx i,
-      [s.payload.val], remark input.marked s.payload.val⟩ ∧
+      [s.payload.val], remark (atService input.marked s.payload.val s.marked) s.payload.val⟩ ∧
     res.children = (first.toList ++ servicePair s d arr next).map Recorded.wire ∧ res.supersededTimer = none
 
 /-- **The wake-up finds no packet that may leave.** It is spent, and nothing else changes. -/

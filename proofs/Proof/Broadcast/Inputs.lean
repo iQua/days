@@ -18,8 +18,8 @@ def Declared : Prop :=
   scenario.compile.admission.endpoints key.algorithm key.flow_count
     (some key.sources.slice) none true = ok (.Ok ()) ∧
   scenario.compile.admission.key (key.algorithm, key.flow_count) (key.sources, key.sinks)
-    key.priority key.traffic = ok (.Ok ⟨0#u32,key.algorithm,key.flow_count,key.sources,
-      key.sinks,key.priority,key.traffic,none,none,none,.EqualRemainderLast⟩) ∧
+    key.priority key.traffic = ok (.Ok
+      (initialKey key.algorithm key.flow_count key.sources key.sinks key.priority key.traffic)) ∧
   scenario.compile.admission.participants tools key () = ok (.Ok (),key) ∧
   OrderedChannel hosts (lane [0,1,2,3,4]) ∧
   OrderedChannel [5,3,1,0,2] (lane [3,1,2,4,0]) ∧ Calls key p (w64 p.total)

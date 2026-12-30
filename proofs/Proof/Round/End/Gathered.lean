@@ -61,12 +61,59 @@ structure Last (c : Containers H M A) (left : Nat → Prop) (pin : Node → Nat 
   start : Unrecorded o.1 ∧ ∀ n ∈ g.image.nodes.val, Unrecorded (o.2 n)
   /-- At the end of a run, the serial engine has no packet any more that has ended. -/
   live : ∀ q x, packets g q = some x → x.resident.terminal = false
+  /-- The upstream completion of every cut has run by the end of the run. -/
+  lengths : ∀ q, SwitchArm.saved g.packets q = 0#u32
   /-- Some LP pins each packet that the image left over. -/
   spare : ∀ q, left q → packets g q ≠ none → ∃ n ∈ g.image.nodes.val, pin n q
   /-- The sprayer has no path choice for a packet that is not there. -/
   lack : ∀ q, packets g q = none → picked g.spray q = none
   /-- Each flow with sent segments starts at a node of the image. -/
   sources : ∀ e ∈ g.tcp_sent_segments.entries, e.2.entries ≠ [] → ∃ n ∈ g.image.nodes.val, owns g.image n e.1 = true
+
+open DispatchProof.Assembly DispatchProof.SwitchArm in
+/-- A saved length belongs to the upstream transmission of a packet cut at the same instant.
+    If this completion were still pending at the end, its arrival would have to be pending
+    too, or the packet would be left over from the image. Both would put a header on the
+    upstream wire, which still has the uncut packet. -/
+theorem ended_lengths {Y : Type} {r : Setting H M A Y} {g after} (ended : Start.Ended r g after) (q : Nat) :
+    saved g.packets q = 0#u32 := by
+  by_contra cut
+  obtain ⟨_, _, _, _, _, _, ⟨_, copies⟩, during⟩ := ended.keeps
+  obtain ⟨x, stored⟩ := Option.ne_none_iff_exists'.mp (mt saved_absent cut)
+  obtain ⟨_, ⟨h, tag⟩, outstanding⟩ := copies.single q x stored cut
+  obtain ⟨b, mem, done, rfl, _, _⟩ := outstanding.pending
+  have header : IsHeader g b.payload := ⟨x, stored, header_iff.mpr ⟨h, tag⟩⟩
+  have active := (during.copies.active _ header).1
+  have whole : r.image.headerAt b.key.originNode b.payload ≠ true := by
+    intro marked
+    have wrong := header_copy marked
+    change (r.image.wirePacket b).kind = .roceTrimmed at wrong
+    rw [copies.serving _ mem done x stored] at wrong
+    simp [copyOf, factsOf, transmitted, sent_uncut, uncut, tag, cut, HostArm.kindOf] at wrong
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, history, _⟩ := during.here
+  rcases history.flight.paired b mem done (during.cuts.data active) with ⟨a, held, remote, id, _, origin⟩ | ⟨gone, _⟩
+  · apply whole
+    rw [origin, ← id]
+    exact (during.copies.flying a held (.inl remote)).mpr (id.symm ▸ header)
+  rcases during.rests.pairs b mem done (ended.quiet b mem) with spare | ⟨a, held, remote, id, _⟩
+  · obtain ⟨v, initial⟩ := Option.ne_none_iff_exists'.mp spare.1
+    have later : content g b.payload = some v := (during.rests.idle _ spare).1.trans initial
+    rw [content, stored, Option.bind_some] at later
+    split at later
+    · contradiction
+    cases later
+    have old : IsHeader r.x₀ b.payload := by
+      obtain ⟨e, was, eq⟩ := Option.bind_eq_some_iff.mp (show content r.x₀ b.payload = _ from initial)
+      split at eq
+      · contradiction
+      have same := (Prod.mk.inj (Option.some.inj eq)).2
+      exact ⟨e, was, header_iff.mpr ⟨h, same ▸ tag⟩⟩
+    obtain ⟨c, is⟩ := Option.ne_none_iff_exists'.mp active
+    rcases during.cuts.cases_cut is with ⟨rfl, _⟩ | ⟨_, _, _, _, src, _⟩
+    · exact whole (by simp [SimulationImage.headerAt, is])
+    · rw [cutSource_imported (header := r.facts.header) old] at src
+      cases src
+  · exact gone a held remote id
 
 /-! ## After `gather` -/
 

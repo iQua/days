@@ -16,15 +16,49 @@ open Model Completion SwitchArm HostArm Assembly
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {slot : Nat} {input : RoleState Rows .host}
 
+/-- The TCP receiver rows and SACK receiver map, independent of sender scoreboards and live ACK options. -/
+def receiverSide : image.TcpReceivers → image.TcpReceivers
+  | .Plain rows => .Plain rows
+  | .WithSack table => .WithSack { table with senders := ⟨[]⟩, live := ⟨[]⟩ }
+
+@[simp] theorem receiverSide_rescored (boards : Scores) (t : image.TcpReceivers) :
+    receiverSide (rescored boards t) = receiverSide t := by cases t <;> rfl
+
+@[simp] theorem receiverSide_withoutOptions (t : image.TcpReceivers) :
+    receiverSide (withoutOptions t) = receiverSide t := by cases t <;> rfl
+
+@[simp] theorem tcpRows_receiverSide (t : image.TcpReceivers) :
+    tcpRows (receiverSide t) = tcpRows t := by cases t <;> rfl
+
 /-- The three tables of receivers do not change. -/
 def Untold (s s' : image.HostState) : Prop :=
-  s'.tcp_receivers = s.tcp_receivers ∧ s'.roce_receivers = s.roce_receivers ∧ s'.swift_receivers = s.swift_receivers
+  receiverSide s'.tcp_receivers = receiverSide s.tcp_receivers ∧ s'.roce_receivers = s.roce_receivers ∧ s'.swift_receivers = s.swift_receivers
+
+theorem Untold.tcp {s s' : image.HostState} (same : Untold s s') :
+    tcpRows s'.tcp_receivers = tcpRows s.tcp_receivers := by
+  simpa only [tcpRows_receiverSide] using congrArg tcpRows same.1
+
+/-- Starts can write sender scoreboards even when the event itself does not use TCP. -/
+theorem after_unheard (k : HostArm.Kept) (i : stage_index.HostStageSlot) (b : Board) :
+    Untold k.state (k.after i b).state := ⟨receiverSide_rescored .., rfl, rfl⟩
+
+/-- Every return from a SACK sender preserves the receiver tables, including ACKs that consume live options. -/
+private theorem sack_unheard (src : scalar.tcp.Source) (h : image.HostState) (pos : Usize) (action : scalar.sack.Input) :
+    Sizes.Holds (scalar.sack.step src h pos action) fun out => Untold h out.2 := by
+  unfold scalar.sack.step
+  refine Sizes.Holds.bind fun ⟨g, put⟩ _ => ?_
+  cases kind : g.kind with
+  | Tcp t =>
+    simp only [uncurry, kind]
+    cases rows : h.tcp_receivers <;> simp only [image.TcpReceivers.sack_mut, bind_ok] <;> unwind
+    all_goals exact ⟨by simp only [rows, receiverSide], rfl, rfl⟩
+  | _ => simp only [uncurry, kind]; exact Sizes.Holds.pure ⟨rfl, rfl, rfl⟩
 
 /-- Feedback at a queue pair writes no receiver. -/
 theorem pair_unheard {sent : Sent} {carried : Carried} {hears : Hears} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}
     (does : pairReplies sent carried hears .host input a plan timer) :
     Untold input.privateState.rest.state plan.rest.state := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, _, _, _, _, _, rfl⟩, _, rfl, _, rfl, _⟩ := does; exact ⟨rfl, rfl, rfl⟩
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, _, _, _, _, _, rfl⟩, _, rfl, _, rfl, _⟩ := does; exact ⟨receiverSide_rescored .., rfl, rfl⟩
 
 /-- The timer of a queue pair writes no receiver. -/
 theorem alarm_unheard {image : SimulationImage Rows} {flowOf : Raw → Nat} {qp : Qp} {h : model.TransitionHandler} {id : Nat} {mark : Bool}
@@ -72,15 +106,16 @@ theorem host_untold {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq 
     rw [call.result, eq]
     cases does with
     | preloaded => exact .inl ⟨rfl, rfl, rfl⟩
-    | constant _ _ _ _ _ _ stored => simp only [stored]; exact .inl ⟨rfl, rfl, rfl⟩
-    | tcp _ _ _ _ _ _ _ _ stored => simp only [stored]; exact .inl ⟨rfl, rfl, rfl⟩
+    | constant | tcp => exact .inl ⟨rfl, rfl, rfl⟩
+    | sack _ _ _ _ _ _ _ steps _ => exact .inl (sack_unheard _ _ _ _ _ steps)
   | HostRetransmissionTimeout =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact .inl (alarm_unheard call)
     · rw [call.result]
       cases call.does with
       | stale => exact .inl ⟨rfl, rfl, rfl⟩
-      | due R => exact .inl ⟨rfl, rfl, rfl⟩
+      | due => exact .inl ⟨rfl, rfl, rfl⟩
+      | repairs R _ => exact .inl (sack_unheard _ _ _ _ _ R.steps)
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     rw [call.result]
@@ -89,8 +124,17 @@ theorem host_untold {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq 
     | plain => obtain ⟨_, _, _, _, _, rfl, _⟩ := does; exact .inl ⟨rfl, rfl, rfl⟩
     | tcpData => exact .inr ⟨call.remote, .tcpData, plan, timer, .inl rfl, does, rfl⟩
     | tcpAck =>
-      obtain ⟨_, _, _, _, _, _, b', _, _, credits, ends, starts, rfl⟩ := does
-      cases credits <;> exact .inl ⟨rfl, rfl, rfl⟩
+      obtain ⟨_, _, _, _, _, _, b', _, _, _, credits, ends, starts, rfl⟩ := does
+      cases credits <;> exact .inl ⟨receiverSide_rescored .., rfl, rfl⟩
+    | sackAck =>
+      obtain ⟨packet, i, position, nodes, step, next, ready, first, b, ms, c, _, _, _, _, _, _, steps, _, rfl, _, _, rfl, _⟩ := does
+      have same := (sack_unheard _ _ _ _ _ steps).1
+      refine .inl ⟨(receiverSide_rescored ..).trans ((receiverSide_withoutOptions _).trans (same.trans ?_)), rfl, rfl⟩
+      unfold withReply
+      cases input.privateState.rest.state.tcp_receivers <;> rfl
+    | header =>
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := does
+      exact .inl ⟨rfl, rfl, rfl⟩
     | roceData => exact .inr ⟨call.remote, .roceData, plan, timer, .inr (.inl rfl), does, rfl⟩
     | plainFeedback =>
       obtain ⟨_, _, count, _, _, _, _, _, how, rfl, _⟩ := does
@@ -98,12 +142,12 @@ theorem host_untold {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq 
     | roceFeedback | selectiveFeedback => exact .inl (pair_unheard does)
     | selectiveData =>
       obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, starts, rfl, _⟩ := does
-      exact .inl ⟨rfl, rfl, rfl⟩
+      exact .inl ⟨receiverSide_rescored .., rfl, rfl⟩
     | hpccData => exact .inr ⟨call.remote, .hpccData, plan, timer, .inr (.inr rfl), does, rfl⟩
     | hpccFeedback => exact .inl (pair_unheard does.2)
     | pause => obtain ⟨_, _, _, _, _, _, _, _, _, rfl, _, rfl, _⟩ := does; exact .inl ⟨rfl, rfl, rfl⟩
     | credit => obtain ⟨_, _, _, _, _, _, _, _, _, rfl, _, rfl, _⟩ := does; exact .inl ⟨rfl, rfl, rfl⟩
-    | notice => obtain ⟨_, _, _, _, _, _, _, _, _, _, counts, starts, rfl, _⟩ := does; exact .inl ⟨rfl, rfl, rfl⟩
+    | notice => obtain ⟨_, _, _, _, _, _, _, _, _, _, counts, starts, rfl, _⟩ := does; exact .inl ⟨receiverSide_rescored .., rfl, rfl⟩
   | HostPacingTimer =>
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact .inl (alarm_unheard call)
@@ -111,7 +155,7 @@ theorem host_untold {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq 
       rw [call.result, eq]
       cases does with
       | compute _ _ _ does | message _ _ _ does =>
-        obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := does; exact .inl ⟨rfl, rfl, rfl⟩
+        obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := does; exact .inl ⟨receiverSide_rescored .., rfl, rfl⟩
   | SwitchRemoteArrival =>
     obtain ⟨_, _, _, _, _, call⟩ := call
     exact absurd call.switch (by simp)

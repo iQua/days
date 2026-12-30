@@ -66,6 +66,23 @@ full trace. A tick sends no packet: the sender then waits at the card.
   With the order `0, 2, 2, 1`, the second `2` counts no byte, and `1`
   counts those of `1` and `2` (`reorder_0_2_2_1_short_tail`).
 
+## Trimmed data
+
+[Admission](Admit.lean) checks that a header belongs to a configured
+trim scenario, names a sent packet at an MTU boundary and carries the
+right size even on a short final packet. A trim NACK must report the
+original size. The missing-packet reason excludes a retransmission bit.
+
+[The receiver step](Trim.lean) returns the borrowed receiver unchanged.
+A silent response leaves the whole host unchanged. A NACK allocates a
+payload and can reserve a wake, with no progress in the receiver bitmap
+or byte frontier. The proof assumes the matching receiver lookup and an
+MTU below 2³². The path test reads the matching generator and sender with
+a nonzero MTU and 1 to 510 words before feedback. [The trim
+proofs](../Trim/ASSUMPTIONS.md) relate those steps to the repair and
+spray rules and include a live witness. The caller supplies the original
+path choice and orders the calls.
+
 ## What the caller supplies
 
 - **The compiler.** It accepts `roce.recovery = "selective"` only with 1

@@ -1,5 +1,5 @@
 import Proof.Round.Threads.Match
-import Proof.Round.Rounds
+import Proof.Round.Relation
 
 /-! # The merges of all workers
 
@@ -57,15 +57,17 @@ theorem Merged.perm {a b : List Mail} (one : Merged m all a x y) (eq : a.Perm b)
   | more split member own merge tail => exact .more (eq.symm.trans split) member own merge tail
 
 theorem Merged.put {flight fs rest : List Mail} {n : Node} {y : Seat} (split : flight.Perm (fs ++ rest)) (member : n ∈ all) (own : ∀ f ∈ fs, f.event.target = n.id)
-    (merge : Merge m fs (x n) y) (tail : Merged m all rest (put x n y) z) : Merged m all flight x z := by
+    (merge : Merge m n fs (x n) y) (tail : Merged m all rest (put x n y) z) : Merged m all flight x z := by
   refine .more split member own merge ?_
   unfold RoundCode.put at tail
   convert tail
 
-theorem merge_nil {a b : Seat} (merge : Merge m [] a b) : b = a := by
-  obtain ⟨rs, l₀, perm₀, noted, cs, l, perm, chosen, enters⟩ := merge
+theorem merge_nil {n : Node} {a b : Seat} (merge : Merge m n [] a b) : b = a := by
+  obtain ⟨rs, l₀, bs, l₁, perm₀, noted, perm₁, blocks, cs, l, perm, chosen, enters⟩ := merge
   cases perm₀.eq_nil
   cases noted
+  cases perm₁.eq_nil
+  cases blocks
   cases perm.eq_nil
   cases chosen
   cases enters
@@ -84,8 +86,8 @@ theorem Merged.nil (one : Merged m all [] x y) : y = x := by
 /-- The events after the merge are the events before it and the messages. -/
 theorem Merged.events {flight : List Mail} (one : Merged m all flight x y) (e : Event) :
     (∃ n ∈ all, e ∈ (y n).events) ↔ (∃ n ∈ all, e ∈ (x n).events) ∨ ∃ f ∈ flight, f.shown m = e := by
-  have seat {fs : List Mail} {a b : Seat} (merge : Merge m fs a b) : e ∈ b.events ↔ e ∈ a.events ∨ ∃ f ∈ fs, f.shown m = e := by
-    obtain ⟨_, _, -, -, _, l, -, -, enters⟩ := merge
+  have seat {n : Node} {fs : List Mail} {a b : Seat} (merge : Merge m n fs a b) : e ∈ b.events ↔ e ∈ a.events ∨ ∃ f ∈ fs, f.shown m = e := by
+    obtain ⟨_, _, _, _, -, -, -, -, _, l, -, -, enters⟩ := merge
     obtain ⟨k, is⟩ : ∃ k : Seat, k = ⟨l, a.events⟩ := ⟨_, rfl⟩
     rw [← is] at enters
     rw [show a.events = k.events by rw [is]]
@@ -144,7 +146,7 @@ theorem _root_.RoundProof.Suited.merged {flight : List Mail} (one : Merged m all
 open Classical in
 /-- The messages of a batch, one LP after the other. -/
 theorem merged_nodes : ∀ {l : List Node} {fs : List Mail} {x : Node → Seat}, (l.map (·.id)).Nodup →
-    (∀ n ∈ l, n ∈ all ∧ Merge m (fs.filter fun f => f.event.target = n.id) (x n) (y n)) → (∀ f ∈ fs, ∃ n ∈ l, n.id = f.event.target) →
+    (∀ n ∈ l, n ∈ all ∧ Merge m n (fs.filter fun f => f.event.target = n.id) (x n) (y n)) → (∀ f ∈ fs, ∃ n ∈ l, n.id = f.event.target) →
     Merged m all fs x fun n => if n ∈ l then y n else x n := by
   intro l
   induction l with
@@ -170,7 +172,7 @@ theorem merged_nodes : ∀ {l : List Node} {fs : List Mail} {x : Node → Seat},
     · obtain ⟨member, merge⟩ := merges k (List.mem_cons_of_mem _ mem)
       refine ⟨member, ?_⟩
       rw [put_other (ne mem), List.filter_filter]
-      refine cast (congrArg (fun l => Merge m l _ _) (List.filter_congr fun f _ => ?_)) merge
+      refine cast (congrArg (fun l => Merge m k l _ _) (List.filter_congr fun f _ => ?_)) merge
       by_cases is : f.event.target = k.id
       · simp [is, other mem]
       · simp [is]

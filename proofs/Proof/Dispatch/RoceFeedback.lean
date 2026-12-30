@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.HostTimeout
 import Proof.Dispatch.ReactionArm
 import Proof.Dispatch.Selecting
@@ -243,37 +244,11 @@ theorem roce_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescripto
     (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
     scalar.host.TransitionState.host_roce_feedback_arrival x node a e.descriptor header nack blank =
       ok (.Ok (), y, out) := by
-  unfold scalar.host.TransitionState.host_remote_arrival at run
-  obtain ⟨r, read, run⟩ := bound run
-  cases r with
-  | Err e => simp at run
-  | Ok packet =>
-  obtain ⟨e', stored', rfl⟩ := packet_read store read
-  obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   unfold Says at spoken
-  split at run
-  · obtain ⟨⟨r1, x1, out1⟩, selective, run⟩ := bound run
-    unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at selective
-    cases nack <;>
-    · simp only [Bool.false_eq_true, ite_false, ite_true] at spoken
-      rw [spoken] at selective
-      cases same selective
-      simp only [uncurry, bind_ok, Bool.false_eq_true, ite_false] at run
-      obtain ⟨r2, _, run⟩ := bound run
-      cases r2 with
-      | Err e => simp at run
-      | Ok flow =>
-      simp only [bind_ok, spoken] at run
-      exact run
-  · obtain ⟨r2, _, run⟩ := bound run
-    cases r2 with
-    | Err e => simp at run
-    | Ok flow =>
-    cases nack <;>
-    · simp only [Bool.false_eq_true, ite_false, ite_true] at spoken
-      simp only [bind_ok, spoken] at run
-      exact run
+  cases nack <;>
+  · simp only [Bool.false_eq_true, ite_false, ite_true] at spoken
+    kind_lookup store stored (fun _ => unselected (by rw [spoken]; rfl)) spoken at run with flow look last
+    exact last
 
 /-- The priority of a flow is the one of its descriptor. -/
 theorem priority_of {x : Rust} {id : event.FlowId} {flow : image.FlowDescriptor}
@@ -415,7 +390,7 @@ def Feedback (x : Rust) (_ : RustTime.image.NodeDescriptor) (a : Raw) : Prop :=
     because feedback of a selective flow has no packet edge in its header (`Edges.cumulative_feedback`). -/
 theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
-    {fix : Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
@@ -442,22 +417,20 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
   have still := run.still there
   have cumulative : Edges.Cumulative net e.descriptor.flow := by
     refine Edges.cumulative_feedback separate (factsOf e.descriptor) ((run.fits there a.payload.val _
-      (by change (packets x a.payload.val).map _ = _; rw [stored]; rfl)).imp_right (sized _).1) ?_ header.acknowledgment.val ?_ <;>
+      (identity_whole stored (by unfold Says at said; cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at said <;> simp [said, kindOf]))).imp_right (sized _).1) ?_ header.acknowledgment.val ?_ <;>
     · unfold Says at said
       cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at said <;> simp [factsOf, edgeOf, kindOf, said]
   have H := roce_heard (sentBits := sentBits) real own stored said (fun s host => unrecorded_bare (cumulative.unrecorded still
     (by unfold others; rw [List.getElem?_mapIdx, host]; rfl))) (roce_routed real.store stored said ran)
-  refine ⟨blank, empty, ?_⟩
-  -- A sprayed image has no such sender.
-  obtain rfl : SPRAY = false := by
-    cases on : SPRAY with
-    | false => rfl
-    | true =>
-      obtain ⟨e', _, _, _, _, s, i, g, position, out, link, cursor, stored', _, R, _, _⟩ := H
-      obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
-      have flows := R.owns still
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, kind, _⟩ := R.step
-      exact absurd (flows ▸ cumulative) ((selecting on).recorded still R.host (List.mem_of_getElem? R.generator) kind)
-  exact H
+  refine ⟨false, blank, ?_, empty, H⟩
+  -- The shipped handler releases the stages without spraying. Beside such a sender no TCP flow has a choice of paths.
+  cases on : SPRAY with
+  | false => exact .inl rfl
+  | true =>
+    obtain ⟨e', _, _, _, _, s, i, g, position, out, link, cursor, stored', _, R, _, _⟩ := H
+    obtain rfl : e' = e := Option.some.inj (stored'.symm.trans stored)
+    have flows := R.owns still
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, kind, _⟩ := R.step
+    exact .inr ⟨rfl, (selecting on _ (cumulative_pair still R.host (List.mem_of_getElem? R.generator) kind (flows ▸ cumulative))).2⟩
 
 end DispatchProof.HostArm

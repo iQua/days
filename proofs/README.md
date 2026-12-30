@@ -130,7 +130,8 @@ prove that the multicore engine returns the result of the serial engine.
   without an error, then their two `RunResult`s are equal, in each field and
   in the order of each list. The number of workers and the order in which
   messages of different threads arrive do not matter.
-- The runs can have Swift, HPCC, per-packet spraying or none of them.
+- The runs can have Swift, HPCC, per-packet spraying or PLB, and TCP with SACK,
+  ports that trim and ports that mark at departure.
 - `Local` proves for each event handler that a call on the state of one
   worker does what the serial call does: the same events, the same records,
   and the same state for this host or switch. This covers a start at a host,
@@ -149,7 +150,8 @@ returns when the serial engine does, and it does not cover a run over several
 partitions. Like the theorems about Scalar, it leaves out a release build that
 would fail a debug assertion. The channels between the threads and the code that
 connects them to the loops are read, not proved. Run
-`./proofs/mutate-round.sh` separately for the planted errors.
+`./proofs/mutate-local.sh` and `./proofs/mutate-round.sh` separately for the
+planted errors.
 
 ## Priority flow control
 
@@ -441,13 +443,50 @@ separately for the mutation tests.
 
 [The records](../executor/src/scalar/record.rs) of each packet event go
 through a sink with raw operations. [Record.lean](Proof/Queue/Record.lean)
-proves the run's 128-bit totals for sourced, departed and each arrival
-disposition, the retained descriptor with its CE bit, the arrival and
+proves the run's 128-bit totals for sources, departures and the four ordinary
+arrival dispositions, the retained descriptor with its CE bit, the arrival and
 departure rows, the scheduler row's place, the CE write of a marked switch
 arrival and the FIFO row constructor, all against the specification's
 `Totals`, `retain`, `Packet.after` and `fifoRow`. CI checks
 [five cut steps of a real ramp run](Proof/Queue/RecordWitness.lean). Run
 `./proofs/mutate-record.sh` for its mutation tests.
+
+## ECN at departure
+
+[The specification](Proof/Queue/MarkAtDeparture.lean) separates capacity
+at arrival from marking at service. [Step](Proof/Departure/Step.lean)
+connects both decisions to the extracted ramp. A full queue still
+refuses data on arrival. [Rows](Proof/Departure/Rows.lean) proves
+when a drop or cut is logged. [Service](Proof/Departure/Service.lean)
+uses the remaining waiting bytes and the selected packet's draw.
+It proves the outgoing mark, the resident update and the AQM row of a
+successful service.
+
+[The live SP witness](Proof/Departure/Witness.lean) wakes the port with
+one payload and transmits another. Their draws give opposite answers.
+The [ledger](Proof/Departure/ASSUMPTIONS.md) lists the selection,
+queue lookup and charge premises.
+
+## Packet trimming
+
+[The specification](Proof/Trim/Spec.lean) and [worked cases](Proof/Trim/Examples.lean)
+cover the high FIFO shared by headers and controls, selective NACKs
+and path feedback. [Ingress](Proof/Trim/Ingress.lean) and
+[the switch adapter](Proof/Trim/Adapter.lean) derive the trim decision
+from admission to the data queue and identify the shortened resident
+packet. [Selection](Proof/Trim/Switch.lean) gives priority to the
+high FIFO at the next opportunity. [Service](Proof/Trim/Service.lean)
+leaves the data scheduler unchanged. [The records](Proof/Queue/TrimRecord.lean)
+charge a cut at the header size without counting a delivery.
+[Observation](Proof/Queue/Observation.lean) preserves an intact descriptor
+when seen, combines CE in either order and rejects conflicting copies.
+
+[The receiver](Proof/Selective/Trim.lean) keeps the bitmap and frontier.
+[The sender](Proof/Trim/Feedback.lean) can queue only the named repair
+and spends no retry. CI checks [a live cut, service and reply](Proof/Trim/Witness.lean).
+The [ledger](Proof/Trim/ASSUMPTIONS.md) distinguishes the extracted steps
+from image traversal and the surrounding handlers. Neither new group
+establishes a whole-run theorem for these options.
 
 ## Fat-tree ECMP
 
@@ -604,12 +643,14 @@ and that the routing policies write only routes.
 [The after rules](Proof/Collective/Groups.lean), [the cycle check](Proof/Collective/Acyclic.lean)
 and [the entry waits](Proof/Collective/Entry.lean) cover the [rules](../src/scenario/compile/groups.rs)
 and [waits](../src/scenario/compile/entries.rs) modules against [the dependency
-specification](Proof/Collective/DependencySpec.lean). An `after` list is accepted exactly when it
-meets the documented rules. The walk refuses exactly the cyclic plans. Each collective root
-and compute stage waits for the specified keys, once each, with their bytes. A dependent can
+specification](Proof/Collective/DependencySpec.lean). Without CTS an `after` list is accepted
+exactly when it meets the original rules. The CTS case is described below.
+The walk refuses exactly the cyclic plans. Each collective root and compute
+stage waits for the specified keys, once each, with their bytes. A dependent can
 be unnamed. Only its parents need names. Collective-set members have no entry waits.
-[Group resolution](Proof/Collective/Plan.lean) accepts exactly when the named plan is
-admissible and every unnamed group follows it.
+For plans without CTS, [group resolution](Proof/Collective/Plan.lean) accepts exactly
+when the named plan is admissible and every unnamed group follows it.
+For mixed plans the compiler checks each group using its own CTS flag.
 [The single-server fold](Proof/Collective/Fold.lean) keeps each folded ring's name, hosts and
 `after` list, [the identities](Proof/Collective/Identities.lean) give collective `j` identity
 `j` and the next duplicate ordinal of its key and build the image's seeded and stream tables,
@@ -629,6 +670,53 @@ admissible 12-group plan. The [fixture table](Proof/Collective/DependencyTable.l
 the lookup and layout contracts, including both seeded all-to-alls. The proof checks
 the extracted entry results against the captured local keys, inbound keys and byte totals.
 Run `./proofs/mutate-collective.sh` separately for the mutation tests.
+
+## Receiver clear-to-send
+
+The [CTS specification](Proof/Rendezvous/Spec.lean) gives the predecessor
+lists for grants, data chunks and optional consumption timers. The
+equivalence of NCCL's counter machines (`Receiver.step`, `Sender.step`)
+with those lists remains unproved, though examples test it.
+
+[Admission](Proof/Rendezvous/Options.lean) covers a missing table,
+defaults and refusals. Given ordered rows, faithful lookups, a valid
+configuration and linked predecessors, [the message builder](Proof/Rendezvous/Messages.lean)
+and [lowering](Proof/Rendezvous/Lower.lean) produce the specified stages
+or the local-only, count or byte refusal. [Timing](Proof/Rendezvous/Timing.lean)
+proves that keeping the latest window preserves the permitted runs under
+the same-connection ordering premise.
+
+The [wait proof](Proof/Rendezvous/Append.lean) covers the entry call at
+the physical source when required, both append loops and the checked sum.
+[Receiver entry](Proof/Collective/Rendezvous.lean) supplies the entry rule
+under the group and rank contracts. A compute group at the receiver
+alone can delay a grant. A rail broadcast supplies its starting hosts.
+[Flow emission](Proof/Rendezvous/Flow.lean)
+proves the key, hosts, traffic, waits and cursor update of a transfer.
+Grants reverse the data path, use the CTS class and leave the cursor alone.
+A copy becomes a timer at the receiver with ID
+`ComputeStage::CONSUMPTION + collective_id`, duration `consume_ns`, the
+copy count and rank, and zero wire bytes.
+[Exits](Proof/Rendezvous/Rewrite.lean) and [successor folds](Proof/Rendezvous/Successors.lean)
+cover the extracted per-key operations including misses. They account for
+the replaced receipts in `u128` and check the final conversion to `u64`,
+including its refusal.
+
+The [ledger](Proof/Rendezvous/ASSUMPTIONS.md) gives the table, size,
+cursor and original-byte contracts. We check the outer loops by reading
+and tests, including sorting, counting copies, looking up named exits,
+clearing and threading the lists, replacing flows and calling the rewrite.
+[Task identity](Proof/Stage/TaskIdentity.lean) follows the key to the
+executor's routing words. [Slot validation](Proof/Stage/Slots.lean)
+checks bounded physical windows. Assembling connections and reconstructing
+algorithm messages remain outside these proofs.
+
+[The live test](../tests/rendezvous_witness.rs) validates the
+[shipped ring](../configs/collective_rendezvous.toml) and compares its
+first and last grants, chunks and timers and rank zero of `finish` after
+`ring` with [the proof](Proof/Rendezvous/ScenarioWitness.lean). The
+[last grant and data flow](Proof/Rendezvous/ScenarioSlots.lean) also
+exercise slot reuse. The four-message unit fixture is synthetic.
 
 ## Strict priority
 
@@ -990,8 +1078,9 @@ results = [
   Add row-specific entries in `roots.d/<row>`; fragments are read in
   sorted filename order after `roots`, with duplicate entries removed.
   Run `./proofs/extract.sh` to generate the Lean files. Generated files
-  are never committed. [Time](Proof/Time/group.toml) uses `types = "RawTypes"`
-  because its handwritten `Types.lean` wraps the generated file.
+  are never committed. [Time](Proof/Time/group.toml) and
+  [Endpoints](Proof/Endpoints/group.toml) use `types = "RawTypes"` so a
+  handwritten `Types.lean` can wrap each generated file.
   If an existing extraction supplies the types and functions, omit both
   `crate` and `roots`, as in [Queue](Proof/Queue/group.toml).
 - List the modules that transitively import every proof in the group.
@@ -1076,19 +1165,20 @@ translates each registered set of roots. The [Rail roots](Proof/Rail/roots)
 include the NVLink lowering, whose proofs live in [Nvlink](Proof/Nvlink).
 The check rejects translation errors and external templates.
 
-Time and Endpoints both extract the four collective enums,
+Time and Endpoints both extract the four collective enums, `RendezvousTask`,
 `RoceCongestionControl` and `GeneratorStatus` from `executor/src/image.rs`
 and `EventKind` from `executor/src/event.rs`. Seeded and Endpoints both extract
 `RoutingSkew` from `executor/src/seeded_matrix.rs`. Aeneas gives their
 discriminant instances the same Lean names. [The extraction check](share-types.py)
 compares each pair of fresh declarations by Rust path, source start,
-representation (`u8`, `u16` or `isize`) and ordered fieldless variants. It
-rejects any disagreement or unsupported syntax, then replaces only those
-eight Endpoints definitions with aliases of the executor types and exports
-their constructors under the alias, so the compiler's matches resolve.
+representation (including the explicit values 0, 6 and 7 for `RendezvousTask`)
+and ordered fieldless variants. It rejects any disagreement or unsupported
+syntax, then replaces only those nine Endpoints definitions with aliases of
+the executor types and exports their constructors under the alias, so the
+compiler's matches resolve.
 An executor group that also extracts a stage identity shares the same four
-collective enums with Time. For the release predicate it also shares
-`StagePredecessors` after a byte comparison of the complete generated enum
+collective enums and `RendezvousTask` with Time. For the release predicate
+it also shares `StagePredecessors` after a byte comparison of the complete generated enum
 and its `FlowId` payload definition, including source spans. Each linked
 file records the SHA-256 of its own raw Aeneas output.
 
@@ -1097,8 +1187,9 @@ The check extracts fresh Lean before building. When Rust changes, run
 Generated files are never committed or edited by hand.
 
 The translation assumes the pinned tools and Aeneas’s Lean library.
-[Types.lean](Proof/Time/Types.lean) gives the name `TryFromIntError` to the
-single field Aeneas returns for this Rust type. [Rust source hashes](rust-library.sha256)
+The [Time](Proof/Time/Types.lean) and [Endpoints](Proof/Endpoints/Types.lean)
+wrappers give the name `TryFromIntError` to the single field Aeneas returns
+for this Rust type. [Rust source hashes](rust-library.sha256)
 pin the conversion, error type and option implementations. The proof uses
 the [Days Lean package](../lean/lakefile.lean) directly. Its default build
 does not require the proof toolchain.

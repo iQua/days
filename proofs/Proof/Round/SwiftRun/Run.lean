@@ -22,8 +22,8 @@ noncomputable def log : List (Visit L L State) :=
 
 /-- **The driver takes two steps and stops**, because the next event is at 1000 ns, after the stop. -/
 theorem ran (marks : Mark) : Ran true compiled 500#u64 marks start.out start.state (alloc.vec.Vec.new _) (alloc.vec.Vec.new _) log two.out two.state :=
-  .step one.time_eq (by decide) one.popped_eq one.target_eq one.shown_eq one.taken_eq rfl one.out_eq (by simp [records, one.rest, one.children, vec_lit])
-    (.step two.time_eq (by decide) two.popped_eq two.target_eq two.shown_eq two.taken_eq rfl two.out_eq (by simp [records, two.rest, two.children, vec_lit])
+  .step one.time_eq (by decide) one.popped_eq one.target_eq one.shown_eq one.taken_eq rfl one.out_eq one.room
+    (.step two.time_eq (by decide) two.popped_eq two.target_eq two.shown_eq two.taken_eq rfl two.out_eq two.room
       (.stop rest_eq (by decide)))
 
 end DispatchProof.Accept.Swift.Whole

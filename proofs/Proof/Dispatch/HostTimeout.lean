@@ -56,6 +56,20 @@ def Renews (flowOf : Raw → Nat) (qp : Qp) : Step (Role Kept)
       | some new => ops = Alarm.timers new.tick new.deadline ∧
           Placed input.privateState.rest flow position g a new after ∧ token = tokenAt input after
 
+theorem Renews.wakes {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage}
+    {x : Rust} {slot : Nat} {R : Row Kept} {flowOf : Raw → Nat} {qp : Qp}
+    {input : RoleState (family (Role Kept)) .host} {a : Raw} {after : Kept} {ops token}
+    (step : Renews flowOf qp .host input a after ops token)
+    (tokens : Tokens image net) (still : Still net x) (old : (hosts sentBits x)[slot]? = some R)
+    (renewed : Renewed R.rest after) :
+    ∀ p ∈ token.toList, p ∈ input.serviceQueue ∨ (image.packetIdentity p).kind = .rocePacingTimer := by
+  obtain ⟨_, _, _, _, _ | new, _, _, _, _, _, last⟩ := step
+  · rw [last.2.2]; exact fun _ mem => nomatch mem
+  intro p named
+  apply tokens.wake still old renewed.fixed p
+  rw [← last.2.2]
+  exact Option.mem_toList.mp named
+
 theorem Placed.once {kept : Kept} {flow : event.FlowId} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
     {new : Renewal} {after after' : Kept} (one : Placed kept flow position g a new after)
     (two : Placed kept flow position g a new after') : after = after' := by
@@ -210,7 +224,8 @@ private theorem Lent.steps (L : Lent x slot flow position s i g back) (real : Re
       by_cases fits : slot < (states x.hosts).length <;> simp [fits]
     · simp [at']
   · simp only [lender, row, ← count, Option.isSome_none, Bool.or_false, Option.toList_none, List.length_nil, Nat.add_zero]; rfl
-  · exact fun n p => held_host L.state state rfl fun _ _ => by rw [show recordsOf s'.pfc = _ from records]
+  · exact fun n p => held_host L.state state rfl
+      (fun _ _ => by rw [show recordsOf s'.pfc = _ from records]) (fun _ _ => rfl)
   · have records' : recordsOf s'.pfc = recordsOf s.pfc := records
     simp only [lender, row, ledger, records']; rfl
 

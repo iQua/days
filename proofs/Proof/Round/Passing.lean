@@ -11,7 +11,7 @@ namespace RoundProof
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live DispatchProof LocalProof
 open DispatchProof.Assembly
 open DispatchProof.SwitchArm (packets)
-open DispatchProof.Start hiding State
+open DispatchProof.Start hiding State packets Packet
 open Model
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.image} {SWIFT : Bool} {s : Step} {before : MachineState Rows} {b : Reply} {f : Frame Rows} {n : Node}
@@ -66,9 +66,10 @@ theorem Shipped.served (q : Nat) : (serves s.before n q = if q ∈ f.input.commi
 omit member owner in
 theorem Shipped.started : Starts r.image (HostArm.wakeChoice r.port) f.node s.parent f.input f.result := E.lawful.starts T.called.returned.called.1
 
-/-- **What the step says about its event.** `alone` comes from `Shipped.alone`. `control` is open: a control packet that goes to another LP has no path choice. -/
+/-- **What the step says about its event.** `alone` comes from `Shipped.alone`. `control` comes from `Shipped.unrouted`, and `marks` from `starts_marks`. -/
 theorem Shipped.passes (alone : SWIFT = true → n.kind = .Host → s.parent.kind = .TxReady → ∀ q ∈ lines s.before n, serves s.called n q ≠ 0 → ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0)
-    (control : r.SPRAY = true → ∀ c ∈ s.sent, serves s.called n c.payload.val = 0 → picked s.called.spray c.payload.val = none) : Passes SWIFT (Left r) n s := by
+    (control : r.SPRAY = true → ∀ c ∈ s.sent, serves s.called n c.payload.val = 0 → picked s.called.spray c.payload.val = none)
+    (marks : n.kind = .Switch → s.parent.kind = .TxReady → ∀ q x₀ x, packets s.before q = some x₀ → packets s.called q = some x → Near x.descriptor x₀.descriptor) : Passes SWIFT (Left r) n s := by
   have starts := E.started T
   have served := E.served T member owner
   have before' : ∀ q, serves s.before n q ≠ 0 ↔ q ∈ f.input.committedService := fun q => by rw [(served q).1]; simp
@@ -81,7 +82,7 @@ theorem Shipped.passes (alone : SWIFT = true → n.kind = .Host → s.parent.kin
     obtain ⟨channel, declared, carries, _⟩ := T.effects.channels _ (children inside) away
     obtain ⟨_, _, _, _, is⟩ := E.directed channel declared
     exact carries.2.2.1.symm.trans is
-  refine { wakes := fun kind' c mem => ?_, frees := fun q was gone => ?_, ends := fun kind' => ?_, starts := fun q none' some' => ?_, alone := alone,
+  refine { wakes := fun kind' c mem => ?_, frees := fun q was gone => ?_, ends := fun kind' => ?_, starts := fun q none' some' => ?_, alone := alone, marks := fun switch due q _ => marks switch due q,
            timers := fun u mem => ?_, crosses := fun c mem => ⟨kind_injective (remote c mem), fun idle => ?_⟩ }
   · have branch := T.called.branch
     rw [T.called.parent, show (project r.c.marks s.parent).kind = .txComplete from congrArg kind kind'] at branch

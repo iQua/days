@@ -9,6 +9,18 @@ using namespace metal;
 #ifndef DAYS_SELECTIVE
 #define DAYS_SELECTIVE 0
 #endif
+#ifndef DAYS_MARK_AT_DEPARTURE
+#define DAYS_MARK_AT_DEPARTURE 0
+#endif
+#ifndef DAYS_SACK
+#define DAYS_SACK 0
+#endif
+#ifndef DAYS_PLB
+#define DAYS_PLB 0
+#endif
+#ifndef DAYS_TRIM
+#define DAYS_TRIM 0
+#endif
 #ifndef DAYS_SPRAY
 #define DAYS_SPRAY 0
 #endif
@@ -445,6 +457,9 @@ constant ulong TCP_ACK_PACKET = 3;
 constant ulong PFC_PACKET = 4;
 // Packet kinds 5 and 6 are reserved.
 constant ulong ROCE_DATA_PACKET = 7;
+#if DAYS_TRIM
+#define ROCE_TRIMMED_PACKET 25ul
+#endif
 constant ulong ROCE_ACK_PACKET = 8;
 constant ulong ROCE_NACK_PACKET = 9;
 constant ulong ROCE_PACING_TIMER_PACKET = 10;
@@ -469,6 +484,10 @@ constant ulong SCHED_DRR = 3;
 constant ulong SCHED_WRR = 4;
 constant ulong AQM_TAILDROP = 0;
 constant ulong AQM_ECN = 1;
+#if DAYS_MARK_AT_DEPARTURE
+#define AQM_ECN_DEPARTURE 2ul
+#define MARK_MULHI mulhi
+#endif
 
 // Generator/controller ABI. CUBIC keeps exact 10^9-nanosegment fixed point and all transition
 // arithmetic below uses the existing multi-limb integer primitives; no floating point is used.
@@ -2204,8 +2223,20 @@ inline bool record_arrival(
     } else if (disposition == 3) {
         counter = 10;
     }
+#if DAYS_TRIM
+    if (disposition == 4) {
+        // Only the switch admits bytes. The receiver neither delivers nor counts the header.
+        if ((event[PK_KIND] & PK_KIND_MASK) == ROCE_DATA_PACKET) {
+            add_summary(summary, node, 4, 1);
+            add_summary(summary, node, 5, min(event[PK_SIZE], params[P_SPRAY_OFFSET + 1]));
+        }
+    } else {
+#endif
     add_summary(summary, node, counter, 1);
     add_summary(summary, node, counter + 1, event[PK_SIZE]);
+#if DAYS_TRIM
+    }
+#endif
     if (!append_observed(
         node,
         event,
@@ -2773,6 +2804,13 @@ inline ulong cubic_window_scaled(ulong w_max_scaled, ulong k_ns, ulong elapsed_n
 }
 
 #include "kernels/trim.inc"
+#if DAYS_TRIM
+#define ROCE_ECHO(word) (((word) >> 32) & 1ul)
+#define SERVICE_RING(owner) ring
+#else
+#define ROCE_ECHO(word) (word >> 32)
+#define SERVICE_RING(owner) owner
+#endif
 #include "kernels/nscc.inc"
 #include "kernels/sack.inc"
 #include "kernels/bbr.inc"
@@ -3329,6 +3367,12 @@ inline bool switch_admission_action(
     }
     // Step and ramp ECN marking require the mechanisms kernel. The plain kernel accepts
     // only TailDrop. Reject an unrecognized policy word.
+#if DAYS_MARK_AT_DEPARTURE
+    if (DAYS_MECHANISMS && policy == AQM_ECN_DEPARTURE) {
+        action = queued_bytes + packet[PK_SIZE] > scheduler_state[scheduler_base + S_AQM_CAPACITY] ? 2 : 0;
+        return true;
+    }
+#endif
     if (DAYS_MECHANISMS && policy == AQM_ECN) {
         // `ecn_ramp_decision`: tail drop past the byte capacity; no draw for a packet that is not
         // ECN-capable data; no mark below kmin; a mark at or above kmax; in between a mark iff
@@ -3683,6 +3727,14 @@ inline uint spray_permute_in_epoch(uint domain, uint i, uint offset, bool desc) 
     return true;
 }
 
+#if DAYS_PLB
+#define PLB_FN inline
+#define SF_PLB 2u
+#define SF_PLB_OFF 6u
+#define SF_REPLY_KEY 7u
+PLB_FN uint plb_label(ulong, ulong, ulong);
+PLB_FN uint plb_rank(ulong, uint, uint, ulong, ulong, uint, uint, uint);
+#endif
 [[gnu::noinline]] ulong spray_commit_kind(
     ulong flow,
     ulong kind_word,
@@ -3695,6 +3747,9 @@ inline uint spray_permute_in_epoch(uint domain, uint i, uint offset, bool desc) 
         return kind_word;
     }
     ulong pk = kind_word & PK_KIND_MASK;
+#if DAYS_PLB
+#include "kernels/plb_commit.inc"
+#endif
     if (pk != DATA_PACKET && pk != TCP_DATA_PACKET && pk != ROCE_DATA_PACKET) {
         return kind_word;
     }
@@ -3825,6 +3880,12 @@ inline uint spray_permute_in_epoch(uint domain, uint i, uint offset, bool desc) 
     uint choice = pk_spray_val(kind_word);
     ulong mode = tcp_state[base + SP_MODE];
     uint rank = 0u;
+#if DAYS_PLB
+    // A label uses the directional key and the switches in travel order, below.
+    if (row[SF_ROUTED] == SF_PLB) {
+        if (choice >= 0x100000u) return SPRAY_INVALID;
+    } else
+#endif
     if (mode == 0ul || mode == 1ul) {
         if (choice >= m) {
             return SPRAY_INVALID;
@@ -3963,6 +4024,9 @@ inline bool flow_route_mechanisms(
         kind == uint(ROCE_DATA_PACKET) || kind == uint(HPCC_DATA_PACKET)) {
 #else
     ulong kind = packet[PK_KIND] & PK_KIND_MASK;
+#if DAYS_TRIM
+    if (kind == ROCE_TRIMMED_PACKET) { kind = ROCE_DATA_PACKET; }
+#endif
 #if DAYS_SWIFT
     if (kind == DATA_PACKET || kind == TCP_DATA_PACKET || kind == ROCE_DATA_PACKET ||
         kind == SWIFT_DATA_PACKET) {
@@ -4167,6 +4231,9 @@ inline bool tcp_ledger_insert(
     const device ulong *params,
     device ulong *tcp_state
 ) {
+#if DAYS_SACK
+    if (SACK_FLOW != NONE) return true;
+#endif
     ulong meta = params[P_TCP_LEDGER_META_OFFSET] + flow * TCP_LEDGER_META_WORDS;
     ulong offset = tcp_state[meta];
     ulong capacity = tcp_state[meta + 1];
@@ -4280,6 +4347,11 @@ inline bool tcp_receive_range(
     device ulong *tcp_state
 ) {
     ulong row = params[P_TCP_RECEIVER_OFFSET] + flow * TCP_RECEIVER_WORDS;
+#if DAYS_SACK
+    if (SACK_FLOW != NONE) {
+        return sack_receive(tcp_state + SACK_FLOW, tcp_state + row + 3, start, end, flow, error);
+    }
+#endif
     ulong next = tcp_state[row + 3];
     if (end <= start || end <= next) {
         return true;
@@ -4616,6 +4688,9 @@ inline bool prepare_tcp_attempts(
     return true;
 }
 
+#if DAYS_SACK
+#include "kernels/sack_send.inc"
+#endif
 // The queue-pair controller follows `DcqcnController` and the Scalar handlers.
 // The controller schedules no timer events. Apply rate changes strictly before the supplied
 // bound and advance alpha when it is read. A deadline of NONE never fires. Q63 alpha updates
@@ -6232,9 +6307,20 @@ inline bool roce_feedback_arrival(
     bool exhausted = is_sel_pkt && (sel_tx[STX_FLAGS] & STX_FLAG_EXHAUSTED) != 0ul;
     bool ce_echo = packet_kind == ROCE_SELECTIVE_ACK_PACKET
         ? (((event[PK_META_2] >> 48) & 1ul) != 0ul)
-        : ((event[PK_META_2] >> 32) != 0ul);
+        : (ROCE_ECHO(event[PK_META_2]) != 0ul);
 #if DAYS_SPRAY
+#if DAYS_TRIM
+    bool blame = ce_echo;
+    if (packet_kind == ROCE_SELECTIVE_NACK_PACKET && params[P_SPRAY_OFFSET + 1] != 0) {
+        ulong ord = event[PK_META_0] / row[G_RATE_PACKET_SIZE];
+        blame = trim_blames_path(sel_tx[STX_UNA_ORD], sel_tx[STX_HIGH_ORD], ord,
+            sel_ring_test(sel_tx + STX_ACKED, sel_tx[STX_WORDS], ord),
+            (uint)((event[PK_META_2] >> 33) & 3ul), ce_echo);
+    }
+    if (DAYS_MECHANISMS && is_sel_pkt && blame && pk_has_spray(event[PK_KIND])) {
+#else
     if (DAYS_MECHANISMS && is_sel_pkt && ce_echo && pk_has_spray(event[PK_KIND])) {
+#endif
         if (!spray_record_marked_feedback(
                 flow, now, pk_spray_val(event[PK_KIND]), params, tcp_state)) {
             set_semantic_error(error, 84, node);
@@ -6479,7 +6565,7 @@ inline bool roce_feedback_arrival(
         if (snd_una_before < total && row[G_ROCE_SND_UNA] >= total) {
             dcqcn_settle(row, now);
         }
-        if ((event[PK_META_2] >> 32) != 0 && row[G_ROCE_SND_UNA] < total &&
+        if (ROCE_ECHO(event[PK_META_2]) != 0 && row[G_ROCE_SND_UNA] < total &&
             row[G_ROCE_CONGESTION_CONTROL] == 0) {
             dcqcn_on_feedback(row, now);
         }
@@ -6495,7 +6581,7 @@ inline bool roce_feedback_arrival(
     }
     // Feedback word 2 holds the packet size in the low 32 bits and the ECN echo in bit 32.
     // Only an incomplete pair using DCQCN acts on the echo.
-    if ((event[PK_META_2] >> 32) != 0 && row[G_ROCE_SND_UNA] < total &&
+    if (ROCE_ECHO(event[PK_META_2]) != 0 && row[G_ROCE_SND_UNA] < total &&
         row[G_ROCE_CONGESTION_CONTROL] == 0) {
         dcqcn_on_feedback(row, now);
     }
@@ -6726,6 +6812,10 @@ inline bool roce_data_arrival(
 #if DAYS_SELECTIVE
     bool is_sel = flow < params[P_FLOW_COUNT] && flows[flow * FLOW_WORDS + 1] == node &&
         receiver_row[0] == ROCE_SELECTIVE_RECEIVER_MARKER;
+#if DAYS_TRIM
+    bool trimmed = (event[PK_KIND] & PK_KIND_MASK) == ROCE_TRIMMED_PACKET;
+#include "kernels/trim_reply.inc"
+#endif
     if (is_sel) {
         if (node_state[node_base + N_COUNTER_2] == NONE) {
             set_semantic_error(error, 86, node);
@@ -6830,6 +6920,9 @@ inline bool roce_data_arrival(
             reply_m2 = payload_bytes | echo;
         }
     }
+#if DAYS_TRIM
+    if (!trimmed)
+#endif
     node_state[node_base + N_COUNTER_2] += 1;
     ulong feedback_payload = 0;
     if (feedback && (!allocate_tcp_payload(node, node_state, params, feedback_payload) ||
@@ -6866,7 +6959,11 @@ inline bool roce_data_arrival(
         node_state[node_base + N_READY_PENDING] = 1;
     }
     if (!record_arrival(
-            node, event, 2, error, params, summary, observation_meta, observed, arrivals)) {
+            node, event,
+#if DAYS_TRIM
+            trimmed ? 4 :
+#endif
+            2, error, params, summary, observation_meta, observed, arrivals)) {
         return false;
     }
     if (!feedback) {
@@ -7354,6 +7451,9 @@ inline bool swift_stamp_tx_ready(
         set_semantic_error(error, 84, node);
         return false;
     }
+#if DAYS_PLB
+#include "kernels/plb_feedback.inc"
+#endif
     row[G_SWIFT_FCWND] = fcwnd_next;
     row[G_SWIFT_FABRIC_MARKER] = fmarker_next;
     row[G_SWIFT_NCWND] = ncwnd_next;
@@ -7614,6 +7714,9 @@ inline bool swift_stamp_tx_ready(
         packet[PK_FLOW] = flow;
         packet[PK_SIZE] = record[SW_ACK_SIZE];
         packet[PK_KIND] = fb_kind;
+#if DAYS_PLB
+        packet[PK_KIND] |= event[PK_KIND] & (PK_SPRAY_VALID | PK_SPRAY_MASK);
+#endif
         packet[PK_META_0] = record[SW_EXPECTED];
         packet[PK_META_1] = t1;
         packet[PK_META_2] = swift_pack_ack_meta(now, level, false);
@@ -8632,6 +8735,9 @@ inline bool stage_after_event(
     bool local = (kind == REMOTE_ARRIVAL &&
             (packet == TCP_ACK_PACKET || packet == ROCE_ACK_PACKET ||
                 packet == ROCE_NACK_PACKET
+#if DAYS_SACK
+                || packet == TCP_SACK_ACK_PACKET
+#endif
 #if DAYS_SELECTIVE
                 || packet == ROCE_SELECTIVE_ACK_PACKET
 #endif
@@ -9194,6 +9300,14 @@ inline bool dispatch_tx_ready(
         ulong scheduler_kind = role == SWITCH
             ? scheduler_state[scheduler_base + S_KIND]
             : SCHED_FIFO;
+#if DAYS_TRIM
+        ulong ring = node;
+        if (role == SWITCH && params[P_SPRAY_OFFSET + 1] != 0 &&
+            queue_meta[(node + params[P_NODE_COUNT]) * QUEUE_META_WORDS + 3] != 0) {
+            ring += params[P_NODE_COUNT];
+            scheduler_kind = SCHED_FIFO;
+        }
+#endif
         // The card of a host chooses a packet of the queue or a sender, which builds its frame here.
         ulong card = DAYS_MECHANISMS && role == HOST
             ? host_card(node, params, scheduler_state) : NONE;
@@ -9320,7 +9434,7 @@ inline bool dispatch_tx_ready(
             (DAYS_MECHANISMS && paused_mask != 0);
         bool removed = positional
             ? queue_remove_at(node, selected_position, queue_meta, queue_records, selected)
-            : queue_pop(node, queue_meta, queue_records, selected);
+            : queue_pop(SERVICE_RING(node), queue_meta, queue_records, selected);
         if (!removed) {
             if (scheduler_kind == SCHED_DRR || scheduler_kind == SCHED_WRR) {
                 set_semantic_error(error, 35, node);
@@ -9343,13 +9457,16 @@ inline bool dispatch_tx_ready(
         }
 #endif
         if (role == SWITCH) {
-            ulong queue_base = node * QUEUE_META_WORDS;
+            ulong queue_base = SERVICE_RING(node) * QUEUE_META_WORDS;
             ulong queued_bytes = queue_meta[queue_base + 4];
             if (queued_bytes < selected[PK_SIZE]) {
                 set_semantic_error(error, 60, node);
                 return false;
             }
             queue_meta[queue_base + 4] = queued_bytes - selected[PK_SIZE];
+#if DAYS_MARK_AT_DEPARTURE
+#include "kernels/mark_departure.inc"
+#endif
         }
         if (scheduler_kind == SCHED_DRR) {
             // Reset at the debit only if no physical waiter remains, including
@@ -9522,6 +9639,13 @@ inline bool dispatch_tx_ready(
         node_state[node_base + N_SERVICE_VALID] = 1;
         copy_thread_to_device(selected, in_service, node);
 #endif
+#if DAYS_SACK
+        if ((selected[PK_KIND] & PK_KIND_MASK) == TCP_SACK_ACK_PACKET &&
+            !sack_forward(tcp_state, SACK_ROW(node), selected[PK_ID], target)) {
+            set_semantic_error(error, 96, node);
+            return false;
+        }
+#endif
 #if DAYS_HPCC
         if (DAYS_MECHANISMS && !hpcc_int_dequeue(
                 role, node, egress, target, selected, queue_meta[node * QUEUE_META_WORDS + 4],
@@ -9644,7 +9768,14 @@ inline bool dispatch_tx_complete(
         }
         ulong card = DAYS_MECHANISMS && role == HOST
             ? host_card(node, params, scheduler_state) : NONE;
-        bool more = queue_meta[node * QUEUE_META_WORDS + 3] != 0;
+#if DAYS_TRIM
+        ulong ring = node;
+        if (role == SWITCH && params[P_SPRAY_OFFSET + 1] != 0 &&
+            queue_meta[(node + params[P_NODE_COUNT]) * QUEUE_META_WORDS + 3] != 0) {
+            ring += params[P_NODE_COUNT];
+        }
+#endif
+        bool more = queue_meta[SERVICE_RING(node) * QUEUE_META_WORDS + 3] != 0;
         if (DAYS_MECHANISMS && card != NONE) {
             more = card_sends(
                 node, card, queue_meta, queue_records,
@@ -9684,7 +9815,7 @@ inline bool dispatch_tx_complete(
                         return true;
                     }
                     pfc_copy_queue_record(node, position, queue_meta, queue_records, next);
-                } else if (!queue_front(node, queue_meta, queue_records, next)) {
+                } else if (!queue_front(SERVICE_RING(node), queue_meta, queue_records, next)) {
                     set_semantic_error(error, 17, node);
                     return false;
                 }
@@ -9814,7 +9945,20 @@ inline bool dispatch_switch_remote(
         )) {
             return false;
         }
+#if DAYS_TRIM
+        ulong ring = node;
+        if (DAYS_MECHANISMS) {
+#include "kernels/trim_admit.inc"
+        }
+#endif
         if (admission == 2) {
+#if DAYS_SACK
+            if ((event[PK_KIND] & PK_KIND_MASK) == TCP_SACK_ACK_PACKET &&
+                !sack_forward(tcp_state, SACK_ROW(node), event[PK_ID], NONE)) {
+                set_semantic_error(error, 96, node);
+                return false;
+            }
+#endif
 #if DAYS_HPCC
             if (DAYS_MECHANISMS && !hpcc_switch_int_drop(
                     node, egress, event, error, params, flows, routes, tcp_state)) {
@@ -9844,8 +9988,12 @@ inline bool dispatch_switch_remote(
         }
         ulong scheduler_kind = scheduler_state[scheduler_base + S_KIND];
         bool inserted;
-        if (scheduler_kind == SCHED_FIFO) {
-            inserted = queue_push(node, event, error, params, queue_meta, queue_records);
+        if (
+#if DAYS_TRIM
+            ring != node ||
+#endif
+            scheduler_kind == SCHED_FIFO) {
+            inserted = queue_push(SERVICE_RING(node), event, error, params, queue_meta, queue_records);
         } else if (scheduler_kind == SCHED_SP) {
             inserted = sp_queue_insert(
                 node,
@@ -9865,14 +10013,18 @@ inline bool dispatch_switch_remote(
         if (!inserted) {
             return false;
         }
-        ulong queue_base = node * QUEUE_META_WORDS;
+        ulong queue_base = SERVICE_RING(node) * QUEUE_META_WORDS;
         ulong queued_bytes = queue_meta[queue_base + 4];
         if (queued_bytes > NONE - event[PK_SIZE]) {
             set_semantic_error(error, 60, node);
             return false;
         }
         queue_meta[queue_base + 4] = queued_bytes + event[PK_SIZE];
-        if (!record_arrival(
+        if (
+#if DAYS_TRIM
+            admission != TRIM_TRIMMED &&
+#endif
+            !record_arrival(
             node,
             event,
             0,
@@ -10088,6 +10240,12 @@ inline bool dispatch_host_tcp_remote(
         ack[PK_META_0] = tcp_state[receiver + 3];
         ack[PK_META_1] = event[PK_SIZE];
         ack[PK_META_2] = event[PK_META_1];
+#if DAYS_SACK
+        if (SACK_FLOW != NONE && !sack_blocks(tcp_state, SACK_ROW(node), tcp_state + SACK_FLOW, ack)) {
+            set_semantic_error(error, 96, node);
+            return false;
+        }
+#endif
         if (
             !source_queue_insert(node, ack, error, params, queue_meta, queue_records) ||
             !record_sourced(node, ack, error, params, summary, observation_meta, observed)
@@ -10171,6 +10329,14 @@ inline bool dispatch_host_tcp_remote(
         for (uint word = 0; word < 12; ++word) {
             control[word] = generators[generator + G_CONTROL + word];
         }
+#if DAYS_SACK
+        if (SACK_FLOW != NONE) {
+            return sack_step(node, flow, event, false, control, error, params, node_state,
+                generators, fel_meta, fel_records, queue_meta, queue_records, remote_meta,
+                remote_staging, stream_state, stream_records, summary, observation_meta,
+                observed, tcp_state);
+        }
+#endif
         bool processed_ack = false;
         bool retransmit = false;
         ulong retransmit_sequence = 0;
@@ -10409,6 +10575,14 @@ inline bool dispatch_host_timeout(
         for (uint word = 0; word < 12; ++word) {
             control[word] = generators[generator + G_CONTROL + word];
         }
+#if DAYS_SACK
+        if (SACK_FLOW != NONE) {
+            return sack_step(node, flow, event, true, control, error, params, node_state,
+                generators, fel_meta, fel_records, queue_meta, queue_records, remote_meta,
+                remote_staging, stream_state, stream_records, summary, observation_meta,
+                observed, tcp_state);
+        }
+#endif
         ulong flight = generators[generator + G_TCP_FLIGHT];
         ulong recovery_high = generators[generator + G_TCP_NEXT];
         controller_timeout(control, flight, recovery_high);
@@ -10520,7 +10694,11 @@ inline bool dispatch_host_other_remote(
                     remote_staging, stream_state, stream_records, tcp_state);
         }
 #else
+#if DAYS_TRIM
+        if (DAYS_MECHANISMS && (packet_kind == ROCE_DATA_PACKET || packet_kind == ROCE_TRIMMED_PACKET)) {
+#else
         if (DAYS_MECHANISMS && packet_kind == ROCE_DATA_PACKET) {
+#endif
             return roce_data_arrival(
                 node, event, error, params, node_state, flows, fel_meta, fel_records,
                 queue_meta, queue_records, remote_meta, remote_staging, stream_state,
@@ -10948,6 +11126,9 @@ inline bool dispatch_event(
     }
     if (kind == REMOTE_ARRIVAL && role == HOST &&
         ((event[PK_KIND] & PK_KIND_MASK) == TCP_DATA_PACKET ||
+#if DAYS_SACK
+         (event[PK_KIND] & PK_KIND_MASK) == TCP_SACK_ACK_PACKET ||
+#endif
          (event[PK_KIND] & PK_KIND_MASK) == TCP_ACK_PACKET)) {
         return dispatch_host_tcp_remote(
             node, event, popped_timer_owner, error, params, node_state, generators, flows, routes,
@@ -11094,6 +11275,9 @@ kernel void days_horizon_sweep(
     const device ulong *params [[buffer(1)]],
     device ulong *lp_state [[buffer(18)]],
     device ulong *remote_meta [[buffer(19)]],
+#if DAYS_SACK
+    device ulong *tcp_state [[buffer(30)]],
+#endif
 #if DAYS_HPCC
     device ulong *tcp_state [[buffer(30)]],
 #endif
@@ -11155,6 +11339,9 @@ kernel void days_horizon_sweep(
         if (params[P_STREAMS_ENABLED] == 0) {
             remote_meta[node * META_WORDS + 3] = 0;
         }
+#if DAYS_SACK
+        SACK_ROW(node)[7] = 0;
+#endif
 #if DAYS_HPCC
         ulong hpcc_base = params[P_HPCC_OFFSET];
         if (hpcc_base != NONE) {
@@ -11824,6 +12011,12 @@ kernel void days_exchange_merge(
     ) {
         return;
     }
+#if DAYS_SACK
+    if (!sack_merge(target, params, inbound_meta, inbound_producers, tcp_state)) {
+        set_semantic_error(lp_state + ulong(target) * LP_STATE_WORDS, 96, target);
+        return;
+    }
+#endif
 #if DAYS_HPCC
     if (!hpcc_exchange_merge_node(
             ulong(target), lp_state + ulong(target) * LP_STATE_WORDS, params, inbound_meta,
@@ -12104,6 +12297,9 @@ kernel void days_round_finalize(
     // Only lane zero publishes a streams + Summary round. Select it from immutable
     // parameters before any other lane can read the continuation word it clears.
     bool fast = !DAYS_HPCC && params[P_STREAMS_ENABLED] != 0 && params[P_FULL_OBSERVATIONS] == 0;
+#if DAYS_SACK
+    fast = false;
+#endif
     if (fast && lane != 0) {
         return;
     }

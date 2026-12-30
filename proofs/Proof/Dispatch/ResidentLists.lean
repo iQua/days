@@ -54,9 +54,10 @@ private theorem named_same {l : List PacketIdentity} (same : ∀ p ∈ l, p = ne
 
 open Classical in
 /-- **What the model lists at a cut**, for an image without open TCP attempts: each kept packet as the image describes
-    it, with its CE bit, and each other sent segment without a CE bit. -/
+    it, with its CE bit, and each other sent segment without a CE bit. `whole` and `intact`: neither is described as the header of a cut packet. -/
 theorem mem_gathered (attempts : ∀ k, net.tcpAttempt k = none) (ids : ∀ k, (net.packetIdentity k).id = k)
-    (coherent : ∀ p ∈ stored, p = net.packetIdentity p.id) (d : PacketDescriptor) :
+    (coherent : ∀ p ∈ stored, p = net.packetIdentity p.id) (whole : ∀ k, (net.packetIdentity k).kind ≠ .roceTrimmed)
+    (intact : ∀ s ∈ segments, s.packet.kind ≠ .roceTrimmed) (d : PacketDescriptor) :
     d ∈ gatherResidents net pending stored held marked segments ↔
       (if Kept net pending stored held d.id then
           some ((net.packetIdentity d.id).toDescriptor ((bits net pending marked).contains d.id))
@@ -97,8 +98,13 @@ theorem mem_gathered (attempts : ∀ k, net.tcpAttempt k = none) (ids : ∀ k, (
   have last : Listing.named ((segments.map (·.packet)).map fun p => p.toDescriptor false) d.id =
       ((segments.map (·.packet)).find? fun p => p.id = d.id).map (·.toDescriptor false) := by
     unfold Listing.named; rw [List.find?_map]; rfl
-  rw [list, Listing.mem_canonical]
-  unfold Listing.first
+  rw [list, Listing.mem_canonical, Listing.first_whole _ fun q mem => by
+    rcases List.mem_append.mp mem with mem | mem
+    · obtain ⟨p, inside, rfl⟩ := List.mem_map.mp mem
+      rw [same p inside]; exact whole p.id
+    · obtain ⟨p, inside, rfl⟩ := List.mem_map.mp mem
+      obtain ⟨s, there, rfl⟩ := List.mem_map.mp inside
+      exact intact s there]
   rw [Listing.named_append, List.any_append, clear, Bool.or_false]
   obtain ⟨yes, no⟩ := named_same same (bits net pending marked) d.id
   by_cases is : Kept net pending stored held d.id

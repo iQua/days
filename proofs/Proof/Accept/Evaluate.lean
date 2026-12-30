@@ -1,5 +1,5 @@
 import Proof.Accept.Literal
-import Proof.Dispatch.ImageWitness
+import Proof.Dispatch.Evaluate
 
 /-! # Tactics for the premises about one compiled image
 

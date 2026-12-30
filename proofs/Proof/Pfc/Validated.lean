@@ -66,6 +66,7 @@ inductive Source where
 
 /-- `executable` includes a restartable source. The TCP suffix is the
 largest retransmittable segment after trimming acknowledged bytes.
+A TCP reply may carry fewer than the maximum four SACK blocks (RFC 2018 §3).
 For RoCE, unacknowledged bytes include unsent bytes. -/
 def offers (s : Source) (executable reply : Bool) (bytes : Nat) : Bool :=
   match s, reply with
@@ -75,7 +76,9 @@ def offers (s : Source) (executable reply : Bool) (bytes : Nat) : Bool :=
       executable && decide (bytes ≤ min (min packet rest + intWire) (2 ^ 64 - 1))
   | .tcp mss suffix _ issued _, false =>
       (executable && decide (bytes ≤ mss)) || (issued && decide (bytes ≤ suffix))
-  | .tcp _ _ ack issued resident, true | .roce _ _ ack issued resident, true
+  | .tcp _ _ ack issued resident, true =>
+      (executable || issued || resident) && decide (bytes ≤ ack)
+  | .roce _ _ ack issued resident, true
   | .hpcc _ _ _ ack issued resident, true =>
       (executable || issued || resident) && decide (bytes = ack)
   | _, true => false

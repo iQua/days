@@ -217,6 +217,9 @@ pub(super) fn arrive(
         }
         QueueAdmissionAction::Mark => true,
         QueueAdmissionAction::Enqueue => false,
+        QueueAdmissionAction::Trim | QueueAdmissionAction::High => {
+            return Err(ExecutionError::InvalidSchedulerState(parent.target));
+        }
     };
     let bytes = packet.size_bytes;
     if let Some(ingress) = monitor(ingresses, incoming) {

@@ -280,14 +280,15 @@ theorem queue_table {q : image.SwitchQueueState} {state : hpcc.SwitchIntState}
     (run : image.SwitchQueueState.int_state_mut q = ok (some state, back)) :
     SwitchArm.recordsOf q.pfc = state.live_int.val ∧ ∀ v, ∃ control,
       back (some { state with live_int := v }) = { q with pfc := control } ∧
-        SwitchArm.recordsOf control = v.val ∧ SwitchArm.unrecorded control = SwitchArm.unrecorded q.pfc := by
+        SwitchArm.recordsOf control = v.val ∧ SwitchArm.unrecorded control = SwitchArm.unrecorded q.pfc ∧
+        SwitchArm.optionsOf control = SwitchArm.optionsOf q.pfc ∧ high control = high q.pfc := by
   cases q with
   | mk egress scheduler capacity mark control waiting serving wake =>
-  rcases control with _ | (_ | _ | _ | _ | _)
+  rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _ | _, _⟩)
   all_goals simp only [image.SwitchQueueState.int_state_mut] at run
   all_goals first
     | (cases (Prod.mk.inj (same run)).1; done)
-    | (cases same run; exact ⟨rfl, fun v => ⟨_, rfl, rfl, rfl⟩⟩)
+    | (cases same run; exact ⟨rfl, fun v => ⟨_, rfl, rfl, rfl, rfl, rfl⟩⟩)
 
 /-! ## Rows -/
 
@@ -340,7 +341,7 @@ structure Delivered (sentBits : SentBits) (x y : Rust) (n : NodeDescriptor) (p :
   rows : hosts sentBits y = hosts sentBits x
   switches : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
-  held : held y n p = some hops
+  held : held y n p = (some hops, (HostArm.held x n p).2)
   others : ∀ m q, HostArm.held y m q = HostArm.held x m q ∨ q = p ∧ m.kind = n.kind ∧ m.stateSlot = n.stateSlot
 
 /-- Replacing an entry that maps to the same row changes no row. -/
@@ -409,13 +410,12 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
       rw [eq] at kept ⊢
       rw [written, kept]
       exact set_same here (row_repacked away calm fun q ne => by rw [now, old]; exact others q ne)
-    · change ((states _)[slot.val]?).bind _ = _
-      rw [eq, written, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1]
-      change recordIn (recordsOf port) _ = _
-      rw [now]; exact mine
+    · simp only [held, descriptor, eq, written, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1,
+        here, Option.bind_some, now]
+      exact Prod.ext mine rfl
     · refine fun m q => or_iff_not_imp_right.mpr fun away => ?_
       rw [eq]
-      refine held_host here written rfl fun kind at' => ?_
+      refine held_host here written rfl (fun kind at' => ?_) (fun _ _ => rfl)
       change recordIn (recordsOf port) q = _
       rw [now, old]; exact others q fun same => away ⟨same, kind, at'⟩
   | Switch =>
@@ -447,14 +447,16 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
     | false => simp at run
     | true =>
     cases same run
-    obtain ⟨control, eq, now, calm⟩ := wroteT v
+    obtain ⟨control, eq, now, calm, options, highEq⟩ := wroteT v
     obtain ⟨mine, others⟩ := inserted insert
     have after : (putQ (put (some { state with live_int := v }))).val = [{ q with pfc := control }] := by
       rw [wroteQ, lone, zero, eq]; rfl
-    have away : record.payload.val ∉ q.queue.contents.map (·.val) := by
+    have away : record.payload.val ∉ (waitingPackets q).map (·.val) := by
       have := absent _ (SwitchArm.row_at (hosts := HostArm.hosts sentBits) (slot := slot) (by simpa using here))
       simpa [SwitchArm.row, lone] using this
-    have records := shown_congr (queue := q.queue.contents.map (·.val))
+    have queue : waitingPackets { q with pfc := control } = waitingPackets q := by
+      simp only [waitingPackets, highEq]
+    have records := shown_congr (queue := (waitingPackets q).map (·.val))
       (before := SwitchArm.recordsOf q.pfc) (after := SwitchArm.recordsOf control)
       fun p mem => by rw [now, old]; exact others p fun eq => away (eq ▸ mem)
     refine { fields := ⟨_, _, rfl, rfl⟩, rows := rfl, switches := ?_, single := ?_, held := ?_, others := ?_ }
@@ -462,21 +464,21 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
       rw [wrote, slotted]
       refine set_same here ?_
       simp only [SwitchArm.row, after, lone, List.head?_cons, Option.map_some, Option.bind_some,
-        Option.getD_some, List.map_cons, List.map_nil, SwitchArm.erase, calm, records]
+        Option.getD_some, List.map_cons, List.map_nil, SwitchArm.erase, calm, queue, records, options]
       rfl
     · intro t mem
       rw [wrote] at mem
       rcases List.mem_or_eq_of_mem_set mem with old' | rfl
       · exact single t old'
       · simp [after]
-    · change (((back _).val)[slot.val]?).bind _ = _
-      rw [wrote, slotted, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1]
-      simp only [Option.bind_some, after, List.head?_cons, now]
-      exact mine
+    · simp only [held, descriptor, wrote, slotted, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1,
+        here, Option.bind_some, after, lone, List.head?_cons, now, options]
+      exact Prod.ext mine rfl
     · refine fun m q => or_iff_not_imp_right.mpr fun away => ?_
-      refine held_switch here ((wrote _).trans (by rw [slotted])) rfl fun kind at' => ?_
-      simp only [after, lone, List.head?_cons, Option.bind_some, now, old]
-      exact others q fun same => away ⟨same, kind, at'⟩
+      refine held_switch here ((wrote _).trans (by rw [slotted])) rfl (fun kind at' => ?_) (fun _ _ => ?_)
+      · simp only [after, lone, List.head?_cons, Option.bind_some, now, old]
+        exact others q fun same => away ⟨same, kind, at'⟩
+      · simp only [after, lone, List.head?_cons, Option.bind_some, options]
 
 /-- **`deliver_hpcc_int` reaches a declared LP with the target's id.** -/
 theorem delivered {x y : Rust} {target : event.NodeId} {packet : image.PacketDescriptor}

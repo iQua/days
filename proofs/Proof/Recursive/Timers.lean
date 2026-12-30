@@ -50,7 +50,8 @@ private theorem compact_loop (table : scenario.compile.entries.Groups Dependency
         exact follow_clean table P _ _ _ (.None,.None,0#u64)
           (by simp [CompactEntry,keysOf]) w entry
       obtain ⟨l,i,n⟩ := w
-      simp only [core.result.Result.Insts.CoreOpsTry.branch,bind_ok] at run
+      simp only [core.result.Result.Insts.CoreOpsTry.branch,bind_ok,
+        scenario.compile.entries.timer,uncurry_apply_pair] at run
       obtain ⟨next,push,run⟩ := bind_eq_ok run
       obtain ⟨r,hr,rv⟩ := success (U32.add_spec (x := rank) (y := 1#u32) (by scalar_tac))
       simp only [hr,bind_ok] at run

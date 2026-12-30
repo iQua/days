@@ -262,6 +262,9 @@ theorem admission_keeps {node : event.NodeId} {m after : Option image.PfcIngress
   swap
   · failed run
   cases answer with
+  | High | Trim => cases d with
+    | none => cases eq
+    | some act => cases act <;> cases eq
   | Drop =>
     cases same run
     exact ⟨still, fun _ no => (by cases no), fun _ is => by cases is; exact eq⟩
@@ -359,7 +362,7 @@ theorem arrival_metered {q q' : Library.Ids} {e : event.Event} {packet : image.P
     {pending pending' : Bool} {drops drops' : U64} {place : scalar.queue.Place} {o : scalar.pfc.egress.Admission}
     (open' : lift (alloc.vec.Vec.deref_mut p.ingresses) = ok (ports, back))
     (run : scalar.queue.arrive ringOps setOps lineOps e 0#u64 packet flow incoming pol cap seed ⟨ports, order, bytes⟩
-      ⟨some p.paused_by_controller, link, busy⟩ pending drops q place = ok (.Ok o, b', pending', drops', q')) :
+      ⟨some p.paused_by_controller, link, busy⟩ pending drops q place none = ok (.Ok o, b', pending', drops', q')) :
     ∃ (count : U64) (lane : Usize), count.val = q.contents.length ∧ q.contents.length ≤ Usize.max ∧
       laneIn flow packet.kind = some lane ∧
       gauge p e packet lane incoming (QueueRole.decision pol cap count bytes packet seed e 0#u64) =
@@ -381,10 +384,12 @@ theorem arrival_metered {q q' : Library.Ids} {e : event.Event} {packet : image.P
   | Ok o' =>
   simp only [uncurry] at run
   have ends : o' = o ∧ b = b' ∧ pend = pending' ∧ dropped = drops' ∧
-      (if o'.kept = true then q'.contents = QueueRole.placed place q.contents e.payload else q' = q) := by
-    cases keep : o'.kept with
-    | true =>
-      simp only [keep, ite_true] at run ⊢
+      (if stays o'.choice = true then q'.contents = QueueRole.placed place q.contents e.payload else q' = q) := by
+    obtain ⟨choice, keep, mark, token, update⟩ := o'
+    rcases choice with _ | (_ | _ | _ | _ | _) <;>
+      simp only [stays, ite_true, Bool.false_eq_true, ite_false] at run ⊢ <;>
+      try (cases same run; exact ⟨rfl, rfl, rfl, rfl, rfl⟩)
+    all_goals
       cases place with
       | Tail =>
         obtain ⟨w, append, run⟩ := bound run
@@ -400,9 +405,6 @@ theorem arrival_metered {q q' : Library.Ids} {e : event.Event} {packet : image.P
         · cases same put; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
         · simp at put
       | Ranked => cases same run; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-    | false =>
-      simp only [keep, Bool.false_eq_true, ite_false] at run ⊢
-      cases same run; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   obtain ⟨rfl, rfl, rfl, rfl, joins⟩ := ends
   clear run
   unfold scalar.pfc.egress.arrive at arrive
@@ -428,14 +430,24 @@ theorem arrival_metered {q q' : Library.Ids} {e : event.Event} {packet : image.P
       (answered (by exact call) watch t).symm.trans granted
     simp only [gauge, open', bind_ok, uncurry, look, trig, granted, ControlFrame.result_ok, Option.join_some]
   refine ⟨count, lane, size, short, lanes, ?_⟩
+  have low : ∀ answer, choice = some answer → answer = .Enqueue ∨ answer = .Mark ∨ answer = .Drop := fun answer is => by
+    have verdict := (gauge_keeps gauged).2.2 answer is
+    cases d : QueueRole.decision pol cap count bytes packet seed e 0#u64 with
+    | none => rw [d] at verdict; cases verdict
+    | some act => rw [d] at verdict; cases act <;> cases verdict <;>
+        first | exact .inl rfl | exact .inr (.inl rfl) | exact .inr (.inr rfl)
   dsimp only at arrive
   obtain ⟨⟨choice1, keep, mark⟩, sorts, arrive⟩ := bound arrive
   have sorted : choice1 = choice ∧ keep = stays choice ∧ mark = marks choice := by
     cases choice with
     | none => cases same sorts; simp [stays, marks]
-    | some answer => cases answer <;> simp only [bind_ok, uncurry] at sorts <;> (cases same sorts; simp [stays, marks])
+    | some answer => rcases low answer rfl with rfl | rfl | rfl <;> simp only [bind_ok, uncurry] at sorts <;> (cases same sorts; simp [stays, marks])
   obtain ⟨rfl, keeps, bit⟩ := sorted
   simp only [uncurry] at arrive
+  replace joins : ∀ o2 : scalar.pfc.egress.Admission, o2 = o' → o2.choice = choice1 → if keep = true then
+      q'.contents = QueueRole.placed place q.contents e.payload else q' = q := by
+    rintro _ rfl is
+    rw [keeps, ← is]; exact joins
   cases keep with
   | true =>
     obtain ⟨⟨parent1, pend1, token⟩, wake, arrive⟩ := bound arrive
@@ -454,13 +466,20 @@ theorem arrival_metered {q q' : Library.Ids} {e : event.Event} {packet : image.P
       | false =>
       simp only [Bool.false_eq_true, ite_false] at wake
       obtain ⟨free, opens, wake⟩ := bound wake
-      rw [gate opens] at wake
+      rw [DispatchProof.SwitchReady.gate opens] at wake
       cases is : openAt p.paused_by_controller lane.val <;>
         simp only [is, ite_true, Bool.false_eq_true, ite_false] at wake <;> (cases same wake; simp)
     obtain ⟨rfl, tokens, pends⟩ := woke
-    simp only [lift, bind_ok] at arrive
+    -- The packet joins the data queue, so the port counts its bytes.
+    have joined : choice1 = some .Enqueue ∨ choice1 = some .Mark := by
+      cases choice1 with
+      | none => cases keeps
+      | some answer => rcases low answer rfl with rfl | rfl | rfl <;> first | exact .inl rfl | exact .inr rfl | cases keeps
+    rcases joined with rfl | rfl
+    all_goals
+    simp only [lift, bind_ok, uncurry, Bool.false_eq_true, ite_false] at arrive
     cases charge : U64.checked_add bytes packet.size_bytes with
-    | none => rw [charge] at arrive; obtain ⟨_, no, arrive⟩ := bound arrive; cases same no; stopped arrive
+    | none => rw [charge] at arrive; stopped arrive
     | some total =>
     rw [charge] at arrive
     obtain ⟨_, yes, arrive⟩ := bound arrive
@@ -469,6 +488,7 @@ theorem arrival_metered {q q' : Library.Ids} {e : event.Event} {packet : image.P
     cases order with
     | none =>
       cases same arrive
+      replace joins := joins _ rfl rfl
       simp only [ite_true] at joins
       refine ⟨gauged, keeps, bit, ?_⟩
       rw [ite_eq_left rfl]
@@ -477,6 +497,7 @@ theorem arrival_metered {q q' : Library.Ids} {e : event.Event} {packet : image.P
       dsimp only at arrive
       obtain ⟨ord', push, arrive⟩ := bound arrive
       cases same arrive
+      replace joins := joins _ rfl rfl
       simp only [ite_true] at joins
       refine ⟨gauged, keeps, bit, ?_⟩
       rw [ite_eq_left rfl]
@@ -491,6 +512,7 @@ theorem arrival_metered {q q' : Library.Ids} {e : event.Event} {packet : image.P
     cases same yes
     kept arrive
     cases same arrive
+    replace joins := joins _ rfl rfl
     simp only [Bool.false_eq_true, ite_false] at joins
     refine ⟨gauged, keeps, bit, ?_⟩
     rw [ite_eq_right (by simp)]

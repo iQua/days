@@ -35,12 +35,15 @@ def Questioned (stop : U64) (selective : Option roce_selective.HostSelectiveRoce
       RustSwift.validate.swift.validate_sender_state g q = ok (.Ok ())
   | _ => True
 
-theorem sized {t : image.TcpGenerator} (run : validate.tcp.positive_sizes t = ok true) : 0 < t.mss_bytes.val := by
+/-- A TCP sender has bytes to send, and its packets have a size. -/
+theorem sized {t : image.TcpGenerator} (run : validate.tcp.positive_sizes t = ok true) : 0 < t.total_bytes.val ∧ 0 < t.mss_bytes.val := by
   unfold validate.tcp.positive_sizes at run
   split at run
-  · split at run
+  · rename_i some'
+    split at run
     · rename_i other
-      exact Nat.pos_of_ne_zero fun zero => (bne_iff_ne.mp other) (UScalar.eq_of_val_eq (by simpa using zero))
+      exact ⟨Nat.pos_of_ne_zero fun zero => (bne_iff_ne.mp some') (UScalar.eq_of_val_eq (by simpa using zero)),
+        Nat.pos_of_ne_zero fun zero => (bne_iff_ne.mp other) (UScalar.eq_of_val_eq (by simpa using zero))⟩
     · cases same run
   · cases same run
 
@@ -100,7 +103,7 @@ theorem Questioned.asked {stop : U64} {selective : Option roce_selective.HostSel
     simp only [kind] at q ⊢
     obtain ⟨sizes, times, mss, whole, control, left, sent, status, timer⟩ := q
     obtain ⟨e, dctcp⟩ := echo t kind
-    exact ⟨left, times, sent, whole, status, timer, sized sizes, TcpProof.controller_valid control (one_size mss) (sized sizes) (fraction dctcp)⟩
+    exact ⟨left, times, sent, whole, status, timer, (sized sizes).2, TcpProof.controller_valid control (one_size mss) (sized sizes).2 (fraction dctcp)⟩
   | Roce r =>
     simp only [kind] at q ⊢
     refine ⟨fun back look => ?_, fun s back look => q _ (HostArm.found_of_mut look)⟩
@@ -148,12 +151,12 @@ def Streamed (im : Image) : Prop :=
 theorem no_pair {q : Packet} {g : image.FlowGeneratorState} {t : image.TcpGenerator} (tcp : g.kind = .Tcp t) :
     (∀ {T : Type} (f : core.ops.function.FnOnce T Unit (Option (U64 × U64))) (arg : T) (peer : Option (U64 × U64)),
       f.call_once arg () = ok peer → validate.qp.packet f q g arg ≠ ok (.Ok ())) ∧
-    ∀ record receiver, validate.selective.packet q g record receiver ≠ ok (.Ok ()) := by
+    ∀ record receiver trim, validate.selective.packet q g record receiver trim ≠ ok (.Ok ()) := by
   constructor
   · intro T f arg peer read run
     obtain ⟨r, kind, _⟩ := (RoceProof.packet_refines f q g arg peer read).mp run
     cases tcp.symm.trans kind
-  · intro record receiver run
+  · intro record receiver trim run
     unfold validate.selective.packet at run
     rw [tcp] at run
     cases same run
@@ -199,10 +202,11 @@ theorem Typed.sequenced (c : Typed im) (streamed : Streamed im) (fit : Fit im) :
     cases is : q.kind <;> simp only [is, reduceCtorEq, not_true_eq_false, not_false_eq_true] at ends check
     case TcpData h => exact .inr ⟨⟨h, rfl⟩, P, next, all, packets, reads, inside q mq flow.symm, run⟩
     case HpccData | HpccAck | HpccNack => obtain ⟨_, other, _⟩ := check; cases kind.symm.trans other
+    case RoceTrimmed => obtain ⟨record, receiver, trim, run⟩ := check; exact absurd run ((no_pair kind).2 record receiver trim)
     all_goals
-      rcases check with ⟨_, f, arg, peer, read, run⟩ | ⟨record, receiver, run⟩
+      rcases check with ⟨_, f, arg, peer, read, run⟩ | ⟨record, receiver, trim, run⟩
       · exact absurd run ((no_pair kind).1 f arg peer read)
-      · exact absurd run ((no_pair kind).2 record receiver)
+      · exact absurd run ((no_pair kind).2 record receiver trim)
   | _ =>
     intro h is
     obtain ⟨t, tcp⟩ := (c.segment mq is).2 s ms g mg flow
@@ -224,9 +228,8 @@ theorem sender_once (lone : Start.Lone im) {s t : image.HostState} (ms : s ∈ i
   cases Option.some.inj (one.symm.trans two)
   exact ⟨rfl, Option.some.inj (at'.symm.trans there)⟩
 
-/-- **The data of a TCP flow is TCP segments.** `packets::unsupported` refuses trimmed data. -/
-theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) (lone : Lone im)
-    (whole : ∀ q ∈ im.initial_packets.val, ∀ h, q.kind ≠ .RoceTrimmed h) : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data →
+/-- **The data of a TCP flow is TCP segments.** A cut packet counts as a header, not as data. -/
+theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) (lone : Lone im) : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data →
     ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d := by
   rintro q mq data s ms g mg flow ⟨t, tcp⟩
   have check := fit q mq s ms g mg flow
@@ -234,9 +237,9 @@ theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) (lone 
   case Data => exact absurd is (c.plain mq ms mg flow tcp)
   case TcpData d => exact ⟨d, rfl⟩
   case RoceData =>
-    rcases check with ⟨_, f, arg, peer, read, run⟩ | ⟨record, receiver, run⟩
+    rcases check with ⟨_, f, arg, peer, read, run⟩ | ⟨record, receiver, trim, run⟩
     · exact absurd run ((no_pair tcp).1 f arg peer read)
-    · exact absurd run ((no_pair tcp).2 record receiver)
+    · exact absurd run ((no_pair tcp).2 record receiver trim)
   case SwiftData h =>
     obtain ⟨s', ms', g', mg', flow', _, _, _, run⟩ := swifts q mq (by rw [is]; rfl)
     obtain ⟨_, rfl⟩ := sender_once lone ms ms' mg mg' (flow.trans flow'.symm)
@@ -244,7 +247,6 @@ theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) (lone 
     rw [tcp] at run
     cases same run
   case HpccData => obtain ⟨_, other, _⟩ := check; cases tcp.symm.trans other
-  case RoceTrimmed h => exact absurd is (whole q mq h)
 
 /-- The engine finds the flow of each sender. -/
 theorem sourced_of {im : Image} (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length) (sends : Sends im) :

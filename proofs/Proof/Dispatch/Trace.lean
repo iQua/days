@@ -26,7 +26,9 @@ private theorem lower (p : PacketDescriptor) (n : Nat) (new : n < p.id)
     have rest := fun x (mem : x ∈ ys) => old x (List.mem_cons_of_mem y mem)
     rw [installDescriptor]
     split
-    · simp only [List.forall_mem_cons]; exact ⟨h, rest⟩
+    · rename_i eq
+      rw [List.forall_mem_cons, joinedObservation_id y p eq]
+      exact ⟨h, rest⟩
     split
     · exact List.forall_mem_cons.mpr ⟨new, old⟩
     · exact List.forall_mem_cons.mpr ⟨h, ih rest⟩
@@ -40,7 +42,9 @@ theorem ordered {xs : List PacketDescriptor} (h : Sorted xs) (p : PacketDescript
     obtain ⟨all, good⟩ := List.pairwise_cons.mp h
     rw [installDescriptor]
     split
-    · exact List.pairwise_cons.mpr ⟨all, good⟩
+    · rename_i eq
+      rw [List.pairwise_cons, joinedObservation_id x p eq]
+      exact ⟨all, good⟩
     rename_i ne
     split
     · rename_i le
@@ -86,6 +90,12 @@ inductive Writes (ops : scalar.record.Sink T) (view : T → Records B) (classify
       Writes ops view classify n k t ((received d p.size_bytes.val).add delta)
         (descriptor classify p :: ps) ds
         (⟨EventProof.key k, p.id.val, k.time_ns.val, disposition d⟩ :: as') u
+  | trim {t v u p size delta ps ds as'}
+      (call : scalar.record.trimmed ops t n p k size = ok (.Ok (), v))
+      (tail : Writes ops view classify n k v delta ps ds as' u) :
+      Writes ops view classify n k t ((received .Admitted size.val).add delta)
+        (descriptor classify p :: ps) ds
+        (⟨EventProof.key k, p.id.val, k.time_ns.val, .trimmed⟩ :: as') u
 
 variable {t u : T} {o : Observations}
 
@@ -94,7 +104,7 @@ private theorem transport {s v : Records B} (h : Mirrors classify s o) (same : S
   ⟨same.mode.trans h.full, by rw [same.totals]; exact h.counts,
     by rw [same.retained]; exact h.packets,
     by rw [same.departures]; exact h.departures,
-    by rw [same.arrivals]; exact h.arrivals⟩
+    by rw [same.arrivals]; exact h.arrivals, h.forms⟩
 
 theorem writes {n k delta ps ds as'}
     (lib : SinkOps ops view sched) (steps : Writes ops view classify n k t delta ps ds as' u)
@@ -116,6 +126,9 @@ theorem writes {n k delta ps ds as'}
   | arrive call _ ih =>
     rw [← RunSummary.add_assoc]
     exact ih (arrival lib mirror sorted call).1 (ordered sorted _)
+  | trim call _ ih =>
+    rw [← RunSummary.add_assoc]
+    exact ih (trimmed lib mirror sorted call).1 (ordered sorted _)
 
 variable {S : StateFamily}
 
@@ -129,7 +142,7 @@ theorem keys {n k delta ps ds as'}
   | nil => simp
   | skip _ _ ih | source _ _ ih => exact ih
   | depart _ _ ih => exact ⟨List.forall_mem_cons.mpr ⟨rfl, ih.1⟩, ih.2⟩
-  | arrive _ _ ih => exact ⟨ih.1, List.forall_mem_cons.mpr ⟨rfl, ih.2⟩⟩
+  | arrive _ _ ih | trim _ _ ih => exact ⟨ih.1, List.forall_mem_cons.mpr ⟨rfl, ih.2⟩⟩
 
 /-- Discharge the observation-key premise in the scheduling theorems
     from a body that supplies the raw record calls of each branch. -/
@@ -175,6 +188,6 @@ theorem observed {H M A : Type} {c : Containers H M A} {s last : FelProof.Live.Q
   obtain ⟨result, final⟩ := run laws initial loop
   refine ⟨result, final, ?_⟩
   rw [result.2.2.2.2]
-  exact recorded lib steps mirror initial.machine.2.2.2.2.2.2.1
+  exact recorded lib steps mirror ((observedListCoherent_iff ..).mp initial.machine.2.2.2.2.2.2).1
 
 end DispatchProof.Trace

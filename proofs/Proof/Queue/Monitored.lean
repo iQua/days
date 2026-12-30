@@ -38,7 +38,7 @@ theorem arrive_monitored (line : Line ops values) (w : Q) (pol : model.DropMarkP
     ∃ count : U64, count.val = (values w).length ∧
     ∃ p h out b' pending' drops' w', p.val = (traffic hop v).priority ∧
       scalar.queue.arrive lanes ctrl ops e 0#u64 v.2 v.1 l pol cap seed b
-        ⟨some sets, link, busy⟩ pending drops w place = ok (out, b', pending', drops', w') ∧
+        ⟨some sets, link, busy⟩ pending drops w place none = ok (out, b', pending', drops', w') ∧
       AdmissionView contents b cursor q m link busy pending drops e l p h (traffic hop v)
         (verdict e.target (decision pol cap count b.bytes v.2 seed e 0#u64))
         (out, b', pending', drops') ∧
@@ -46,55 +46,65 @@ theorem arrive_monitored (line : Line ops values) (w : Q) (pol : model.DropMarkP
   obtain ⟨count, hc, hlen⟩ := line.count w short
   refine ⟨count, hlen, ?_⟩
   have call := decide_spec pol adm cap count b.bytes v.2 seed e 0#u64
+  have regular : PfcControl.Threshold.Ordinary
+      (verdict e.target (decision pol cap count b.bytes v.2 seed e 0#u64)) := by
+    rcases decision pol cap count b.bytes v.2 seed e 0#u64 with _ | (_ | _ | _) <;>
+      first | rfl | trivial
   obtain ⟨p, h, ⟨out, b', pending', drops'⟩, peq, run, view⟩ :=
     arrive_refines (policy :=
       scalar.queue.arrive.closure.Insts.CoreOpsFunctionFnOnceTupleResultQueueAdmissionActionExecutionError
         lanes ctrl ops)
-      (ctx := ((pol, cap, count, b.bytes, v.2, seed, e, 0#u64) : scalar.queue.arrive.closure K C Q))
-      pre counts rings room link busy pending drops phase id positive classes resolved _
+      (ctx := ((none, pol, cap, count, b.bytes, v.2, seed, e, 0#u64) : scalar.queue.arrive.closure K C Q))
+      pre counts rings room link busy pending drops phase id positive classes resolved _ regular
       (fun _ _ _ _ => call)
-  have common : ∀ w' : Q, (∀ o, out = .Ok o → o.kept = true → values w' = placed place (values w) e.payload) →
-      (∀ o, out = .Ok o → o.kept = false → w' = w) → (∀ err, out = .Err err → w' = w) →
-      values w' = after place (values w) e.payload out := by
-    intro w' hk hd he
-    cases hout : out with
-    | Ok o =>
-      cases hko : o.kept
-      · rw [hd o hout hko]; simp [after, hko]
-      · rw [hk o hout hko]; simp [after, hko]
-    | Err err => rw [he err hout]; rfl
   cases hout : out with
   | Err err =>
     refine ⟨p, h, .Err err, b', pending', drops', w, peq, ?_, hout ▸ view, by simp [after]⟩
-    simp only [scalar.queue.arrive, hc, bind_ok, run, hout, uncurry,
-      core.result.Result.Insts.CoreOpsTry.branch,
-      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
-      core.convert.FromSame.from, bind_tc_ok]
+    simp only [scalar.queue.arrive, hc, bind_ok, run, hout, uncurry]
   | Ok o =>
+    have places : if o.kept then o.choice = some .Enqueue ∨ o.choice = some .Mark
+        else o.choice = none ∨ o.choice = some .Drop := by
+      have paid := view
+      rw [hout] at paid
+      dsimp only [AdmissionView] at paid
+      split at paid
+      · cases paid
+      · rename_i a _
+        obtain ⟨_, _, _, _, ⟨_, bill⟩, _⟩ := paid
+        split at bill
+        · obtain ⟨_, eq, cost⟩ := bill
+          cases eq
+          rw [cost.kept, cost.choice]
+          have choices (z : PfcControl.Threshold.Arrival) :
+              if admitted z then z.policy.map PfcControl.Threshold.raw = some .Enqueue ∨
+                  z.policy.map PfcControl.Threshold.raw = some .Mark
+              else z.policy = none ∨ z.policy.map PfcControl.Threshold.raw = some .Drop := by
+            unfold admitted
+            rcases z.policy with _ | (_ | _ | _) <;> simp [PfcControl.Threshold.raw]
+          simpa only [account, Option.map_eq_none_iff] using choices a
+        · cases bill.1
     cases hko : o.kept with
     | false =>
       refine ⟨p, h, .Ok o, b', pending', drops', w, peq, ?_, hout ▸ view, by simp [after, hko]⟩
-      simp [scalar.queue.arrive, hc, bind_ok, run, hout, uncurry,
-        core.result.Result.Insts.CoreOpsTry.branch, hko]
+      simp only [hko, Bool.false_eq_true, ite_false] at places
+      rcases places with c | c <;> simp only [scalar.queue.arrive, hc, bind_ok, run, hout, uncurry, c]
     | true =>
+      simp only [hko, ite_true] at places
       cases place with
       | Tail =>
         obtain ⟨w', happ, hw'⟩ := line.append w e.payload
         refine ⟨p, h, .Ok o, b', pending', drops', w', peq, ?_, hout ▸ view,
           by simp [after, hko, placed, hw']⟩
-        simp [scalar.queue.arrive, hc, bind_ok, run, hout, uncurry,
-          core.result.Result.Insts.CoreOpsTry.branch, hko, happ]
+        rcases places with c | c <;> simp only [scalar.queue.arrive, hc, bind_ok, run, hout, uncurry, c, happ]
       | At i =>
         obtain ⟨w', hput, hw'⟩ := line.put w i e.payload fits
         refine ⟨p, h, .Ok o, b', pending', drops', w', peq, ?_, hout ▸ view,
           by simp [after, hko, placed, hw']⟩
-        simp [scalar.queue.arrive, hc, bind_ok, run, hout, uncurry,
-          core.result.Result.Insts.CoreOpsTry.branch, hko, hput]
+        rcases places with c | c <;> simp only [scalar.queue.arrive, hc, bind_ok, run, hout, uncurry, c, hput]
       | Ranked =>
         refine ⟨p, h, .Ok o, b', pending', drops', w, peq, ?_, hout ▸ view,
           by simp [after, hko, placed]⟩
-        simp [scalar.queue.arrive, hc, bind_ok, run, hout, uncurry,
-          core.result.Result.Insts.CoreOpsTry.branch, hko]
+        rcases places with c | c <;> simp only [scalar.queue.arrive, hc, bind_ok, run, hout, uncurry, c]
 
 end QueueRole
 

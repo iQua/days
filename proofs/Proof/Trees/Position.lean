@@ -89,6 +89,7 @@ theorem key_eq {stamp : Stamp} (ordOf : String → U64) (nm : String)
   obtain ⟨⟨ph, ch, src, step⟩, hx, hph, hch, hsrc, hstep⟩ :=
     position_spec stamp.group_size k r t e hv he hn hk hr ht
   simp only at hph hch hsrc hstep
-  simp [scenario.compile.trees.key, hx, toR, ho, hd, hph, ← hch, ← hsrc, ← hstep, u32_of_val]
+  simp [scenario.compile.trees.key, scenario.compile.stages.Stamp.message,
+      scenario.compile.stages.Stamp.key, hx, toR, ho, hd, hph, ← hch, ← hsrc, ← hstep, u32_of_val]
 
 end TreeProof

@@ -1,7 +1,11 @@
 import Proof.Dispatch.Armed
 import Proof.Dispatch.Assembly
+import Proof.Dispatch.CutMap
+import Proof.Dispatch.Original
+import Proof.Dispatch.PortFacts
 import Proof.Dispatch.Senders
 import Proof.Dispatch.Ways
+import Proof.Dispatch.Wired
 
 /-! # The one model image of a run
 
@@ -11,6 +15,7 @@ only the nodes of a model image (`values_of_nodes`).
 
 * `runImage_listed`: the image lists each packet of the run.
 * `runImage_imports`: it is the Rust image in the sense of `Imports`.
+* `runImage_cuts`: the cuts of the model are the first cuts in the log of the run (`CutMap`).
 * `runImage_tokens`: each timer token of the model is loaded at the start.
 
 A host pins its timer tokens and the packets that go nowhere (`Loose`): the store has them for the whole
@@ -93,8 +98,18 @@ def withStores (net : SimulationImage Rows) : SimulationImage Rows :=
         | none => []
         | some s => storeOf net.packetIdentity (initialOwnedReferencesFor net n s) }
 
-/-- **The model image of the run** that starts in `x₀` with the image `im`. -/
-noncomputable def runImage (sides : Sides) (values : Values) (im : Image) (x₀ : State) : SimulationImage Rows :=
+/-- **The size to which the switches cut**, 0 if none does. The validator accepts one size for all ports. -/
+def headerSize (im : Image) : Nat :=
+  ((HostArm.wires im.switch_states.val).flatten.findSome? fun w => w.2.2.cut).elim 0 (·.val)
+
+/-- The queue of the switch LP marks when a packet leaves. -/
+def departs (im : Image) (id : Nat) : Bool :=
+  match nodeOf im id with
+  | some ⟨_, .switch, slot⟩ => ((HostArm.wires im.switch_states.val)[slot]?).any fun ws => ws.any (·.2.2.departs)
+  | _ => false
+
+/-- The model image without the cuts, which needs only what is known at the start. -/
+noncomputable def wholeImage (sides : Sides) (values : Values) (im : Image) (x₀ : State) : SimulationImage Rows :=
   let rows := imageRows values.sent im (caches x₀)
   withStores
     { stopTimeNs := im.stop_time_ns.val
@@ -116,32 +131,64 @@ noncomputable def runImage (sides : Sides) (values : Values) (im : Image) (x₀ 
       notifyFlows := (im.flows.val.filter sides.marked).map fun f =>
         ⟨f.id.val, f.source.val, f.target.val, chunkOf im f⟩
       armedTimers := HostArm.armedTimers
-      tcpSegments := fun _ => sentAt }
+      tcpSegments := fun _ => sentAt
+      markAtDeparture := departs im }
+
+/-- **The model image of the run** that starts in `x₀` with the image `im`. A packet is cut where the log of
+    the run first shows its header. -/
+noncomputable def runImage (sides : Sides) (values : Values) (im : Image) (x₀ : State) : SimulationImage Rows :=
+  CutMap.attach (wholeImage sides values im x₀) (headerSize im)
+    (Wiring.courseOf (wholeImage sides values im x₀) im (HostArm.pathsOf values.chosen)) values.source
 
 /-! ## What holds by definition -/
 
 variable {sides : Sides} {values : Values} {im : Image} {x₀ : State}
 
 /-- **The values of a run read only the nodes of the model image.** -/
-theorem values_of_nodes {HeapT M : Type} (facts : Reads Rows State SwitchArm.Facts (Option Hops) (Option spray.DecodedPath))
+theorem values_of_nodes {HeapT M : Type} (facts : Reads Rows State SwitchArm.Facts SideRecords (Option spray.DecodedPath))
     (events : List Raw) (log : List (Visit HeapT M State)) :
     valuesOf facts (runImage sides values im x₀) x₀ events log = valuesOf facts (nodesOnly im) x₀ events log := rfl
 
 /-- **`Open.listed`.** -/
 theorem runImage_listed : HostArm.Listed (runImage sides values im x₀) values.identity where
-  bytes known := by simp [runImage, withStores, packetOf, known]
-  packet known := by simp [runImage, withStores, packetOf, known]
+  bytes known := by simp [runImage, wholeImage, CutMap.attach, withStores, packetOf, known]
+  packet known := by simp [runImage, wholeImage, CutMap.attach, withStores, packetOf, known]
 
 /-- `Remote.armed`. -/
 theorem runImage_armed : (runImage sides values im x₀).armedTimers = HostArm.armedTimers := rfl
 
-/-- `Machine.oracle`. -/
-theorem runImage_oracle : DescriptorOracleWellFormed (runImage sides values im x₀) := fun p =>
-  ⟨by simp only [runImage, withStores, packetOf]; split <;> rfl, rfl⟩
+theorem runImage_id (p : Nat) : ((runImage sides values im x₀).packetIdentity p).id = p := by
+  change (packetOf values.identity p).id = p
+  unfold packetOf; split <;> rfl
+
+/-- `Machine.oracle`. `whole` is `valued_whole`. -/
+theorem runImage_oracle (whole : ∀ p t, values.identity p = some t → t.kind ≠ .roceTrimmed) :
+    DescriptorOracleWellFormed (runImage sides values im x₀) := fun p => by
+  refine ⟨runImage_id p, rfl, ?_⟩
+  change (packetOf values.identity p).kind ≠ _
+  unfold packetOf
+  split
+  · rename_i t known; exact whole p t known
+  · exact nofun
+
+/-- **The cuts of the model are the first cuts of the run**, for `Whole.cuts`. -/
+theorem runImage_cuts : CutMap (runImage sides values im x₀)
+    (Wiring.courseOf (runImage sides values im x₀) im (HostArm.pathsOf values.chosen)) values.source :=
+  CutMap.attached (headerSize im)
+
+/-- **A stored packet has a whole identity**, so the run names no header. -/
+theorem valued_whole {HeapT M : Type} {SPRAY : Bool} {net : Image} {fits : SwitchArm.Facts → Prop} {image : SimulationImage Rows}
+    {events : List Raw} {log : List (Visit HeapT M State)} (made : ∀ t, fits t → t.kind ≠ .roceTrimmed)
+    (p : Nat) (t : SwitchArm.Facts)
+    (known : (valuesOf (reads SPRAY net fits payloads) image x₀ events log).identity p = some t) : t.kind ≠ .roceTrimmed := by
+  rcases (identified_iff.mp known).2 with loaded | fit
+  · obtain ⟨e, _, rfl⟩ := Option.map_eq_some_iff.mp loaded
+    exact Facts.original_whole _ _
+  · exact made t fit
 
 /-- **Each timer token of the model is loaded at the start**, because no maker of a new
     packet may give it this kind (`unmade`). -/
-theorem runImage_tokens {HeapT M : Type} {facts : Reads Rows State SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)}
+theorem runImage_tokens {HeapT M : Type} {facts : Reads Rows State SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
     {events : List Raw} {log : List (Visit HeapT M State)} {p : Nat}
     (unmade : ∀ t : SwitchArm.Facts, facts.fits t → t.kind ≠ .rocePacingTimer)
     (token : ((runImage sides (valuesOf facts (nodesOnly im) x₀ events log) im x₀).packetIdentity p).kind =
@@ -167,7 +214,8 @@ theorem nodeOf_mem (ids : (im.nodes.val.map (·.id.val)).Nodup) {n : NodeDescrip
 /-- **The model image of the run is the Rust image.** `loaded` and `sent` are about the
     values of the run at its start. `zero` is the validator's check of a timer token. -/
 theorem runImage_imports (ids : (im.nodes.val.map (·.id.val)).Nodup)
-    (loaded : ∀ d ∈ imported im, values.identity d.id.val = some (factsOf d))
+    (loaded : ∀ d ∈ imported im, values.identity d.id.val = some ((factsOf d).original im))
+    (whole : ∀ p t, values.identity p = some t → t.kind ≠ .roceTrimmed)
     (sent : ∀ k, ∀ r ∈ imageRows values.sent im (caches x₀) k, ∀ p, r.busy = some p →
       r.sent = (imageTable im p).any Resident.marked)
     (tokens : Tokens im)
@@ -180,10 +228,12 @@ theorem runImage_imports (ids : (im.nodes.val.map (·.id.val)).Nodup)
     rw [nodeOf_mem ids mem]
     simp [here]
   events := rfl
-  ids p := (runImage_oracle p).1
+  ids := runImage_id
+  original p := (runImage_oracle whole p).2.2
+  copies := runImage_cuts.initial
   packets d mem := by
     change packetOf values.identity d.id.val = _
-    simp only [packetOf, loaded d mem]; rfl
+    simp only [packetOf, loaded d mem, originalOf, Facts.original_flow]; rfl
   bytes _ := rfl
   marked _ := rfl
   sent := sent
@@ -202,6 +252,9 @@ theorem runImage_imports (ids : (im.nodes.val.map (·.id.val)).Nodup)
         change (packetOf values.identity d.id.val).kind = _ at kind
         change (packetOf values.identity d.id.val).sizeBytes = 0
         simp only [packetOf, loaded d mem] at kind ⊢
+        have intact : (factsOf d).kind ≠ .roceTrimmed := fun is => by
+          simp only [Facts.original, is, ite_true] at kind; cases kind
+        rw [Facts.intact intact] at kind ⊢
         exact zero d (image_packet mem) kind
       rcases List.mem_append.mp pin with token | loose
       · cases here : im.host_states.val[slot]? with

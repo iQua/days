@@ -244,9 +244,9 @@ theorem validate_selective_receiver_admits {r : RoceGenerator} {s : RoceSelectiv
 theorem validate_selective_packet_rejects_legacy_feedback
     (pkt : PacketDescriptor) (g : FlowGeneratorState) (r : RoceGenerator)
     (s : RoceSelectiveSenderState) (peer : RoceSelectiveReceiverState)
-    (hkind : g.kind = .Roce r)
+    (cfg : Option trim.TrimConfig) (hkind : g.kind = .Roce r)
     (hlegacy : (∃ h, pkt.kind = .RoceAck h) ∨ (∃ h, pkt.kind = .RoceNack h)) :
-    validate.selective.packet pkt g s peer = ok (.Err validate.qp.PacketRefusal.Inconsistent) := by
+    validate.selective.packet pkt g s peer cfg = ok (.Err validate.qp.PacketRefusal.Inconsistent) := by
   unfold validate.selective.packet
   rw [hkind]
   rcases hlegacy with ⟨h, hp⟩ | ⟨h, hp⟩ <;> simp [hp]
@@ -254,9 +254,10 @@ theorem validate_selective_packet_rejects_legacy_feedback
 theorem validate_selective_packet_admits_data
     {pkt : PacketDescriptor} {g : FlowGeneratorState} {r : RoceGenerator}
     {s : RoceSelectiveSenderState} {peer : RoceSelectiveReceiverState} {hdr : RoceDataHeader}
+    (cfg : Option trim.TrimConfig)
     (hkind : g.kind = .Roce r) (hpk : pkt.kind = .RoceData hdr)
     (hmtu : 0 < r.pacer.mtu_bytes.val)
-    (hval : validate.selective.packet pkt g s peer = ok (.Ok ())) :
+    (hval : validate.selective.packet pkt g s peer cfg = ok (.Ok ())) :
     validDataPacket r.pacer.mtu_bytes.val r.pacer.total_bytes.val hdr.psn.val pkt.size_bytes.val = true ∧
     hdr.psn.val / r.pacer.mtu_bytes.val < s.high_ord.val := by
   unfold validate.selective.packet at hval
@@ -274,9 +275,10 @@ theorem validate_selective_packet_admits_data
 theorem validate_selective_packet_admits_ack
     {pkt : PacketDescriptor} {g : FlowGeneratorState} {r : RoceGenerator}
     {s : RoceSelectiveSenderState} {peer : RoceSelectiveReceiverState} {hdr : RoceSelectiveAckHeader}
+    (cfg : Option trim.TrimConfig)
     (hkind : g.kind = .Roce r) (hpk : pkt.kind = .RoceSelectiveAck hdr)
     (hmtu : 0 < r.pacer.mtu_bytes.val) (hw2 : s.reorder_packets.val ≤ maxReorderPackets)
-    (hval : validate.selective.packet pkt g s peer = ok (.Ok ())) :
+    (hval : validate.selective.packet pkt g s peer cfg = ok (.Ok ())) :
     pkt.size_bytes = peer.ack_size_bytes ∧
     hdr.acknowledgment.val ≤ peer.expected_psn.val ∧
     ∃ cackU trigU sackBaseU,
@@ -319,43 +321,79 @@ theorem validate_selective_packet_admits_ack
           · rfl
         exact ⟨hsz, hle, cackU, trigU, sackBaseU, vcack, hdec, hadd, hleg⟩
 
+/-- A header must name a sent packet. For a short last packet the
+descriptor cannot claim bytes that were never sent. -/
+theorem validate_selective_packet_admits_header
+    {pkt : PacketDescriptor} {g : FlowGeneratorState} {r : RoceGenerator}
+    {s : RoceSelectiveSenderState} {peer : RoceSelectiveReceiverState} {hdr : RoceTrimmedHeader}
+    {cfg : Option trim.TrimConfig}
+    (hkind : g.kind = .Roce r) (hpk : pkt.kind = .RoceTrimmed hdr)
+    (hmtu : 0 < r.pacer.mtu_bytes.val)
+    (hval : validate.selective.packet pkt g s peer cfg = ok (.Ok ())) :
+    ∃ c, cfg = some c ∧ hdr.psn.val < r.pacer.total_bytes.val ∧
+      hdr.psn.val % r.pacer.mtu_bytes.val = 0 ∧
+      hdr.psn.val / r.pacer.mtu_bytes.val < s.high_ord.val ∧
+      pkt.size_bytes.val = min c.size_bytes.val (r.pacer.total_bytes.val - hdr.psn.val) := by
+  unfold validate.selective.packet at hval
+  cases cfg with
+  | none => simp [hkind, hpk] at hval
+  | some c =>
+    simp only [hkind, hpk, ge_iff_le, UScalar.le_equiv] at hval
+    have lt : hdr.psn.val < r.pacer.total_bytes.val := by
+      by_contra h
+      simp [show r.pacer.total_bytes.val ≤ hdr.psn.val by omega] at hval
+    obtain ⟨rem, hr, vr⟩ := success (U64.rem_spec (x := hdr.psn) (y := r.pacer.mtu_bytes) (by omega))
+    obtain ⟨div, hd, vd⟩ := success (U64.div_spec (x := hdr.psn) (y := r.pacer.mtu_bytes) (by omega))
+    obtain ⟨left, hs, vs, _⟩ := success (U64.sub_spec (x := r.pacer.total_bytes) (y := hdr.psn) (by omega))
+    refine ⟨c, rfl, lt, ?_⟩
+    simp [Nat.not_le.mpr lt, hr, hd, hs, lift, ite_eq_iff, bne_iff_ne,
+      UScalar.eq_equiv, vr, vd, vs] at hval
+    exact hval
+
+private def fromTrim : RoceNackReason → Bool
+  | .Missing => false
+  | _ => true
+
+private theorem fromTrim_spec (r : RoceNackReason) :
+    core.cmp.PartialEq.ne.trait_default RoceNackReason.Insts.CoreCmpPartialEqRoceNackReason
+      r .Missing = ok (fromTrim r) := by
+  cases r <;> simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+    RoceNackReason.Insts.CoreCmpPartialEqRoceNackReason.eq, fromTrim] <;> decide
+
 theorem validate_selective_packet_admits_nack
     {pkt : PacketDescriptor} {g : FlowGeneratorState} {r : RoceGenerator}
     {s : RoceSelectiveSenderState} {peer : RoceSelectiveReceiverState} {hdr : RoceSelectiveNackHeader}
+    (cfg : Option trim.TrimConfig)
     (hkind : g.kind = .Roce r) (hpk : pkt.kind = .RoceSelectiveNack hdr)
     (hmtu : 0 < r.pacer.mtu_bytes.val)
-    (hval : validate.selective.packet pkt g s peer = ok (.Ok ())) :
+    (hval : validate.selective.packet pkt g s peer cfg = ok (.Ok ())) :
     pkt.size_bytes = peer.ack_size_bytes ∧
     hdr.acknowledgment.val < r.pacer.total_bytes.val ∧
     hdr.acknowledgment.val % r.pacer.mtu_bytes.val = 0 ∧
-    hdr.acknowledgment.val / r.pacer.mtu_bytes.val < s.high_ord.val := by
+    hdr.acknowledgment.val / r.pacer.mtu_bytes.val < s.high_ord.val ∧
+    (match hdr.reason with
+     | .Missing => hdr.retransmission = false
+     | _ => cfg.isSome ∧ hdr.acknowledged_bytes.val =
+         min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - hdr.acknowledgment.val)) := by
   unfold validate.selective.packet at hval
   simp only [hkind, hpk] at hval
   have hsz : pkt.size_bytes = peer.ack_size_bytes := by
     by_contra hne
     have hne' : (pkt.size_bytes != peer.ack_size_bytes) = true := by simp [hne]
     simp only [hne', ↓reduceIte] at hval; exact ok_err_ne_ok hval
-  simp only [hsz, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, ge_iff_le, UScalar.le_equiv] at hval
+  simp only [hsz, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, ge_iff_le, UScalar.le_equiv,
+    fromTrim_spec, bind_ok] at hval
   have hlt : hdr.acknowledgment.val < r.pacer.total_bytes.val := by
     by_contra hge
     simp only [show r.pacer.total_bytes.val ≤ hdr.acknowledgment.val by omega, ↓reduceIte] at hval
     exact ok_err_ne_ok hval
-  obtain ⟨rem, hrem, vrem⟩ := success (U64.rem_spec (x := hdr.acknowledgment) (y := r.pacer.mtu_bytes) (by omega))
-  simp only [show ¬ r.pacer.total_bytes.val ≤ hdr.acknowledgment.val by omega,
-    ↓reduceIte, hrem, bind_ok] at hval
-  have hmod0 : hdr.acknowledgment.val % r.pacer.mtu_bytes.val = 0 := by
-    by_contra hnz
-    have hne' : (rem != 0#u64) = true := by
-      simp only [bne_iff_ne, ne_eq, UScalar.eq_equiv, vrem, show (0#u64).val = 0 from rfl]; exact hnz
-    simp only [hne', ↓reduceIte] at hval; exact ok_err_ne_ok hval
-  have hrem_f : (rem != 0#u64) = false := by
-    simp only [bne_eq_false_iff_eq, UScalar.eq_equiv, vrem, show (0#u64).val = 0 from rfl]; exact hmod0
-  obtain ⟨q, hq, vq⟩ := success (U64.div_spec (x := hdr.acknowledgment) (y := r.pacer.mtu_bytes) (by omega))
-  simp only [hrem_f, Bool.false_eq_true, ↓reduceIte, hq, bind_ok, vq] at hval
-  have hqlt : hdr.acknowledgment.val / r.pacer.mtu_bytes.val < s.high_ord.val := by
-    by_contra hge
-    simp only [show s.high_ord.val ≤ hdr.acknowledgment.val / r.pacer.mtu_bytes.val by omega, ↓reduceIte] at hval
-    exact ok_err_ne_ok hval
-  exact ⟨hsz, hlt, hmod0, hqlt⟩
+  obtain ⟨rem, hr, vr⟩ := success (U64.rem_spec (x := hdr.acknowledgment) (y := r.pacer.mtu_bytes) (by omega))
+  obtain ⟨div, hd, vd⟩ := success (U64.div_spec (x := hdr.acknowledgment) (y := r.pacer.mtu_bytes) (by omega))
+  obtain ⟨left, hs, vs, _⟩ := success (U64.sub_spec (x := r.pacer.total_bytes) (y := hdr.acknowledgment) (by omega))
+  refine ⟨hsz, hlt, ?_⟩
+  cases reason : hdr.reason <;> cases retrans : hdr.retransmission <;>
+    simp [reason, retrans, fromTrim, Option.isSome_iff_ne_none, Nat.not_le.mpr hlt, core.option.Option.is_none, hr, hd, hs, lift,
+      ite_eq_iff, bne_iff_ne, UScalar.eq_equiv, vr, vd, vs] at hval ⊢ <;>
+    grind
 
 end SelectiveProof

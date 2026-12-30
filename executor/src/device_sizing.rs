@@ -245,6 +245,46 @@ pub(crate) struct PlanDimensions {
     pub scheduler: usize,
 }
 
+/// The second bank uses the same ring operations as the ordinary queues. A host has no
+/// high FIFO, so its row needs only metadata and no records.
+pub(crate) fn queue_rows(image: &SimulationImage) -> usize {
+    image.nodes.len() * if image.trim_config().is_some() { 2 } else { 1 }
+}
+
+pub(crate) fn append_high_queues(
+    image: &SimulationImage,
+    capacities: &mut Vec<usize>,
+    aggregate: &[usize],
+    minimum: &[u64],
+    limit: Option<usize>,
+    cap: Option<usize>,
+    floor: usize,
+) {
+    let Some(config) = image.trim_config() else {
+        return;
+    };
+    capacities.extend(image.nodes.iter().map(|node| {
+        if node.kind == NodeKind::Host {
+            return 0;
+        }
+        let Some(port) = image.switch_states[node.state_slot as usize]
+            .queues
+            .first()
+            .and_then(|q| q.trim_state())
+        else {
+            return 0;
+        };
+        let lp = node.id.0 as usize;
+        let size = minimum[lp].min(config.size_bytes).max(1);
+        let by_bytes = usize::try_from(config.control_capacity_bytes / size).unwrap_or(usize::MAX);
+        let bound = aggregate[lp]
+            .min(by_bytes)
+            .min(cap.unwrap_or(usize::MAX))
+            .max(1);
+        limit.unwrap_or(bound).max(floor).max(port.high.len())
+    }));
+}
+
 impl PlanDimensions {
     pub(crate) fn plane_words(
         &self,
@@ -261,7 +301,7 @@ impl PlanDimensions {
             checked_product(image.links.len().max(1), LINK_WORDS, "link plane")?,
             checked_product(nodes, ARENA_META_WORDS, "FEL metadata plane")?,
             checked_product(self.fel_slots, EVENT_WORDS, "FEL record plane")?.max(1),
-            checked_product(nodes, QUEUE_META_WORDS, "queue metadata plane")?,
+            checked_product(queue_rows(image), QUEUE_META_WORDS, "queue metadata plane")?,
             checked_product(self.queue_slots, EVENT_WORDS, "queue record plane")?.max(1),
             checked_product(nodes, EVENT_WORDS, "in-service plane")?.max(1),
             checked_product(self.outbox_slots, EVENT_WORDS, "outbox plane")?.max(1),
@@ -601,7 +641,8 @@ pub fn size_default_device_plan(
                                 usize::try_from(queue.queue_capacity_packets).unwrap_or(usize::MAX),
                             );
                         }
-                        crate::DropMarkPolicy::EcnRamp(policy) => {
+                        crate::DropMarkPolicy::EcnRamp(policy)
+                        | crate::DropMarkPolicy::EcnRampAtDeparture(policy) => {
                             queue_capacities[slot] = ecn_queue_packet_bound(
                                 aggregate_queue_packets[slot],
                                 policy,
@@ -625,6 +666,15 @@ pub fn size_default_device_plan(
         .and_then(|slots| slots.checked_add(notify_sources))
         .ok_or_else(|| sizing_error("fallback FEL slots overflow usize"))?;
     let legacy_heap_event_slots = checked_sum(&legacy_fel_capacities, "legacy FEL slots")?;
+    append_high_queues(
+        image,
+        &mut queue_capacities,
+        &aggregate_queue_packets,
+        &minimum_queue_packet_bytes,
+        None,
+        None,
+        0,
+    );
     let queue_slots = checked_sum(&queue_capacities, "queue slots")?;
     let mut channel_capacities = derived_channel_stream_capacities(image, &context)?;
     if let Some(notify) = &notify {
@@ -670,7 +720,11 @@ pub fn size_default_device_plan(
         });
     let words = PlanDimensions {
         control: CONTROL_WORDS,
-        params: if image.spray.is_some() || has_hpcc {
+        params: if image.trim_config().is_some() || image.marks_at_departure() {
+            44
+        } else if image.has_sack() {
+            42
+        } else if image.spray.is_some() || has_hpcc {
             // Metal places the shared spray and HPCC word at 40 (41 words) and CUDA at 36 (37).
             PARAM_WORDS.max(41)
         } else {
@@ -696,7 +750,7 @@ pub fn size_default_device_plan(
         .as_ref()
         .is_some_and(|concurrency| concurrency.has_stages());
     let tcp_words = packed_tcp_state_words(image, has_stages, &flow_data_counts, &context)?;
-    let hpcc_words = if has_hpcc {
+    let hpcc_words = if has_hpcc || image.has_sack() {
         let fel_caps = vec![fallback_fel_event_slots / node_count.max(1); node_count];
         let remote_caps = vec![0_usize; node_count];
         crate::device_hpcc::plan_hpcc_region(
@@ -851,7 +905,7 @@ impl<'a> CapacityContext<'a> {
             {
                 continue;
             }
-            let class = usize::from(!packet.kind.is_data());
+            let class = usize::from(!packet.kind.travels_forward());
             update_minimum_packet_size(
                 &mut minimum_packet_sizes[packet.flow.0 as usize][class],
                 packet.size_bytes,
@@ -984,7 +1038,7 @@ pub(crate) fn flow_packet_counts(
         if !crate::device_sizing::initial_packet_is_routed(packet) {
             continue;
         }
-        let counts = if packet.kind.is_data() {
+        let counts = if packet.kind.travels_forward() {
             &mut data_counts
         } else {
             &mut feedback_counts
@@ -1084,7 +1138,7 @@ fn packed_tcp_state_words(
     const LEDGER_META_WORDS: usize = crate::tcp_ledger_ring::TCP_LEDGER_META_WORDS;
     const LEDGER_RECORD_WORDS: usize = crate::tcp_ledger_ring::TCP_LEDGER_RECORD_WORDS;
     let flow_count = image.flows.len();
-    let receiver_range_slots = image
+    let receiver_range_words = image
         .host_states
         .iter()
         .flat_map(|state| &state.tcp_receivers)
@@ -1093,9 +1147,15 @@ fn packed_tcp_state_words(
             let bound = context
                 .tcp_generator(flow)
                 .map_or(1, |tcp| tcp_receiver_range_bound(tcp, data_counts[flow]));
-            total
-                .checked_add(bound.max(receiver.out_of_order.len()))
-                .ok_or_else(|| sizing_error("TCP receiver range slots overflow usize"))
+            let words = match crate::device_sack::resident(image, receiver.flow) {
+                Some(n) => crate::device_sack::words(bound.max(n)),
+                None => bound
+                    .max(receiver.out_of_order.len())
+                    .checked_mul(TCP_RANGE_WORDS),
+            };
+            words
+                .and_then(|n| total.checked_add(n))
+                .ok_or_else(|| sizing_error("TCP receiver range words overflow usize"))
         })?;
     let ledger = crate::tcp_ledger::seed_image(image).map_err(|conflict| {
         sizing_error(format!(
@@ -1107,6 +1167,9 @@ fn packed_tcp_state_words(
         ))
     })?;
     let ledger_record_slots = (0..image.flows.len()).try_fold(0_usize, |total, flow| {
+        if image.sack_sender(crate::FlowId(flow as u64)).is_some() {
+            return Ok(total);
+        }
         let resident = ledger
             .get(&crate::FlowId(flow as u64))
             .map_or(0, BTreeMap::len);
@@ -1128,7 +1191,7 @@ fn packed_tcp_state_words(
     // word, then append the stage and RoCE regions.
     let packed = [
         checked_product(flow_count, TCP_RECEIVER_WORDS, "TCP receiver rows")?,
-        checked_product(receiver_range_slots, TCP_RANGE_WORDS, "TCP receive ranges")?,
+        receiver_range_words,
         checked_product(flow_count, LEDGER_META_WORDS, "TCP ledger metadata")?,
         checked_product(
             ledger_record_slots,
@@ -1450,9 +1513,12 @@ pub(crate) fn tcp_execution_transition_bound(
             .saturating_sub(tcp.next_sequence)
             .div_ceil(tcp.mss_bytes.max(1)),
     );
-    let total_packets = fresh
-        .saturating_add(triggers.saturating_mul(2))
-        .saturating_mul(2);
+    let attempts = if image.sack_sender(generator.flow).is_some() {
+        crate::validate::sack::attempts(&tcp, horizon_span)
+    } else {
+        fresh.saturating_add(triggers.saturating_mul(2))
+    };
+    let total_packets = attempts.saturating_mul(2);
     let extra_packets = total_packets.saturating_sub(already_budgeted_future as u128);
 
     let hops = flow.route.len().max(flow.reverse_route.len()) as u128;
@@ -1761,7 +1827,7 @@ fn add_flow_route_capacities(
         return;
     }
     let flow = &image.flows[flow_index];
-    for (link_id, target) in image.route_hops(flow, !packet_kind.is_data()) {
+    for (link_id, target) in image.route_hops(flow, !packet_kind.travels_forward()) {
         let target_slot = target.0 as usize;
         let burst = flow_link_fel_bound(
             image,
@@ -1782,16 +1848,20 @@ fn add_flow_route_capacities(
         if image.nodes[target_slot].kind == NodeKind::Switch {
             capacities.aggregate_queue_packets[target_slot] =
                 capacities.aggregate_queue_packets[target_slot].saturating_add(packet_count);
-            let class = usize::from(!packet_kind.is_data());
+            let class = usize::from(!packet_kind.travels_forward());
             capacities.minimum_queue_packet_bytes[target_slot] = capacities
                 .minimum_queue_packet_bytes[target_slot]
                 .min(context.minimum_packet_sizes[flow_index][class]);
             let queue = image.switch_states[image.nodes[target_slot].state_slot as usize]
                 .queues
                 .first();
-            let contribution = if queue
-                .is_some_and(|queue| matches!(queue.drop_mark, crate::DropMarkPolicy::EcnRamp(_)))
-            {
+            let contribution = if queue.is_some_and(|queue| {
+                matches!(
+                    queue.drop_mark,
+                    crate::DropMarkPolicy::EcnRamp(_)
+                        | crate::DropMarkPolicy::EcnRampAtDeparture(_)
+                )
+            }) {
                 let link = image.links[link_id.0 as usize];
                 horizon_queue_packet_bound(
                     packet_count,
@@ -1826,7 +1896,7 @@ fn flow_link_serialization_ns(
         return 0;
     }
     let minimum_size =
-        context.minimum_packet_sizes[flow_index][usize::from(!packet_kind.is_data())];
+        context.minimum_packet_sizes[flow_index][usize::from(!packet_kind.travels_forward())];
     serialization_time_ns(minimum_size, image.links[link_id.0 as usize].rate_bps)
         .expect("lowered GPU image has positive finite serialization intervals")
 }
@@ -1882,8 +1952,9 @@ fn flow_link_round_bound(
             let queue = image.switch_states[source.state_slot as usize]
                 .queues
                 .first();
-            let current = queue.map_or(0, |queue| queue.queue.len());
+            let current = queue.map_or(0, |queue| queue.waiting().count());
             let capacity = queue
+                .filter(|queue| queue.trim_state().is_none())
                 .map(|queue| queue.queue_capacity_packets)
                 .filter(|capacity| *capacity != 0)
                 .and_then(|capacity| usize::try_from(capacity).ok())
@@ -1970,7 +2041,7 @@ fn derived_channel_stream_capacities(
             if packet_count == 0 {
                 continue;
             }
-            for (link_id, target) in image.route_hops(flow, !packet_kind.is_data()) {
+            for (link_id, target) in image.route_hops(flow, !packet_kind.travels_forward()) {
                 let channel = channels.get(&(link_id, target)).copied().ok_or_else(|| {
                     sizing_error(format!(
                         "no stream classification for link {link_id:?} to node {target:?}"

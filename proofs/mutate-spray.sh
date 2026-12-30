@@ -4,15 +4,15 @@
 set -euo pipefail
 if [[ $# == 0 ]]; then
   failed=0
-  for case_name in permute_epoch omit_channel feedback_skip saturated_cmp gbn_admit reply_direction; do
+  for case_name in permute_epoch omit_channel feedback_skip saturated_cmp gbn_admit reply_direction static_gbn; do
     "$0" "$case_name" || failed=1
   done
   exit $failed
 fi
 
 case "$#:$1" in
-  1:permute_epoch|1:omit_channel|1:feedback_skip|1:saturated_cmp|1:gbn_admit|1:reply_direction) group=Time ;;
-  *) echo "usage: $0 [permute_epoch|omit_channel|feedback_skip|saturated_cmp|gbn_admit|reply_direction]" >&2; exit 2 ;;
+  1:permute_epoch|1:omit_channel|1:feedback_skip|1:saturated_cmp|1:gbn_admit|1:reply_direction|1:static_gbn) group=Time ;;
+  *) echo "usage: $0 [permute_epoch|omit_channel|feedback_skip|saturated_cmp|gbn_admit|reply_direction|static_gbn]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=compiler-mutation.sh
@@ -21,6 +21,10 @@ core=executor/src/spray.rs
 val=executor/src/validate/spray.rs
 
 case "$1" in
+  static_gbn)
+    mutate static_gbn "$val" Admit.validate_static_neighbor \
+      'if matches!(config.mode, SprayMode::Static) && sf.plb.is_none() {' \
+      'if matches!(config.mode, SprayMode::Static) && sf.plb.is_none() && !is_roce_gbn {' '' ;;
   reply_direction)
     mutate reply_direction "$core" Path.slots_refines \
       'if reply { (dst, src) } else { (src, dst) }' \

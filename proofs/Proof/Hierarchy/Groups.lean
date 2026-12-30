@@ -67,6 +67,7 @@ def Fixture.key (c : Fixture) : CollectiveProof.Key where
   after := afterOf c.group.after
   shape := some (.Hierarchy c.grid)
   chunk := .EqualRemainderLast
+  rendezvous := none
 
 def layout : Layout := ⟨vec [], vec [], vec []⟩
 

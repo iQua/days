@@ -63,11 +63,23 @@ theorem HostCopy.row {a b : image.HostState} (h : HostCopy a b) (bits : SentBits
   obtain ⟨eq, same⟩ := h
   rw [eq]; simp [HostArm.row, HostArm.erase, same]
 
+/-- A clone can move the wrap point of the high FIFO independently.
+All the projections read the queue in logical order. -/
+theorem copied_control (c : Option image.SwitchLinkControl) :
+    let d := c.map Cloned.copiedControl
+    unrecorded d = unrecorded c ∧ Completion.high d = Completion.high c ∧
+      recordsOf d = recordsOf c ∧ optionsOf d = optionsOf c := by
+  rcases c with _ | (_ | _ | _ | _ | _ | _ | s) <;>
+    simp [Cloned.copiedControl, unrecorded, Completion.high, recordsOf, optionsOf, highView, Cloned.copiedTrim]
+  cases s.trim <;> exact ⟨rfl, rfl⟩
+
 theorem QueueCopy.fields {a b : image.SwitchQueueState} (h : QueueCopy a b) :
     b.queue.contents = a.queue.contents ∧ b.in_service = a.in_service ∧
-      b.tx_ready_pending = a.tx_ready_pending ∧ b.pfc = a.pfc ∧ erase b = erase a := by
+      b.tx_ready_pending = a.tx_ready_pending ∧ b.pfc = a.pfc.map Cloned.copiedControl ∧
+      erase b = erase a := by
   obtain ⟨eq, same⟩ := h
-  refine ⟨same, ?_, ?_, ?_, ?_⟩ <;> rw [eq] <;> rfl
+  refine ⟨same, ?_, ?_, ?_, ?_⟩ <;> rw [eq]
+  simp [erase, (copied_control a.pfc).1]
 
 theorem SwitchCopy.row {a b : image.SwitchState} (h : SwitchCopy a b) (bits : SentBits)
     (bytes : Slice (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrders)
@@ -87,7 +99,10 @@ theorem SwitchCopy.row {a b : image.SwitchState} (h : SwitchCopy a b) (bits : Se
   · rename_i head _
     obtain ⟨contents, busy, wake, control, _⟩ := head.fields
     rw [shape, shape'] at erased
-    simp [SwitchArm.row, shape, shape', contents, busy, wake, control] at erased ⊢
+    have high := fun c => (copied_control c).2.1
+    have int := fun c => (copied_control c).2.2.1
+    have sack := fun c => (copied_control c).2.2.2
+    simp [SwitchArm.row, shape, shape', Completion.waitingPackets, contents, busy, wake, control, high, int, sack] at erased ⊢
     exact erased
 
 theorem mapped {α β : Type} {R : α → α → Prop} {l m : List α} (all : List.Forall₂ R l m)
@@ -122,12 +137,82 @@ theorem Starts.rows (h : Starts im mode x) (k : NodeKind) :
     rw [h.image]
     exact mapped h.switches _ fun i a b copy => copy.row ..
 
-theorem Starts.table' (h : Starts im mode x) : (store bits).table x = imageTable im := by
-  funext p
-  change (packets x p).map resident = _
+theorem Starts.current (h : Starts im mode x) (p : Nat) :
+    (packets x p).map resident = imageTable im p := by
   rw [h.table]
   simp only [initial, imageTable, Option.map_map]
   rfl
+
+theorem Starts.table' (h : Starts im mode x) : (store bits).table x = imageTable im := by
+  refine congrArg₂ Model.Table.mk (funext h.current) ?_
+  funext p
+  change (packets x p).map (active x p) = (imageTable im p).map Resident.seen
+  rw [← h.current]
+  cases packets x p with
+  | none => rfl
+  | some e => exact congrArg some (active_zero (h.clean p))
+
+/-- A completion already present in the image sends that imported descriptor. -/
+structure InitialFrames (im : Image) (net : SimulationImage (family (Role HostArm.Kept))) : Prop where
+  header : ∀ d ∈ imported im, (factsOf d).kind = .roceTrimmed → ∀ t, net.trimming = some t →
+    (net.packetIdentity d.id.val).header t.sizeBytes = copyOf d.id.val d
+  complete : ∀ b ∈ net.initialEvents, b.kind = .txComplete → ∀ d ∈ imported im, d.id.val = b.payload →
+    net.wirePacket b = copyOf b.payload d
+
+/-- A later cut has no effect on the descriptor loaded at startup. -/
+def initialCopy (net : SimulationImage (family (Role HostArm.Kept))) (p : Nat) : PacketIdentity :=
+  match net.trimming with
+  | none => net.packetIdentity p
+  | some t => if t.cut p == some .imported then (net.packetIdentity p).header t.sizeBytes
+    else net.packetIdentity p
+
+theorem InitialFrames.of_entries (initial : InitialCopiesValid net) (oracle : DescriptorOracleWellFormed net)
+    (entries : ∀ d ∈ imported im, initialCopy net d.id.val = copyOf d.id.val d) :
+    InitialFrames im net := by
+  refine ⟨?_, ?_⟩
+  · intro d mem kind t setting
+    have eq := entries d mem
+    simp only [initialCopy, setting] at eq
+    split at eq
+    · exact eq
+    · exact absurd ((congrArg PacketIdentity.kind eq).trans kind) (oracle _).2.2
+  intro b mem done d known id
+  have eq := entries d known
+  rw [id] at eq
+  rw [← eq]
+  unfold InitialCopiesValid at initial
+  unfold SimulationImage.wirePacket SimulationImage.copyAt initialCopy
+  cases ht : net.trimming with
+  | none => rfl
+  | some t =>
+    rw [ht] at initial
+    rw [(initial.2.2.1 b mem (by rw [done]; decide)).2.1]
+
+theorem Starts.copies (h : Starts im mode x) (initial : InitialCopiesValid net)
+    (frames : InitialFrames im net)
+    (fallback : (n : NodeDescriptor) → RoleState (family (Role HostArm.Kept)) n.kind) :
+    SavedCopies net x (prepared net fallback) := by
+  refine ⟨fun p _ _ nz => absurd (h.clean p) nz, fun b mem done e stored => ?_, fun b mem done marked => ?_, ?_⟩
+  · rw [transmitted_zero (h.clean _)]
+    change Start.packets x b.payload = some e at stored
+    rw [h.table] at stored
+    obtain ⟨d, found, rfl⟩ := Option.map_eq_some_iff.mp stored
+    exact frames.complete b mem done d (List.mem_of_find?_eq_some found) (by simpa using List.find?_some found)
+  · unfold InitialCopiesValid at initial
+    cases ht : net.trimming with
+    | none => simp [SimulationImage.headerAt, SimulationImage.cut, ht] at marked
+    | some t =>
+      rw [ht] at initial
+      obtain ⟨_, atOrigin, role⟩ := initial.2.2.1 b mem (by rw [done]; decide)
+      rw [atOrigin] at marked
+      exact (role (beq_iff_eq.mp marked)).1
+  · intro p e stored
+    change Start.packets x p = some e at stored
+    rw [h.table] at stored
+    obtain ⟨d, found, rfl⟩ := Option.map_eq_some_iff.mp stored
+    have id : d.id.val = p := by simpa using List.find?_some found
+    subst p
+    exact frames.header d (List.mem_of_find?_eq_some found)
 
 /-- **The arena of the returned state is the image's.** -/
 theorem Starts.arena (h : Starts im mode x) (projects : Projects bits im (caches x) net) :
@@ -247,7 +332,7 @@ theorem production_new {q last : Queue HeapT M} {final : State} {y : Y}
     {arms : model.TransitionHandler → Body (family (Role HostArm.Kept))}
     (each : ∀ h, Arm buf net (arms h) c.marks h)
     (nodes : d.nodes.val = im.nodes.val) (stop : d.stop.val = net.stopTimeNs)
-    (static : StaticImageWellFormed net) (roles : InitialEventsRoleCorrect net)
+    (static : StaticImageWellFormed net) (roles : InitialEventsRoleCorrect net) (frames : InitialFrames im net)
     (fallback : (n : NodeDescriptor) → RoleState (family (Role HostArm.Kept)) n.kind)
     (machine : Sound net (prepared net fallback) ∧ OnCourse net course (prepared net fallback) ∧
       Ticking net (prepared net fallback) ∧ Issued net (counters HostArm.payloads) (prepared net fallback) ∧
@@ -265,7 +350,10 @@ theorem production_new {q last : Queue HeapT M} {final : State} {y : Y}
     (starts.arena projects) ?_ ?_ startup memory ran
   · rw [held]; exact starts.unused.timers
   · rw [rest']
-    refine ⟨starts.range projects owned, starts.real one, ?_, machine⟩
+    obtain ⟨sound, on, ticks, issued, lines, here⟩ := machine
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, initial⟩ := static
+    refine ⟨starts.range projects owned, starts.real one, ?_, sound, on, ticks, issued,
+      ⟨lines, starts.copies initial frames fallback⟩, here⟩
     intro r mem
     rw [starts.rows] at mem
     exact configured r mem

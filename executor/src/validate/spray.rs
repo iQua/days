@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::plb;
 use crate::scalar::indexed_lookup;
 use crate::spray::{
     SprayConfig, SprayFabric, SprayFabricKind, SprayFlowState, SprayImage, SprayMode,
@@ -16,8 +17,8 @@ use crate::spray::{
 };
 use crate::{
     Event, EventKind, FlowDescriptor, FlowGeneratorKind, LinkDescriptor, LinkId, NodeDescriptor,
-    NodeId, NodeKind, PacketDescriptor, PacketKind, PayloadId, SimulationImage, SwitchState,
-    ValidationError,
+    NodeId, NodeKind, PacketDescriptor, PacketKind, PayloadId, SimulationImage, SwiftGenerator,
+    SwitchState, ValidationError,
 };
 
 /// Pure admission check for one flow's spray state against `config` and `fabric`.
@@ -29,13 +30,20 @@ pub fn validate_flow_spray_state(
     is_roce_gbn: bool,
     min_pending_time_ns: Option<u64>,
 ) -> bool {
+    if matches!(config.mode, SprayMode::Static) && sf.plb.is_none() {
+        return sf.src_slot == 0
+            && sf.dst_slot == 0
+            && sf.flow_key == 0
+            && sf.send_ordinal == 0
+            && sf.feedback.is_none();
+    }
     if is_roce_gbn {
         return false;
     }
     if route_is_empty {
-        return !sf.routed && sf.send_ordinal == 0 && sf.feedback.is_none();
+        return !sf.routed() && sf.send_ordinal == 0 && sf.feedback.is_none() && sf.plb.is_none();
     }
-    if !sf.routed {
+    if !sf.routed() {
         return false;
     }
     let src_slot = sf.src_slot as usize;
@@ -48,7 +56,15 @@ pub fn validate_flow_spray_state(
     if candidate_count(fabric.kind, fabric.param_a, fabric.param_b, src_sw, dst_sw) == 0 {
         return false;
     }
+    if let Some(row) = &sf.plb {
+        return sf.feedback.is_none()
+            && sf.send_ordinal == 0
+            && plb::config_valid(row.config)
+            && plb::state_valid(row.config, row.state)
+            && row.state.moves < u64::MAX;
+    }
     match config.mode {
+        SprayMode::Static => false,
         SprayMode::Feedback => match &sf.feedback {
             Some(fb) => feedback_fifo_valid(
                 fb,
@@ -258,12 +274,18 @@ pub(super) fn choice(plan: &SprayImage, packet: &PacketDescriptor) -> Result<boo
     let Some(flow) = plan.flows.get(packet.flow.0 as usize) else {
         return Ok(false);
     };
-    if !flow.routed || !packet_needs_spray_choice(packet.kind) {
+    if !flow.routed() || !packet_needs_spray_choice(packet.kind) {
         return Ok(false);
     }
     let Some(value) = lookup_packet_choice(&plan.packet_choices, packet.id) else {
         return Err(ChoiceRefusal::Missing);
     };
+    if flow.plb.is_some() {
+        if value >= plb::LABEL_COUNT {
+            return Err(ChoiceRefusal::Outside(value, plb::LABEL_COUNT));
+        }
+        return Ok(true);
+    }
     let paths = candidate_count(
         plan.fabric.kind,
         plan.fabric.param_a,
@@ -280,13 +302,19 @@ pub(super) fn choice(plan: &SprayImage, packet: &PacketDescriptor) -> Result<boo
     Ok(true)
 }
 
-/// The rules of a spray plan as a whole. A run has one set of handlers: for Swift, for HPCC or for
-/// spraying.
-fn plan(image: &SimulationImage, plan: &SprayImage) -> Result<(), &'static str> {
-    if crate::scalar::image_has_swift(image) {
-        return Err("an image cannot combine Swift with per-packet spraying");
+/// Validate the fabric shared by per-packet spraying and labelled flows.
+fn plan(im: &SimulationImage, plan: &SprayImage) -> Result<(), &'static str> {
+    let has_plb = im.has_plb();
+    if has_plb {
+        if crate::device_pfc::image_has_credit(im) {
+            return Err("PLB does not support link credits");
+        }
+    } else if matches!(plan.config.mode, SprayMode::Static) {
+        return Err("static path tables require a PLB flow");
+    } else if crate::scalar::image_has_swift(im) {
+        return Err("Swift under Spray requires PLB");
     }
-    if crate::scalar::image_has_hpcc(image) {
+    if crate::scalar::image_has_hpcc(im) {
         return Err("an image cannot combine HPCC with per-packet spraying");
     }
     if !config_valid(plan.config) {
@@ -298,13 +326,38 @@ fn plan(image: &SimulationImage, plan: &SprayImage) -> Result<(), &'static str> 
     if !fabric_shape_valid(&plan.fabric) {
         return Err("invalid spray fabric dimensions or link-table lengths");
     }
-    if plan.fabric.host_switch.len() != image.host_states.len() {
+    if plan.fabric.host_switch.len() != im.host_states.len() {
         return Err("spray fabric host table length disagrees with host_states");
     }
-    if plan.flows.len() != image.flows.len() {
+    if plan.flows.len() != im.flows.len() {
         return Err("spray flow table length disagrees with image.flows");
     }
     Ok(())
+}
+
+/// The settings, the keys and the counters of a row of PLB. `seed` is that of the sender's random
+/// numbers.
+pub(super) fn labelled_row(
+    image_seed: u64,
+    fabric: &SprayFabric,
+    flow: &SprayFlowState,
+    row: &plb::PlbFlow,
+    sender: &SwiftGenerator,
+    seed: u64,
+) -> bool {
+    let (src, dst) = (row.src_host, row.dst_host);
+    let slots = (flow.src_slot as usize, flow.dst_slot as usize);
+    // The last ACK skips PLB. Each earlier packet can add at most one
+    // to moves + acked, including a round closed by a repeated ACK.
+    let remaining = (sender.total_bytes - sender.snd_una).saturating_sub(1) / sender.mtu_bytes;
+    let accepted = plb::accept(row.config, true, Some(fabric), slots.0, slots.1);
+    let key = crate::spray::flow_key(image_seed, seed, crate::spray::DIR_FORWARD, src, dst);
+    accepted.is_ok()
+        && flow.flow_key == key
+        && row.feedback_key == plb::feedback_key(image_seed, seed, src, dst)
+        && (row.state.acked as u64) < sender.max_cwnd_packets
+        && row.state.moves as u128 + row.state.acked as u128 + (remaining as u128)
+            < u64::MAX as u128
 }
 
 /// Validates every `SimulationImage::spray` invariant: config, fabric coordinates and physical
@@ -327,6 +380,7 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
 
     // Identify any Go-Back-N RoCE queue pair flows (refused under per-packet spraying).
     let mut gbn_roce_flows = BTreeSet::new();
+    let mut labelled = 0;
     for host in &image.host_states {
         if let Some(receivers) = host.roce_receivers.as_deref() {
             for receiver in receivers {
@@ -334,6 +388,30 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
             }
         }
         for generator in &host.generators {
+            let sf = &spray.flows[generator.flow.0 as usize];
+            if let Some(row) = &sf.plb {
+                labelled += 1;
+                let FlowGeneratorKind::Swift(sender) = &generator.kind else {
+                    return Err(ValidationError::new("PLB requires a Swift sender"));
+                };
+                if !labelled_row(
+                    image.seed,
+                    &spray.fabric,
+                    sf,
+                    row,
+                    sender,
+                    generator.rng_state,
+                ) {
+                    return Err(ValidationError::new(format!(
+                        "invalid PLB settings, keys or counters for flow {:?}",
+                        generator.flow
+                    )));
+                }
+            } else if matches!(generator.kind, FlowGeneratorKind::Swift(_))
+                && !matches!(spray.config.mode, SprayMode::Static)
+            {
+                return Err(ValidationError::new("Swift under Spray requires PLB"));
+            }
             if matches!(generator.kind, FlowGeneratorKind::Roce(_))
                 && host.selective_sender(generator.flow).is_none()
             {
@@ -344,6 +422,12 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
 
     for (idx, flow) in image.flows.iter().enumerate() {
         let sf = &spray.flows[idx];
+        if sf.plb.is_some() {
+            if labelled == 0 {
+                return Err(ValidationError::new("PLB flow has no Swift sender"));
+            }
+            labelled -= 1;
+        }
         let is_gbn = gbn_roce_flows.contains(&flow.id);
         let src_node = image
             .nodes
@@ -361,6 +445,12 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
             is_gbn,
             first,
         ) {
+            if sf.plb.is_some() {
+                return Err(ValidationError::new(format!(
+                    "invalid PLB state for flow {:?}",
+                    flow.id
+                )));
+            }
             if is_gbn && !flow.route.is_empty() {
                 return Err(ValidationError::new(format!(
                     "sprayed reliable RoCE flow {:?} requires selective recovery (R25)",
@@ -372,7 +462,7 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
                 flow.id
             )));
         }
-        if !sf.routed {
+        if !sf.routed() {
             continue;
         }
         let route = flow.route.as_slice();
@@ -531,11 +621,14 @@ fn validate_fabric_links(
 /// Whether a live injected packet of a routed sprayed flow carries a spray choice
 /// (either a forward sprayed data packet or an echoed feedback packet).
 pub(crate) const fn packet_needs_spray_choice(kind: PacketKind) -> bool {
-    kind.is_data()
+    kind.travels_forward()
         || matches!(
             kind,
             PacketKind::Feedback
                 | PacketKind::TcpAck(_)
+                | PacketKind::SwiftAck(_)
+                | PacketKind::SwiftNack(_)
+                | PacketKind::SwiftResourceNack(_)
                 | PacketKind::RoceSelectiveAck(_)
                 | PacketKind::RoceSelectiveNack(_)
                 | PacketKind::RoceNsccAck(_)
@@ -557,7 +650,7 @@ fn validate_live_packet_choices(
     }
     for switch in &image.switch_states {
         for queue in &switch.queues {
-            injected.extend(queue.queue.iter().copied());
+            injected.extend(queue.waiting());
             if let Some(id) = queue.in_service {
                 injected.insert(id);
             }
@@ -617,7 +710,7 @@ pub(super) fn live_sprayed_path(
 pub(super) fn is_sprayed_packet(image: &SimulationImage, packet: &crate::PacketDescriptor) -> bool {
     image.spray.as_deref().is_some_and(|spray| {
         packet_needs_spray_choice(packet.kind)
-            && (spray.flows.get(packet.flow.0 as usize)).is_some_and(|flow| flow.routed)
+            && (spray.flows.get(packet.flow.0 as usize)).is_some_and(|flow| flow.routed())
     })
 }
 
@@ -631,7 +724,7 @@ pub fn observed_route<'a>(
     packet: &crate::PacketDescriptor,
 ) -> Cow<'a, [LinkId]> {
     let slot = packet.flow.0 as usize;
-    if let Some((seed, spray)) = spray.filter(|(_, spray)| spray.flows[slot].routed) {
+    if let Some((seed, spray)) = spray.filter(|(_, spray)| spray.flows[slot].routed()) {
         if packet_needs_spray_choice(packet.kind) {
             let choices = (result.spray.as_deref()).map_or(&[][..], |run| &run.observed_choices);
             return sprayed_path(seed, spray, choices, packet).map_or(Cow::Borrowed(&[]), |path| {
@@ -653,25 +746,17 @@ fn sprayed_path(
         return None;
     }
     let sf = spray.flows.get(packet.flow.0 as usize)?;
-    if !sf.routed {
+    if !sf.routed() {
         return None;
     }
     let choice = lookup_packet_choice(choices, packet.id)?;
-    let src_sw = spray.fabric.host_switch[sf.src_slot as usize];
-    let dst_sw = spray.fabric.host_switch[sf.dst_slot as usize];
-    let rank = crate::spray::choice_to_rank(
-        spray.fabric.kind,
-        spray.fabric.param_a,
-        spray.fabric.param_b,
+    sf.path(
+        &spray.fabric,
         spray.config.mode,
         seed,
-        sf.flow_key,
-        src_sw,
-        dst_sw,
+        !packet.kind.travels_forward(),
         choice,
-    )?;
-    let (src, dst) = sf.slots(!packet.kind.is_data());
-    decode_path_links(&spray.fabric, src, dst, rank)
+    )
 }
 
 impl SimulationImage {
@@ -683,15 +768,18 @@ impl SimulationImage {
     ) -> impl Iterator<Item = (LinkId, Option<LinkId>)> + 'a {
         let mut edges = Vec::new();
         let fixed: &[LinkId] = match &self.spray {
-            Some(plan) => {
-                if let Some(pair) = plan.flows.get(flow.id.0 as usize).filter(|p| p.routed) {
-                    let (src, dst) = pair.slots(reply);
-                    collect_pair_forward_hops(&plan.fabric, src, dst, &mut edges);
-                }
+            Some(plan)
+                if plan
+                    .flows
+                    .get(flow.id.0 as usize)
+                    .is_some_and(|p| p.routed()) =>
+            {
+                let (src, dst) = plan.flows[flow.id.0 as usize].slots(reply);
+                collect_pair_forward_hops(&plan.fabric, src, dst, &mut edges);
                 &[]
             }
-            None if reply => &flow.reverse_route,
-            None => &flow.route,
+            _ if reply => &flow.reverse_route,
+            _ => &flow.route,
         };
         let path = (0..fixed.len()).map(move |i| (fixed[i], fixed.get(i + 1).copied()));
         edges.into_iter().chain(path)
@@ -774,9 +862,9 @@ mod tests {
         for routed in [true, false] {
             let flow = SprayFlowState {
                 flow_key: 0,
-                routed,
+                plb: None,
                 src_slot: 0,
-                dst_slot: 1,
+                dst_slot: u32::from(routed),
                 send_ordinal: 0,
                 feedback: None,
             };

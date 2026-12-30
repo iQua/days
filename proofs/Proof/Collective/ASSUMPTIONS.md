@@ -132,7 +132,21 @@ Endpoints roots.
   with dependencies after a compute group. `check_spec` adds where a
   dependent starts (a send/recv at its first host, every other group at all
   of its hosts), and `rules_iff_follows` equates the rules with the
-  specification's `Follows`.
+  specification's `Follows` for ordinary groups.
+  With CTS, `GroupRules true` checks the supplied start list. Each
+  predecessor must meet a start, but some starts may have no parent.
+  [Receiver entry](Rendezvous.lean) proves that a single compute group is
+  accepted exactly when it meets a start and proves the waits for each
+  rank. A rail broadcast supplies the root and all ranks that receive
+  a routed stripe. Computing that list from the channel permutations
+  and rail locality is a caller contract. Other groups use every host.
+  [Positions](Position.lean) proves the four seed fields encode both
+  message and physical keys injectively. `same_spec` uses this for
+  duplicate removal. [Task identity](TaskIdentity.lean) proves that the
+  ordinal lookup returns no tag for a plain collective, zeros for the
+  connection and chunk of a local message, and the key's indices for
+  grants and data. The slot count survives narrowing for all admitted
+  widths. `record_spec` carries the tag through record construction.
 - [The cycle check](Acyclic.lean): `acyclic_spec` shows that `acyclic`'s
   depth-first walk returns `Ok` exactly when the `after` graph has no cycle,
   and otherwise names a group on one; `acyclic_names` restates it over names.
@@ -149,7 +163,8 @@ Endpoints roots.
   [`model_waits`](Waits.lean) proves `EntryWaits`, including uniqueness
   of each key (`top_nodup`) and the exact byte sum.
 - [`entry_spec`](Entry.lean) combines the walk and model proofs for every
-  dependent with distinct hosts satisfying `Follows P g`. The depth bound
+  dependent with distinct hosts and unique, known parents with stages.
+  The depth bound
   comes from the listed parents. `roots_entries` discharges the lowering
   theorems' entry premise (`hE`) for named and unnamed collectives, and
   `ring_lowers_rooted` instantiates `ring_lowers` with it.
@@ -162,8 +177,9 @@ Endpoints roots.
 - [Group resolution](Plan.lean): `index_spec` shows that `plan::index`
   accepts exactly when the named groups' names are distinct, `check_all_spec`
   that `plan::check_all` accepts exactly when every group's `after` list meets
-  the rules and reports whether a named group lists another, and
-  `resolution_admissible` that the shipped resolution (`index`, `check_all`,
+  its own rules (including the per-group CTS flag) and reports whether a
+  named group lists another. For plans without CTS, `resolution_admissible`
+  shows that the shipped resolution (`index`, `check_all`,
   then `acyclic` when a named group lists another) accepts exactly when the
   named groups form an admissible plan (`DependencySpec.Admissible`) and every
   unnamed group's list meets the rules against it. An unnamed collective

@@ -57,6 +57,7 @@ inductive ArrivalDisposition where
   | dropped
   | delivered
   | feedback
+  | trimmed
   deriving DecidableEq, Repr, Ord
 
 /-- Completed transmission record mirroring `PacketDeparture` in `executor/src/scalar.rs`. -/
@@ -373,7 +374,7 @@ def ChannelAdvance (image : SimulationImage State) (parent child : Event)
   match channel.lane with
   | .service =>
       ∃ link ∈ image.links, channel.link = link.id ∧ link.source = channel.source ∧
-        channel.minDelayNs ≤ linkDelayNs link (image.payloadBytes child.payload) ∧
+        channel.minDelayNs ≤ linkDelayNs link (image.wireBytes child) ∧
         parent.key.timeNs + channel.minDelayNs ≤ child.key.timeNs
   | .pfc _ | .stageNotify =>
       child.key.timeNs = parent.key.timeNs + channel.minDelayNs
@@ -485,7 +486,7 @@ def OutOfBandChildValid (image : SimulationImage State) (node : NodeDescriptor)
         child.payload = event.payload ∧ 0 < packet.sizeBytes ∧
         (∀ successor ∈ result.children.tail, successor.target = node.id) ∧
         ⟨packet.flow, node.id, child.target, packet.sizeBytes⟩ ∈ image.notifyFlows
-    | .data | .feedback | .rocePacingTimer => False
+    | .data | .feedback | .rocePacingTimer | .roceTrimmed => False
 
 instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
     (result : TransitionResult State node.kind) (child : Event) :
@@ -519,10 +520,54 @@ instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
   unfold OutOfBandChildrenValid
   infer_instance
 
-/--
-Acquisitions, releases and Full observations agree on immutable attempt identity.
-A wire observation can differ in CE (`install_observed` in `executor/src/cpu/end.rs`).
--/
+/-- An LP that only saw a header has only that header to contribute.
+The cutting switch records the original, and a run starting from an
+imported header never saw the intact packet. -/
+def ObservationOf (image : SimulationImage State) (d : PacketDescriptor) : Prop :=
+  let original := image.packetIdentity d.id
+  match image.trimming with
+  | none => d.identity = original
+  | some t =>
+    match t.cut d.id with
+    | none => d.identity = original
+    | some .imported => d.identity = original.header t.sizeBytes
+    | some (.arrival ..) => d.identity = original ∨ d.identity = original.header t.sizeBytes
+
+instance (image : SimulationImage State) (d : PacketDescriptor) :
+    Decidable (ObservationOf image d) := by
+  unfold ObservationOf
+  dsimp only
+  split
+  · infer_instance
+  · split <;> infer_instance
+
+/-- A Full contribution has the form on the incoming wire for both arrival
+and completion. In particular, cutting a packet does not change the arrival
+record or the upstream completion. The other records of an attempt (source
+and data-service marking) precede its cut. -/
+def ObservationAt (image : SimulationImage State) (event : Event) (d : PacketDescriptor) : Prop :=
+  match image.cut d.id with
+  | none => d.identity = image.packetIdentity d.id
+  | some cut =>
+    if d.id = event.payload ∧ (event.kind = .remoteArrival ∨ event.kind = .txComplete) then
+      d.identity = image.wirePacket event
+    else
+      d.identity = image.packetIdentity d.id ∧
+      match cut with
+      | .imported => False
+      | .arrival _ k _ => event.key < k
+
+instance (image : SimulationImage State) (event : Event) (d : PacketDescriptor) :
+    Decidable (ObservationAt image event d) := by
+  unfold ObservationAt
+  split
+  · infer_instance
+  · split
+    · infer_instance
+    · split <;> infer_instance
+
+/-- Every ownership change uses the immutable key. Its physical copy
+depends on the holder. Observations record the actual copy. -/
 def TransitionDescriptorEffectsCoherent
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
@@ -534,8 +579,7 @@ def TransitionDescriptorEffectsCoherent
     (∀ reference ∈ result.packetReferenceConsumptions,
       reference.descriptor =
         image.packetIdentity reference.descriptor.id) ∧
-    (∀ descriptor ∈ result.observedPackets,
-      descriptor.identity = image.packetIdentity descriptor.id)
+    (∀ descriptor ∈ result.observedPackets, ObservationAt image event descriptor)
 
 /--
 Every transition result binds all keyed observations to its processed event. Together with

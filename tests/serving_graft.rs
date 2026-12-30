@@ -422,3 +422,54 @@ buffer_capacity = [0,0,0,180000,0,0,0,0]
     run.graft(1000, &kv(4, 0, 9000, 5)).unwrap();
     validate(run.image(), Backend::Scalar).unwrap();
 }
+
+#[test]
+fn consumption_timers_follow_the_collective_across_grafts() {
+    let mut run = Graft::new(MINI, None, &[], 9000, 1000).unwrap();
+    let mut transfer = kv(0, 4, 9040, 1);
+    let OperationKind::Collective(c) = &mut transfer.operations[1].kind else {
+        unreachable!()
+    };
+    c.rendezvous = Some(Box::new(days::scenario::workload::Rendezvous {
+        consume_ns: Some(10),
+        ..Default::default()
+    }));
+    run.graft(0, &compute(10)).unwrap();
+    // Live fragments schedule only compute roots. Cover the receiver too.
+    let err = run.graft(1, &transfer).expect_err("ungated CTS");
+    assert!(err.to_string().contains("rendezvous"));
+    transfer.operations[0].group = 1;
+    run.graft(1, &transfer).unwrap();
+    run.graft(2, &transfer).unwrap();
+    validate(run.image(), Backend::Scalar).unwrap();
+}
+
+#[test]
+fn graft_keeps_live_sack_tables_and_installs_new_flow_ids() {
+    let mut run = Graft::new(MINI, None, &[], 9000, 1000).unwrap();
+    let transport = "[tcp]\ncc_algorithm = \"TCPReno\"\nsack = true\n";
+    for (i, (src, suffix)) in [
+        (0, transport),
+        (2, "[tcp]\ncc_algorithm = \"TCPReno\"\n"),
+        (3, transport),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let w = kv_over("TCP", suffix, *src, i as u32 + 1);
+        let before = run.image().host_states[4].tcp_receivers.clone();
+        assert_eq!(run.lower_fragment(&w).unwrap().has_sack(), i != 1);
+        run.graft(1000 * (i as u64 + 1), &w).unwrap();
+        validate(run.image(), Backend::Scalar).unwrap();
+        let after = &run.image().host_states[4].tcp_receivers;
+        assert_eq!(before[..], after[..before.len()]);
+        assert_eq!(
+            after.sack().unwrap().receivers.len(),
+            if i < 2 { 1 } else { 2 }
+        );
+        advance(&mut run);
+    }
+    while run.next_stop_ns().is_some() {
+        advance(&mut run);
+    }
+}

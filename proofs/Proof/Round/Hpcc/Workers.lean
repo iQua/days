@@ -24,9 +24,9 @@ def opened (n : image.NodeDescriptor) (resident segments : List image.PacketDesc
 
 evaluation local0 := opened { id := #0, kind := .Host, state_slot := #0 } packets [] using [opened, TcpProof.Bank.Model.iterator, host_again, switch_again, Reno.Whole.part_lit, List.slice, Reno.Whole.owner_lit, Reno.Whole.single_lit]
 evaluation local1 := opened { id := #1, kind := .Host, state_slot := #1 } [] [] using [opened, TcpProof.Bank.Model.iterator, host_again, switch_again, Reno.Whole.part_lit, List.slice, Reno.Whole.owner_lit, Reno.Whole.single_lit]
-evaluation local2 := opened { id := #2, kind := .Switch, state_slot := #0 } [] [] using [opened, TcpProof.Bank.Model.iterator, host_again, switch_again, Reno.Whole.part_lit, List.slice, Reno.Whole.owner_lit, Reno.Whole.single_lit]
-evaluation local3 := opened { id := #3, kind := .Switch, state_slot := #1 } [] [] using [opened, TcpProof.Bank.Model.iterator, host_again, switch_again, Reno.Whole.part_lit, List.slice, Reno.Whole.owner_lit, Reno.Whole.single_lit]
-evaluation local4 := opened { id := #4, kind := .Switch, state_slot := #2 } [] [] using [opened, TcpProof.Bank.Model.iterator, host_again, switch_again, Reno.Whole.part_lit, List.slice, Reno.Whole.owner_lit, Reno.Whole.single_lit]
-evaluation local5 := opened { id := #5, kind := .Switch, state_slot := #3 } [] [] using [opened, TcpProof.Bank.Model.iterator, host_again, switch_again, Reno.Whole.part_lit, List.slice, Reno.Whole.owner_lit, Reno.Whole.single_lit]
+evaluation local2 := opened { id := #2, kind := .Switch, state_slot := #0 } [] [] using [opened, TcpProof.Bank.Model.iterator, host_again, switch_again, Cloned.copiedControl, Reno.Whole.part_lit, List.slice, Reno.Whole.owner_lit, Reno.Whole.single_lit]
+evaluation local3 := opened { id := #3, kind := .Switch, state_slot := #1 } [] [] using [opened, TcpProof.Bank.Model.iterator, host_again, switch_again, Cloned.copiedControl, Reno.Whole.part_lit, List.slice, Reno.Whole.owner_lit, Reno.Whole.single_lit]
+evaluation local4 := opened { id := #4, kind := .Switch, state_slot := #2 } [] [] using [opened, TcpProof.Bank.Model.iterator, host_again, switch_again, Cloned.copiedControl, Reno.Whole.part_lit, List.slice, Reno.Whole.owner_lit, Reno.Whole.single_lit]
+evaluation local5 := opened { id := #5, kind := .Switch, state_slot := #3 } [] [] using [opened, TcpProof.Bank.Model.iterator, host_again, switch_again, Cloned.copiedControl, Reno.Whole.part_lit, List.slice, Reno.Whole.owner_lit, Reno.Whole.single_lit]
 
 end DispatchProof.Accept.Hpcc.Whole

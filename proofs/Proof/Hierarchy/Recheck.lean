@@ -40,7 +40,7 @@ def CheckedRecord {T : Type} (II : scenario.compile.identities.Ids T) (ids : T)
     (p : Profile) (grid : Grid) (stride : U32) (stamp : Stamp) (e : Edge)
     (s : Input) (w : Waits) (j : JoinTable) : Prop :=
   ∃ i d out mid,
-    scenario.compile.identities.record II ids s j = ok (.Ok (i,d),out) ∧
+    scenario.compile.identities.record II ids s none j = ok (.Ok (i,d),out) ∧
     forImport i = stageOf p stride.val stamp.collective_id e ∧ Stored idf w j out d ∧
     Scanned d.local j.val.length mid ∧ Scanned d.inbound mid out.val.length ∧
     (∀ fabric, HierarchyProof.Passed (grid.local,grid.servers,grid.steps)

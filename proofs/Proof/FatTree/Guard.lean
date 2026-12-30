@@ -130,9 +130,9 @@ def specTrafficOf (t : TrafficInputs) : FatTreeSpec.Traffic :=
       | .durationNs ns => .duration ns
     kind := match t.kind with
       | .constant => .constant
-      | .tcpReno => .reno
-      | .tcpCubic => .cubic
-      | .tcpDctcp => .dctcp
+      | .tcpReno => .reno false
+      | .tcpCubic => .cubic false
+      | .tcpDctcp => .dctcp false
       | .roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin rec =>
         .roce { control := .dcqcn (specDcqcnOf d), retransmitTimeout := rto, ackEvery,
                 nackInterval := nackInt, duplicateAck := dupAck != 0, ackSize, window := winBytes,

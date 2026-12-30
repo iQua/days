@@ -30,7 +30,7 @@ literal starts₃ := ran₃.2.1.transitions
 theorem ran₃' : cpu.rounds.run_process process ⟨2#usize, n₃, RoundCase.switch₃, ⟨[leaves₃, lands₃], []⟩, ⟨[]⟩⟩ 13500#u64 RoundCase.idle ThreadCase.owners
     ⟨v [RoundCase.empty, RoundCase.empty], v [], none, 0#u64⟩ = ok (.Ok (2#u64, 1#u64), { ran₃.2.1 with transitions := starts₃ }, RoundCase.idle, ran₃.2.2.2) := ran₃_eq
 /-- Switch 3 has packets 12 and 11. -/
-theorem packets₃ : starts₃.packets = .Small ⟨lit [⟨⟨12#u64, 0#u64, 1000#u64, false, .Data⟩, none, 1#u64, false⟩, ⟨⟨11#u64, 0#u64, 1000#u64, false, .Data⟩, none, 0#u64, false⟩]⟩ := rfl
+theorem packets₃ : starts₃.packets = .Small ⟨lit [⟨⟨12#u64, 0#u64, 1000#u64, false, .Data⟩, none, 1#u64, 0#u32, false⟩, ⟨⟨11#u64, 0#u64, 1000#u64, false, .Data⟩, none, 0#u64, 0#u32, false⟩]⟩ := rfl
 theorem hosts₃ : RoundCase.switch₃.hosts = .Empty := rfl
 
 value take₄ := take start₁ (.Command (.Run 13500#u64 0#u64)) ThreadCase.owners (after ⟨comes₁, [], [], []⟩ (.Command (.Run 13500#u64 0#u64))) by outside [least₁]

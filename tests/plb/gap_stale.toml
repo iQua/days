@@ -1,0 +1,65 @@
+seed = 42
+duration = 0.002
+
+[topology]
+category = "FatTree"
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 1
+
+[switch]
+port_rate = 8000000000
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 5]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 64000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "swift"
+retransmit_timeout_ns = 200000
+ack_every_packets = 1
+
+[flow.traffic.swift]
+base_target_ns = 1000
+hop_ns = 0
+min_cwnd_packets = 1
+initial_cwnd_packets = 16
+max_cut = 0.5
+ema_alpha = 1
+
+[flow.traffic.swift.plb]
+target_delay_multiplier = 1.01
+congestion_threshold = 0.5
+attempt_threshold = 1
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[4, 1]]
+
+[flow.traffic]
+initial_delay = 0.000010
+size = 24000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[6, 1]]
+
+[flow.traffic]
+initial_delay = 0.000010
+size = 24000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }

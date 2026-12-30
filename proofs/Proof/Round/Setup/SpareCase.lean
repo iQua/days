@@ -35,10 +35,11 @@ def pacing : image.PacketDescriptor := { id := #0, flow := #0, size_bytes := #0,
 theorem one_packet : packets = [pacing] := rfl
 
 /-- The serial engine keeps the packet for the whole run, and nobody uses it. -/
-theorem kept : pacing ∈ imported compiled ∧ Loose compiled pacing := by
+theorem pacing_kept : pacing ∈ imported compiled ∧ Loose compiled pacing := by
   refine ⟨?_, ?_, ?_⟩
   · look [imported, isTcpData, one_packet, pacing]
-  · look [heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held, pacing]
+  · look [heldAt, Owners.nodeHeld, Owners.hostHeld, Owners.switchHeld, Owners.held,
+      Completion.waitingPackets, Completion.high, pacing]
   · look [pacing, HostArm.kindOf, Deferred]
 
 /-- **A case for `spare_pinned`.** -/
@@ -46,6 +47,6 @@ theorem spare_case : ∃ n ∈ compiled.nodes.val, SetupProof.pinOf lps.val n 0 
   obtain ⟨_, a⟩ := image_accepted
   obtain ⟨_, made⟩ := SetupProof.built (SetupProof.node_ids a) (fun _ => rfl) (okay_is shares_eq) slots_are (dealt_one six) (starts_one six)
     (fun _ => hands ((congrArg List.length (vec_lit _ rfl)).trans rfl)) fun _ => okay_is lps_eq
-  exact together_one lps ▸ SetupProof.spare_pinned a made kept.1 kept.2
+  exact together_one lps ▸ SetupProof.spare_pinned a made pacing_kept.1 pacing_kept.2
 
 end DispatchProof.Accept.GoBackN

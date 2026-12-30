@@ -55,7 +55,7 @@ def parseDisposition : String → Except String Disposition
   | other => throw s!"invalid TailDrop disposition: '{other}'"
 
 def isValidTrafficPacketKind : String → Bool
-  | "data" | "feedback" | "tcp_data" | "tcp_ack" | "roce_data" | "roce_ack"
+  | "data" | "feedback" | "tcp_data" | "tcp_ack" | "tcp_sack_ack" | "roce_data" | "roce_trimmed" | "roce_ack"
   | "roce_nack" | "roce_selective_ack" | "roce_selective_nack"
   | "swift_data" | "swift_ack" | "swift_nack" | "swift_resource_nack" | "hpcc_data" | "hpcc_ack"
   | "hpcc_nack" => true
@@ -75,7 +75,7 @@ def derivePfcPriority (monitor : Bool) (dataPriority feedbackPriority : Nat) (pa
     | "swift_ack" | "swift_nack" | "swift_resource_nack"
     | "hpcc_ack" | "hpcc_nack" =>
         pure feedbackPriority
-    | "data" | "feedback" | "tcp_data" | "tcp_ack" | "roce_data" | "swift_data" | "hpcc_data" => pure dataPriority
+    | "data" | "feedback" | "tcp_data" | "tcp_ack" | "tcp_sack_ack" | "roce_data" | "roce_trimmed" | "swift_data" | "hpcc_data" => pure dataPriority
     | other => throw s!"invalid packet_kind for PFC priority derivation: '{other}'"
 
 structure QueueDecl where

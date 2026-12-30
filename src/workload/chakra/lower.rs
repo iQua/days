@@ -498,6 +498,7 @@ impl WorkloadBuilder {
                 uniform_floor: true,
                 seeded: None,
                 issue_ordinal: Some(self.next_ordinal),
+                rendezvous: None,
             }),
             stream,
             after,

@@ -20,6 +20,7 @@ set_option maxHeartbeats 4000000
 
 list_premises
 extra_premises
+options_premise
 answered_premise
 table_premises 6#u64
 notes_premise
@@ -28,7 +29,7 @@ transport_premises false
 sender_premises
 durations_premise
 /-- **The validator accepted the image.** -/
-theorem image_accepted : ∃ last, Accepted false false false compiled last := by accepted
+theorem image_accepted : ∃ last, Accepted false false false false compiled last := by accepted
 
 /-- **The condition on the place is needed.** The compute stage is stored as a constant source, and it fails the check of a source. -/
 theorem stage_refused : ∃ g c, hosts[0].generators.val[1]? = some g ∧ g.kind = .Constant c ∧ validate.source.constant_shape c ≠ ok (.Ok ()) := by

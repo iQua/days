@@ -1,5 +1,7 @@
 module
 public import Aeneas
+-- Load Rail first so Lean assigns distinct names to the two extractions' Refusal discriminant instances.
+public import Proof.Rail.Types
 @[expose] public section
 
 /-! # Lean models of the library types inside the Scalar state

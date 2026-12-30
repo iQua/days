@@ -64,6 +64,7 @@ structure Consumed (x y : Rust) (a : Raw) (packet : image.PacketDescriptor) : Pr
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   ends : StoreSpec.drop (packets x) packet.id.val false = .ok (packets y)
   paths : KeepsPaths x y
+  lengths : ∀ p, packets y p ≠ none → saved y.packets p = saved x.packets p
   /-- It records the arrival of the feedback. -/
   wrote : Completion.Wrote [.arrived packet a.key .Feedback] x y
 
@@ -73,8 +74,9 @@ theorem consumed {SPRAY : Bool} {x y : Rust} {node : event.NodeId} {a : Raw} {pa
     (run : scalar.host.TransitionState.deliver SPRAY x node a packet .Feedback = ok (.Ok (), y)) : Consumed x y a packet := by
   obtain ⟨settled, store', drop, paths⟩ := HostReply.delivered (.inr rfl) store run
   have wrote := HostReply.delivered_wrote store (.inr rfl) run
+  have lengths := HostReply.delivered_saved (.inr rfl) store run
   obtain ⟨_, ⟨_, _, _, _, _, rfl⟩, _, _, rfl⟩ := settled
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl⟩, store', drop, paths, wrote⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl⟩, store', drop, paths, lengths, wrote⟩
 
 /-- Releasing a timer adds one request to the run's list. -/
 theorem superseded {x y : Rust} {node : event.NodeId} {token : event.PayloadId} {deadline : Option U64}
@@ -264,6 +266,9 @@ theorem Reacted.answers (R : Reacted hears x y node a packet before after s i g 
             flag := F.calm.flag.trans (by rw [rest]; exact C.flag)
             store := by rw [stored, rest]; exact C.store
             stock := ⟨packets z, by rw [← named]; exact C.ends, by simp, packets'.trans held⟩
+            lengths := fun p is => by
+              have eq : w.packets = z.packets := stored.trans (by rw [rest])
+              rw [eq]; exact C.lengths p (by rw [← held, ← packets']; exact is)
             queue := rfl
             paths := (KeepsPaths.around (x := x) (z := x) (w := z) (y := w) C.paths rfl rfl (by rw [F.net, rest]) (by rw [F.choices, rest])
               (by rw [stored, rest])).weaken fun _ => False.elim

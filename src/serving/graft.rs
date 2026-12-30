@@ -113,10 +113,17 @@ impl Graft {
         refuse_hpcc(workload)?;
         let mut fragment = self.compiler.lower(workload)?;
         let first = self.image.flows.len();
+        // Reinstall each fresh table under its final flow ID on the live ports.
+        let sack: Vec<_> = fragment
+            .image
+            .host_states
+            .iter()
+            .filter_map(|h| h.tcp_receivers.sack())
+            .flat_map(|table| table.senders.keys())
+            .map(|id| days_executor::FlowId(first as u64 + id.0))
+            .collect();
         rewrite(&mut fragment.image, &self.image, &self.compiler, start_ns)?;
-        let mut trial = self
-            .compiler
-            .check_combined_routes()
+        let mut trial = (self.compiler.check_combined_routes() || !sack.is_empty())
             .then(|| (self.image.clone(), self.channels.clone()));
         let (image, channels) = match &mut trial {
             Some((image, channels)) => (image, channels),
@@ -150,6 +157,11 @@ impl Graft {
             if channels.insert((channel.link, channel.target)) {
                 image.channels.push(channel);
             }
+        }
+        for id in sack {
+            image
+                .enable_sack(id)
+                .map_err(|e| CompileError::Invalid(e.into()))?;
         }
         if let Some((image, channels)) = trial {
             validate(&image, Backend::Scalar).map_err(|e| CompileError::Invalid(e.to_string()))?;
@@ -203,7 +215,11 @@ fn rewrite(
             let emission = &mut generator.next_emission;
             let root = match &mut stage.role {
                 StageRole::Compute(c) => {
-                    c.compute_id += compiler.next_compute;
+                    c.compute_id += if c.consumption_of().is_some() {
+                        compiler.next_collective
+                    } else {
+                        compiler.next_compute
+                    };
                     if stage.activated {
                         emission.departure_time_ns =
                             start_ns.checked_add(c.duration_ns).ok_or_else(|| {
@@ -217,6 +233,11 @@ fn rewrite(
                     stage.activated && emission.status == GeneratorStatus::Scheduled
                 }
                 StageRole::Collective(c) => {
+                    if stage.activated && c.rendezvous.is_some() {
+                        return Err(CompileError::Unsupported(
+                            "grafting rendezvous requires compute roots at both ends".into(),
+                        ));
+                    }
                     c.collective_id += compiler.next_collective;
                     false
                 }
@@ -329,7 +350,12 @@ fn append_host(host: &mut HostState, mut new: HostState) {
     // New flow IDs follow every live one, so appending keeps the table in ascending order.
     if !new.tcp_receivers.is_empty() {
         let all = host.tcp_receivers.iter().chain(&new.tcp_receivers);
-        host.tcp_receivers = all.cloned().collect::<Vec<_>>().into();
+        let rows = all.cloned().collect::<Vec<_>>();
+        if let Some(table) = host.tcp_receivers.sack_mut() {
+            table.rows = rows.into_boxed_slice();
+        } else {
+            host.tcp_receivers = rows.into();
+        }
     }
     if let Some(receivers) = new.roce_receivers {
         let mut all = host.roce_receivers.take().unwrap_or_default().into_vec();

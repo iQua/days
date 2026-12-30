@@ -50,6 +50,19 @@ theorem beside_record {e : scalar.hpcc.OutboundHpccInt} (run : cpu.rounds.merge_
   obtain ⟨v, is, _⟩ := back { lp with transitions := ts }
   rw [is]; rfl
 
+theorem beside_sack_reply {e : event.NodeId × event.PayloadId × image.SackReply} (run : cpu.rounds.merge_sack_reply c.store.heap c.store.map c.search.ops w e p = ok (.Ok (), w')) : Beside w w' := by
+  obtain ⟨_, _, _⟩ := e
+  obtain ⟨⟨r, back⟩, own, run⟩ := bound run
+  dsimp only at run
+  cases r with
+  | Err => cases same run
+  | Ok lp =>
+  obtain ⟨⟨r, ts⟩, install, run⟩ := bound run
+  cases same run
+  obtain ⟨_, _, _, back⟩ := owned_is own
+  obtain ⟨v, is, _⟩ := back { lp with transitions := ts }
+  rw [is]; rfl
+
 theorem beside_envelope {e : cpu.RemoteEnvelope} {past : U64} (run : cpu.rounds.merge_envelope c.store.heap c.store.map c.search.ops w e past p = ok (.Ok (), w')) : Beside w w' := by
   obtain ⟨r, own, run⟩ := bound run
   obtain ⟨cf, branch, run⟩ := bound run
@@ -145,6 +158,33 @@ theorem beside_records : ∀ {v v' : alloc.vec.Vec scalar.hpcc.OutboundHpccInt} 
     cases same branch
     exact (beside_record one).trans (ih (by rw [popped pop] at size; simpa using size) run)
 
+theorem beside_sack : ∀ {v v' : alloc.vec.Vec (event.NodeId × event.PayloadId × image.SackReply)} {w : cpu.rounds.Worker H M},
+    cpu.rounds.merge_sack_loop c.store.heap c.store.map c.search.ops v w p = ok (.Ok (), w', v') → Beside w w' := by
+  intro v
+  generalize size : v.val.length = k
+  induction k generalizing v with
+  | zero =>
+    intro v' w run
+    rw [cpu.rounds.merge_sack_loop.eq_def] at run
+    obtain ⟨⟨o, u⟩, pop, run⟩ := bound run
+    cases o with
+    | some t => rw [popped pop] at size; simp at size
+    | none => cases same run; rfl
+  | succ k ih =>
+    intro v' w run
+    rw [cpu.rounds.merge_sack_loop.eq_def] at run
+    obtain ⟨⟨o, u⟩, pop, run⟩ := bound run
+    cases o with
+    | none => rw [(popped_none pop).1] at size; simp at size
+    | some e =>
+    obtain ⟨⟨r, w₁⟩, one, run⟩ := bound run
+    obtain ⟨cf, branch, run⟩ := bound run
+    cases r with
+    | Err => fails
+    | Ok u' =>
+    cases same branch
+    exact (beside_sack_reply one).trans (ih (by rw [popped pop] at size; simpa using size) run)
+
 theorem beside_envelopes {v : Slice cpu.RemoteEnvelope} {past : U64} : ∀ {w : cpu.rounds.Worker H M} {read : Usize},
     cpu.rounds.merge_envelopes_loop c.store.heap c.store.map c.search.ops w v past p read = ok (.Ok (), w') → Beside w w' := by
   intro w read
@@ -201,54 +241,58 @@ theorem merge_counts (links : Links L out said) {b : cpu.rounds.Batch} {past : U
     · rw [is]; exact field (·.early) rfl
     · rw [is]; exact field (·.past_ns) rfl
     · rw [more, field (·.merged) rfl]
-  have side {α : Type} (A B : α) : (if HPCC then A else if S then A else B) = if (HPCC || S) = true then A else B := by cases HPCC <;> cases S <;> rfl
-  simp only [uncurry] at run
-  rw [side] at run
-  clear side
-  by_cases on : (HPCC || S) = true
-  swap
-  · rw [ite_eq_right on] at run
+  have envelopes {u : cpu.rounds.Worker H M} {side} (changed : Beside w u)
+      (run : afterBlocks c p L t₁ past n b u side = ok (.Ok (), w', t')) :
+      Counts w w' ∧ out t' = out t ∧ said t' = said t := by
     obtain ⟨⟨r, w₂⟩, envs, run⟩ := bound run
     obtain ⟨cf, branch, run⟩ := bound run
     cases r with
     | Err => fails
     | Ok u =>
     cases same branch
-    exact all (beside_envelopes envs) run
-  · rw [ite_eq_left on] at run
-    cases side : b.side with
-    | none =>
-      simp only [side] at run
-      obtain ⟨⟨r, w₂⟩, envs, run⟩ := bound run
+    exact all (changed.trans (beside_envelopes envs)) run
+  have blocks {u : cpu.rounds.Worker H M} {sp f} (changed : Beside w u)
+      (run : afterChoices c p L t₁ past n b u sp f = ok (.Ok (), w', t')) :
+      Counts w w' ∧ out t' = out t ∧ said t' = said t := by
+    cases f with
+    | Int _ => exact envelopes changed run
+    | WithSack pair =>
+      obtain ⟨rs, bs⟩ := pair
+      obtain ⟨⟨r, w₂, bs'⟩, receive, run⟩ := bound run
       obtain ⟨cf, branch, run⟩ := bound run
       cases r with
       | Err => fails
       | Ok u =>
       cases same branch
-      exact all (beside_envelopes envs) run
-    | some s =>
-      simp only [side] at run
-      obtain ⟨⟨r, w₁, v⟩, records, run⟩ := bound run
+      exact envelopes (changed.trans (beside_sack receive)) run
+  have choices {u : cpu.rounds.Worker H M} {sp f} (changed : Beside w u)
+      (run : afterRecords c p L t₁ past n b u S sp f = ok (.Ok (), w', t')) :
+      Counts w w' ∧ out t' = out t ∧ said t' = said t := by
+    cases S with
+    | false => exact blocks changed run
+    | true =>
+      obtain ⟨⟨r, w₂, sp'⟩, choose, run⟩ := bound run
       obtain ⟨cf, branch, run⟩ := bound run
       cases r with
       | Err => fails
       | Ok u =>
       cases same branch
-      dsimp only at run
-      obtain ⟨⟨r, w₂, v₁⟩, choose, run⟩ := bound run
+      exact blocks (changed.trans (beside_choices choose)) run
+  obtain ⟨round, env, side⟩ := b
+  cases side with
+  | none => exact envelopes (u := w) (side := none) rfl run
+  | some s =>
+    cases HPCC with
+    | false => exact choices (u := w) (sp := s.spray) (f := s.feedback) rfl run
+    | true =>
+      obtain ⟨⟨v, back⟩, hpcc, run⟩ := bound run
+      obtain ⟨⟨r, w₁, v₁⟩, records, run⟩ := bound run
       obtain ⟨cf, branch, run⟩ := bound run
       cases r with
       | Err => fails
       | Ok u =>
       cases same branch
-      dsimp only at run
-      obtain ⟨⟨r, w₃⟩, envs, run⟩ := bound run
-      obtain ⟨cf, branch, run⟩ := bound run
-      cases r with
-      | Err => fails
-      | Ok u =>
-      cases same branch
-      exact all (((beside_records records).trans (beside_choices choose)).trans (beside_envelopes envs)) run
+      exact choices (sp := s.spray) (f := back v₁) (beside_records records) run
 
 /-! ## A round -/
 
@@ -291,15 +335,9 @@ theorem inside_first (links : Links L out said) {slot : Usize} {horizon : U64}
   cases HPCC with
   | true => exact all run
   | false =>
-  simp only [Bool.false_eq_true, ite_false] at run
-  cases S with
-  | true => exact all run
-  | false =>
     simp only [Bool.false_eq_true, ite_false] at run
     obtain ⟨b, has, run⟩ := bound run
-    cases b with
-    | true => exact all run
-    | false => exact all run
+    cases b <;> exact all run
 
 section
 open Lean.Order

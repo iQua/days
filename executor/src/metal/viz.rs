@@ -352,7 +352,8 @@ fn initialize(
                     continue;
                 };
                 let limit = match q.drop_mark {
-                    crate::DropMarkPolicy::EcnRamp(p) => p.capacity_bytes,
+                    crate::DropMarkPolicy::EcnRamp(p)
+                    | crate::DropMarkPolicy::EcnRampAtDeparture(p) => p.capacity_bytes,
                     _ => NONE,
                 };
                 (&q.queue, limit)

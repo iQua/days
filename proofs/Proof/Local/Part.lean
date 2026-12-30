@@ -3,6 +3,7 @@ import Proof.Dispatch.HostState
 import Proof.Dispatch.Recording
 import Proof.Dispatch.TcpLedger
 import Proof.Dispatch.Facts
+import Proof.Dispatch.SavedWrites
 
 /-! # The part of the serial state that belongs to one LP
 
@@ -18,7 +19,7 @@ The call owns the packets in `A`: the one that arrives. -/
 namespace LocalProof
 
 open Aeneas Aeneas.Std Result RustTime DispatchProof
-open DispatchProof.SwitchArm (packets)
+open DispatchProof.SwitchArm (packets saved)
 open DispatchProof.Completion (choiceOf)
 open DispatchProof.HostArm (sprays)
 
@@ -103,8 +104,8 @@ theorem swifted_tables (l : State) : swifted l = (HostArm.swiftTables l.hosts).i
 /-- The packets that wait at the host of a worker. -/
 def waiting (l : State) : List Nat := (seats l.hosts 0).elim [] (·.1.queue.contents.map (·.val))
 
-/-- The packets that wait at the switch of a worker, in all its queues. -/
-def lined (s : image.SwitchState) : List Nat := s.queues.val.flatMap fun q => q.queue.contents.map (·.val)
+/-- The packets that wait at the switch of a worker, in all its queues. A port that trims has a second queue, for the headers. -/
+def lined (s : image.SwitchState) : List Nat := s.queues.val.flatMap fun q => (Completion.waitingPackets q).map (·.val)
 def queued (l : State) : List Nat := (vec l.switch_states 0).elim [] lined
 
 /-- The worker has the packet and does not transmit it. So its copy is exact, also of a packet that this switch marked when it came
@@ -118,29 +119,80 @@ def sent (e : Option Entry) : Nat := e.elim 0 (·.resident.transmitters)
     sets the bit in the one serial entry, while the sender may still transmit its own copy. -/
 def Near (a b : Packet) : Prop := ∃ e, b = { a with ecn_marked := e } ∧ (e = true → a.ecn_marked = true)
 
-/-- `b` is a worker's copy of the serial entry `a`. While the worker does not transmit the packet, the
-    copy is exact, and no other LP has dropped or received the packet. -/
-structure Copy (a b : Entry) : Prop where
-  near : Near a.descriptor b.descriptor
+theorem Near.refl (a : Packet) : Near a a := ⟨a.ecn_marked, rfl, id⟩
+theorem Near.trans {a b c : Packet} (x : Near a b) (y : Near b c) : Near a c := by
+  obtain ⟨e, rfl, h⟩ := x; obtain ⟨f, rfl, i⟩ := y; exact ⟨f, rfl, fun t => h (i t)⟩
+
+/-- Both copies get the congestion bit, or neither does. -/
+theorem Near.mark {a b : Packet} (h : Near a b) (m : Bool) : Near { a with ecn_marked := a.ecn_marked || m } { b with ecn_marked := b.ecn_marked || m } := by
+  obtain ⟨e, rfl, i⟩ := h
+  exact ⟨e || m, rfl, fun t => by cases m <;> simp_all⟩
+
+/-- The packet as it was before a switch cut it, if `s` is the length that the serial engine saved. A cut saves the length only while the switch
+    upstream still transmits the packet, and the end of this transmission clears it. -/
+def uncut (s : U32) (d : Packet) : Packet := match d.kind with
+  | .RoceTrimmed h => if s = 0#u32 then d else
+      { d with size_bytes := UScalar.cast .U64 s, kind := .RoceData { psn := h.psn, sent_time_ns := h.sent_time_ns, retransmission := h.retransmission } }
+  | _ => d
+
+theorem uncut_zero (d : Packet) : uncut 0#u32 d = d := by unfold uncut; split <;> simp
+theorem uncut_id (s : U32) (d : Packet) : (uncut s d).id = d.id := by unfold uncut; split <;> [split; skip] <;> rfl
+theorem uncut_mark (s : U32) (d : Packet) : (uncut s d).ecn_marked = d.ecn_marked := by unfold uncut; split <;> [split; skip] <;> rfl
+theorem uncut_marked (s : U32) (d : Packet) (e : Bool) : uncut s { d with ecn_marked := e } = { uncut s d with ecn_marked := e } := by
+  obtain ⟨_, _, _, _, k⟩ := d
+  cases k <;> try rfl
+  dsimp only [uncut]
+  split <;> rfl
+/-- `uncut` is what the end of a transmission returns. -/
+theorem sent_uncut (t : DispatchProof.SwitchArm.PacketTable) (p : Nat) (d : Packet) : StoreProof.sent (StoreProof.storeView t p) d = uncut (saved t p) d := by
+  unfold StoreProof.sent uncut saved
+  cases StoreProof.storeView t p <;> cases d.kind <;> simp
+
+theorem Near.uncut {a b : Packet} (h : Near a b) (s : U32) : Near (uncut s a) (uncut s b) := by
+  obtain ⟨e, rfl, i⟩ := h
+  refine ⟨e, ?_, by rw [uncut_mark]; exact i⟩
+  obtain ⟨_, _, _, _, k⟩ := a
+  cases k <;> try rfl
+  dsimp only [LocalProof.uncut]
+  split <;> rfl
+
+/-- `b` is a worker's copy of the serial entry `a`, and `s` is the saved length of the serial engine. While the worker does not transmit the packet, the
+    copy is exact, and no other LP has dropped or received the packet. While it transmits the packet, the switch at the other end may have cut it:
+    the serial entry is the cut packet then, and the worker still has the whole one. -/
+structure Copy (s : U32) (a b : Entry) : Prop where
+  sends : b.resident.transmitters ≠ 0 → Near (uncut s a.descriptor) b.descriptor
   fewer : b.resident.transmitters ≤ a.resident.transmitters
   exact : b.resident.transmitters = 0 → a.descriptor = b.descriptor ∧ a.resident.terminal = false
 
+theorem Copy.idle {s : U32} {a b : Entry} (C : Copy s a b) (h : b.resident.transmitters = 0) : Near a.descriptor b.descriptor := by
+  rw [(C.exact h).1]; exact .refl _
+/-- Without a cut the copy is the serial packet, but for the congestion bit. -/
+theorem Copy.near {s : U32} {a b : Entry} (C : Copy s a b) (whole : s = 0#u32) : Near a.descriptor b.descriptor := by
+  by_cases h : b.resident.transmitters = 0
+  · exact C.idle h
+  · have := C.sends h; rwa [whole, uncut_zero] at this
+theorem Copy.id {s : U32} {a b : Entry} (C : Copy s a b) : b.descriptor.id = a.descriptor.id := by
+  by_cases h : b.resident.transmitters = 0
+  · rw [(C.exact h).1]
+  · obtain ⟨e, eq, _⟩ := C.sends h; rw [eq]; exact uncut_id s _
+
 /-- The serial entry `a` and the worker's entry `b` of one packet, which waits at the host if `w`. Both
     engines have a waiting packet, with the same source time, and the host does not transmit it. -/
-structure Held (w : Prop) (a b : Option Entry) : Prop where
-  copy : ∀ y, b = some y → ∃ x, a = some x ∧ Copy x y
+structure Held (w : Prop) (s : U32) (a b : Option Entry) : Prop where
+  copy : ∀ y, b = some y → ∃ x, a = some x ∧ Copy s x y
   waits : w → ∃ x y, a = some x ∧ b = some y ∧ y.resident.transmitters = 0 ∧ x.sourceTime = y.sourceTime
 
-/-- What a call for `n` did to one packet: `a₀`, `b₀` before, `a`, `b` now. Its count changes by the
+/-- What a call for `n` did to one packet: `a₀`, `b₀` before, `a`, `b` now, and the saved lengths `s₀` and `s` of the serial engine. Its count changes by the
     transmissions of `n` alone. The serial entry stays, with a congestion bit more if the call owns the
-    packet. Or `n` alone transmitted the packet, which may have left. The call does that only to a packet
+    packet, or cut. Or `n` alone transmitted the packet, which may have left. The call does that only to a packet
     that it owns, or that was terminal and whose transmission ends in this call (`ends`). A packet that the call owns arrived at `n`, and `n` does not transmit it.
     If the packet is `stamped`, then the call may have changed its header in both entries. -/
-structure Moved (owned stamped ends : Prop) (a₀ b₀ a b : Option Entry) : Prop where
+structure Moved (owned stamped ends : Prop) (s₀ s : U32) (a₀ b₀ a b : Option Entry) : Prop where
   count : sent a + sent b₀ = sent a₀ + sent b
   other : ¬owned → ∀ x₀, a₀ = some x₀ → (ends ∧ sent a₀ ≤ sent b₀ ∧ x₀.resident.terminal = true) ∨ ∃ x, a = some x ∧
     (¬stamped → x.descriptor = x₀.descriptor) ∧ x.sourceTime = x₀.sourceTime ∧ x.resident.terminal = x₀.resident.terminal
-  mine : owned → ∀ x₀, a₀ = some x₀ → sent a₀ ≤ sent b₀ ∨ ∃ x, a = some x ∧ Near x.descriptor x₀.descriptor
+  /-- A cut does not change what the end of the transmission upstream returns. -/
+  mine : owned → ∀ x₀, a₀ = some x₀ → sent a₀ ≤ sent b₀ ∨ ∃ x, a = some x ∧ Near (uncut s x.descriptor) (uncut s₀ x₀.descriptor)
   idle : owned → ∀ y, b = some y → y.resident.transmitters = 0
   /-- The worker loses no other packet than one that it owns or that it transmitted, and does not change it. -/
   stays : ¬owned → ∀ y₀, b₀ = some y₀ → y₀.resident.transmitters = 0 → ∃ y, b = some y ∧ (¬stamped → y.descriptor = y₀.descriptor)
@@ -152,6 +204,10 @@ structure Moved (owned stamped ends : Prop) (a₀ b₀ a b : Option Entry) : Pro
     (y.resident.transmitters = 0 → y₀.resident.transmitters = 0)
   /-- The worker keeps a packet that the call owns until the packet ends. -/
   holds : owned → b₀ ≠ none → ∀ x, a = some x → x.resident.terminal = false → b ≠ none
+  /-- Only a packet that the call owns gets cut. The end of a transmission clears the saved length. -/
+  length : ¬owned → s = s₀ ∨ s = 0#u32 ∧ sent b < sent b₀
+  /-- A packet that waited at the worker has the same header in both engines, also when it goes into service. -/
+  both : ¬owned → ∀ y₀, b₀ = some y₀ → y₀.resident.transmitters = 0 → ∀ x y, a = some x → b = some y → y.descriptor = x.descriptor
 
 /-! ## The relations -/
 
@@ -199,7 +255,9 @@ structure Part (n : Node) (g l : State) : Prop where
   orders : n.kind = .Switch → ∀ q, order g.switch_pfc_orders (home n).val q = order l.switch_pfc_orders 0 q
   store : StoreProof.StoreInv StoreProof.payloadOf g.packets
   lstore : StoreProof.StoreInv StoreProof.payloadOf l.packets
-  held : ∀ p, Held (p ∈ waiting l) (packets g p) (packets l p)
+  held : ∀ p, Held (p ∈ waiting l) (saved g.packets p) (packets g p) (packets l p)
+  /-- A worker saves no length: a packet arrives in a message, so the switch that cuts it does not have the copy that its neighbour still transmits. -/
+  bare : ∀ p, saved l.packets p = 0#u32
   /-- A worker keeps the sent TCP segments of the flows that start at its host. -/
   segments : l.tcp_sent_segments = TcpLedger.slice (owns g.image n) g.tcp_sent_segments
   sorted : TcpLedger.Ordered g.tcp_sent_segments.entries
@@ -219,6 +277,8 @@ inductive Alike : Record → Record → Prop
   | sourced {p q} : Near p q → Alike (.sourced p) (.sourced q)
   | departed {p q k} : Near p q → Alike (.departed p k) (.departed q k)
   | arrived {p q k d} : Near p q → Alike (.arrived p k d) (.arrived q k d)
+  | cut {p q k size} : Near p q → Alike (.cut p k size) (.cut q k size)
+  | noted {p q} : Near p q → Alike (.noted p) (.noted q)
 
 /-- What a call does to its records: it writes one, or, if a host starts to send a Swift packet, it gives the recorded copy of
     packet `p` the header `d` with the departure time. -/
@@ -255,7 +315,7 @@ theorem Changed.frame {es : List Change} {x x' y y' : State} (h : Changed es x y
 
 /-- The packet that a change is about. -/
 def Change.packet : Change → Nat
-  | .record (.sourced p) | .record (.departed p _) | .record (.arrived p _ _) => p.id.val
+  | .record (.sourced p) | .record (.departed p _) | .record (.arrived p _ _) | .record (.cut p _ _) | .record (.noted p) => p.id.val
   | .stamp p _ => p.val
 
 /-- The same change. -/
@@ -277,7 +337,8 @@ structure Owned where
   first : Nat → Prop := fun _ => False
   /-- The packet that goes into service at a switch, until it leaves the queue. The call counts its transmission before. -/
   busy : Nat → Prop := fun _ => False
-  /-- The packet that starts to leave a host in a run with Swift. The host writes the departure time into its header. -/
+  /-- The packets whose header the call may change. In a run with Swift a host writes the departure time into the header of a packet that starts
+      to leave. A switch may set the congestion bit of a packet that leaves its queue. -/
   stamped : Nat → Prop := fun _ => False
   /-- The packet whose transmission ends in this call. No other packet leaves the serial table, but for those that the call owns. -/
   ends : Nat → Prop := fun _ => False
@@ -332,8 +393,10 @@ structure Twin (n : Node) (A : Owned) (o : State × State) (g l : State) : Prop 
   orders : Orders n o.1.switch_pfc_orders g.switch_pfc_orders l.switch_pfc_orders
   store : StoreProof.StoreInv StoreProof.payloadOf g.packets
   lstore : StoreProof.StoreInv StoreProof.payloadOf l.packets
-  held : ∀ p, Held (p ∈ waiting l) (packets g p) (packets l p)
-  moved : ∀ p, Moved (A p) (A.stamped p) (A.ends p) (packets o.1 p) (packets o.2 p) (packets g p) (packets l p)
+  held : ∀ p, Held (p ∈ waiting l) (saved g.packets p) (packets g p) (packets l p)
+  /-- A worker saves no length: a packet arrives in a message, so the switch that cuts it does not have the copy that its neighbour still transmits. -/
+  bare : ∀ p, saved l.packets p = 0#u32
+  moved : ∀ p, Moved (A p) (A.stamped p) (A.ends p) (saved o.1.packets p) (saved g.packets p) (packets o.1 p) (packets o.2 p) (packets g p) (packets l p)
   segments : l.tcp_sent_segments = TcpLedger.slice (owns g.image n) g.tcp_sent_segments
   sorted : TcpLedger.Ordered g.tcp_sent_segments.entries
   /-- The segments of the other flows stay. -/
@@ -379,8 +442,9 @@ theorem Part.twin (P : Part n g l) (A : Owned) (fresh : ∀ p, A p → ∀ y, pa
     still := ⟨rfl, rfl⟩, aside := fun _ _ => rfl, tables := ⟨rfl, rfl⟩, hosts := P.hosts.table, switches := P.switches.table, bytes := P.bytes.table
     orders := ⟨P.orders, fun _ _ _ => rfl⟩
     rests := fun p mem => .inr (P.rests p mem)
-    moved := fun p => ⟨rfl, fun _ x h => .inr ⟨x, h, fun _ => rfl, rfl, rfl⟩, fun _ x h => .inr ⟨x, h, _, rfl, id⟩, fresh p, fun _ y h _ => ⟨y, h, fun _ => rfl⟩,
-      fun _ none' x h => (by cases none'.symm.trans h), fun _ _ _ _ y h => ⟨y, h, fun _ => rfl, id⟩, fun _ has _ _ _ => has⟩
+    moved := fun p => ⟨rfl, fun _ x h => .inr ⟨x, h, fun _ => rfl, rfl, rfl⟩, fun _ x h => .inr ⟨x, h, .refl _⟩, fresh p, fun _ y h _ => ⟨y, h, fun _ => rfl⟩,
+      fun _ none' x h => (by cases none'.symm.trans h), fun _ _ _ _ y h => ⟨y, h, fun _ => rfl, id⟩, fun _ has _ _ _ => has, fun _ => .inl rfl,
+      fun _ _ e zero _ _ h h' => (by obtain ⟨_, i, C⟩ := (P.held p).copy _ e; cases i.symm.trans h; cases e.symm.trans h'; exact (C.exact zero).1.symm)⟩
     timers := .refl
     books := ⟨[], [], .nil, .nil _, .nil _, nofun⟩ }
 
@@ -401,10 +465,6 @@ theorem Twin.part (T : Twin n A o g l) (over : ∀ p, ¬A.busy p := by exact fun
 /-- Two LPs have different ids, and differ in kind or in slot. -/
 def Apart (m n : Node) : Prop := m.id ≠ n.id ∧ (m.kind = n.kind → (home m).val ≠ (home n).val)
 
-theorem Near.refl (a : Packet) : Near a a := ⟨a.ecn_marked, rfl, id⟩
-theorem Near.trans {a b c : Packet} (x : Near a b) (y : Near b c) : Near a c := by
-  obtain ⟨e, rfl, h⟩ := x; obtain ⟨f, rfl, i⟩ := y; exact ⟨f, rfl, fun t => h (i t)⟩
-
 /-- An LP keeps what it has in a table that a call for another LP changes. -/
 theorem Table.keeps {σ α : Type} {look : σ → Nat → Option α} {g₀ k₀ g k l : σ} (R : Table m look g₀ k₀ g k) (M : Mine n look g₀ l)
     (apart : (home m).val ≠ (home n).val ∨ look k₀ 0 = none ∨ look l 0 = none) : Mine n look g l := fun a h => by
@@ -413,27 +473,38 @@ theorem Table.keeps {σ α : Type} {look : σ → Nat → Option α} {g₀ k₀ 
   · exact (R.other _ (.inr gone)).trans (M a h)
   · simp [gone] at h
 
-/-- The call for `m` keeps a packet that `n` has. -/
-theorem Moved.keeps {owned stamped ends w : Prop} {a₀ k₀ a k b : Option Entry} (M : Moved owned stamped ends a₀ k₀ a k) (H : Held w a₀ b)
-    (share : sent b + sent k₀ ≤ sent a₀) (away : owned → ∀ y, b = some y → y.resident.transmitters ≠ 0) (alone : stamped → b = none) : Held w a b := by
+/-- The call for `m` keeps a packet that `n` has. `single`: a packet with a saved length has one transmission, that of the switch upstream. -/
+theorem Moved.keeps {owned stamped ends w : Prop} {s₀ s : U32} {a₀ k₀ a k b : Option Entry} (M : Moved owned stamped ends s₀ s a₀ k₀ a k) (H : Held w s₀ a₀ b)
+    (share : sent b + sent k₀ ≤ sent a₀) (away : owned → ∀ y, b = some y → y.resident.transmitters ≠ 0)
+    (alone : stamped → ∀ y, b = some y → y.resident.transmitters ≠ 0 ∧ ∀ x₀ x, a₀ = some x₀ → a = some x → Near x.descriptor x₀.descriptor)
+    (single : s₀ ≠ 0#u32 → sent a₀ = 1) : Held w s a b := by
   have count := M.count
   rcases b with _ | y
   · exact ⟨nofun, fun h => by obtain ⟨_, _, _, no, _⟩ := H.waits h; cases no⟩
   obtain ⟨x₀, rfl, C⟩ := H.copy y rfl
-  simp only [sent, Option.elim_some] at count share
+  simp only [sent, Option.elim_some] at count share single
   by_cases mine : owned
   · have busy := away mine y rfl
     rcases M.mine mine x₀ rfl with alone | ⟨x, rfl, near⟩
     · simp only [sent, Option.elim_some] at alone; omega
     · simp only [Option.elim_some] at count
-      exact ⟨fun _ h => by cases h; exact ⟨x, rfl, near.trans C.near, by omega, fun z => absurd z busy⟩,
+      exact ⟨fun _ h => by cases h; exact ⟨x, rfl, fun z => near.trans (C.sends z), by omega, fun z => absurd z busy⟩,
         fun h => by obtain ⟨_, _, _, e, idle, _⟩ := H.waits h; cases e; exact absurd idle busy⟩
   · rcases M.other mine x₀ rfl with ⟨_, alone, dead⟩ | ⟨x, rfl, d, t, e⟩
     · simp only [sent, Option.elim_some] at alone
       simp [(C.exact (by omega)).2] at dead
-    · replace d := d fun s => nomatch alone s
-      simp only [Option.elim_some] at count
-      exact ⟨fun _ h => by cases h; exact ⟨x, rfl, d ▸ C.near, by omega, fun z => d ▸ e ▸ C.exact z⟩,
+    · simp only [Option.elim_some] at count
+      have near : Near x.descriptor x₀.descriptor := by
+        by_cases new : stamped
+        · exact (alone new y rfl).2 _ _ rfl rfl
+        · exact d new ▸ .refl _
+      have length : y.resident.transmitters ≠ 0 → Near (uncut s x.descriptor) (uncut s₀ x₀.descriptor) := fun busy => by
+        rcases M.length mine with rfl | ⟨rfl, less⟩
+        · exact near.uncut _
+        · by_cases plain : s₀ = 0#u32
+          · rw [plain]; exact near.uncut _
+          · have := single plain; simp only [sent] at less; omega
+      exact ⟨fun _ h => by cases h; exact ⟨x, rfl, fun z => (length z).trans (C.sends z), by omega, fun z => d (fun new => (alone new y rfl).1 z) ▸ e ▸ C.exact z⟩,
         fun h => by obtain ⟨_, _, i, j, idle, time⟩ := H.waits h; cases i; cases j; exact ⟨_, _, rfl, rfl, idle, t.trans time⟩⟩
 
 theorem owns_fits {net f} (own : owns net n f = true) : fits f = true := by
@@ -442,16 +513,18 @@ theorem owns_fits {net f} (own : owns net n f = true) : fits f = true := by
 /-- **A call for another LP keeps the part of `n`.** The call for `m` took the serial state from `g` to
     `g'` and the worker of `m` from `k` to `k'`. `share`: the serial count of the transmissions of a
     packet covers those of `m` and `n` together. `away`: `n` has a packet that the call owns only
-    while it transmits it. `alone`: `n` does not have a packet whose header the call changes. -/
+    while it transmits it. `single`: a packet with a saved length has one transmission. `alone`: `n` does not have a packet whose header the call changes. -/
 theorem Twin.keeps (T : Twin m A (g, k) g' k') (P : Part n g l) (apart : Apart m n)
     (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (away : ∀ p, A p → ∀ y, packets l p = some y → y.resident.transmitters ≠ 0) (own : ∀ p, A.first p → packets l p = none)
-    (alone : ∀ p, A.stamped p → packets l p = none := by exact fun _ h => h.elim) : Part n g' l := by
+    (single : ∀ p, saved g.packets p ≠ 0#u32 → sent (packets g p) = 1)
+    (alone : ∀ p, A.stamped p → ∀ y, packets l p = some y → y.resident.transmitters ≠ 0 ∧
+      ∀ x₀ x, packets g p = some x₀ → packets g' p = some x → Near x.descriptor x₀.descriptor := by exact fun _ h => h.elim) : Part n g' l := by
   have foreign : ∀ f, owns g.image n f = true → owns g.image m f = false := fun f mine => by
     have ids := apart.1
     unfold owns at mine ⊢
     cases w : (g.image.flows.deref.val[(UScalar.cast .Usize f : Usize).val]?) <;> rw [w] at mine <;> simp_all
-  have held := fun p => (T.moved p).keeps (P.held p) (share p) (away p) (alone p)
+  have held := fun p => (T.moved p).keeps (P.held p) (share p) (away p) (alone p) (single p)
   obtain ⟨h, s, b, r⟩ : ((home m).val ≠ (home n).val ∨ seats k.hosts 0 = none ∨ seats l.hosts 0 = none) ∧
       ((home m).val ≠ (home n).val ∨ vec k.switch_states 0 = none ∨ vec l.switch_states 0 = none) ∧
       ((home m).val ≠ (home n).val ∨ slice k.switch_queue_bytes 0 = none ∨ slice l.switch_queue_bytes 0 = none) ∧

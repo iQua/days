@@ -65,11 +65,7 @@ fn position(gather: bool, rank: u32, step: u32) -> CollectiveStagePosition {
 }
 
 fn key(stamp: Stamp, gather: bool, rank: u32, step: u32) -> StageKey {
-    StageKey::Collective {
-        collective: stamp.collective,
-        duplicate_ordinal: stamp.duplicate_ordinal,
-        stage: position(gather, rank, step),
-    }
+    stamp.message(position(gather, rank, step))
 }
 
 /// A step's partner and bytes. Gather traverses the scatter levels backwards.

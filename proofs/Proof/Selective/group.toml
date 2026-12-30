@@ -2,7 +2,9 @@ imports = [
   "Proof.Selective.Examples",
   "Proof.Selective.Admission",
   "Proof.Selective.Rows",
+  "Proof.Selective.Trim",
 ]
+# The joined receiver is exercised by trim_witness under Trim.
 checks = []
 results = [
   "SelectiveProof.no_alias_after_wrap",
@@ -135,4 +137,7 @@ results = [
   "SelectiveProof.Frames.join",
   "SelectiveProof.Reacts.join",
   "SelectiveProof.Passes.accepted",
+  "SelectiveProof.validate_selective_packet_admits_header",
+  "SelectiveProof.trimmed_reply_refines",
+  "SelectiveProof.trim_blame_refines",
 ]

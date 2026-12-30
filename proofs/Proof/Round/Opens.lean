@@ -79,7 +79,7 @@ theorem held_at {d : Node} {q : Nat} {w : Bool} : (q, w) ∈ heldAt im d ↔ (w 
           cases busy : u.in_service <;> rw [busy] at mem <;> simp_all
 
 /-- **The image has the arrival of each packet in transmission.** The validator asks for it (`Accepted.arriving`). -/
-theorem arrives {HPCC SPRAY : Bool} {last : DispatchProof.Accept.Notes} (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT im last) : Arriving im := by
+theorem arrives {HPCC SPRAY TRIM : Bool} {last : DispatchProof.Accept.Notes} (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT TRIM im last) : Arriving im := by
   obtain ⟨_, V⟩ := a.passed
   intro n mem p sends
   obtain ⟨e, listed, kind, _, id⟩ := (Start.completions_match V.services V.nodes V.targets V.one).2 n mem p.val (held_at.mpr (.inr ⟨rfl, List.mem_map_of_mem sends⟩))
@@ -110,7 +110,7 @@ theorem chosen_place (start : Starts im mode x) (few : ∀ plan, im.spray = some
   | some plan =>
     rw [is] at some'
     obtain ⟨c, inside, rfl⟩ := choices_listed _ some'
-    obtain ⟨p, _, id, place⟩ := lively.listed plan is c inside
+    obtain ⟨p, _, id, place, _⟩ := lively.listed plan is c inside
     refine ⟨rfl, ?_⟩
     rcases place with ⟨d, declared, w, held⟩ | ⟨e, listed, kind, eq⟩
     · rw [id] at held
@@ -224,18 +224,18 @@ theorem bare_of (run : scalar.image_has_swift im = ok false) : ∀ h ∈ im.host
 /-! ## The first point of the rounds -/
 
 section
-variable [Ord M] {HPCC SPRAY SWIFT : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {log : List (Visit HeapT M State)} {last' : DispatchProof.Accept.Notes}
+variable [Ord M] {HPCC SPRAY SWIFT TRIM : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {log : List (Visit HeapT M State)} {last' : DispatchProof.Accept.Notes}
   {last : Queue HeapT M} {final : State} {before : MachineState Rows} {y : Node → State}
 
 omit [Ord M] in
 /-- **The workers together are the serial engine at the start of a run.** `new` returned the state `x` of the serial engine, and for each LP `new_local` returned the state `y n` for the packets
     `resident n` and the segments `segments n`. If the loader gave each LP the packets that `Handed` names, then `Shipped.multicore` applies: `Whole`, `Formed` and `Pinned` hold for the states `y`, each
     with the events of its LP. -/
-theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT im last')
+theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT TRIM im last')
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {T : Type} {src : Node → TcpProof.Bank.Next T Packet} {it : Node → T}
     (locals : ∀ n ∈ im.nodes.val, TcpProof.Bank.Reads (src n) (it n) (resident n) ∧
       scalar.TransitionState.new_local (src n) im n (it n) (segments n) mode = ok (.Ok (y n))) :
-    let r := (Start.first HPCC SPRAY c d sides im x log).setting
+    let r := (Start.first HPCC SPRAY TRIM c d sides im x log).setting
     ∀ {t : Tables r.d r.image}, Handed im (Left r) resident pin segments → Point r last final x before log → InitialMachine r.image before → Shipped r t SWIFT →
       Whole r.c.marks (Left r) pin (x, y) x before.pending [] (seated r.c.marks before.pending y) ∧ (∀ n ∈ x.image.nodes.val, Formed SWIFT n (seated r.c.marks before.pending y n).state) ∧ Pinned r pin := by
   intro r t H P init E
@@ -243,13 +243,13 @@ theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT im last')
   have X := new_loads new
   have Z : ∀ n ∈ im.nodes.val, StartsLocal im n (resident n) mode (y n) := fun n mem => new_local_starts (locals n mem).1 (locals n mem).2
   have L : ∀ n ∈ im.nodes.val, LoadsLocal im n (segments n) (y n) := fun n mem => new_local_loads (locals n mem).2
-  obtain ⟨⟨_, _, _, _, _, rep⟩, _, sync⟩ := id P
-  have S := E.settled sync rep.machine
+  obtain ⟨_, _, _, _, _, rep⟩ := P.calls
+  have S := E.settled P.sync rep.machine
   have approved : Screened HPCC SPRAY im := by
     have p := a.premises.1
     cases SWIFT with
     | false => exact Approved.toScreened p
-    | true => obtain ⟨rfl, rfl, p⟩ := p; exact p.toScreened
+    | true => obtain ⟨rfl, p⟩ := p; exact p.toScreened
   have few := approved.few
   have pending : ∀ e, e ∈ before.pending ↔ ∃ a ∈ im.initial_events.val, project r.c.marks a = e := fun e => by
     rw [init.1, show canonicalizeEvents r.image.initialEvents = insertEvents r.image.initialEvents [] from rfl, mem_insertEvents_iff, E.machine.marks]
@@ -257,9 +257,7 @@ theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT im last')
     refine List.mem_map.trans (exists_congr fun a => and_congr_right fun mem => ?_)
     exact Eq.congr_left (congrArg (EventProof.wire a) (start.bits mem).symm)
   have events : ∀ e ∈ im.initial_events.val, project r.c.marks e ∈ before.pending := fun e mem => (pending _).mpr ⟨e, mem, rfl⟩
-  have dense : ∀ (i : Nat) w, im.flows.val[i]? = some w → w.id.val = i := fun i w at' => by
-    obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
-    simpa [slice_val, eq] using flow_ids_dense a.flowIds i (by simpa [slice_val] using inside)
+  have dense : ∀ (i : Nat) w, im.flows.val[i]? = some w → w.id.val = i := E.dense
   have C : Checked im resident pin x := by
     refine checked_of start few approved.spraying.lively dense (fun n mem kind => rooted_of (r := r) E dense (show Slots.Exact .Host im.nodes.val im.host_states.val.length by simpa [slice_val] using (Slots.state_slots a.slots).1) mem kind) S events
       (fun n mem => (at_node start (Z n mem)).1) (fun e listed kind n mem target => ?_) (fun _ => arrives a) H
@@ -273,7 +271,7 @@ theorem opens (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT im last')
       rcases kind with kind | kind <;> · rw [show (project r.c.marks e).kind = EventProof.kind e.kind from rfl, kind] at supports; exact supports.elim
   have declared : ∀ n, n ∈ x.image.nodes.val → n ∈ im.nodes.val := fun n mem => start.image ▸ mem
   refine ⟨whole_start start X H C Z L S pending, fun n mem => ?_, ⟨fun n mem host h at' v inside q u stored kind flow => ?_, fun on n mem q pinned => ?_⟩⟩
-  · exact formed_start start X H C (declared n mem) (Z n (declared n mem)) (L n (declared n mem)) (S.rests n mem) fun off => bare_of (off ▸ (DispatchProof.Accept.flags_of a.driven a.unmixed).2.2.2.2)
+  · exact formed_start start X H C (declared n mem) (Z n (declared n mem)) (L n (declared n mem)) (S.rests n mem) fun off => bare_of (off ▸ (DispatchProof.Accept.flags_of a.driven a.unmixed).swift)
   · obtain ⟨e, is, eq⟩ : ∃ e, SwitchArm.packets x q = some e ∧ u.2 = e.descriptor := by
       unfold SwitchArm.content at stored
       obtain ⟨e, is, eq⟩ := Option.bind_eq_some_iff.mp stored

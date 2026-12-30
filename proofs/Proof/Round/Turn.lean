@@ -125,11 +125,12 @@ theorem Part.named (P : Part n g l) {q : Nat} {y : Entry} (here : packets l q = 
 theorem Part.puts {d : Packet} (P : Part n g l) (put : Puts l l' d) (there : ∃ x, packets g d.id.val = some x ∧ x.descriptor = d ∧ x.resident.terminal = false)
     (bare : packets l d.id.val = none → picked g.spray d.id.val = none) : Part n g l' := by
   obtain ⟨ps, rfl, does⟩ := put
-  obtain ⟨inv, now⟩ := does P.lstore
+  obtain ⟨inv, now, lengths⟩ := does P.lstore
   have now : ∀ q, packets { l with packets := ps } q = _ := now
   have keeps : ∀ q y, packets l q = some y → packets { l with packets := ps } q = some y := fun q y h => by rw [now, ite_eq_right (by simp [h]), h]
   refine { P with
     lstore := inv
+    bare := fun q => (lengths q).trans (P.bare q)
     held := fun q => ⟨fun y h => ?_, fun w => ?_⟩
     rests := fun q mem => (P.rests q mem).imp fun y h => ⟨keeps q y h.1, h.2⟩
     sprays := { P.sprays with same := fun q => ?_ } }
@@ -143,7 +144,7 @@ theorem Part.puts {d : Packet} (P : Part n g l) (put : Puts l l' d) (there : ∃
     · next new =>
       obtain ⟨x, at', same', alive⟩ := there
       cases h
-      exact ⟨x, new.1 ▸ at', ⟨⟨d.ecn_marked, by rw [same'], fun h => by rw [same']; exact h⟩, Nat.zero_le _, fun _ => ⟨same', alive⟩⟩⟩
+      exact ⟨x, new.1 ▸ at', ⟨fun no => absurd rfl no, Nat.zero_le _, fun _ => ⟨same', alive⟩⟩⟩
     · exact (P.held q).copy y h
   · obtain ⟨x, y, one, two, rest⟩ := (P.held q).waits w
     exact ⟨x, y, one, keeps q y two, rest⟩
@@ -163,7 +164,7 @@ theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List M
       ∀ f ∈ fs, f.choice = picked g.spray f.event.payload.val ∧ ∃ y, packets l f.event.payload.val = some y ∧ y.descriptor = f.packet := by
   induction H with
   | nil l => exact ⟨P, rfl, fun _ => .inl rfl, fun _ h => absurd h List.not_mem_nil, fun _ h => absurd h List.not_mem_nil⟩
-  | @cons l b bs d ps c r fs l' run choice rest ih =>
+  | @cons l b bs d ps c r o fs l' run choice rest ih =>
     obtain ⟨inv, d', rfl, step⟩ := stepped (StoreProof.shipped_hand_over _ P.lstore n.id b.payload _) run
     unfold StoreSpec.handOver at step
     cases here : specOf storeView l.packets b.payload.val with
@@ -183,6 +184,7 @@ theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List M
       · exact ⟨z, at', zero⟩
     have P' : Part n g { l with packets := ps } := { P with
       lstore := inv
+      bare := hand_saved P.lstore P.bare run
       held := fun q => by
         rw [now q]; split
         · next h => exact ⟨nofun, fun w => absurd (Part.lined P (.inl (h.2 ▸ w))) away⟩
@@ -232,11 +234,12 @@ theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List M
 /-! ## The step -/
 
 /-- **What step 3 says about one call**: `Twin`, for the packet that the event brings. Only the end of a transmission takes another packet out of the serial
-    table. In a run with Swift a host may write the time into the header of the packet that leaves when its transmitter is due. Then both engines write the same. This
-    packet waited at the host, or the host has built it in this call. -/
+    table. A start may change the header of a packet that waited at the LP: a host in a run with Swift writes the time into it, also if the host has built the packet in
+    this call, and a switch may set its congestion bit. Then both engines have the same header. -/
 def Handled (F : Bool) (left : Nat → Prop) (n : Node) (a : Event) (g l g' l' : State) : Prop := ∃ A : Owned, Twin n A (g, l) g' l' ∧ (∀ q, ¬A.busy q) ∧
   (∀ q, A q ↔ Brings left a ∧ q = a.payload) ∧ (∀ q, A.first q → A q ∧ a.kind ≠ .remoteArrival) ∧ (∀ q, A.ends q → a.kind = .txComplete ∧ q = a.payload) ∧
-  ∀ q, A.stamped q → F = true ∧ n.kind = .Host ∧ a.kind = .txReady ∧ serves g' n q ≠ 0 ∧ (q ∈ waiting l ∨ packets g q = none) ∧ ∃ x y, packets g' q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor
+  ∀ q, A.stamped q → a.kind = .txReady ∧ ((q ∈ waiting l ∨ q ∈ queued l) ∨ packets g q = none) ∧ (n.kind = .Host → F = true ∧ serves g' n q ≠ 0) ∧
+    ∀ x y, packets g' q = some x → packets l' q = some y → y.descriptor = x.descriptor
 
 /-- **What a serial step says about its event**, for LP `n`. -/
 structure Passes (F : Bool) (left : Nat → Prop) (n : Node) (s : Step) : Prop where
@@ -250,6 +253,8 @@ structure Passes (F : Bool) (left : Nat → Prop) (n : Node) (s : Step) : Prop w
   starts : ∀ q, serves s.before n q = 0 → serves s.called n q ≠ 0 → packets s.called q ≠ none
   /-- In a run with Swift nobody transmits a packet that waits at a host and leaves it in this call. -/
   alone : F = true → n.kind = .Host → s.parent.kind = .TxReady → ∀ q ∈ lines s.before n, serves s.called n q ≠ 0 → ∀ k ∈ s.before.image.nodes.val, serves s.before k q = 0
+  /-- A start at a switch changes the header of a waiting packet at most in the congestion bit. -/
+  marks : n.kind = .Switch → s.parent.kind = .TxReady → ∀ q ∈ lines s.before n, ∀ x₀ x, packets s.before q = some x₀ → packets s.called q = some x → Near x.descriptor x₀.descriptor
   /-- The LP replaces its own timers. -/
   timers : ∀ t ∈ s.timers, t.target = s.parent.target
   /-- An event for another LP is an arrival. If its packet is not transmitted, then it has no path choice. -/
@@ -358,9 +363,9 @@ theorem own_place {q : Nat} (brings : Brings left (project m s.parent)) (eq : q 
   ⟨O.due, brings, eq.symm⟩
 
 /-- A packet that waited at `n` or is new was at no other place. -/
-theorem stamps {q : Nat} (from' : q ∈ waiting (x n).state ∨ packets s.before q = none) {p : Place} (is : At left s.before s.pending q p) : p = .line n.id.val := by
+theorem stamps {q : Nat} (from' : (q ∈ waiting (x n).state ∨ q ∈ queued (x n).state) ∨ packets s.before q = none) {p : Place} (is : At left s.before s.pending q p) : p = .line n.id.val := by
   rcases from' with waits | new
-  · exact O.settled.one q _ _ is ⟨n, O.member, rfl, Part.lined (O.whole.part n O.member) (.inl waits)⟩
+  · exact O.settled.one q _ _ is ⟨n, O.member, rfl, Part.lined (O.whole.part n O.member) waits⟩
   · obtain ⟨_, here, _⟩ := O.settled.stored q _ is
     cases new.symm.trans here
 
@@ -516,8 +521,7 @@ theorem exact {b : Raw} (mem : b ∈ s.sent) {y : Entry} (here : packets l₁ b.
   · exact (C.exact zero).1
   have foreign : ¬A b.payload.val := fun own => zero ((T.moved _).idle own y here)
   by_cases new : A.stamped b.payload.val
-  · obtain ⟨_, _, _, _, _, u, v, one, two, eq⟩ := stamped _ new
-    cases there.symm.trans one; cases here.symm.trans two; exact eq.symm
+  · exact ((stamped _ new).2.2.2 _ _ there here).symm
   cases was : packets s.before b.payload.val with
   | none =>
     obtain ⟨y', here', eq⟩ := (T.moved _).comes foreign was z there
@@ -562,7 +566,7 @@ theorem others {k : Node} (mem : k ∈ s.before.image.nodes.val) (ne : k ≠ n) 
     obtain ⟨t, is, at'⟩ := O.whole.reason k mem q ⟨y, here, zero⟩
     rw [← O.settled.one q _ _ (O.own_place brings eq) is] at at'
     exact (O.apart k mem ne).1 (O.owner.trans (UScalar.eq_of_val_eq at'.1))
-  refine T.keeps (O.whole.part k mem) (O.apart k mem ne) (fun q => ?_) busy (fun q new => ?_) fun q new => ?_
+  refine T.keeps (O.whole.part k mem) (O.apart k mem ne) (fun q => ?_) busy (fun q new => ?_) O.settled.single fun q new => ?_
   · have one := O.whole.counted O.settled q
     rw [← List.sum_map_erase (fun k => serves s.before k q) O.member] at one
     rw [← List.sum_map_erase (fun k => serves s.before k q) ((List.mem_erase_of_ne ne).mpr mem)] at one
@@ -578,17 +582,23 @@ theorem others {k : Node} (mem : k ∈ s.before.image.nodes.val) (ne : k ≠ n) 
     rw [eq] at count
     rw [none', ← eq, here] at count
     exact busy q own y here count
-  · obtain ⟨swift, host, due, leaves, from', _⟩ := stamped q new
-    by_contra some'
-    obtain ⟨y, here⟩ := Option.ne_none_iff_exists'.mp some'
-    have waits : q ∈ waiting (x n).state := from'.resolve_right fun absent => by
+  · intro y here
+    obtain ⟨due, from', swift, _⟩ := stamped q new
+    -- The packet is at `n`. So another worker has it only while it transmits it.
+    have busy' : y.resident.transmitters ≠ 0 := fun zero => by
+      obtain ⟨t, is', at'⟩ := O.whole.reason k mem q ⟨y, here, zero⟩
+      rw [O.stamps from' is'] at at'
+      exact (O.apart k mem ne).1 (UScalar.eq_of_val_eq at')
+    have waits := Part.lined (O.whole.part n O.member) (from'.resolve_right fun absent => by
       obtain ⟨_, there, _⟩ := ((O.whole.part k mem).held q).copy y here
-      cases absent.symm.trans there
-    have zero := O.whole.counts k mem q
-    rw [O.passes.alone swift host (kind_injective due) q (Part.lined (O.whole.part n O.member) (.inl waits)) leaves k mem, here] at zero
-    obtain ⟨t, is', at'⟩ := O.whole.reason k mem q ⟨y, here, zero⟩
-    rw [O.stamps from' is'] at at'
-    exact (O.apart k mem ne).1 (UScalar.eq_of_val_eq at')
+      cases absent.symm.trans there)
+    refine ⟨busy', fun x₀ x₁ was now => ?_⟩
+    cases host : n.kind with
+    | Switch => exact O.passes.marks host (kind_injective due) q waits x₀ x₁ was now
+    | Host =>
+      have zero := O.whole.counts k mem q
+      rw [O.passes.alone (swift host).1 host (kind_injective due) q waits (swift host).2 k mem, here] at zero
+      exact absurd zero busy'
 
 /-- A pinned packet stays the same in the serial engine. -/
 theorem pinned {k : Node} (mem : k ∈ s.before.image.nodes.val) {q : Nat} (pin' : pin k q) :
@@ -603,7 +613,7 @@ theorem pinned {k : Node} (mem : k ∈ s.before.image.nodes.val) {q : Nat} (pin'
     rcases (T.moved q).other (fun own => foreign ((owns q).mp own)) z₀ was with ⟨_, _, no⟩ | ⟨z, there, eq, _, same⟩
     · rw [alive] at no; cases no
     · refine ⟨z, there, eq fun new => ?_, same⟩
-      cases O.stamps (stamped q new).2.2.2.2.1 (show At left s.before s.pending q .left from is)
+      cases O.stamps (stamped q new).2.1 (show At left s.before s.pending q .left from is)
   obtain ⟨z, there, eq, same⟩ := still
   refine ⟨foreign, ?_, z₀, z, was, there, eq, alive, same.trans alive⟩
   rcases T.steered.kept q z₀ was with ⟨_, own | ⟨_, at', no⟩⟩ | same | new
@@ -744,7 +754,7 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
       cases here.symm.trans here'
       have P₂ := Part.puts P₁ put ⟨z₁, key ▸ there, eq.trans (same _ was).symm, alive⟩ fun _ => key ▸ bare
       obtain ⟨ps, rfl, does⟩ := put
-      obtain ⟨_, now⟩ := does P₁.lstore
+      obtain ⟨_, now, _⟩ := does P₁.lstore
       have now : ∀ q, packets { l₁ with packets := ps } q = _ := now
       refine ⟨fun q u at' => by rw [now, ite_eq_right (by simp [at']), at'], fun q u at' => ?_, fun _ => ?_, P₂, rfl⟩
       · rw [now] at at'; split at at'
@@ -852,7 +862,7 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
   · obtain ⟨is', _, z', at', same⟩ := O.whole.pins k mem q is
     obtain ⟨foreign, bare, z₀, z₁, was, there, eq', _⟩ := O.pinned mem is
     refine ⟨is', bare, ?_⟩
-    have still : ¬A.stamped q := fun new => by cases O.stamps (stamped q new).2.2.2.2.1 (show At left s.before s.pending q .left from is')
+    have still : ¬A.stamped q := fun new => by cases O.stamps (stamped q new).2.1 (show At left s.before s.pending q .left from is')
     have final' : ∀ u, packets s.called q = some u → z'.descriptor = u.descriptor := fun u h => by
       cases there.symm.trans h; exact (same z₀ was).trans eq'.symm
     by_cases eq : k = n
@@ -903,7 +913,7 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
       rcases (T.moved _).other foreign z₀ was with ⟨_, _, no⟩ | ⟨z, there, eq, _, same⟩
       · rw [alive] at no; cases no
       · replace eq := eq fun new => by
-          cases O.stamps (stamped _ new).2.2.2.2.1 (show At left s.before s.pending f.event.payload.val (.way (f.shown m)) from ⟨pending, brings, rfl⟩)
+          cases O.stamps (stamped _ new).2.1 (show At left s.before s.pending f.event.payload.val (.way (f.shown m)) from ⟨pending, brings, rfl⟩)
         refine ⟨z, there, eq.trans d, same.trans alive, choice.trans ?_⟩
         rcases T.steered.kept _ z₀ was with ⟨_, own | ⟨_, h, no⟩⟩ | same | new
         · exact absurd own foreign

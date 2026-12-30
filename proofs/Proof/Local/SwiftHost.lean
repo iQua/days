@@ -11,7 +11,7 @@ open Aeneas Aeneas.Std Result RustTime DispatchProof
 open DispatchProof.SwitchArm (packets)
 open DispatchProof.Completion (bound same)
 
-variable {n : Node} {A : Owned} {o : State × State} {g l : State} {p : Packet} {parent : event.Event} {children : alloc.vec.Vec event.Event}
+variable {S : Bool} {n : Node} {A : Owned} {o : State × State} {g l : State} {p : Packet} {parent : event.Event} {children : alloc.vec.Vec event.Event}
 
 /-! ## The tables of Swift -/
 
@@ -63,19 +63,15 @@ theorem table_read {h : scalar.HostStore} {k q : Usize} {r} (run : scalar.HostSt
 /-! ## The handlers -/
 
 set_option maxHeartbeats 1000000 in
-theorem swift_data_agree {header s} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (out : p.id.val ∉ waiting l)
-    (bare : picked s p.id.val = none) (now : g.spray = s) :
-    Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_swift_data_arrival g n parent p header children) (scalar.host.TransitionState.host_swift_data_arrival l n parent p header children) := by
+theorem swift_data_agree {header} (T : Twin n A o g l) (on : S = o.1.spray.isSome) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l) :
+    Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_swift_data_arrival S g n parent p header children) (scalar.host.TransitionState.host_swift_data_arrival S l n parent p header children) := by
   unfold scalar.host.TransitionState.host_swift_data_arrival
-  have := fun (g l : State) p s (T : Twin n A o g l) mine out => host_terminal_bare (p := p) (s := s) T mine out host
   walk; stays
 
-theorem swift_feedback_agree {kind header s} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (out : p.id.val ∉ waiting l)
-    (bare : picked s p.id.val = none) (now : g.spray = s) :
-    Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_swift_feedback_arrival g n parent p kind header children) (scalar.host.TransitionState.host_swift_feedback_arrival l n parent p kind header children) := by
+theorem swift_feedback_agree {kind header} (T : Twin n A o g l) (on : S = o.1.spray.isSome) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l) :
+    Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.TransitionState.host_swift_feedback_arrival S g n parent p kind header children) (scalar.host.TransitionState.host_swift_feedback_arrival S l n parent p kind header children) := by
   unfold scalar.host.TransitionState.host_swift_feedback_arrival
-  have := fun (g l : State) p s (T : Twin n A o g l) mine out => host_terminal_bare (p := p) (s := s) T mine out host
-  walk <;> first | listed | assumption
+  walk <;> first | listed | assumption | exact ‹Sends _ _ _› _ _ _ ‹_›
 
 @[agree] theorem swift_drain_agree {flow record} (T : Twin n A o g l) :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2 = y.2) (scalar.host.TransitionState.swift_drain g n parent flow record children) (scalar.host.TransitionState.swift_drain l n parent flow record children) := by
@@ -87,14 +83,14 @@ theorem drain_timer_agree (T : Twin n A o g l) :
   unfold scalar.host.TransitionState.host_swift_drain_timer
   walk
 
-@[agree] theorem swift_expire_agree {record} (T : Twin n A o g l) :
+@[agree] theorem swift_expire_agree {record} (T : Twin n A o g l) (token : Uncut g parent.payload) :
     Agree (Step fun a b x y => a = b ∧ Twin n A o x.1 y.1 ∧ x.2 = y.2)
       (scalar.host.timeout.TransitionState.swift_expire g n parent record children) (scalar.host.timeout.TransitionState.swift_expire l n parent record children) := by
   unfold scalar.host.timeout.TransitionState.swift_expire
   have := @token_agree n A o
   walk
 
-theorem swift_timeout_agree (T : Twin n A o g l) :
+theorem swift_timeout_agree (T : Twin n A o g l) (token : Uncut g parent.payload) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (scalar.host.timeout.TransitionState.host_swift_timeout g n parent children) (scalar.host.timeout.TransitionState.host_swift_timeout l n parent children) := by
   unfold scalar.host.timeout.TransitionState.host_swift_timeout
   walk

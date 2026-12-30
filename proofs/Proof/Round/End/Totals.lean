@@ -39,6 +39,8 @@ def gain : Change → DaysExecutor.RunSummary
   | .record (.sourced p) => Trace.sourced p.size_bytes.val
   | .record (.departed p _) => Trace.departed p.size_bytes.val
   | .record (.arrived p _ d) => Trace.received d p.size_bytes.val
+  | .record (.cut _ _ size) => Trace.received .Admitted size.val
+  | .record (.noted _) => .zero
   | .stamp _ _ => .zero
 
 /-- The rows of a change, in `Full` mode. -/
@@ -47,6 +49,7 @@ def leaves : Change → List (event.EventKey × scalar.PacketDeparture)
   | _ => []
 def lands : Change → List (event.EventKey × scalar.PacketArrivalObservation)
   | .record (.arrived p k d) => [(k, ⟨p.id, k.time_ns, d⟩)]
+  | .record (.cut p k _) => [(k, ⟨p.id, k.time_ns, .Trimmed⟩)]
   | _ => []
 
 theorem same_gain {a b : Change} (same : Same a b) : gain a = gain b ∧ leaves a = leaves b ∧ lands a = lands b := by
@@ -87,6 +90,10 @@ theorem does_leaves {e : Change} {r s : Records Unit} (does : e.Does r s) : Left
       | arrived count =>
         have := Trace.receive_summary _ count
         split <;> exact this
+      | cut count =>
+        have := Trace.receive_summary .Admitted count
+        split <;> exact this
+      | noted => simp [Records.counted, gain, RunSummary.add, RunSummary.zero]
   refine ⟨?_, fun f zero add => by rw [sums, add]; simp, ?_, ?_, ?_⟩
   all_goals
     cases does with

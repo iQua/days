@@ -84,11 +84,13 @@ waiting count and bytes are the step's inputs has the step's decision. -/
 theorem arrival_decision (pol : model.DropMarkPolicy) (cap count bytes seed slot : U64)
     (pkt : PacketDescriptor) (e : Event) (p : QueueSpec.Port)
     (length : count.val = p.waiting.length) (depth : bytes.val = p.depth) :
-    QueueSpec.arrival (policyOf pol cap) p (packetOf pkt)
+    (markPoint pol).onArrival (policyOf pol cap) p (packetOf pkt)
         (variate seed.val e.target.val slot.val e.payload.val) false =
       (decision pol cap count bytes pkt seed e slot).map fun a =>
-        (p.accept (packetOf pkt) a, a, aqmRow (policyOf pol cap) p.depth (packetOf pkt) a) := by
-  simp [QueueSpec.arrival, decision, length, depth]
+        (p.accept (packetOf pkt) a, a, if markPoint pol = .departure ∧ a ≠ .drop then none
+          else aqmRow (policyOf pol cap) p.depth (packetOf pkt) a) := by
+  cases pol <;> simp [MarkPoint.onArrival, markPoint, QueueSpec.arrival, decision, onEntry,
+    length, depth]
 
 /-- Head service at an idle port whose counter holds the waiting bytes is
 the specification's service with every waiter eligible: the head enters

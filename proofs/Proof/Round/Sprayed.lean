@@ -37,11 +37,21 @@ section
 variable (E : Shipped r t SWIFT) (sync : Synced r.image r.shape g m)
 include E sync
 
-/-- The kind of a stored packet, as the model has it. -/
+/-- The run knows a stored packet by the facts that it had before a cut. -/
 theorem Shipped.kind_of {p : Nat} {x : StoreSpec.Entry image.PacketDescriptor} (here : packets g p = some x) :
-    r.values.identity p = some (SwitchArm.factsOf x.descriptor) ∧ (r.image.packetIdentity p).kind = HostArm.kindOf x.descriptor.kind := by
-  have known := (during_of sync).identified (p := p) (t := SwitchArm.factsOf x.descriptor) (show (packets g p).map _ = _ by rw [here]; rfl)
-  exact ⟨known, by rw [E.shared.listed.packet known]; rfl⟩
+    r.values.identity p = some ((SwitchArm.factsOf x.descriptor).original r.net) ∧
+      (r.image.packetIdentity p).kind = ((SwitchArm.factsOf x.descriptor).original r.net).kind := by
+  have known := (during_of sync).identified (p := p) (t := (SwitchArm.factsOf x.descriptor).original r.net) (show (packets g p).map _ = _ by rw [here]; rfl)
+  exact ⟨known, by rw [E.shared.listed.packet known]⟩
+
+/-- A cut does not change the lane of a packet. -/
+theorem Shipped.lane_of {p : Nat} {x : StoreSpec.Entry image.PacketDescriptor} (here : packets g p = some x) :
+    (r.image.packetIdentity p).kind.deliveryLane = (HostArm.kindOf x.descriptor.kind).deliveryLane := by
+  rw [(E.kind_of sync here).2, SwitchArm.Facts.original_kind]
+  change (if HostArm.kindOf x.descriptor.kind = _ then _ else HostArm.kindOf x.descriptor.kind).deliveryLane = _
+  split
+  · rename_i cut; rw [cut]; rfl
+  · rfl
 
 omit E in
 /-- **A stored packet whose path the run has chosen has its choice in the table.** The choice of a packet goes to the list of a Full run only when the packet is gone. -/
@@ -65,7 +75,7 @@ theorem Shipped.lined (on : r.SPRAY = true) {n : Node} (member : n ∈ g.image.n
     (here : packets g q = some x) : Decided g.image g.spray q x.descriptor := by
   have declared := E.declared sync member
   rw [(rowed sync declared).1] at waits
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, keeps, chose⟩ := (during_of sync).here
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, keeps, _, _, chose⟩ := (during_of sync).here
   obtain ⟨z, inside, some'⟩ := chose _ declared q waits
   obtain ⟨w, is⟩ := Option.ne_none_iff_exists'.mp some'
   have now := keeps z inside q w is (show (packets g q).map _ ≠ none by rw [here]; simp)
@@ -76,7 +86,7 @@ theorem Shipped.comes (on : r.SPRAY = true) {e : Event} (pending : e ∈ m.pendi
     (here : packets g e.payload = some x) : Decided g.image g.spray e.payload x.descriptor := fun need => by
   obtain ⟨data, _⟩ := Start.sprays_iff.mp need
   refine decided_of sync on here ((during_of sync).arrived e pending kind' ?_) need
-  rw [(E.kind_of sync here).2]; exact HostArm.choice_lane data
+  rw [E.lane_of sync here]; exact HostArm.choice_lane data
 
 /-- **A packet with a path choice goes over links in the service lane.** -/
 theorem Shipped.steered {p : event.PayloadId} (some' : picked g.spray p.val ≠ none) : (r.image.packetIdentity p.val).kind.deliveryLane = some .service := by
@@ -88,16 +98,12 @@ theorem Shipped.plainly {p : event.PayloadId} {x : StoreSpec.Entry image.PacketD
     picked g.spray p.val = none := by
   by_contra some'
   have lane := E.steered sync some'
-  rw [(E.kind_of sync here).2] at lane
+  rw [E.lane_of sync here] at lane
   cases h : x.descriptor.kind <;> rw [h] at lane other <;> first | (cases other; done) | simp [HostArm.kindOf, PacketKind.deliveryLane] at lane
 
 /-- The table of flows has each flow at the place of its number. -/
 theorem Shipped.densely : Dense g.image := fun i f at' => by
   rw [(still_of sync).image, deref_val] at at'; exact E.dense i f at'
-
-/-- No host has a receiver of go-back-N. -/
-theorem Shipped.deaf (on : r.SPRAY = true) (n : Node) : ∀ s, (HostArm.states g.hosts)[n.state_slot.val]? = some s → (HostArm.receiversOf s).roce = [] :=
-  fun _ at' => (E.shared.remoteArrival.selecting on).unheard (still_of sync) at'
 
 /-- **Data starts at the source of its flow.** -/
 theorem Shipped.sources {n : Node} (host : n.kind = .Host) {e : Event} (pending : e ∈ m.pending) (kind' : e.kind = .packetArrival) {x : StoreSpec.Entry image.PacketDescriptor}
@@ -111,12 +117,12 @@ theorem Shipped.sources {n : Node} (host : n.kind = .Host) {e : Event} (pending 
     have none' : r.net.flows.deref.val.find? (·.id.val == (r.image.packetIdentity e.payload).flow) = none := by
       refine List.find?_eq_none.mpr fun w mem eq => off ⟨w, mem, UScalar.eq_of_val_eq ?_⟩
       rw [E.shared.listed.packet known] at eq
-      simpa [SwitchArm.factsOf] using eq
+      simpa [SwitchArm.factsOf, SwitchArm.Facts.original_flow] using eq
     rw [E.shared.mapped.course] at head
     unfold Wiring.courseOf at head
     rw [none', E.shared.listed.packet known] at head
-    simp [SwitchArm.factsOf, data] at head
-  have source := (E.shared.mapped.head E.shared.listed known data mem flow).symm.trans head
+    rw [data] at head; simp at head
+  have source := (E.shared.mapped.head E.shared.listed known data mem (flow.trans (SwitchArm.Facts.original_flow r.net (SwitchArm.factsOf x.descriptor)).symm)).symm.trans head
   have source : w.source = n.id := UScalar.eq_of_val_eq ((Option.some.inj source).trans owner.symm)
   obtain ⟨i, at'⟩ := List.getElem?_of_mem mem
   have id := E.dense i w (by rwa [deref_val] at at')
@@ -131,29 +137,6 @@ theorem Shipped.sources {n : Node} (host : n.kind = .Host) {e : Event} (pending 
   unfold owns
   rw [index, (still_of sync).image, at']
   simp [hosts, host, source, fit]
-
-/-- **A run with spraying handles nothing of go-back-N.** Such a packet belongs to a pair of go-back-N, and the image has none. -/
-theorem Shipped.unreturned (on : r.SPRAY = true) {HPCC : Bool} {n : Node} {a : Raw} {blank children : alloc.vec.Vec event.Event} {y : State} {x : StoreSpec.Entry image.PacketDescriptor}
-    (owner : n.id = a.target) (here : packets g a.payload.val = some x) (run : scalar.host.TransitionState.host_remote_arrival HPCC r.SPRAY g n a blank = ok (.Ok (), y, children)) : returned x.descriptor.kind = false := by
-  by_contra some'
-  obtain ⟨header, nack, spoken⟩ : ∃ header nack, HostArm.Says x.descriptor.kind header nack := by
-    cases h : x.descriptor.kind <;> rw [h] at some' <;> first
-      | exact absurd rfl some'
-      | exact ⟨_, false, rfl⟩
-      | exact ⟨_, true, rfl⟩
-  have real := sync.valid.2.2.1
-  have still := still_of sync
-  have cumulative : Edges.Cumulative r.net x.descriptor.flow := by
-    refine Edges.cumulative_feedback E.shared.remoteArrival.separate (SwitchArm.factsOf x.descriptor) (((during_of sync).fits a.payload.val _
-      (by change (packets g a.payload.val).map _ = _; rw [here]; rfl)).imp And.right (E.shared.remoteArrival.sized _).1) ?_ header.acknowledgment.val ?_ <;>
-    · unfold HostArm.Says at spoken
-      cases nack <;> simp only [Bool.false_eq_true, ite_false, ite_true] at spoken <;> simp [SwitchArm.factsOf, SwitchArm.edgeOf, HostArm.kindOf, spoken]
-  obtain ⟨x', _, _, _, _, _, _, _, _, _, _, _, stored, _, R, _, _⟩ := HostArm.roce_heard real owner here spoken (fun s host => HostArm.unrecorded_bare
-    (cumulative.unrecorded still (by unfold HostArm.others; rw [List.getElem?_mapIdx, host]; rfl))) (HostArm.roce_routed real.store here spoken run)
-  obtain rfl : x' = x := Option.some.inj (stored.symm.trans here)
-  have flows := R.owns still
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, kind, _⟩ := R.step
-  exact (E.shared.remoteArrival.selecting on).recorded still R.host (List.mem_of_getElem? R.generator) kind (flows ▸ cumulative)
 
 end
 

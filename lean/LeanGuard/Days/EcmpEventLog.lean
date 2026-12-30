@@ -108,7 +108,8 @@ structure SwiftInputs where
   feedbackPriority : Nat
   deriving DecidableEq, Repr
 
-/-- Independently assembles the 15-word Swift hash and ordering fold (`SwiftTrafficKey`). -/
+/-- The fixed-route manifest uses Swift's 15 base words for hashing and ordering.
+Flows with PLB have no fixed-route manifest, so their extra seed words do not occur here. -/
 def SwiftInputs.seedWords (s : SwiftInputs) : List Nat :=
   [ s.baseTargetNs
   , s.hopNs
@@ -404,9 +405,13 @@ private def parseKeyFields (kind fieldsStr : String) : Except String FlowKeyInpu
     match fieldsStr.splitOn ";" with
     | [fc, dup, ph, ch, rk, st] =>
       let phase ← parseU64Token ph
-      unless phase < 6 do throw "collective_stage phase must be < 6"
+      let channel ← parseU64Token ch
+      -- Grants and data chunks use connection and chunk in place of rank and step.
+      -- Consumption is a local timer and never has a routing key.
+      unless phase < 6 || ((phase == 6 || phase == 7) && channel == 0) do
+        throw "invalid collective_stage phase or rendezvous channel"
       pure (.collectiveStage (← parseU64Token fc) (← parseU64Token dup) phase
-        (← parseU64Token ch) (← parseU64Token rk) (← parseU64Token st))
+        channel (← parseU64Token rk) (← parseU64Token st))
     | _ => throw s!"invalid collective_stage key_fields: '{fieldsStr}'"
   | other => throw s!"invalid flow_key_kind: '{other}'"
 
@@ -697,11 +702,11 @@ inductive EventRecord
   | summary (row : SummaryRow)
 
 def isDataPacketKind : String → Bool
-  | "data" | "tcp_data" | "roce_data" | "hpcc_data" => true
+  | "data" | "tcp_data" | "roce_data" | "roce_trimmed" | "hpcc_data" => true
   | _ => false
 
 def isFeedbackPacketKind : String → Bool
-  | "feedback" | "tcp_ack" | "roce_ack" | "roce_nack" | "roce_selective_ack"
+  | "feedback" | "tcp_ack" | "tcp_sack_ack" | "roce_ack" | "roce_nack" | "roce_selective_ack"
   | "roce_selective_nack" | "hpcc_ack" | "hpcc_nack" => true
   | _ => false
 
@@ -757,7 +762,7 @@ private def parseEventRow (line : Nat) (idx : Std.HashMap String Nat) (fields : 
       unless key.phase = 0 do throw "remote_arrival must have event_phase 0"
       let remoteTargetLp ← parseU64 idx fields "remote_target_lp"
       let status ← read "status"
-      unless status = "admitted" || status = "dropped" || status = "delivered" || status = "feedback" do
+      unless status = "admitted" || status = "dropped" || status = "delivered" || status = "feedback" || status = "trimmed" do
         throw s!"invalid remote_arrival status: '{status}'"
       let payload ← parseU64 idx fields "payload"
       let flow ← parseU64 idx fields "flow_id"
@@ -1675,7 +1680,7 @@ def checkRows (manifest : Manifest) (records : List EventRecord) : Except String
       s!"remote_arrival for payload {row.payload} disagrees with its tx_start witness"
     let maxHop := payloadMaxHop.getD row.payload 0
     if ob.isFinalHop then
-      let expStatus := if ob.isData then "delivered" else "feedback"
+      let expStatus := if row.packetKind == "roce_trimmed" then "trimmed" else if ob.isData then "delivered" else "feedback"
       require row.line (row.status = expStatus)
         s!"terminal remote_arrival for payload {row.payload} has status '{row.status}', expected '{expStatus}'"
       require row.line (maxHop = ob.hopIdx)

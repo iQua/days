@@ -130,6 +130,13 @@ fn metal_attempt_kernel_buffers_are_not_restrict_qualified() {
             );
         }
     }
-    // Include the HPCC bindings, including the outbound counts reset by the sweep.
-    assert_eq!(pointer_count, 74, "the nine-kernel Metal ABI shape moved");
+    // HPCC and SACK reset outbound counts in the sweep. They compile into
+    // separate libraries and use the same argument slot.
+    let sweep = kernel_body(METAL, METAL_MARKER, "days_horizon_sweep");
+    for flag in ["DAYS_HPCC", "DAYS_SACK"] {
+        assert!(sweep.contains(&format!(
+            "#if {flag}\n    device ulong *tcp_state [[buffer(30)]],\n#endif"
+        )));
+    }
+    assert_eq!(pointer_count, 75, "the nine-kernel Metal ABI shape moved");
 }

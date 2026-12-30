@@ -121,6 +121,7 @@ theorem arrival_conserves {i : CreditIngressState} {rest : Ledger} {g : Grant}
     simp only [byteLimit] at h
     cases pol with
     | TailDrop => rw [U64.max_eq]; exact h.trans (show _ ∧ _ from capOk).2
+    | EcnRampAtDeparture _ => exact False.elim capOk
     | EcnRamp ramp =>
       change (List.map (fun z => z.units * z.quantum) (g :: gs)).sum ≤ ramp.capacity_bytes.val at capOk
       exact h.trans (capOk.trans (by scalar_tac))

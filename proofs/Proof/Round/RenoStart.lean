@@ -46,6 +46,15 @@ def opened (n : image.NodeDescriptor) (resident segments : List image.PacketDesc
   | .Ok x => ok x
   | .Err _ => fail .panic
 
+/-- A successful evaluation witnesses the call of the shipped local constructor. -/
+theorem opened_ok {n : image.NodeDescriptor} {ps segments : List image.PacketDescriptor} {x : Start.State} (run : opened n ps segments = ok x) :
+    scalar.TransitionState.new_local (TcpProof.Bank.Model.iterator image.PacketDescriptor) compiled n ps (lit segments) .Summary = ok (.Ok x) := by
+  unfold opened at run
+  obtain ⟨r, new, same⟩ := Start.bound run
+  cases r with
+  | Err => simp at same
+  | Ok => cases Start.same same; exact new
+
 evaluation local0 := opened { id := #0, kind := .Host, state_slot := #0 } packets packets using [opened, TcpProof.Bank.Model.iterator, host_again, switch_again, part_lit, List.slice, owner_lit, single_lit]
 evaluation local1 := opened { id := #1, kind := .Host, state_slot := #1 } [] [] using [opened, TcpProof.Bank.Model.iterator, host_again, switch_again, part_lit, List.slice, owner_lit, single_lit]
 evaluation local2 := opened { id := #2, kind := .Switch, state_slot := #0 } [] [] using [opened, TcpProof.Bank.Model.iterator, host_again, switch_again, part_lit, List.slice, owner_lit, single_lit]

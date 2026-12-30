@@ -198,6 +198,7 @@ fn no_pause(p: &HostPfcState) -> String {
 fn host(h: &HostState) -> String {
     assert!(h.queue.is_empty() && h.in_service.is_none() && h.stages.is_empty());
     assert!(h.roce_selective.is_none());
+    assert!(h.tcp_receivers.sack().is_none());
     let tcp = list(h.tcp_receivers.iter(), |r| {
         assert!(r.out_of_order.is_empty());
         row(&[
@@ -264,7 +265,7 @@ fn host(h: &HostState) -> String {
         )
     });
     format!(
-        "  {{ egress_link := {}, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := {},\n    generators := vec {},\n    stages := vec [], tcp_receivers := slice {},\n    roce_receivers := {},\n    roce_selective := none, swift_receivers := {}, pfc := {},\n    next_origin_seq := {}, next_payload_seq := {},\n    sourced_packets := {}, departed_packets := {}, received_packets := {} }}",
+        "  {{ egress_link := {}, queue := ⟨[], 0⟩, in_service := none, tx_ready_pending := {},\n    generators := vec {},\n    stages := vec [], tcp_receivers := .Plain (slice {}),\n    roce_receivers := {},\n    roce_selective := none, swift_receivers := {}, pfc := {},\n    next_origin_seq := {}, next_payload_seq := {},\n    sourced_packets := {}, departed_packets := {}, received_packets := {} }}",
         w(h.egress_link.0),
         h.tx_ready_pending,
         list(&h.generators, generator),

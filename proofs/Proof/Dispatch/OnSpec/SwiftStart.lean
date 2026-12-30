@@ -35,14 +35,14 @@ theorem host_ring (h : image.HostState) : ∃ n, image.HostState.Insts.CoreClone
   obtain ⟨⟨_, n⟩, run, rfl⟩ := Cloned.host h
   exact ⟨n, run⟩
 theorem queue_ring (q : image.SwitchQueueState) : ∃ n, image.SwitchQueueState.Insts.CoreCloneClone.clone q =
-    ok { q with queue := ⟨q.queue.contents, n⟩ } := by
+    ok { q with queue := ⟨q.queue.contents, n⟩, pfc := q.pfc.map Cloned.copiedControl } := by
   obtain ⟨⟨_, n⟩, run, rfl⟩ := Cloned.queue q
   exact ⟨n, run⟩
 noncomputable def hostRing (h : image.HostState) : Nat := (host_ring h).choose
 noncomputable def queueRing (q : image.SwitchQueueState) : Nat := (queue_ring q).choose
 noncomputable def hostCopy (h : image.HostState) : image.HostState := { h with queue := ⟨h.queue.contents, hostRing h⟩ }
 noncomputable def queueCopy (q : image.SwitchQueueState) : image.SwitchQueueState :=
-  { q with queue := ⟨q.queue.contents, queueRing q⟩ }
+  { q with queue := ⟨q.queue.contents, queueRing q⟩, pfc := q.pfc.map Cloned.copiedControl }
 theorem host_copied : ∀ h : image.HostState, image.HostState.Insts.CoreCloneClone.clone h = ok (hostCopy h) :=
   fun h => (host_ring h).choose_spec
 theorem queue_copied : ∀ q : image.SwitchQueueState, image.SwitchQueueState.Insts.CoreCloneClone.clone q = ok (queueCopy q) :=

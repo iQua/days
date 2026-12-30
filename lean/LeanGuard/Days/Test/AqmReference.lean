@@ -30,15 +30,19 @@ def firstContinuityViolationReference (rows : List Row) : Option (Nat × String)
           | some prior =>
               require row.srcLine (sameConfig prior row)
                 s!"AQM config does not continue the prior config for queue (node_id={row.nodeId}, queue_id={row.queueId})"
+          if row.action.ramp != .drop then
+            if let some prior := previous.find? (fun p => sameQueue p row && p.action.ramp != .drop) then
+              require row.srcLine (row.eventPhase == prior.eventPhase) "mark point changed on a queue"
         match check with
         | .error msg => some (index, msg)
         | .ok _ =>
             go (index + 1) (some (seed.getD row.seed))
-              (row :: previous.filter (fun prior => !sameQueue prior row)) rest
+              (row :: previous.filter (fun p => !sameQueue p row ||
+                (row.action.ramp == .drop && p.action.ramp != .drop))) rest
   go 0 none [] rows
 
 /-- The executor's data kinds (`PacketKind::is_data`), written out independently of `dataKind`. -/
-def dataKindsReference : List String := ["data", "tcp_data", "roce_data", "hpcc_data"]
+def dataKindsReference : List String := ["data", "tcp_data", "roce_data", "swift_data", "hpcc_data"]
 
 /-- SplitMix64's output function, written out with an explicit `2^64` modulus. -/
 def splitMixReference (value : Nat) : Nat :=
@@ -54,7 +58,8 @@ def decisionReference : Decision := fun row =>
   let key := splitMixReference (splitMixReference (splitMixReference
     (row.seed ^^^ 0x45434e5f52414d50) ^^^ row.nodeId) ^^^ row.queueId)
   let u := splitMixReference (key ^^^ row.payloadId)
-  let depth := row.queuedBytesBefore + row.packetSizeBytes
+  let depth := if row.eventPhase == 0 then row.queuedBytesBefore + row.packetSizeBytes
+    else row.queuedBytesBefore
   if depth > 18446744073709551615 || depth > row.capacityBytes then
     .drop
   else if !dataKindsReference.contains row.packetKind || depth < row.kminBytes then
@@ -89,6 +94,7 @@ def firstPacketKindsViolationReference (rows : List Row) : Option (Nat × String
       let error :=
         if row.packetKind != last.packetKind then kindChangeMessage row last.packetKind firstLine
         else if row.packetSizeBytes != last.packetSizeBytes then "payload size changed between hops"
+        else if last.action == .trim then "trimmed header returned to the data queue"
         else if last.action == .drop then "forwarded a dropped packet"
         else if last.ecnAfter && !row.ecnBefore then "lost CE between hops"
         else ""

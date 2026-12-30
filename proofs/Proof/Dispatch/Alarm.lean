@@ -50,6 +50,14 @@ def rung (image : SimulationImage (family R)) {n : NodeDescriptor} (a : Raw) (se
   departures := []
   decisions := []
 
+/-- The timer token is fixed. A wake names a timer token or an entry
+that is still waiting at the host. -/
+structure TimerRows (image : SimulationImage (family R)) (a : Raw) (rows : List Recorded)
+    (q : List Nat) (seq : Nat) (token : Option Nat) : Prop where
+  plain : ∀ row ∈ rows, row.marked = false
+  pinned : image.cut a.payload.val = none
+  wakes : ∀ w ∈ ready a seq token, WakeOrder image q w
+
 /-- **The body of a queue pair's timer.** -/
 def Alarms (image : SimulationImage (family R)) (step : Step R) : Body (family R) :=
   fun h n a mark input seq rows req r =>
@@ -60,7 +68,7 @@ def Alarms (image : SimulationImage (family R)) (step : Step R) : Body (family R
         (∀ op ∈ ops, op.1 = .PacingTimer ∨ op.1 = .RetransmissionTimeout) ∧
         Batch a seq noChildren rows last out ∧
         rows.map Recorded.wire = sends a seq.val ops ++ ready a (seq.val + ops.length) token ∧
-        (∀ row ∈ rows, row.marked = false) ∧ r = rung image a seq.val input rest ops token
+        TimerRows image a rows input.serviceQueue (seq.val + ops.length) token ∧ r = rung image a seq.val input rest ops token
 
 variable {image : SimulationImage (family R)} {step : Step R} {h : model.TransitionHandler}
   {n : NodeDescriptor} {a : Raw} {mark : Bool} {seq : U64} {rows : List Recorded}
@@ -104,14 +112,10 @@ theorem Alarms.still (call : Alarms image step h n a mark input seq rows req r) 
   obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, token, _, _, _, _, _, _, _, rfl⟩ := call
   exact ⟨rfl, rfl, rfl, rfl⟩
 
-/-- Every child follows the timer in the event order. -/
-theorem Alarms.later (call : Alarms image step h n a mark input seq rows req r) :
-    ∀ c ∈ r.children, a.key.time_ns.val ≤ c.key.timeNs := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, token, _, _, _, _, batch, wires, _, rfl⟩ := call
-  intro c mem
-  replace mem : c ∈ sends a seq.val ops ++ ready a (seq.val + ops.length) token := mem
-  rw [← wires] at mem
-  obtain ⟨row, inside, rfl⟩ := List.mem_map.mp mem
+theorem sent_later {a : Raw} {seq last : U64} {rows : List Recorded} {out : Children}
+    (batch : Batch a seq noChildren rows last out) (c : Event) (inside : c ∈ rows.map Recorded.wire) :
+    key a.key < c.key := by
+  obtain ⟨row, member, rfl⟩ := List.mem_map.mp inside
   have keys : ∀ (rows : List Recorded) (start : Nat), Keys a start rows →
       ∀ row ∈ rows, key a.key < key row.event.key := by
     intro rows
@@ -122,7 +126,16 @@ theorem Alarms.later (call : Alarms image step h n a mark input seq rows req r) 
       rcases List.mem_cons.mp mem with rfl | mem
       · exact keys.1.2.2.2
       · exact hyp _ keys.2 row mem
-  have less := keys rows seq.val (batch_result batch).1 row inside
+  exact keys rows seq.val (batch_result batch).1 row member
+
+/-- Every child follows the timer in the event order. -/
+theorem Alarms.later (call : Alarms image step h n a mark input seq rows req r) :
+    ∀ c ∈ r.children, a.key.time_ns.val ≤ c.key.timeNs := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, rest, ops, token, _, _, _, _, batch, wires, _, rfl⟩ := call
+  intro c mem
+  replace mem : c ∈ sends a seq.val ops ++ ready a (seq.val + ops.length) token := mem
+  rw [← wires] at mem
+  have less := sent_later batch c mem
   rcases less with less | ⟨same, _⟩
   · exact Nat.le_of_lt less
   · exact Nat.le_of_eq same
@@ -162,7 +175,8 @@ theorem Alarms.effects (call : Alarms image step h n a mark input seq rows req r
     (machine : MachineState (family R)) : Effects image machine ⟨n, wire a mark, input, r⟩ := by
   have children := call.children
   have packetless := call.packetless
-  obtain ⟨_, owner, due, _, _, rfl, rfl, marks, unique, rest, ops, token, _, _, _, _, _, _, _, rfl⟩ := call
+  obtain ⟨_, owner, due, _, _, rfl, rfl, marks, unique, rest, ops, token, _, _, _,
+    kinds, _, _, copies, rfl⟩ := call
   have parent : (wire a false).kind = .pacingTimer ∨ (wire a false).kind = .retransmissionTimeout :=
     due.imp (congrArg kind) (congrArg kind)
   have same : ∀ xs : List OwnedPacketReference, listBagDifference xs xs = [] := by
@@ -189,17 +203,36 @@ theorem Alarms.effects (call : Alarms image step h n a mark input seq rows req r
       obtain ⟨q, _, rfl⟩ := List.mem_map.mp right
       cases congrArg OwnedPacketReference.owner eq
   · rcases parent with k | k <;> simp [TimerUpdateValid, FeedbackTimerEffect, k, rung, cancelledTimer]
-  · refine ⟨by intro h; contradiction,
-      fun done => (by rcases parent with k | k <;> exact absurd (k.symm.trans done) (by decide)), marks, marks, ?_, ?_, ?_,
-      by simp [rung]⟩
-    · intro p _ h; simpa [rung, incomingMark, wire] using h
-    · intro p mem
-      have mem : p ∈ input.marked := mem
-      exact .inl (by simp [incomingMark, wire, mem])
-    · intro c mem
-      obtain ⟨timer, _, unmarked, _⟩ := children c mem
-      rw [unmarked]
-      rcases timer with ⟨eq | eq, _⟩ | ⟨eq, _⟩ <;> simp [emittedMark, eq]
+  · have noArr : (wire a false).kind ≠ .remoteArrival := by
+      rcases parent with eq | eq <;> simp [eq]
+    have noEnd : (wire a false).kind ≠ .txComplete := by
+      rcases parent with eq | eq <;> simp [eq]
+    have noStart : (wire a false).kind ≠ .txReady := by
+      rcases parent with eq | eq <;> simp [eq]
+    refine ⟨?_, no_arrival noArr rfl, fun eq => absurd eq noArr, ?_, ?_, ?_⟩
+    · rw [snapshot_quiet noStart]
+      refine ⟨by intro h; contradiction, fun done => absurd done noEnd, marks, marks, ?_, ?_, ?_,
+        by simp [rung]⟩
+      · intro p _ h; simpa [rung, incomingMark, wire] using h
+      · intro p mem
+        have mem : p ∈ input.marked := mem
+        exact .inl (by simp [incomingMark, wire, mem])
+      · intro c mem
+        obtain ⟨timer, _, unmarked, _⟩ := children c mem
+        rw [unmarked]
+        rcases timer with ⟨eq | eq, _⟩ | ⟨eq, _⟩ <;> simp [emittedMark, eq]
+    · exact ⟨fun eq => absurd eq noEnd, fun _ mem fresh => absurd mem fresh,
+        fun _ mem fresh => absurd mem fresh⟩
+    · intro _
+      simp [EventCopyValid, wire, copies.pinned]
+    · intro c mem real
+      rcases List.mem_append.mp mem with timer | wake
+      · obtain ⟨i, fits, rfl⟩ := List.mem_mapIdx.mp timer
+        rcases kinds _ (List.getElem_mem fits) with eq | eq <;>
+          simp [ChildCopyValid, SentCopyValid, EventCopyValid, Event.carriesWire, copies.pinned, eq, kind]
+      · have order := copies.wakes c wake
+        obtain ⟨p, named, rfl⟩ := List.mem_map.mp wake
+        exact WakeOrder.child order rfl owner.symm owner.symm
   · intro c mem other
     exact absurd (children c mem).2.1 other
 

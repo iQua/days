@@ -192,9 +192,10 @@ theorem put_is {o o' : cpu.rounds.Outgoing} {owner : Usize} {e : cpu.RemoteEnvel
   cases same run
   exact ⟨b, v, here, push_is push, alloc.vec.Vec.set_val_eq .., rfl, early⟩
 
-/-- `side` gives the choices and the telemetry of a batch, empty if it has none. -/
+/-- `side` keeps the choices and both forms of feedback. A new batch starts with empty INT. -/
 theorem side_is {o : cpu.rounds.Outgoing} {owner : Usize} {s back} (run : cpu.rounds.Outgoing.side o owner = ok (s, back)) :
-    ∃ b, o.batches.val[owner.val]? = some b ∧ s.spray.val = b.side.elim [] (·.spray.val) ∧ s.hpcc.val = b.side.elim [] (·.hpcc.val) ∧
+    ∃ b, o.batches.val[owner.val]? = some b ∧ s.spray.val = b.side.elim [] (·.spray.val) ∧
+      s.feedback = b.side.elim (.Int (alloc.vec.Vec.new _)) (·.feedback) ∧
       ∀ s', (back s').batches.val = o.batches.val.set owner.val { b with side := some s' } ∧ (back s').spare = o.spare ∧ (back s').least_ns = o.least_ns := by
   obtain ⟨⟨b, back'⟩, write, run⟩ := bound run
   obtain ⟨here, rfl⟩ := write_is write

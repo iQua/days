@@ -20,11 +20,30 @@ def Firm (HPCC : Bool) (kept : Kept) : Prop :=
   ∀ q, kept.queues = [q] → QueueRole.Admitted q.drop_mark ∧ Telemetric HPCC q.pfc ∧
     ((pfcOf q.pfc).isSome = true → kept.order.isSome = true → q.scheduler = .Fifo)
 
-/-- **The fact that every arm of a run keeps.** -/
-def Ported (HPCC : Bool) (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
-  Linked HPCC image net kept ∧ Firm HPCC kept
+/-- A port that trims has no WFQ. The validator says so, and no call changes it. -/
+def Unstamped (kept : Kept) : Prop :=
+  ∀ q, kept.queues = [q] → trimOf q.pfc ≠ none → ∀ wfq, q.scheduler ≠ .WeightedFairQueue wfq
 
-variable {HPCC : Bool}
+/-- **The fact that every arm of a run keeps.** -/
+def Ported (HPCC TRIM : Bool) (image : SimulationImage (family (Role H))) (net : RustTime.image.SimulationImage) (kept : Kept) : Prop :=
+  Linked HPCC TRIM image net kept ∧ Firm HPCC kept ∧ Unstamped kept
+
+variable {HPCC TRIM : Bool}
+
+/-- A call that keeps the wires and the WFQ state of a port keeps `Unstamped`. -/
+theorem Unstamped.along {kept kept' : Kept} (old : Unstamped kept)
+    (wires : HostArm.wiresOf kept'.queues = HostArm.wiresOf kept.queues)
+    (wfq : ∀ w, wfqOf kept' = some w → ∃ w0, wfqOf kept = some w0) : Unstamped kept' := by
+  intro q' one' trims w is
+  rw [one'] at wires
+  obtain ⟨q, one, eq⟩ := List.map_eq_singleton_iff.mp wires.symm
+  have tuned : tuningOf q = tuningOf q' := (Prod.mk.inj (Prod.mk.inj eq).2).2
+  obtain ⟨w0, was⟩ := wfq w (by simp only [wfqOf, one', is])
+  simp only [wfqOf, one] at was
+  refine old q one (fun none' => trims ?_) w0 (by revert was; cases q.scheduler <;> simp)
+  have := congrArg Tuning.trims tuned
+  simp only [tuningOf, none', Option.isSome_none] at this
+  exact Option.isSome_eq_false_iff.mp this.symm |> Option.isNone_iff_eq_none.mp
 
 /-- `kept'` has the queue of `kept`, with a new scheduler and a new link control at most. -/
 theorem Firm.along {kept kept' : Kept} (firm : Firm HPCC kept)
@@ -43,16 +62,16 @@ theorem fifo_heads {q : RustTime.image.SwitchQueueState} (fair : servesHead q = 
 
 theorem intOf_withPfc {c : Option RustTime.image.SwitchLinkControl} (p : RustTime.image.PfcQueueState)
     (none' : intOf c = none) : intOf (withPfc c p) = none := by
-  rcases c with _ | (_ | _ | _ | _ | _) <;> simp_all [intOf, withPfc]
+  rcases c with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> simp_all [intOf, withPfc]
 
 theorem intOf_withCredit {c : Option RustTime.image.SwitchLinkControl} (p : RustTime.image.CreditQueueState)
     (none' : intOf c = none) : intOf (withCredit c p) = none := by
-  rcases c with _ | (_ | _ | _ | _ | _) <;> simp_all [intOf, withCredit]
+  rcases c with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> simp_all [intOf, withCredit]
 
 /-- A credit state replaces no PFC state. -/
 theorem pfcOf_withCredit {c : Option RustTime.image.SwitchLinkControl} (p : RustTime.image.CreditQueueState)
     (is : (pfcOf (withCredit c p)).isSome = true) : (pfcOf c).isSome = true := by
-  rcases c with _ | (_ | _ | _ | _ | _) <;> simp_all [pfcOf, withCredit]
+  rcases c with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> simp_all [pfcOf, withCredit]
 
 theorem Firm.bare {kept : Kept} (firm : Firm HPCC kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
     Firm HPCC (bare.start kept seen i parent) := by
@@ -61,6 +80,21 @@ theorem Firm.bare {kept : Kept} (firm : Firm HPCC kept) (seen : List Seen) (i : 
   · refine firm.along fun q' one' => ?_
     obtain rfl := List.singleton_inj.mp one'
     exact ⟨q, one, rfl, id, id, fun some => ⟨some, fun is => absurd is (fifo_heads fair)⟩⟩
+
+/-- The start of a port that may trim. -/
+theorem Firm.trimmed {kept : Kept} (firm : Firm HPCC kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
+    Firm HPCC ((trimmed SwitchReady.bare).start kept seen i parent) := by
+  simp only [SwitchReady.trimmed]
+  split
+  · exact firm.bare seen i parent
+  · obtain ⟨order, _, same | ⟨size, same⟩⟩ := headersFirst_start kept seen i parent
+    · exact firm.along fun q' one' => ⟨q', same ▸ one', rfl, id, id, fun some => ⟨order ▸ some, id⟩⟩
+    · refine firm.along fun q' one' => ?_
+      rw [same] at one'
+      obtain ⟨q, one, rfl⟩ := List.map_eq_singleton_iff.mp one'
+      refine ⟨q, one, rfl, fun none' => ?_, fun is => by rwa [pfc_shortened] at is, fun some => ⟨order ▸ some, id⟩⟩
+      rw [← none']
+      rcases q.pfc with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> rfl
 
 theorem Firm.draining {via : Paths} {kept : Kept} (firm : Firm HPCC kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
     Firm HPCC (draining via kept seen i parent) := by
@@ -73,9 +107,9 @@ theorem Firm.draining {via : Paths} {kept : Kept} (firm : Firm HPCC kept) (seen 
       fun some => ⟨by simpa only [dequeued, Option.isSome_map] using some, id⟩⟩
 
 theorem Firm.started {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage} {via : Paths}
-    {kept : Kept} (good : Ported HPCC image net kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
+    {kept : Kept} (good : Ported HPCC TRIM image net kept) (seen : List Seen) (i : Nat) (parent : event.Event) :
     Firm HPCC ((switched via).start kept seen i parent) := by
-  obtain ⟨linked, firm⟩ := good
+  obtain ⟨linked, firm, _⟩ := good
   cases credit : onCredit kept with
   | true =>
     rw [switched, (Policy.by_yes credit).2.1]
@@ -89,7 +123,7 @@ theorem Firm.started {image : SimulationImage (family (Role H))} {net : RustTime
     rw [switched, (Policy.by_no credit).2.1, controlled]
     have free := linked.free credit
     cases pfc : paused kept with
-    | false => rw [(Policy.by_no pfc).2.1]; exact firm.bare seen i parent
+    | false => rw [(Policy.by_no pfc).2.1]; exact firm.trimmed seen i parent
     | true =>
       rw [(Policy.by_yes pfc).2.1]
       have base := firm.draining (via := via) seen i parent
@@ -108,19 +142,27 @@ theorem Firm.started {image : SimulationImage (family (Role H))} {net : RustTime
 variable {image : SimulationImage (family (Role H))} {net : RustTime.image.SimulationImage} {SPRAY : Bool}
 
 /-- New telemetry keeps the fact. -/
-theorem Ported.metering {kept : Kept} (on : HPCC = true) (good : Ported HPCC image net kept) (int : hpcc.SwitchIntState) :
-    Ported HPCC image net (metering kept int) := by
-  refine ⟨good.1.counted on int, fun q one => ?_⟩
-  obtain ⟨q0, one0, rfl⟩ := metering_queue one
-  obtain ⟨policy, _, fifo⟩ := good.2 q0 one0
-  exact ⟨policy, fun off => (by rw [on] at off; cases off), fun is => fifo (by rwa [pfcOf_int] at is)⟩
+theorem Ported.metering {kept : Kept} (on : HPCC = true) (good : Ported HPCC TRIM image net kept) (int : hpcc.SwitchIntState) :
+    Ported HPCC TRIM image net (metering kept int) := by
+  refine ⟨good.1.counted on int, fun q one => ?_, fun q one trims => ?_⟩
+  · obtain ⟨q0, one0, rfl⟩ := metering_queue one
+    obtain ⟨policy, _, fifo⟩ := good.2.1 q0 one0
+    exact ⟨policy, fun off => (by rw [on] at off; cases off), fun is => fifo (by rwa [pfcOf_int] at is)⟩
+  · obtain ⟨q0, one0, rfl⟩ := metering_queue one
+    refine good.2.2 q0 one0 fun none' => trims ?_
+    rw [← none']
+    rcases q0.pfc with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _ | _, _ | _, _⟩) <;> rfl
 
 /-- **A start keeps the fact.** -/
-theorem ported_starts (via : Paths) : Starts (switched via) (Ported HPCC image net) where
-  keeps {_ seen i parent} good := ⟨(switched_starts via).keeps good.1, Firm.started good seen i parent⟩
-  clock good := (switched_starts (HPCC := HPCC) (image := image) (net := net) via).clock good.1
-  order good := (switched_starts (HPCC := HPCC) (image := image) (net := net) via).order good.1
-  wires good := (switched_starts (HPCC := HPCC) (image := image) (net := net) via).wires good.1
-  classes good := (switched_starts (HPCC := HPCC) (image := image) (net := net) via).classes good.1
+theorem ported_starts (via : Paths) : Starts (switched via) (Ported HPCC TRIM image net) := by
+  have base := switched_starts (HPCC := HPCC) (TRIM := TRIM) (image := image) (net := net) via
+  exact {
+    keeps := fun {_ seen i parent} good => ⟨base.keeps good.1, Firm.started good seen i parent,
+      good.2.2.along (base.wires good.1) fun w is => ⟨w, (base.clock good.1).symm.trans is⟩⟩
+    clock := fun good => base.clock good.1
+    order := fun good => base.order good.1
+    mixed := fun good => base.mixed good.1
+    wires := fun good => base.wires good.1
+    classes := fun good => base.classes good.1 }
 
 end DispatchProof.SwitchReady

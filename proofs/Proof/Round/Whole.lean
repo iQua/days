@@ -1,5 +1,6 @@
 import Proof.Local.Part
 import Proof.Dispatch.Queue
+import Proof.Dispatch.SackTable
 
 /-! # What all workers together keep of the serial run
 
@@ -13,7 +14,7 @@ Nothing here names the loop of a worker: `Turn` and `Turns` say what its code do
 namespace RoundProof
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live DispatchProof LocalProof
-open DispatchProof.SwitchArm (packets)
+open DispatchProof.SwitchArm (packets saved)
 open DispatchProof.Completion (choiceOf)
 open StoreProof (storeView specOf)
 
@@ -24,10 +25,10 @@ theorem seat_state {h : scalar.HostStore} {i : Nat} {a : Host} (is : seats h i =
   obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp rest
   exact there
 
-/-- The packets that wait at LP `n`. -/
+/-- The packets that wait at LP `n`. At a switch port that trims, the headers in its second queue are among them. -/
 def lines (g : State) (n : Node) : List Nat := match n.kind with
   | .Host => ((HostArm.states g.hosts)[(home n).val]?).elim [] (·.queue.contents.map (·.val))
-  | .Switch => (vec g.switch_states (home n).val).elim [] (·.queues.val.flatMap fun u => u.queue.contents.map (·.val))
+  | .Switch => (vec g.switch_states (home n).val).elim [] (·.queues.val.flatMap fun u => (DispatchProof.Completion.waitingPackets u).map (·.val))
 
 /-- How many transmissions of packet `q` LP `n` has in service. -/
 def serves (g : State) (n : Node) (q : Nat) : Nat := match n.kind with
@@ -67,6 +68,8 @@ structure Settled (left : Nat → Prop) (g : State) (pending : List Event) : Pro
   rests : ∀ n ∈ g.image.nodes.val, ∀ q ∈ lines g n, serves g n q = 0
   quiet : ∀ e ∈ pending, e.kind = .remoteArrival ∨ e.kind = .packetArrival ∨ e.kind = .pacingTimer → ∀ n ∈ g.image.nodes.val,
     n.id.val = e.target ∨ e.kind ≠ .remoteArrival → serves g n e.payload = 0
+  /-- While a saved length is live, the packet has one transmission, that of the switch before the one that cut it. -/
+  single : ∀ q, saved g.packets q ≠ 0#u32 → sent (packets g q) = 1
 
 /-! ## What the workers have -/
 
@@ -75,13 +78,14 @@ structure Seat where
   state : State
   events : List Event
 
-/-- An event for another LP, with a copy of its packet, the path choice of the packet, if it has one, and in a run with HPCC the telemetry record
-    that leaves with the packet. -/
+/-- An event for another LP, with a copy of its packet, the path choice of the packet, if it has one, in a run with HPCC the telemetry record
+    that leaves with the packet, and for an ACK with SACK blocks these blocks. -/
 structure Mail where
   event : Raw
   packet : Packet
   choice : Option scalar.SprayPacketEntry
   record : Option scalar.hpcc.OutboundHpccInt
+  option : Option image.SackReply
 
 /-- The record of the message is for the LP that gets the message. -/
 def Mail.Addressed (f : Mail) : Prop := ∀ r, f.record = some r → r.target = f.event.target
@@ -136,29 +140,29 @@ structure Whole (left : Nat → Prop) (pin : Node → Nat → Prop) (o : State �
 
 /-! ## One event -/
 
-/-- The engine calls the handler of event `a` for LP `n`. `HPCC`, `S` and `F` are its flags for HPCC, spraying and Swift. The call gets no outbox
-    for telemetry, and nothing is said about the list of telemetry that it returns. -/
-def Calls (HPCC S F : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) : Prop :=
+/-- The engine calls the handler of event `a` for LP `n`. `HPCC`, `S`, `F` and `T` are its flags for HPCC, spraying, Swift, and ports that trim or mark
+    at departure. The call gets no outbox for telemetry, and nothing is said about the list of telemetry that it returns. -/
+def Calls (HPCC S F T : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) : Prop :=
   ∃ h cs, scalar.dispatch_target l.image.nodes.deref a = ok (.Ok (n, h)) ∧
-    (if F then scalar.TransitionState.dispatch_swift_selected l n h a (alloc.vec.Vec.new _) = ok (.Ok (), l', cs)
-      else ∃ o, scalar.TransitionState.dispatch_selected HPCC S l n h a (alloc.vec.Vec.new _) none = ok (.Ok (), l', cs, o)) ∧ children = cs.val
+    (if F then scalar.TransitionState.dispatch_swift_selected S T l n h a (alloc.vec.Vec.new _) = ok (.Ok (), l', cs)
+      else ∃ o, scalar.TransitionState.dispatch_selected HPCC S T l n h a (alloc.vec.Vec.new _) none = ok (.Ok (), l', cs, o)) ∧ children = cs.val
 
-/-- The call of a worker in a run with HPCC. It gets the outbox of the worker, and adds the records `rs`. -/
+/-- The call of a worker in a run with HPCC. A worker always sets the flag for ports that trim or mark at departure. It gets the outbox of the worker, and adds the records `rs`. -/
 def Posting (S : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) (rs : List scalar.hpcc.OutboundHpccInt) : Prop :=
   ∃ h cs out o, scalar.dispatch_target l.image.nodes.deref a = ok (.Ok (n, h)) ∧
-    scalar.TransitionState.dispatch_selected true S l n h a (alloc.vec.Vec.new _) (some out) = ok (.Ok (), l', cs, some o) ∧ o.val = out.val ++ rs ∧ children = cs.val
+    scalar.TransitionState.dispatch_selected true S true l n h a (alloc.vec.Vec.new _) (some out) = ok (.Ok (), l', cs, some o) ∧ o.val = out.val ++ rs ∧ children = cs.val
 
 /-- **The call of a worker, and the records of its messages `fs`.** The serial engine has no outbox: it writes a record into the table of the next LP.
     The worker of a run with HPCC sends each record with a message for this LP. In a run without HPCC there are no records. -/
 def Works (HPCC S F : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) (fs : List Mail) : Prop :=
   if HPCC then ∃ rs, Posting S n a l l' children rs ∧ rs.Perm (fs.filterMap Mail.record) ∧ ∀ f ∈ fs, f.Addressed
-  else Calls false S F n a l l' children ∧ ∀ f ∈ fs, f.record = none
+  else Calls false S F true n a l l' children ∧ ∀ f ∈ fs, f.record = none
 
-/-- The flag for Swift of a worker: it looks at the store of the LP, once in a round, and only in a run without spraying. The serial engine has
-    one flag for the run. -/
-def flag (S : Bool) (l : State) : Bool := !S && swifted l
+/-- The flag for Swift of a worker: it looks at the store of the LP, once in a round, and only in a run without HPCC. A run with spraying may have Swift
+    senders too (PLB). The serial engine has one flag for the run. -/
+def flag (HPCC : Bool) (l : State) : Bool := !HPCC && swifted l
 
-variable (HPCC S F : Bool)
+variable (HPCC S F T : Bool)
 
 /-- The engine takes the timers that the call replaced out of the state. -/
 def untimed (l : State) : State := { l with superseded_timers := alloc.vec.Vec.new _ }
@@ -192,7 +196,7 @@ end Step
 inductive Serial (horizon : Nat) : State → List Event → List Step → State → List Event → Prop
   | over {g es} (late : ∀ e ∈ es, horizon ≤ e.key.timeNs) : Serial horizon g es [] g es
   | step {g es log g' es'} (s : Step) (n : Node) (first : s.before = g ∧ s.pending = es) (least : es.head? = some (project m s.parent))
-      (early : s.parent.key.time_ns.val < horizon) (call : Calls HPCC S F n s.parent g s.called s.children)
+      (early : s.parent.key.time_ns.val < horizon) (call : Calls HPCC S F T n s.parent g s.called s.children)
       (rest : Serial horizon s.after (s.next m) log g' es') : Serial horizon g es (s :: log) g' es'
 
 /-- The packet table and the table of path choices are in order. The code of the loop alone does not show this after the call of a handler, so
@@ -202,24 +206,34 @@ def Listed (l : State) : Prop := ∀ r, l.spray = some r → StoreProof.StoreInv
 
 /-- The packet `d` enters the table of a worker that does not have it. A worker that has it keeps its copy. -/
 def Puts (l l' : State) (d : Packet) : Prop := ∃ ps, l' = { l with packets := ps } ∧ (Stored l → StoreProof.StoreInv StoreProof.payloadOf ps ∧
-  ∀ q, specOf storeView ps q = if q = d.id.val ∧ packets l q = none then some ⟨d, none, ⟨0, false⟩⟩ else packets l q)
+  (∀ q, specOf storeView ps q = if q = d.id.val ∧ packets l q = none then some ⟨d, none, ⟨0, false⟩⟩ else packets l q) ∧
+  ∀ q, saved ps q = saved l.packets q)
 
 /-- The worker hands over the packets of the events for other LPs, one after the other. It keeps the packet `kept`. It reads the path choice of
-    each packet in a run with spraying only. `Works` says which records the messages have. -/
+    each packet in a run with spraying only. `Works` says which records the messages have, and `Takes` which SACK blocks. -/
 inductive Hands (kept : Option event.PayloadId) : State → List Raw → List Mail → State → Prop
   | nil (l) : Hands kept l [] [] l
-  | cons {l b bs d ps c r fs l'} (run : scalar.residency.hand_over StoreProof.shippedStore l.packets b.payload (kept = some b.payload) = ok (.Ok d, ps))
+  | cons {l b bs d ps c r o fs l'} (run : scalar.residency.hand_over StoreProof.shippedStore l.packets b.payload (kept = some b.payload) = ok (.Ok d, ps))
       (choice : if S then Listed l → c = picked l.spray b.payload.val else c = none)
-      (rest : Hands kept { l with packets := ps } bs fs l') : Hands kept l (b :: bs) (⟨b, d, c, r⟩ :: fs) l'
+      (rest : Hands kept { l with packets := ps } bs fs l') : Hands kept l (b :: bs) (⟨b, d, c, r, o⟩ :: fs) l'
+
+/-- **The SACK blocks of the messages leave the table of LP `n`**, one after the other. Only an ACK with blocks has them. The engine takes them
+    with the packet. `Hands` changes the packets and this step the port of the LP, so both can be told apart. The serial engine moved the
+    blocks to the next LP within the call. -/
+inductive Takes (n : Node) : State → List Mail → State → Prop
+  | nil (l) : Takes n l [] l
+  | keep {l f fs l'} (other : HostArm.SackTable.carries f.packet.kind = false) (bare : f.option = none) (rest : Takes n l fs l') : Takes n l (f :: fs) l'
+  | take {l f fs o l₁ l'} (is : HostArm.SackTable.carries f.packet.kind = true) (own : f.option = some o)
+      (run : scalar.sack.TransitionState.take_sack l n f.event.payload = ok (.Ok o, l₁)) (rest : Takes n l₁ fs l') : Takes n l (f :: fs) l'
 
 /-- **A worker handles event `a` for LP `n`.** `W` is its flag for Swift. It calls the handler of the node `k` that it looks up in the image, puts
     the packet of the event back if it is pinned, removes the replaced timers, and then the children: those for `n` go into its own list, the
     others into messages. -/
-def Turn (W : Bool) (pin : Nat → Prop) (n : Node) (a : Raw) (x x' : Seat) (fs : List Mail) : Prop := ∃ l₁ l₂ kept k cs,
+def Turn (W : Bool) (pin : Nat → Prop) (n : Node) (a : Raw) (x x' : Seat) (fs : List Mail) : Prop := ∃ l₁ l₂ l₃ kept k cs,
   x.events.head? = some (project m a) ∧ Works HPCC S W k a x.state l₁ cs fs ∧
   (pin a.payload.val ∧ (∃ d, kept = some d.id ∧ (Stored x.state → ∃ y, packets x.state a.payload.val = some y ∧ y.descriptor = d) ∧ Puts l₁ l₂ d) ∨
     ¬pin a.payload.val ∧ kept = none ∧ l₂ = l₁) ∧
-  Hands S kept (untimed l₂) (cs.filter fun b => b.target ≠ n.id) fs x'.state ∧
+  Hands S kept (untimed l₂) (cs.filter fun b => b.target ≠ n.id) fs l₃ ∧ Takes n l₃ fs x'.state ∧
   x'.events = settle m (cs.filter fun b => b.target = n.id) l₂.superseded_timers.val (x.events.erase (project m a))
 
 /-- **A worker handles the events of LP `n` before `horizon`** and sends the messages `fs`. -/
@@ -234,6 +248,14 @@ inductive Turns (W : Bool) (horizon : Nat) (pin : Nat → Prop) (n : Node) : Sea
 inductive Noted : List scalar.hpcc.OutboundHpccInt → State → State → Prop
   | nil (l) : Noted [] l l
   | cons {r rs l l₁ l'} (one : scalar.TransitionState.install_hpcc_int l r.packet r.record = ok (.Ok (), l₁)) (rest : Noted rs l₁ l') : Noted (r :: rs) l l'
+
+/-- These SACK blocks enter the table of LP `n`, one after the other, each under the number of its packet. -/
+inductive Blocks (n : Node) : List (event.PayloadId × image.SackReply) → State → State → Prop
+  | nil (l) : Blocks n [] l l
+  | cons {b bs l l₁ l'} (one : scalar.sack.TransitionState.put_sack l n b.1 b.2 = ok (.Ok (), l₁)) (rest : Blocks n bs l₁ l') : Blocks n (b :: bs) l l'
+
+/-- The SACK blocks of a message, with the number of its packet. -/
+def Mail.blocks (f : Mail) : Option (event.PayloadId × image.SackReply) := f.option.map (f.event.payload, ·)
 
 /-- The path choice `c` enters the table of a worker. -/
 def Picks (l l' : State) (c : scalar.SprayPacketEntry) : Prop := ∃ sp, l' = { l with spray := sp } ∧ sp.isSome = l.spray.isSome ∧
@@ -254,20 +276,57 @@ inductive Enters : List Mail → Seat → Seat → Prop
 def Joins (fs : List Mail) (x y : Seat) : Prop :=
   ∃ cs l, cs.Perm (fs.filterMap Mail.choice) ∧ Chosen cs x.state l ∧ Enters m fs ⟨l, x.events⟩ y
 
-/-- **A worker merges the messages `fs` for one of its LPs**: first all records, in any order, then all path choices, and then the packets and events. -/
-def Merge (fs : List Mail) (x y : Seat) : Prop :=
-  ∃ rs l, rs.Perm (fs.filterMap Mail.record) ∧ Noted rs x.state l ∧ Joins m fs ⟨l, x.events⟩ y
+/-- **A worker merges the messages `fs` for its LP `n`**: first all records, in any order, then all path choices, then all SACK blocks, and then the
+    packets and events. The blocks change no path choice, so they can come before the choices here. -/
+def Merge (n : Node) (fs : List Mail) (x y : Seat) : Prop :=
+  ∃ rs l bs l', rs.Perm (fs.filterMap Mail.record) ∧ Noted rs x.state l ∧ bs.Perm (fs.filterMap Mail.blocks) ∧ Blocks n bs l l' ∧ Joins m fs ⟨l', x.events⟩ y
+
+theorem Noted.none {rs : List scalar.hpcc.OutboundHpccInt} {l l' : State} (N : Noted rs l l') (empty : rs = []) : l' = l := by
+  cases N with
+  | nil => rfl
+  | cons => cases empty
+theorem Blocks.none {n : Node} {bs : List (event.PayloadId × image.SackReply)} {l l' : State} (B : Blocks n bs l l') (empty : bs = []) : l' = l := by
+  cases B with
+  | nil => rfl
+  | cons => cases empty
 
 theorem no_records {fs : List Mail} (none' : ∀ f ∈ fs, f.record = none) : fs.filterMap Mail.record = [] := List.filterMap_eq_nil_iff.mpr none'
+theorem no_blocks {fs : List Mail} (none' : ∀ f ∈ fs, f.option = none) : fs.filterMap Mail.blocks = [] :=
+  List.filterMap_eq_nil_iff.mpr fun f mem => by rw [Mail.blocks, none' f mem]; rfl
 
-/-- Messages without a record: a merge is only the second part. -/
-theorem merge_joins {fs : List Mail} {x y : Seat} (none' : ∀ f ∈ fs, f.record = none) : Merge m fs x y ↔ Joins m fs x y := by
+/-- Messages without a record and without SACK blocks: a merge is only the last part. -/
+theorem merge_joins {n : Node} {fs : List Mail} {x y : Seat} (none' : ∀ f ∈ fs, f.record = none) (none'' : ∀ f ∈ fs, f.option = none) : Merge m n fs x y ↔ Joins m fs x y := by
   constructor
-  · rintro ⟨rs, l, perm, noted, joins⟩
+  · rintro ⟨rs, l, bs, l', perm, noted, perm', blocks, joins⟩
     rw [no_records none', List.perm_nil] at perm
-    subst perm
-    cases noted; exact joins
-  · exact fun joins => ⟨[], x.state, by rw [no_records none'], .nil _, joins⟩
+    rw [no_blocks none'', List.perm_nil] at perm'
+    have one := noted.none perm
+    have two := blocks.none perm'
+    rw [two, one] at joins; exact joins
+  · intro joins
+    have one : ([] : List scalar.hpcc.OutboundHpccInt).Perm (fs.filterMap Mail.record) := (no_records none') ▸ List.Perm.nil
+    have two : ([] : List (event.PayloadId × image.SackReply)).Perm (fs.filterMap Mail.blocks) := (no_blocks none'') ▸ List.Perm.nil
+    exact ⟨[], x.state, [], x.state, one, Noted.nil _, two, Blocks.nil _, joins⟩
+
+/-- Messages without an ACK with SACK blocks take nothing from the table. -/
+theorem Takes.plain {n : Node} {fs : List Mail} {l l' : State} (T : Takes n l fs l') (none' : ∀ f ∈ fs, HostArm.SackTable.carries f.packet.kind = false) :
+    l' = l ∧ ∀ f ∈ fs, f.option = none := by
+  induction T with
+  | nil => exact ⟨rfl, fun _ mem => absurd mem List.not_mem_nil⟩
+  | keep _ bare _ ih =>
+    obtain ⟨eq, rest⟩ := ih fun f mem => none' f (.tail _ mem)
+    exact ⟨eq, fun f mem => by cases mem with | head => exact bare | tail _ mem => exact rest f mem⟩
+  | take is => rw [none' _ List.mem_cons_self] at is; cases is
+
+/-- If the worker cannot take a row of LP `n`, no message has blocks. -/
+theorem Takes.lacking {n : Node} {fs : List Mail} {l l' : State} (T : Takes n l fs l') (none' : ∀ q row l₁, scalar.sack.TransitionState.take_sack l n q ≠ ok (.Ok row, l₁)) :
+    l' = l ∧ ∀ f ∈ fs, f.option = none := by
+  induction T with
+  | nil => exact ⟨rfl, fun _ mem => absurd mem List.not_mem_nil⟩
+  | keep _ bare _ ih =>
+    obtain ⟨eq, rest⟩ := ih none'
+    exact ⟨eq, fun f mem => by cases mem with | head => exact bare | tail _ mem => exact rest f mem⟩
+  | take _ _ run => exact absurd run (none' _ _ _)
 
 end
 

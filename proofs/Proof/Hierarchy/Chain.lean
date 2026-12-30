@@ -34,7 +34,7 @@ def RecordedRow (c : Fixture) (e : Edge) (f : Flow) (j out : JoinTable) : Prop :
   let k := stageKey c.p c.stride c.stamp e
   c.known k ∧ c.ids.id () k = ok (c.idOf k) ∧ f.key = flowKey k ∧
     ∃ s i d mid, f.collective = some s ∧
-      scenario.compile.identities.record c.ids () s j = ok (.Ok (i,d),out) ∧
+      scenario.compile.identities.record c.ids () s none j = ok (.Ok (i,d),out) ∧
       forImport i = stageOf c.p c.stride c.stamp.collective_id e ∧
       Scanned d.local j.val.length mid ∧ Scanned d.inbound mid out.val.length ∧
       ∀ suffix, c.capture.rows[c.idFn k]? =

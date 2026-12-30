@@ -102,7 +102,7 @@ def RecordedRow (e : Edge) (f : Flow) (j out : JoinTable) : Prop :=
   let k := stageKey stamp e
   known k ∧ ids.id () k = ok (idOf k) ∧ f.key = flowKey k ∧
     ∃ s i d mid, f.collective = some s ∧
-      scenario.compile.identities.record ids () s j = ok (.Ok (i,d),out) ∧
+      scenario.compile.identities.record ids () s none j = ok (.Ok (i,d),out) ∧
       forImport i = stageOf p stamp.collective_id e ∧
       Scanned d.local j.val.length mid ∧ Scanned d.inbound mid out.val.length ∧
       ∀ suffix, captured.rows[idFn k]? = some (rowOf (idFn k) f i d (fvals out.val ++ suffix))

@@ -1,0 +1,9 @@
+trim::refusal
+trim::TrimQueueState::new
+trim::arrive
+trim::next_high
+trim::take_high
+trim::trimmed_header
+trim::answer_trimmed
+trim::blames_path
+validate::trim::high

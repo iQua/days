@@ -55,24 +55,15 @@ theorem flat_count {B C : Type} {f : B → List C} {P : B → Prop} (h : ∀ b, 
 
 /-- Without spraying no message has a path choice. -/
 theorem Turns.plain {F : Bool} {h : Nat} {q : Nat → Prop} {k : Node} {a b : Seat} {fs : List Mail} (turns : Turns m HPCC false F h q k a fs b) : ∀ f ∈ fs, f.choice = none := by
+  have plain {kept l bs gs l'} (hands : Hands false kept l bs gs l') : ∀ f ∈ gs, f.choice = none := by
+    induction hands with
+    | nil => simp
+    | cons _ choice _ ih => exact List.forall_mem_cons.mpr ⟨choice, ih⟩
   induction turns with
   | over => simp
-  | @turn x a y fs hs z _ turn _ ih =>
-    intro f both
-    rcases List.mem_append.mp both with mem | mem
-    · clear both
-      obtain ⟨l₁, l₂, kept, k', cs, _, works, _, hands, _⟩ := turn
-      clear ih works
-      generalize List.filter _ cs = bs at hands
-      generalize untimed l₂ = l at hands
-      generalize y.state = l' at hands
-      induction hands with
-      | nil => cases mem
-      | cons _ choice _ ih =>
-        rcases List.mem_cons.mp mem with rfl | mem
-        · exact choice
-        · exact ih mem
-    · exact ih f mem
+  | turn _ turn _ ih =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, hands, _⟩ := turn
+    exact fun f mem => (List.mem_append.mp mem).elim (plain hands f) (ih f)
 
 /-- `Told` looks only at the LPs of the worker. -/
 theorem Told.congr {w : cpu.rounds.Worker H M} {h : U64} {fs gs : Node → List Mail} {bs r} (told : Told p w h fs z bs r) (eqf : ∀ k ∈ nodes w, gs k = fs k)
@@ -123,7 +114,7 @@ theorem sent_one {w : cpu.rounds.Worker H M} {h : U64} {fs : Node → List Mail}
       List.filterMap_eq_nil_iff.mpr fun f mem => by
         obtain ⟨k, at', inside⟩ := among mem
         rw [plain off k at' f inside]; rfl
-      exact (none' ▸ carries.2.2).eq_nil
+      exact (none' ▸ carries.2.2.1).eq_nil
     · have := carries.2.1.1
       rw [no_records fun f mem => by obtain ⟨k, at', inside⟩ := among mem; exact bare off k at' f inside] at this
       exact this.eq_nil

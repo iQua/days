@@ -34,11 +34,11 @@ theorem Awake.unsent (a : Awake im) (c : Carded im) : ∀ q ∈ im.initial_packe
   rintro q mq moves s ms i g ⟨stage, there, off⟩ at' pair flow
   have carries := of_decide_eq_true moves
   unfold OnSpec.Carrying at carries
-  have run := a q mq (by cases k : q.kind <;> simp_all [kindOf, image.PacketKind.is_data, image.PacketKind.is_feedback]) s ms i g _ at' there flow
+  have run := a q mq (by cases k : q.kind <;> simp_all [kindOf, HostArm.travels_forward, HostArm.forward, image.PacketKind.is_feedback]) s ms i g _ at' there flow
   unfold validate.senders.awake at run
   rcases pair with ⟨x, kind⟩ | ⟨x, kind⟩ | ⟨x, kind⟩
-  · cases k : q.kind <;> simp_all [kindOf, image.PacketKind.is_data, image.PacketKind.is_feedback]
-  · cases k : q.kind <;> simp_all [kindOf, image.PacketKind.is_data, image.PacketKind.is_feedback]
+  · cases k : q.kind <;> simp_all [kindOf, HostArm.travels_forward, HostArm.forward, image.PacketKind.is_feedback]
+  · cases k : q.kind <;> simp_all [kindOf, HostArm.travels_forward, HostArm.forward, image.PacketKind.is_feedback]
   · exact c.ungated ms at' kind ⟨stage, there, off⟩
 
 theorem side_listed {side : image.StagePredecessors} (joined : ∀ first n, side = .Join first n → ∃ (len : Usize) (ascending : Bool),

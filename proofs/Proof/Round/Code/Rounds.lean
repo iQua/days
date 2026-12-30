@@ -83,14 +83,14 @@ theorem ran_first (push : Pushes c)
     {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L out said) {slot : Usize} {horizon : U64} {t t' : T} {gs : List Mail}
     (X : Seats c p w x pin) (empty : Empty w.buffers) (F : Filled p w.outgoing gs) (suited : Suited HPCC S (nodes w) x)
     (run : cpu.rounds.run_first HPCC S c.store.heap c.store.map c.search.ops L w slot horizon p t = ok (.Ok (), w', t')) :
-    ∃ lp y fs, w.lps.val[slot.val]? = some lp ∧ Turns c.marks HPCC S (flag S (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) fs y ∧
+    ∃ lp y fs, w.lps.val[slot.val]? = some lp ∧ Turns c.marks HPCC S (flag HPCC (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) fs y ∧
       Seats c p w' (put x lp.node y) pin ∧ Empty w'.buffers ∧ Filled p w'.outgoing (gs ++ fs) ∧ Ran w w' ∧ out t' = out t ∧ said t' = said t := by
   obtain ⟨⟨lp, back⟩, read, run⟩ := bound run
   obtain ⟨here, rfl⟩ := write_is read
   obtain ⟨_, state, lists, pins, _⟩ := X.lps slot lp here
   have start : x lp.node = ⟨lp.transitions, (x lp.node).events⟩ := by rw [← state]
-  have all {W : Bool} (is : HPCC = false → W = flag S (x lp.node).state) (no : HPCC = true → W = false) (run : one HPCC S W c p L w slot horizon t lp (w.lps.set slot) = ok (.Ok (), w', t')) :
-      ∃ lp y fs, w.lps.val[slot.val]? = some lp ∧ Turns c.marks HPCC S (flag S (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) fs y ∧
+  have all {W : Bool} (is : W = flag HPCC (x lp.node).state) (run : one HPCC S W c p L w slot horizon t lp (w.lps.set slot) = ok (.Ok (), w', t')) :
+      ∃ lp y fs, w.lps.val[slot.val]? = some lp ∧ Turns c.marks HPCC S (flag HPCC (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) fs y ∧
         Seats c p w' (put x lp.node y) pin ∧ Empty w'.buffers ∧ Filled p w'.outgoing (gs ++ fs) ∧ Ran w w' ∧ out t' = out t ∧ said t' = said t := by
     obtain ⟨⟨r, lp₁, b, o⟩, process, run⟩ := bound run
     dsimp only at run
@@ -102,7 +102,7 @@ theorem ran_first (push : Pushes c)
     have own := List.mem_map_of_mem (f := fun lp : cpu.CpuLp H M => lp.node) (List.mem_of_getElem? here)
     obtain ⟨es, fs, turns, lists₁, F₁, len, empty₁, stay⟩ := processed push lp w.buffers w.outgoing 0#u64 0#u64 none _ process _ gs [] v rfl lists pins ⟨empty.1, empty.2.1⟩
       (by rw [List.map_nil, List.append_nil]; exact F) ⟨by rw [empty.2.2]; exact .nil, by simp, fun _ => empty.2.2⟩ (by simp)
-      ⟨fun on => ⟨(suited on).1, no on, state ▸ ((suited on).2 _ own).1⟩, fun on e mem => ((suited on).2 _ own).2 e mem⟩
+      ⟨fun on => ⟨(suited on).1, by rw [is, on]; rfl, state ▸ ((suited on).2 _ own).1⟩, fun on e mem => ((suited on).2 _ own).2 e mem⟩
     dsimp only at run
     obtain ⟨next, peek, run⟩ := bound run
     obtain ⟨⟨r, index, probes⟩, update, run⟩ := bound run
@@ -123,10 +123,7 @@ theorem ran_first (push : Pushes c)
     cases same (peek.symm.trans peek')
     obtain ⟨valid, size, is'⟩ := updated X.index.1 update
     refine ⟨lp, ⟨lp₁.transitions, es⟩, fs, here, ?_, ?_, empty₁, F₁, ⟨rfl, ?_, len⟩, links.ran ran⟩
-    · rw [start]
-      cases on : HPCC with
-      | true => rw [on] at turns; exact flagless rfl turns
-      | false => rw [on] at turns; rw [show flag S _ = W from (state ▸ is on).symm]; exact turns
+    · rw [← is, start]; exact turns
     · refine X.set here stay rfl lists₁ rfl (alloc.vec.Vec.set_val_eq ..) valid size fun s => ?_
       rw [is']
       split
@@ -136,14 +133,8 @@ theorem ran_first (push : Pushes c)
       · rfl
     · change (w.lps.set slot lp₁).val.map _ = _
       rw [alloc.vec.Vec.set_val_eq]; exact nodes_set here stay
-  by_cases on : HPCC = true
-  · subst on
-    exact all (by simp) (fun _ => rfl) run
-  have off : HPCC = false := by simpa using on
-  subst off
-  simp only [Bool.false_eq_true, ite_false] at run
-  cases S with
-  | true => exact all (fun _ => rfl) (by simp) run
+  cases HPCC with
+  | true => exact all (W := false) rfl run
   | false =>
     simp only [Bool.false_eq_true, ite_false] at run
     obtain ⟨b, has, run⟩ := bound run
@@ -152,9 +143,7 @@ theorem ran_first (push : Pushes c)
       unfold scalar.TransitionState.has_swift at has
       unfold flag swifted
       cases h : lp.transitions.hosts <;> rw [h] at has <;> cases same has <;> rfl
-    cases b with
-    | true => exact all (fun _ => is) (by simp) run
-    | false => exact all (fun _ => is) (by simp) run
+    cases b <;> exact all is run
 
 /-! ## All LPs -/
 
@@ -169,7 +158,7 @@ theorem _root_.RoundProof.Turns.rest {W : Bool} {h : Nat} {q : Nat → Prop} {n 
   cases t with
   | over => exact ⟨rfl, rfl⟩
   | turn early turn rest =>
-    obtain ⟨_, _, _, _, _, head, _⟩ := turn
+    obtain ⟨_, _, _, _, _, _, head, _⟩ := turn
     have := late _ (List.mem_of_mem_head? head)
     exact absurd early (Nat.not_lt.mpr this)
 
@@ -268,7 +257,7 @@ def Emptied (HPCC S : Bool) (c : Containers H M A) (p : cpu.StaticPlacement) (pi
     (v : core.result.Result Unit scalar.ExecutionError × cpu.rounds.Worker H M × T) : Prop :=
   ∀ x gs, v.1 = .Ok () → Seats c p w x pin → Empty w.buffers → Filled p w.outgoing gs → Suited HPCC S (nodes w) x →
     ∃ (z : Node → Seat) (fs : Node → List Mail) (hs : List Mail),
-      (∀ n ∈ nodes w, Turns c.marks HPCC S (flag S (x n).state) horizon.val (pin n) n (x n) (fs n) (z n)) ∧
+      (∀ n ∈ nodes w, Turns c.marks HPCC S (flag HPCC (x n).state) horizon.val (pin n) n (x n) (fs n) (z n)) ∧
       Seats c p v.2.1 z pin ∧ Empty v.2.1.buffers ∧ Filled p v.2.1.outgoing (gs ++ hs) ∧ hs.Perm ((nodes w).flatMap fs) ∧ Ran w v.2.1 ∧
       out v.2.2 = out t ∧ said v.2.2 = said t
 
@@ -406,14 +395,15 @@ theorem no_owner {n : Usize} {s : cpu.OwnerSet} (run : cpu.OwnerSet.new n = ok s
 
 /-! ## The batches of a round -/
 
-/-- **`send_batches` sends each batch with a message**, in the order of the owners, and leaves empty batches. -/
+/-- **`send_batches` sends each batch with a message**, in owner order. Every slot it visits
+    ends with an empty envelope list and either no side data or the original unsent batch. -/
 theorem sent_batches {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L out said) {n : U64} : ∀ {v v' : alloc.vec.Vec cpu.rounds.Batch} {k k' : cpu.rounds.Counters}
     {t t' : T} {s s' : cpu.OwnerSet} {o : Usize}, cpu.rounds.send_batches_loop L v k n t s o = ok (.Ok s', v', k', t') →
     ∃ bs, out t' = out t ++ bs ∧ said t' = said t ∧ v'.val.length = v.val.length ∧ (bs.Pairwise fun a b => a.1.val < b.1.val) ∧
       (∀ b ∈ bs, o.val ≤ b.1.val ∧ ∃ b₀, v.val[b.1.val]? = some b₀ ∧ b₀.envelopes.val ≠ [] ∧ b.2 = { b₀ with round := n }) ∧
       (∀ (i : Usize) b, o.val ≤ i.val → v.val[i.val]? = some b → b.envelopes.val ≠ [] → ∃ e ∈ bs, e.1 = i) ∧ (∀ i, Has s' i ↔ Has s i ∨ ∃ b ∈ bs, b.1.val = i) ∧
-      (∀ i, i < o.val → v'.val[i]? = v.val[i]?) ∧ ((∀ b ∈ v.val, b.envelopes.val = [] → sprayed b = [] ∧ telemetry b = []) →
-        ∀ i b, o.val ≤ i → v'.val[i]? = some b → b.envelopes.val = [] ∧ sprayed b = [] ∧ telemetry b = []) := by
+      (∀ i, i < o.val → v'.val[i]? = v.val[i]?) ∧
+      (∀ i b, o.val ≤ i → v'.val[i]? = some b → b.envelopes.val = [] ∧ (b.side = none ∨ v.val[i]? = some b)) := by
   intro v v' k k' t t' s s' o
   generalize size : v.val.length - o.val = j
   induction j generalizing v k t s o with
@@ -423,7 +413,7 @@ theorem sent_batches {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L 
     dsimp only at run
     rw [ite_eq_right (by simp; omega)] at run
     cases same run
-    refine ⟨[], by simp, rfl, rfl, .nil, by simp, fun i b le get => ?_, by simp, fun _ _ => rfl, fun _ i b le get => ?_⟩ <;>
+    refine ⟨[], by simp, rfl, rfl, .nil, by simp, fun i b le get => ?_, by simp, fun _ _ => rfl, fun i b le get => ?_⟩ <;>
     · have := (List.getElem?_eq_some_iff.mp get).1; omega
   | succ j ih =>
     intro run
@@ -443,15 +433,15 @@ theorem sent_batches {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L 
       have inc := step_is inc
       obtain ⟨bs, sent, say, len, order, each, every, owners, low, clear⟩ := ih (by omega) run
       refine ⟨bs, sent, say, len, order, fun e mem => ⟨by have := (each e mem).1; omega, (each e mem).2⟩, fun i b' le get some' => ?_, owners,
-        fun i lt => low i (by omega), fun calm i b' le get => ?_⟩
+        fun i lt => low i (by omega), fun i b' le get => ?_⟩
       · by_cases eq : i = o
         · subst eq; rw [here] at get; cases get; exact absurd is some'
         · exact every i b' (by have : i.val ≠ o.val := fun h => eq (UScalar.eq_of_val_eq h); omega) get some'
       · by_cases eq : i = o.val
         · subst eq
           rw [low o.val (by omega), here] at get; cases get
-          exact ⟨is, calm b (List.mem_of_getElem? here) is⟩
-        · exact clear calm i b' (by omega) get
+          exact ⟨is, .inr here⟩
+        · exact clear i b' (by omega) get
     · next some' =>
       have some' : b.envelopes.val ≠ [] := by simpa using some'
       obtain ⟨⟨b', back⟩, write, run⟩ := bound run
@@ -477,7 +467,7 @@ theorem sent_batches {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L 
       simp only [alloc.vec.Vec.set_val_eq] at each every low len clear
       refine ⟨(o, { b with round := n }) :: bs, by rw [sent, out₁]; simp, say.trans said₁, by rw [len, List.length_set],
         List.pairwise_cons.mpr ⟨fun e mem => by have := (each e mem).1; change o.val < e.1.val; omega, order⟩, fun e mem => ?_, fun i b' le get full => ?_, fun i => ?_,
-        fun i lt => ?_, fun calm i b' le get => ?_⟩
+        fun i lt => ?_, fun i b' le get => ?_⟩
       · rcases List.mem_cons.mp mem with rfl | mem
         · exact ⟨le_rfl, b, here, some', rfl⟩
         · obtain ⟨le, b₁, get, rest⟩ := each e mem
@@ -495,10 +485,9 @@ theorem sent_batches {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L 
       · by_cases eq : i = o.val
         · subst eq
           rw [low o.val (by omega), List.getElem?_set_self inside] at get
-          cases get; exact ⟨rfl, rfl, rfl⟩
-        · refine clear (fun e mem nil => ?_) i b' (by omega) get
-          rcases List.mem_or_eq_of_mem_set mem with mem | rfl
-          · exact calm e mem nil
-          · exact ⟨rfl, rfl⟩
+          cases get; exact ⟨rfl, .inl rfl⟩
+        · have kept := clear i b' (by omega) get
+          rw [List.getElem?_set_ne (Ne.symm eq)] at kept
+          exact kept
 
 end RoundCode

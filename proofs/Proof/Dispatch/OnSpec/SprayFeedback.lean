@@ -1,6 +1,8 @@
 import Proof.Dispatch.Injection
 import Proof.Dispatch.OnSpec.SprayMoves
 import Proof.Spray.Feedback
+import Proof.Plb.Source
+import Proof.Plb.Step
 
 /-! # The mode `Feedback` of spraying
 
@@ -11,7 +13,8 @@ through three vectors, and removes from its head those that are over.
 `FeedbackTable` is what a run keeps of this: the vectors of each flow are such a queue, and no value is blocked for longer than the hold
 time after `T`. The order of the queue depends on this bound, so a run needs that its events come in the order of time. `Does` says
 what one shipped call does with the state of a flow, in the words of the specification: `selectFeedback` for an injection, and
-`onMarkedFeedback` for a note. -/
+`onMarkedFeedback` for a note. A labelled flow (PLB) in the same table has no such queue: an injection gives its packet the current label, and
+`LabelFollows` says what an acknowledgment event does with its counters. -/
 
 namespace DispatchProof.OnSpec
 
@@ -66,19 +69,27 @@ theorem state_blocked {E : Nat} {f : spray.SprayFlowState} {fb : spray.SprayFeed
 
 variable {im : image.SimulationImage} {plan : spray.SprayImage} {T : Nat} {x y : scalar.TransitionState}
 
+/-- What a run keeps of one flow that uses paths. A flow of this mode has a queue of blocked values and a cache of its epoch. A labelled flow (PLB)
+    has neither: its label comes from its counters alone. -/
+structure Row (im : image.SimulationImage) (plan : spray.SprayImage) (T : Nat) (f : spray.SprayFlowState) (c : spray.SprayEpochCache) : Prop where
+  plain : f.plb = none → (∃ fb, f.feedback = some fb ∧ Blocks plan.config.entropy_count.val plan.config.hold_ns.val T fb) ∧
+    CacheValid im.seed.val f.flow_key.val plan.config.entropy_count.val c
+  labelled : f.plb ≠ none → f.feedback = none
+
+theorem Row.later {T' : Nat} {f c} (h : Row im plan T f c) (le : T ≤ T') : Row im plan T' f c :=
+  ⟨fun off => (h.plain off).imp_left fun ⟨fb, is, h⟩ => ⟨fb, is, h.later le⟩, h.labelled⟩
+
 /-- **What a run keeps of the sprayer in the mode `Feedback`**, at the time `T`. -/
 structure FeedbackTable (im : image.SimulationImage) (plan : spray.SprayImage) (T : Nat) (x : scalar.TransitionState) : Prop where
   net : x.image = im
   table : ∃ runtime flows caches, x.spray = some runtime ∧ runtime.flows = .Dense flows caches ∧ caches.val.length = flows.val.length ∧
     flows.val.map aim = plan.flows.val.map aim ∧ StoreInv choiceOf runtime.packets ∧
-    ∀ (i : Nat) f c, flows.val[i]? = some f → caches.val[i]? = some c → f.routed = true →
-      (∃ fb, f.feedback = some fb ∧ Blocks plan.config.entropy_count.val plan.config.hold_ns.val T fb) ∧
-      CacheValid im.seed.val f.flow_key.val plan.config.entropy_count.val c
+    ∀ (i : Nat) f c, flows.val[i]? = some f → caches.val[i]? = some c → usesPaths f = true → Row im plan T f c
 
 theorem FeedbackTable.later {T' : Nat} (h : FeedbackTable im plan T x) (le : T ≤ T') : FeedbackTable im plan T' x := by
   obtain ⟨net, runtime, flows, caches, has, dense, size, aims, inv, each⟩ := h
   exact ⟨net, runtime, flows, caches, has, dense, size, aims, inv, fun i f c one two on =>
-    (each i f c one two on).imp_left fun ⟨fb, is, h⟩ => ⟨fb, is, h.later le⟩⟩
+    (each i f c one two on).later le⟩
 
 theorem FeedbackTable.of (h : FeedbackTable im plan T x) (net : y.image = x.image) (same : y.spray = x.spray) : FeedbackTable im plan T y :=
   ⟨net.trans h.net, by rw [same]; exact h.table⟩
@@ -106,8 +117,19 @@ structure Selected (im : image.SimulationImage) (plan : spray.SprayImage) (now :
   aims : aim f' = aim f
   spec : selectFeedback im.seed.val f.flow_key.val plan.config.entropy_count.val plan.config.saturated_pct.val now (stateOf f) =
     some (value.val, stateOf f')
+  plain : f.plb = none
   drawn : choiceNow y payload = some value
   others : ∀ other : event.FlowId, UScalar.cast .Usize other ≠ UScalar.cast .Usize flow → entryNow y other = entryNow x other
+
+/-- **The packet `payload` gets the current label of its flow**, by the rule of PLB: the hash of the flow at its count of moves. The entries of the
+    flows stay. -/
+structure Labelled (im : image.SimulationImage) (x y : scalar.TransitionState) (flow : event.FlowId) (payload : event.PayloadId)
+    (f : spray.SprayFlowState) (value : U32) : Prop where
+  fresh : choiceNow x payload = none
+  was : entryNow x flow = some f
+  spec : ∃ row, f.plb = some row ∧ value.val = PlbSpec.labelOf im.seed.val f.flow_key.val row.state.moves.val ∧ value.val < PlbSpec.labelCount
+  all : ∀ other, entryNow y other = entryNow x other
+  drawn : choiceNow y payload = some value
 
 /-- No flow counts a new choice. -/
 def SameCounts (x y : scalar.TransitionState) : Prop := ∀ flow, (entryNow y flow).map (·.send_ordinal) = (entryNow x flow).map (·.send_ordinal)
@@ -141,38 +163,71 @@ theorem KeepsBlocks.one {now : Nat} {flow : event.FlowId} {f f' : spray.SprayFlo
 inductive Injects (im : image.SimulationImage) (plan : spray.SprayImage) (now : Nat) (x y : scalar.TransitionState) (flow : event.FlowId)
     (payload : event.PayloadId) : core.result.Result Unit scalar.ExecutionError → Prop
   /-- The packet has a choice already, or its flow is not sprayed. No flow changes. -/
-  | rests (none' : choiceNow x payload ≠ none ∨ ∀ f, entryNow x flow = some f → f.routed ≠ true)
+  | rests (none' : choiceNow x payload ≠ none ∨ ∀ f, entryNow x flow = some f → usesPaths f ≠ true)
       (all : ∀ flow, entryNow y flow = entryNow x flow) : Injects im plan now x y flow payload (.Ok ())
   /-- The specification selects a value, and the packet has it. -/
   | selects (f f' : spray.SprayFlowState) (value : U32) (selected : Selected im plan now x y flow payload f f' value) :
       Injects im plan now x y flow payload (.Ok ())
-  /-- The specification selects no value, and the call returns an error. -/
-  | refuses (f : spray.SprayFlowState) (was : entryNow x flow = some f)
+  /-- The flow has a label (PLB), and the packet gets it. No flow changes. -/
+  | labels (f : spray.SprayFlowState) (value : U32) (labelled : Labelled im x y flow payload f value) :
+      Injects im plan now x y flow payload (.Ok ())
+  /-- The specification selects no value for a flow without a label, and the call returns an error. -/
+  | refuses (f : spray.SprayFlowState) (was : entryNow x flow = some f) (plain : f.plb = none)
       (spec : selectFeedback im.seed.val f.flow_key.val plan.config.entropy_count.val plan.config.saturated_pct.val now (stateOf f) = none)
       (counts : SameCounts x y) (blocks : KeepsBlocks now x y) (e : scalar.ExecutionError) : Injects im plan now x y flow payload (.Err e)
 
 theorem Injects.selected {now : Nat} {flow : event.FlowId} {payload : event.PayloadId} (does : Injects im plan now x y flow payload (.Ok ()))
-    (missing : choiceNow x payload = none) {f : spray.SprayFlowState} (here : entryNow x flow = some f) (routed : f.routed = true) :
+    (missing : choiceNow x payload = none) {f : spray.SprayFlowState} (here : entryNow x flow = some f) (routed : usesPaths f = true) (plain : f.plb = none) :
     ∃ f' value, Selected im plan now x y flow payload f f' value := by
   cases does with
   | rests none' => exact (none'.elim (· missing) (· f here routed)).elim
   | selects g f' value selected => obtain rfl := Option.some.inj (here.symm.trans selected.was); exact ⟨f', value, selected⟩
+  | labels g value labelled =>
+    obtain rfl := Option.some.inj (here.symm.trans labelled.was)
+    obtain ⟨row, is, _⟩ := labelled.spec
+    rw [plain] at is; cases is
+
+/-- A packet of a labelled flow gets the label. -/
+theorem Injects.labelled {now : Nat} {flow : event.FlowId} {payload : event.PayloadId} (does : Injects im plan now x y flow payload (.Ok ()))
+    (missing : choiceNow x payload = none) {f : spray.SprayFlowState} (here : entryNow x flow = some f) (routed : usesPaths f = true) (label : f.plb ≠ none)
+    :
+    ∃ value, Labelled im x y flow payload f value := by
+  cases does with
+  | rests none' => exact (none'.elim (· missing) (· f here routed)).elim
+  | selects g f' value selected => obtain rfl := Option.some.inj (here.symm.trans selected.was); exact (label selected.plain).elim
+  | labels g value labelled => obtain rfl := Option.some.inj (here.symm.trans labelled.was); exact ⟨value, labelled⟩
 
 /-- **What a congestion note of `value` does**, for each result of the shipped call. -/
 inductive Notes (plan : spray.SprayImage) (now : Nat) (x y : scalar.TransitionState) (flow : event.FlowId) (value : U32) :
     core.result.Result Unit scalar.ExecutionError → Prop
   /-- The flow is not sprayed. No flow changes. -/
-  | rests (none' : ∀ f, entryNow x flow = some f → f.routed ≠ true) (all : ∀ flow, entryNow y flow = entryNow x flow) :
+  | rests (none' : ∀ f, entryNow x flow = some f → usesPaths f ≠ true) (all : ∀ flow, entryNow y flow = entryNow x flow) :
       Notes plan now x y flow value (.Ok ())
   /-- The specification blocks the value. -/
   | learns (f f' : spray.SprayFlowState) (was : entryNow x flow = some f) (is : entryNow y flow = some f') (aims : aim f' = aim f)
       (spec : onMarkedFeedback plan.config.entropy_count.val plan.config.hold_ns.val now value.val (stateOf f) = some (stateOf f'))
       (others : ∀ other : event.FlowId, UScalar.cast .Usize other ≠ UScalar.cast .Usize flow → entryNow y other = entryNow x other) :
       Notes plan now x y flow value (.Ok ())
+  /-- The flow has a label (PLB) and hears of congestion only through its acknowledgment events. The call returns an error. -/
+  | labelled (f : spray.SprayFlowState) (was : entryNow x flow = some f) (is : f.plb ≠ none) (all : ∀ flow, entryNow y flow = entryNow x flow)
+      (e : scalar.ExecutionError) : Notes plan now x y flow value (.Err e)
   /-- The specification has no next state, and the call returns an error. -/
   | refuses (f : spray.SprayFlowState) (was : entryNow x flow = some f)
       (spec : onMarkedFeedback plan.config.entropy_count.val plan.config.hold_ns.val now value.val (stateOf f) = none)
       (counts : SameCounts x y) (blocks : KeepsBlocks now x y) (e : scalar.ExecutionError) : Notes plan now x y flow value (.Err e)
+
+/-- **What the PLB step does**, for each result of the shipped call. -/
+inductive LabelFollows (x y : scalar.TransitionState) (flow : event.FlowId) (ack : plb.AckEvent) : core.result.Result Unit scalar.ExecutionError → Prop
+  /-- The flow has no label, or it does not exist. No flow changes. -/
+  | rests (none' : ∀ f, entryNow x flow = some f → f.plb = none) (all : ∀ flow, entryNow y flow = entryNow x flow) (r) : LabelFollows x y flow ack r
+  /-- Only the counters of the row change, by the shipped `compute_plb`. This is `PlbSpec.computePlb` for a row and a window in their ranges. -/
+  | counts (f : spray.SprayFlowState) (row : plb.PlbFlow) (next : plb.PlbState) (moved : Bool) (was : entryNow x flow = some f) (is : f.plb = some row)
+      (now' : entryNow y flow = some { f with plb := some { row with state := next } })
+      (step : plb.compute_plb row.config row.state ack = ok (next, moved))
+      (spec : (PlbProof.stateOf row.state).valid (PlbProof.configOf row.config) = true → ack.old_window_q16.val ≤ 2 ^ 48 → row.state.moves.val + 1 < 2 ^ 64 →
+        (PlbProof.stateOf next, moved) = PlbSpec.computePlb (PlbProof.configOf row.config) (PlbProof.stateOf row.state) (PlbProof.eventOf ack))
+      (others : ∀ other : event.FlowId, UScalar.cast .Usize other ≠ UScalar.cast .Usize flow → entryNow y other = entryNow x other) :
+      LabelFollows x y flow ack (.Ok ())
 
 /-- **What one change of the sprayer does at the time `now`**, in the words of the specification. -/
 inductive Does (im : image.SimulationImage) (plan : spray.SprayImage) (now : U64) (asks : Asks) (x y : scalar.TransitionState) : Prop
@@ -182,6 +237,8 @@ inductive Does (im : image.SimulationImage) (plan : spray.SprayImage) (now : U64
       (does : Injects im plan now.val x y packet.flow packet.id r)
   | notes (flow : event.FlowId) (value : U32) (r) (heard : asks.note flow value) (run : scalar.TransitionState.spray_record_marked_feedback x flow now value = ok (r, y))
       (does : Notes plan now.val x y flow value r)
+  | follows (flow : event.FlowId) (ack : plb.AckEvent) (r) (heard : asks.label flow ack) (run : scalar.TransitionState.plb_ack x flow ack = ok (r, y))
+      (does : LabelFollows x y flow ack r)
 
 /-- To write back one flow with a queue of its own keeps the table. -/
 theorem FeedbackTable.wrote {runtime runtime' : scalar.SprayRuntime} {flows caches} {flow : event.FlowId}
@@ -193,8 +250,7 @@ theorem FeedbackTable.wrote {runtime runtime' : scalar.SprayRuntime} {flows cach
       flows'.val = flows.val.set (UScalar.cast .Usize flow).val f' ∧ caches'.val = caches.val.set (UScalar.cast .Usize flow).val c')
     (atF : flows.val[(UScalar.cast .Usize flow).val]? = some f) (atC : caches.val[(UScalar.cast .Usize flow).val]? = some c)
     (aims' : aim f' = aim f) (inv : StoreInv choiceOf runtime'.packets)
-    (kept : f.routed = true → (∃ fb, f'.feedback = some fb ∧ Blocks plan.config.entropy_count.val plan.config.hold_ns.val T fb) ∧
-      CacheValid im.seed.val f.flow_key.val plan.config.entropy_count.val c') :
+    (kept : usesPaths f = true → Row im plan T f' c') :
     FeedbackTable im plan T y ∧ entryNow y flow = some f' ∧
       ∀ other : event.FlowId, UScalar.cast .Usize other ≠ UScalar.cast .Usize flow → entryNow y other = entryNow x other := by
   obtain ⟨net', rt, fs, cs, has2, dense', size, aims, _, each⟩ := before
@@ -204,8 +260,7 @@ theorem FeedbackTable.wrote {runtime runtime' : scalar.SprayRuntime} {flows cach
   have inF := (List.getElem?_eq_some_iff.mp atF).1
   have inC := (List.getElem?_eq_some_iff.mp atC).1
   have dense2 := is.trans eq
-  obtain ⟨routed, key, _, _⟩ : f'.routed = f.routed ∧ f'.flow_key = f.flow_key ∧ f'.src_slot = f.src_slot ∧ f'.dst_slot = f.dst_slot := by
-    simpa [aim] using aims'
+  obtain ⟨routed, key, _, _⟩ := aim_fields aims'
   refine ⟨⟨net.trans net', runtime', flows', caches', has', dense2, by rw [caches'', flows'', List.length_set, List.length_set, size], ?_, inv, ?_⟩,
     by simp only [entryNow, has', Option.bind_some, dense2, flows'', List.getElem?_set_self inF], fun other ne => ?_⟩
   · rw [flows'', List.map_set, aims', ← aims]
@@ -223,7 +278,7 @@ theorem FeedbackTable.wrote {runtime runtime' : scalar.SprayRuntime} {flows cach
       rw [List.getElem?_set_self inC] at at2
       obtain rfl := Option.some.inj at1
       obtain rfl := Option.some.inj at2
-      rw [key]; exact kept (routed ▸ on)
+      exact kept (routed ▸ on)
     · rw [List.getElem?_set_ne eq] at at1 at2
       exact each i g d at1 at2 on
   · have ne : (UScalar.cast .Usize flow).val ≠ (UScalar.cast .Usize other).val := fun eq => ne (UScalar.eq_of_val_eq eq.symm)
@@ -302,7 +357,7 @@ theorem feedback_injected {flow : event.FlowId} {payload : event.PayloadId} {now
     | some _ => rw [entry] at free; exact absurd rfl free
   obtain ⟨⟨o, back⟩, lent, run⟩ := bound run
   rw [dense] at lent
-  have idle : (∀ f, entryNow x flow = some f → f.routed ≠ true) →
+  have idle : (∀ f, entryNow x flow = some f → usesPaths f ≠ true) →
       ∀ {sfs}, sfs = scalar.SprayFlowStore.Dense flows caches → y = { x with spray := some { runtime with flows := sfs } } →
       FeedbackTable x.image plan T y ∧ Injects x.image plan now.val x y flow payload (.Ok ()) := by
     rintro off _ rfl rfl
@@ -317,7 +372,7 @@ theorem feedback_injected {flow : event.FlowId} {payload : event.PayloadId} {now
   have own : back (some (f, c)) = .Dense flows caches := by
     obtain ⟨flows', caches', eq, one, two⟩ := put f c
     rw [eq, show flows' = flows from alloc.vec.Vec.ext _ _ (one.trans (set_same atF)), show caches' = caches from alloc.vec.Vec.ext _ _ (two.trans (set_same atC))]
-  simp only [uncurry] at run
+  simp only [uncurry, HostArm.routed_read, bind_ok] at run
   split at run
   case isFalse off =>
     cases same run
@@ -325,14 +380,33 @@ theorem feedback_injected {flow : event.FlowId} {payload : event.PayloadId} {now
       simp only [entryNow, sprayer, Option.bind_some, dense, atF] at here
       cases here; exact off on) own rfl
   rename_i routed
+  have here : entryNow x flow = some f := by simp only [entryNow, sprayer, Option.bind_some, dense, atF]
+  have row := each _ f c atF atC routed
+  cases plbAt : f.plb with
+  | some label =>
+    obtain ⟨value, labelled, valueEq⟩ := PlbProof.label_of_refines x.image.seed f.flow_key label.state.moves
+    simp only [plbAt, labelled, bind_ok] at run
+    obtain ⟨⟨o', ps⟩, insert, run⟩ := bound run
+    obtain ⟨t, step, inv', view, _⟩ := store_insert choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨payload, value⟩
+      (store_insert_room choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨payload, value⟩ insert)
+    obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
+    simp only [uncurry] at run
+    cases same run
+    rw [own]
+    refine ⟨⟨rfl, _, flows, caches, rfl, rfl, size, aims, inv', each⟩, .labels f value ⟨free, here, ⟨label, plbAt, valueEq, valueEq.symm ▸ PlbSpec.labelOf_lt _ _ _⟩, fun _ => ?_, ?_⟩⟩
+    · simp only [entryNow, sprayer, Option.bind_some, dense]
+    · simp only [choiceNow, Option.bind_some]
+      rw [view]
+      simp [StoreSpec.Map.put, choiceOf]
+  | none =>
+  simp only [plbAt] at run
   obtain ⟨i, _, run⟩ := bound run
   obtain ⟨src, _, run⟩ := bound run
   obtain ⟨j, _, run⟩ := bound run
   obtain ⟨dst, _, run⟩ := bound run
   obtain ⟨m, _, run⟩ := bound run
   simp only [mode] at run
-  obtain ⟨⟨fb, is, q, fifo, le⟩, valid⟩ := each _ f c atF atC routed
-  have here : entryNow x flow = some f := by simp only [entryNow, sprayer, Option.bind_some, dense, atF]
+  obtain ⟨⟨fb, is, q, fifo, le⟩, valid⟩ := row.plain plbAt
   simp only [is] at run
   obtain ⟨res, fb', c', select, valid', spec⟩ := feedback_select_refines x.image.seed f.flow_key plan.config.entropy_count
     plan.config.saturated_pct now f.send_ordinal c rfl fifo valid
@@ -349,8 +423,9 @@ theorem feedback_injected {flow : event.FlowId} {payload : event.PayloadId} {now
     cases same err
     cases same run
     obtain ⟨table', is', others⟩ := table.wrote (y := { x with spray := some { runtime with flows := back (some ({ f with feedback := some fb' }, c')) } })
-      sprayer dense rfl rfl rfl (put _ _) atF atC rfl inv fun _ => ⟨⟨fb', rfl, (refused_blocks ⟨q, fifo, le⟩ select).1⟩, valid'⟩
-    refine ⟨table', .refuses f here chosen (.one here is' rfl others) (.one here is' (fun v blocked => ?_) others) _⟩
+      sprayer dense rfl rfl rfl (put _ _) atF atC rfl inv fun _ => ⟨fun _ => ⟨⟨fb', rfl, (refused_blocks ⟨q, fifo, le⟩ select).1⟩, valid'⟩, fun on => absurd plbAt on⟩
+    rw [← plbAt]
+    refine ⟨table', .refuses f here plbAt chosen (.one here is' rfl others) (.one here is' (fun v blocked => ?_) others) _⟩
     rcases (refused_blocks ⟨q, fifo, le⟩ select).2 with rfl | expire
     · exact le_of_eq (by unfold stateOf; rw [is])
     · obtain ⟨_, expire', _, fifo'⟩ := feedback_expire_refines fifo now
@@ -372,11 +447,12 @@ theorem feedback_injected {flow : event.FlowId} {payload : event.PayloadId} {now
     obtain ⟨table', is', others⟩ := table.wrote
       (y := { x with spray := some { runtime with flows := back (some ({ f with send_ordinal := next, feedback := some fb' }, c')), packets := ps } })
       sprayer dense rfl rfl rfl (put _ _) atF atC rfl inv' fun _ =>
-        ⟨⟨fb', rfl, _, fifo', fun e mem => le e ((List.dropWhile_sublist _).subset mem)⟩, valid'⟩
+        ⟨fun _ => ⟨⟨fb', rfl, _, fifo', fun e mem => le e ((List.dropWhile_sublist _).subset mem)⟩, valid'⟩, fun on => absurd plbAt on⟩
+    rw [← plbAt]
     have selected : Selected x.image plan now.val x
         { x with spray := some { runtime with flows := back (some ({ f with send_ordinal := next, feedback := some fb' }, c')), packets := ps } }
         flow payload f { f with send_ordinal := next, feedback := some fb' } value := by
-      refine ⟨free, here, is', rfl, ?_, ?_, others⟩
+      refine ⟨free, here, is', rfl, ?_, plbAt, ?_, others⟩
       · rw [chosen, state_blocked (f := { f with send_ordinal := next, feedback := some fb' }) rfl fifo', value']
         congr 2
         cases st
@@ -407,7 +483,7 @@ theorem feedback_noted {flow : event.FlowId} {value : U32} {now : U64} {r} (tabl
   have idle : ∀ {sfs}, sfs = scalar.SprayFlowStore.Dense flows caches → y = { x with spray := some { runtime with flows := sfs } } → y = x := by
     rintro _ rfl rfl
     rw [← dense, ← sprayer]
-  have rest : (∀ f, entryNow x flow = some f → f.routed ≠ true) → y = x →
+  have rest : (∀ f, entryNow x flow = some f → usesPaths f ≠ true) → y = x →
       FeedbackTable x.image plan now.val y ∧ Notes plan now.val x y flow value (.Ok ()) := by
     intro off eq; rw [eq]; exact ⟨table, .rests off fun _ => rfl⟩
   obtain ⟨rfl, missing, back'⟩ | ⟨f, c, rfl, atF, atC, put⟩ := flow_borrowed size lent
@@ -417,7 +493,7 @@ theorem feedback_noted {flow : event.FlowId} {value : U32} {now : U64} {r} (tabl
   have own : back (some (f, c)) = .Dense flows caches := by
     obtain ⟨flows', caches', eq, one, two⟩ := put f c
     rw [eq, show flows' = flows from alloc.vec.Vec.ext _ _ (one.trans (set_same atF)), show caches' = caches from alloc.vec.Vec.ext _ _ (two.trans (set_same atC))]
-  simp only [uncurry] at run
+  simp only [uncurry, HostArm.routed_read, bind_ok] at run
   split at run
   case isFalse off =>
     cases same run
@@ -425,8 +501,19 @@ theorem feedback_noted {flow : event.FlowId} {value : U32} {now : U64} {r} (tabl
       simp only [entryNow, sprayer, Option.bind_some, dense, atF] at here
       cases here; exact off on) (idle own rfl)
   rename_i routed
-  obtain ⟨⟨fb, is, q, fifo, le⟩, valid⟩ := each _ f c atF atC routed
   have here : entryNow x flow = some f := by simp only [entryNow, sprayer, Option.bind_some, dense, atF]
+  have row := each _ f c atF atC routed
+  by_cases plbAt : f.plb = none
+  swap
+  · have off := row.labelled plbAt
+    simp only [off, core.option.Option.as_mut, bind_ok] at run
+    have none' : y = x := by
+      cases same run
+      exact idle (sfs := back (some ({ f with feedback := none }, c))) (by rw [← off]; exact own) rfl
+    cases same run
+    rw [none']
+    exact ⟨table, .labelled f here plbAt (fun _ => rfl) _⟩
+  obtain ⟨⟨fb, is, q, fifo, le⟩, valid⟩ := row.plain plbAt
   simp only [is, core.option.Option.as_mut, bind_ok] at run
   have spec := feedback_penalize_refines fifo plan.config.hold_ns now value le
   simp only at spec
@@ -453,7 +540,7 @@ theorem feedback_noted {flow : event.FlowId} {value : U32} {now : U64} {r} (tabl
     cases same run
     obtain ⟨table', is', others⟩ := table.wrote
       (y := { x with spray := some { runtime with flows := back (some ({ f with feedback := some fb' }, c)) } })
-      sprayer dense rfl rfl rfl (put _ _) atF atC rfl inv fun _ => ⟨⟨fb', rfl, _, fifo', le'⟩, valid⟩
+      sprayer dense rfl rfl rfl (put _ _) atF atC rfl inv fun _ => ⟨fun _ => ⟨⟨fb', rfl, _, fifo', le'⟩, valid⟩, fun on => absurd plbAt on⟩
     refine ⟨table', .learns f _ here is' rfl ?_ others⟩
     rw [ordinal, state_blocked (f := { f with feedback := some fb' }) rfl fifo']
     have cursor : st.cursor = fb.cursor.val := by
@@ -465,6 +552,62 @@ theorem feedback_noted {flow : event.FlowId} {value : U32} {now : U64} {r} (tabl
     congr 2
     exact funext fun v => (blocked v).symm
 
+/-- **The PLB step of a flow** writes at most the counters of its row. It holds in each mode. -/
+theorem plb_written {runtime : scalar.SprayRuntime} {flows caches} {flow : event.FlowId} {ack : plb.AckEvent} {r}
+    (sprayer : x.spray = some runtime) (dense : runtime.flows = .Dense flows caches) (size : caches.val.length = flows.val.length)
+    (run : scalar.TransitionState.plb_ack x flow ack = ok (r, y)) :
+    (y = x ∧ ∀ f, entryNow x flow = some f → f.plb = none) ∨
+    ∃ f c row next moved, ∃ back : Option (spray.SprayFlowState × spray.SprayEpochCache) → scalar.SprayFlowStore,
+      r = .Ok () ∧ flows.val[(UScalar.cast .Usize flow).val]? = some f ∧ caches.val[(UScalar.cast .Usize flow).val]? = some c ∧ f.plb = some row ∧
+      plb.compute_plb row.config row.state ack = ok (next, moved) ∧
+      y = { x with spray := some { runtime with flows := back (some ({ f with plb := some { row with state := next } }, c)) } } ∧
+      ∀ f' c', ∃ flows' caches', back (some (f', c')) = scalar.SprayFlowStore.Dense flows' caches' ∧
+        flows'.val = flows.val.set (UScalar.cast .Usize flow).val f' ∧ caches'.val = caches.val.set (UScalar.cast .Usize flow).val c' := by
+  unfold scalar.TransitionState.plb_ack at run
+  simp only [sprayer] at run
+  obtain ⟨⟨o, back⟩, lent, run⟩ := bound run
+  rw [dense] at lent
+  have idle : ∀ {sfs}, sfs = scalar.SprayFlowStore.Dense flows caches → y = { x with spray := some { runtime with flows := sfs } } → y = x := by
+    rintro _ rfl rfl
+    rw [← dense, ← sprayer]
+  obtain ⟨rfl, missing, back'⟩ | ⟨f, c, rfl, atF, atC, put⟩ := flow_borrowed size lent
+  · simp only [uncurry] at run
+    cases same run
+    exact .inl ⟨idle back' rfl, fun f here => by simp only [entryNow, sprayer, Option.bind_some, dense, missing] at here; cases here⟩
+  simp only [uncurry] at run
+  cases plbAt : f.plb with
+  | none =>
+    simp only [plbAt] at run
+    have own : back (some (f, c)) = .Dense flows caches := by
+      obtain ⟨flows', caches', eq, one, two⟩ := put f c
+      rw [eq, show flows' = flows from alloc.vec.Vec.ext _ _ (one.trans (set_same atF)), show caches' = caches from alloc.vec.Vec.ext _ _ (two.trans (set_same atC))]
+    cases same run
+    refine .inl ⟨idle own rfl, fun g here => ?_⟩
+    simp only [entryNow, sprayer, Option.bind_some, dense, atF] at here
+    cases here; exact plbAt
+  | some row =>
+    simp only [plbAt] at run
+    obtain ⟨⟨next, moved⟩, step, run⟩ := bound run
+    simp only [uncurry] at run
+    cases same run
+    exact .inr ⟨f, c, row, next, moved, back, rfl, atF, atC, plbAt, step, rfl, put⟩
+
+/-- What the PLB step does, from what it writes. -/
+theorem plb_follows {runtime : scalar.SprayRuntime} {flows caches} {flow : event.FlowId} {ack : plb.AckEvent} {r}
+    (sprayer : x.spray = some runtime) (dense : runtime.flows = .Dense flows caches) (size : caches.val.length = flows.val.length)
+    (run : scalar.TransitionState.plb_ack x flow ack = ok (r, y)) : LabelFollows x y flow ack r := by
+  obtain ⟨rfl, off⟩ | ⟨f, c, row, next, moved, back, rfl, atF, _, is, step, rfl, put⟩ := plb_written sprayer dense size run
+  · exact .rests off (fun _ => rfl) _
+  · obtain ⟨flows', caches', eq, set, _⟩ := put { f with plb := some { row with state := next } } c
+    have inF := (List.getElem?_eq_some_iff.mp atF).1
+    refine .counts f row next moved (by simp only [entryNow, sprayer, Option.bind_some, dense, atF]) is
+      (by simp only [entryNow, Option.bind_some, eq, set, List.getElem?_set_self inF]) step (fun valid window room => ?_) fun other ne => ?_
+    · obtain ⟨_, step', spec⟩ := PlbProof.compute_plb_refines row.config row.state ack valid window room
+      cases same (step.symm.trans step')
+      exact spec
+    · have ne : (UScalar.cast .Usize flow).val ≠ (UScalar.cast .Usize other).val := fun eq => ne (UScalar.eq_of_val_eq eq.symm)
+      simp only [entryNow, sprayer, Option.bind_some, eq, dense, set, List.getElem?_set_ne ne]
+
 /-- **Each change of the sprayer at the time `now` is on its specification**, and it keeps the table. -/
 theorem SprayMove.on_spec {now : U64} {asks : Asks} (table : FeedbackTable im plan now.val x) (has : im.spray = some plan) (mode : plan.config.mode = .Feedback)
     (move : SprayMove now asks x y) : FeedbackTable im plan now.val y ∧ Does im plan now asks x y := by
@@ -472,6 +615,15 @@ theorem SprayMove.on_spec {now : U64} {asks : Asks} (table : FeedbackTable im pl
   | still net eq => exact ⟨table.of net eq, .rests (fun _ => by unfold entryNow; rw [eq]) (.same eq)⟩
   | inject packet r run => exact (feedback_injected table has mode run).imp_right (.injects packet r run)
   | note flow value r heard run => exact (feedback_noted table has mode run).imp_right (.notes flow value r heard run)
+  | label flow ack r heard run =>
+    have whole := table
+    obtain ⟨net, runtime, flows, caches, sprayer, dense, size, aims, inv, each⟩ := table
+    refine ⟨?_, .follows flow ack r heard run (plb_follows sprayer dense size run)⟩
+    obtain ⟨rfl, _⟩ | ⟨f, c, row, next, _, back, _, atF, atC, is, _, rfl, put⟩ := plb_written sprayer dense size run
+    · exact whole
+    · refine (whole.wrote (y := { x with spray := some { runtime with flows := back (some ({ f with plb := some { row with state := next } }, c)) } })
+        sprayer dense rfl rfl rfl (put _ _) atF atC (by simp only [aim, usesPaths, labelInputs, is, Option.map_some]) inv fun on => ?_).1
+      exact ⟨nofun, fun _ => (each _ f c atF atC on).labelled (by rw [is]; nofun)⟩
   | drop _ payload gone run =>
     have whole := run
     obtain ⟨net, runtime, flows, caches, sprayer, dense, size, aims, inv, each⟩ := table
@@ -603,17 +755,17 @@ theorem copied_held {runtime : scalar.SprayRuntime} {payload : event.PayloadId} 
 theorem feedback_held {now : U64} {flow : event.FlowId} {payload p : event.PayloadId} {value : U32} {r} (table : FeedbackTable im plan now.val x)
     (spraying : im.spray = some plan) (mode : plan.config.mode = .Feedback)
     (run : scalar.TransitionState.spray_commit_injection x flow payload now = ok (r, y)) (has : Held y p value) :
-    Held x p value ∨ payload = p ∧ r = .Ok () ∧ ∃ f f', Selected im plan now.val x y flow p f f' value := by
+    Held x p value ∨ payload = p ∧ r = .Ok () ∧ ((∃ f f', Selected im plan now.val x y flow p f f' value) ∨ ∃ f, Labelled im x y flow p f value) := by
   have whole := table
-  obtain ⟨net, runtime, flows, caches, sprayer, dense, size, _, inv, _⟩ := table
+  obtain ⟨rfl, runtime, flows, caches, sprayer, dense, size, _, inv, _⟩ := table
   have back : ∀ sfs, Held { x with spray := some { runtime with flows := sfs } } p value → Held x p value := by
     rintro sfs (h | ⟨_, is, h⟩)
     · left; simpa only [choiceNow, sprayer, Option.bind_some] using h
     · cases is; exact .inr ⟨runtime, sprayer, h⟩
   have ends : Yields (scalar.TransitionState.spray_commit_injection x flow payload now) fun a => Held a.2 p value → Held x p value ∨
-      payload = p ∧ a.1 = .Ok () ∧ choiceNow x p = none ∧ choiceNow a.2 p = some value ∧ ∃ f, entryNow x flow = some f ∧ f.routed = true := by
+      payload = p ∧ a.1 = .Ok () ∧ choiceNow x p = none ∧ choiceNow a.2 p = some value ∧ ∃ f, entryNow x flow = some f ∧ usesPaths f = true := by
     unfold scalar.TransitionState.spray_commit_injection
-    rw [sprayer, net, spraying]
+    rw [sprayer, spraying]
     dsimp only
     rw [store_get choiceInst choiceCopy choiceOf choice_reads _ inv, bind_ok]
     split
@@ -632,9 +784,45 @@ theorem feedback_held {now : U64} {flow : event.FlowId} {payload p : event.Paylo
     obtain ⟨sf, cache⟩ := e
     simp only [Option.elim] at entry
     dsimp only [uncurry]
+    rw [HostArm.routed_read, bind_ok]
     split
     swap; · exact .ret fun h => .inl (back _ h)
     rename_i routed
+    -- Both kinds of flows put the choice of the packet into the store.
+    have stored : ∀ (v : U32) (sfs : scalar.SprayFlowStore), Yields (do
+        let (_, ps) ← packet_store.PacketStore.insert scalar.SprayPacketEntry.Insts.Days_executorPacket_storeResident
+          scalar.SprayPacketEntry.Insts.CoreMarkerCopy runtime.packets { payload, value := v }
+        ok ((core.result.Result.Ok () : core.result.Result Unit scalar.ExecutionError), { x with spray := some { runtime with flows := sfs, packets := ps } }))
+        fun a => Held a.2 p value → Held x p value ∨
+          payload = p ∧ a.1 = .Ok () ∧ choiceNow x p = none ∧ choiceNow a.2 p = some value ∧ ∃ f, entryNow x flow = some f ∧ usesPaths f = true := by
+      intro v sfs
+      refine .bind (fun a => StoreProof.storeMap choiceOf a.2 = (StoreProof.storeMap choiceOf runtime.packets).put (choiceOf ⟨payload, v⟩) ⟨payload, v⟩) ?_ ?_
+      · rintro ⟨o', ps⟩ insert
+        obtain ⟨t, step, _, view, _⟩ := store_insert choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨payload, v⟩
+          (store_insert_room choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨payload, v⟩ insert)
+        obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
+        exact view
+      · rintro ⟨_, ps⟩ view
+        refine .ret fun h => ?_
+        by_cases eq : payload = p
+        · subst eq
+          rcases h with h | ⟨_, is, h⟩
+          · refine .inr ⟨rfl, rfl, ?_, h, sf, entry, routed⟩
+            simp only [choiceNow, sprayer, Option.bind_some]
+            cases there : StoreProof.storeMap choiceOf runtime.packets payload.val with
+            | none => rfl
+            | some _ => rw [there] at free; exact absurd rfl free
+          · cases is; exact .inl (.inr ⟨runtime, sprayer, h⟩)
+        · left
+          rcases h with h | ⟨_, is, h⟩
+          · left
+            have ne : p.val ≠ payload.val := fun h => eq (UScalar.eq_of_val_eq h.symm)
+            simp only [choiceNow, Option.bind_some, view] at h
+            simp only [choiceNow, sprayer, Option.bind_some]
+            simpa [StoreSpec.Map.put, choiceOf, ne] using h
+          · cases is; exact .inr ⟨runtime, sprayer, h⟩
+    split
+    swap; · exact .skip fun _ => stored _ _
     refine .skip fun _ => .skip fun _ => .skip fun _ => .skip fun _ => .skip fun _ => ?_
     rw [mode]
     dsimp only
@@ -646,39 +834,20 @@ theorem feedback_held {now : U64} {flow : event.FlowId} {payload p : event.Paylo
     cases cf with
     | Break => exact .skip fun _ => .ret fun h => .inl (back _ h)
     | Continue v =>
-    obtain ⟨v, _⟩ := v
-    refine .bind (fun a => StoreProof.storeMap choiceOf a.2 = (StoreProof.storeMap choiceOf runtime.packets).put (choiceOf ⟨payload, v⟩) ⟨payload, v⟩) ?_ ?_
-    · rintro ⟨o', ps⟩ insert
-      obtain ⟨t, step, _, view, _⟩ := store_insert choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨payload, v⟩
-        (store_insert_room choiceInst choiceCopy choiceOf choice_reads runtime.packets inv ⟨payload, v⟩ insert)
-      obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
-      exact view
-    · rintro ⟨_, ps⟩ view
-      refine .ret fun h => ?_
-      by_cases eq : payload = p
-      · subst eq
-        rcases h with h | ⟨_, is, h⟩
-        · refine .inr ⟨rfl, rfl, ?_, h, sf, entry, routed⟩
-          simp only [choiceNow, sprayer, Option.bind_some]
-          cases there : StoreProof.storeMap choiceOf runtime.packets payload.val with
-          | none => rfl
-          | some _ => rw [there] at free; exact absurd rfl free
-        · cases is; exact .inl (.inr ⟨runtime, sprayer, h⟩)
-      · left
-        rcases h with h | ⟨_, is, h⟩
-        · left
-          have ne : p.val ≠ payload.val := fun h => eq (UScalar.eq_of_val_eq h.symm)
-          simp only [choiceNow, Option.bind_some, view] at h
-          simp only [choiceNow, sprayer, Option.bind_some]
-          simpa [StoreSpec.Map.put, choiceOf, ne] using h
-        · cases is; exact .inr ⟨runtime, sprayer, h⟩
+      obtain ⟨v, _⟩ := v
+      exact stored v _
   rcases ends _ run has with old | ⟨rfl, ok', none', now', f, here, routed⟩
   · exact .inl old
   · dsimp only at ok' now'
     subst ok'
-    obtain ⟨f', v, selected⟩ := (feedback_injected whole spraying mode run).2.selected none' here routed
-    obtain rfl := Option.some.inj (selected.drawn.symm.trans now')
-    exact .inr ⟨rfl, rfl, f, f', selected⟩
+    have does := (feedback_injected whole spraying mode run).2
+    by_cases plain : f.plb = none
+    · obtain ⟨f', v, selected⟩ := does.selected none' here routed plain
+      obtain rfl := Option.some.inj (selected.drawn.symm.trans now')
+      exact .inr ⟨rfl, rfl, .inl ⟨f, f', selected⟩⟩
+    · obtain ⟨v, labelled⟩ := does.labelled none' here routed plain
+      obtain rfl := Option.some.inj (labelled.drawn.symm.trans now')
+      exact .inr ⟨rfl, rfl, .inr ⟨f, labelled⟩⟩
 
 
 /-- **A congestion note** gives no packet a choice. -/
@@ -700,6 +869,8 @@ theorem noted_held {runtime : scalar.SprayRuntime} {now : U64} {flow : event.Flo
     | none => exact .ret (back _)
     | some p =>
     obtain ⟨sf, sec⟩ := p
+    dsimp only [uncurry]
+    rw [HostArm.routed_read, bind_ok]
     refine .branch (.skip ?_) (.ret (back _))
     rintro ⟨o, back''⟩
     cases o with
@@ -710,11 +881,25 @@ theorem noted_held {runtime : scalar.SprayRuntime} {now : U64} {flow : event.Flo
       exact .branch (.ret (back _)) (.ret (back _))
   exact ends _ run has
 
-/-- **Where the choice of a packet comes from**: the specification selected it at an injection of this packet, or the packet is a reply
+/-- **The PLB step** gives no packet a choice. -/
+theorem plb_held {runtime : scalar.SprayRuntime} {flows caches} {flow : event.FlowId} {ack : plb.AckEvent} {r} {p : event.PayloadId} {value : U32}
+    (sprayer : x.spray = some runtime) (dense : runtime.flows = .Dense flows caches) (size : caches.val.length = flows.val.length)
+    (run : scalar.TransitionState.plb_ack x flow ack = ok (r, y)) (has : Held y p value) : Held x p value := by
+  obtain ⟨rfl, _⟩ | ⟨_, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := plb_written sprayer dense size run
+  · exact has
+  · rcases has with h | ⟨_, is, h⟩
+    · left; simpa only [choiceNow, sprayer, Option.bind_some] using h
+    · cases is; exact .inr ⟨runtime, sprayer, h⟩
+
+/-- **Where the choice of a packet comes from**: the specification selected it at an injection of this packet, or it was the label of its flow
+    (PLB) at this injection, or the packet is a reply
     and `asks` permits the choice for it. -/
 inductive Origin (im : image.SimulationImage) (plan : spray.SprayImage) (now : U64) (asks : Asks) (p : event.PayloadId) (value : U32) : Prop
   | selected {z w : scalar.TransitionState} {packet : image.PacketDescriptor} {f f' : spray.SprayFlowState} (is : packet.id = p)
       (table : FeedbackTable im plan now.val z) (selected : Selected im plan now.val z w packet.flow p f f' value)
+      (run : scalar.TransitionState.spray_commit_injection z packet.flow p now = ok (.Ok (), w))
+  | labelled {z w : scalar.TransitionState} {packet : image.PacketDescriptor} {f : spray.SprayFlowState} (is : packet.id = p)
+      (table : FeedbackTable im plan now.val z) (labelled : Labelled im z w packet.flow p f value)
       (run : scalar.TransitionState.spray_commit_injection z packet.flow p now = ok (.Ok (), w))
   | copied (reply : image.PacketDescriptor) (is : reply.id = p) (asked : asks reply value)
 
@@ -731,8 +916,10 @@ theorem SprayMove.origin {now : U64} {asks : Asks} {p : event.PayloadId} {value 
     · exact .inr (.copied reply is asked)
   | note flow v r _ run => exact .inl (noted_held sprayer run has)
   | inject packet r run =>
-    rcases feedback_held whole spraying mode run has with old | ⟨is, rfl, f, f', selected⟩
+    rcases feedback_held whole spraying mode run has with old | ⟨is, rfl, ⟨f, f', selected⟩ | ⟨f, labelled⟩⟩
     · exact .inl old
     · subst is; exact .inr (.selected rfl whole selected run)
+    · subst is; exact .inr (.labelled rfl whole labelled run)
+  | label flow ack r _ run => exact .inl (plb_held sprayer dense size run has)
 
 end DispatchProof.OnSpec

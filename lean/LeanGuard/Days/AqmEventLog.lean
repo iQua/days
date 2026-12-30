@@ -10,6 +10,16 @@ namespace LeanGuard.Days.AqmEventLog
 open LeanGuard.Shared
 open LeanGuard.Days.Semantics
 
+/-- The low queue refuses the data on a trim. The high FIFO's capacity is outside this trace. -/
+inductive TraceAction
+  | enqueue | mark | drop | trim
+  deriving DecidableEq, Repr
+
+def TraceAction.ramp : TraceAction → Aqm.Action
+  | .enqueue => .enqueue
+  | .mark => .mark
+  | .drop | .trim => .drop
+
 structure Row where
   timeNs : Nat
   eventPhase : Nat
@@ -29,7 +39,7 @@ structure Row where
   kmaxBytes : Nat
   pmaxNumerator : Nat
   pmaxDenominator : Nat
-  action : Aqm.Action
+  action : TraceAction
   srcLine : Nat
 deriving DecidableEq, Repr
 
@@ -48,7 +58,8 @@ def parseBit (value : String) : Except String Bool :=
 /-- The executor's packet kinds (`aqm_trace.rs`), and whether each is a data packet, the only
 kind Days marks. -/
 def dataKind : String → Except String Bool
-  | "data" | "tcp_data" | "roce_data" | "swift_data" | "hpcc_data" | "roce_trimmed" => pure true
+  | "data" | "tcp_data" | "roce_data" | "swift_data" | "hpcc_data" => pure true
+  | "roce_trimmed"
   | "feedback" | "tcp_ack" | "pfc" | "roce_ack" | "roce_nack"
   | "roce_selective_ack" | "roce_selective_nack"
   | "roce_pacing_timer" | "hpcc_ack" | "hpcc_nack" | "hpcc_pacing_timer"
@@ -66,10 +77,11 @@ def Row.isData (row : Row) : Bool :=
   | .ok isData => isData
   | .error _ => false
 
-def parseAction : String → Except String Aqm.Action
+def parseAction : String → Except String TraceAction
   | "enqueue" => pure .enqueue
   | "mark" => pure .mark
   | "drop" => pure .drop
+  | "trim" => pure .trim
   | other => throw s!"invalid AQM action: '{other}'"
 
 def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array String) :
@@ -108,9 +120,9 @@ def parseCsv (content : String) : Except String (List Row) :=
      "pmax_numerator", "pmax_denominator", "action"]
     parseRow
 
-def expectedEcnAfter (before : Bool) : Aqm.Action → Bool
+def expectedEcnAfter (before : Bool) : TraceAction → Bool
   | .mark => true
-  | .enqueue | .drop => before
+  | .enqueue | .drop | .trim => before
 
 def Row.config (row : Row) : Aqm.RampConfig :=
   { capacityBytes := row.capacityBytes
@@ -123,15 +135,29 @@ def Row.config (row : Row) : Aqm.RampConfig :=
 reference (`Days/Test/AqmReference.lean`) can supply its own, independently written. -/
 abbrev Decision := Row → Aqm.Action
 
+/-- At service the queue depth excludes the packet that just left. The packet's
+actual size is still checked against capacity and matched across hops. -/
+def Row.addedBytes (row : Row) : Nat :=
+  if row.eventPhase == 2 then 0 else row.packetSizeBytes
+
 /-- The shipped decision: the executor's rule (`Aqm.rampDecision`) on the row's config, its
 packet's kind (Days marks only data packets) and the draw it recomputes from the seed, the
 queue and the payload. -/
 def decision : Decision := fun row =>
-  Aqm.rampDecision row.config row.isData row.queuedBytesBefore row.packetSizeBytes
+  Aqm.rampDecision row.config row.isData row.queuedBytesBefore row.addedBytes
     (Aqm.draw (Aqm.queueKey row.seed row.nodeId row.queueId) row.payloadId)
 
 def checkRow (decide : Decision) (row : Row) : Except String Unit := do
-  require row.srcLine (row.eventPhase = 0) "AQM enqueue certificate must have phase 0"
+  require row.srcLine (row.eventPhase == 0 || row.eventPhase == 2)
+    "AQM certificate must have arrival phase 0 or service phase 2"
+  if row.eventPhase == 2 then
+    require row.srcLine (row.originNode == row.nodeId) "service must originate at its own switch"
+    require row.srcLine (row.action.ramp != .drop) "drops and trims occur at arrival"
+    require row.srcLine (row.queuedBytesBefore + row.packetSizeBytes ≤ row.capacityBytes)
+      "service removes a packet from an overfull queue"
+  require row.srcLine (row.packetKind != "roce_trimmed") "a trimmed header bypasses the ECN ramp"
+  require row.srcLine (row.action != .trim || row.packetKind == "roce_data")
+    "only RoCE data can be trimmed"
   require row.srcLine (row.packetSizeBytes > 0) "packet size must be positive"
   require row.srcLine
     (row.queuedBytesBefore ≤ Aqm.maxQueueBytes && row.packetSizeBytes ≤ Aqm.maxQueueBytes)
@@ -144,7 +170,7 @@ def checkRow (decide : Decision) (row : Row) : Except String Unit := do
   require row.srcLine
     (row.ecnAfter = expectedEcnAfter row.ecnBefore row.action)
     "ECN mark transition mismatch"
-  require row.srcLine (row.action = decide row)
+  require row.srcLine (row.action.ramp = decide row)
     s!"ECN ramp decision mismatch ({row.packetKind} packet)"
 
 def canonicalize (rows : List Row) : Except String (List Row) := do
@@ -184,12 +210,18 @@ def stepRow (state : ReplayState) (row : Row) : Except String ReplayState := do
     | some first =>
         require row.srcLine (row.seed = first) "the seed differs from the run's first row"
         pure (some first)
-  match state.lastQueue.get? (row.nodeId, row.queueId) with
+  -- A drop or trim on arrival says nothing about the configured mark point.
+  let previous := state.lastQueue.get? (row.nodeId, row.queueId)
+  match previous with
   | none => pure ()
   | some prior =>
       require row.srcLine (sameConfig prior row)
         s!"AQM config does not continue the prior config for queue (node_id={row.nodeId}, queue_id={row.queueId})"
-  let lastQueue := state.lastQueue.insert (row.nodeId, row.queueId) row
+      if prior.action.ramp != .drop && row.action.ramp != .drop then
+        require row.srcLine (prior.eventPhase == row.eventPhase) "mark point changed on a queue"
+  let lastQueue :=
+    if row.action.ramp == .drop && previous.isSome then state.lastQueue
+    else state.lastQueue.insert (row.nodeId, row.queueId) row
   let seenPayloads ←
     match state.seenPayloads.get? row.payloadId with
     | none => pure (state.seenPayloads.insert row.payloadId (row.srcLine, row))
@@ -198,6 +230,7 @@ def stepRow (state : ReplayState) (row : Row) : Except String ReplayState := do
           (kindChangeMessage row prior.packetKind first)
         require row.srcLine (prior.packetSizeBytes == row.packetSizeBytes)
           "payload size changed between hops"
+        require row.srcLine (prior.action != .trim) "trimmed header returned to the data queue"
         require row.srcLine (prior.action != .drop) "forwarded a dropped packet"
         require row.srcLine (!prior.ecnAfter || row.ecnBefore) "lost CE between hops"
         pure (state.seenPayloads.insert row.payloadId (first, row))
@@ -217,7 +250,9 @@ def recordCover (coverage : CoverageState) (state : ReplayState) (row : Row) : C
         coverage
     -- The same storage bit carries ECE on a DCTCP ACK. Only data can arrive with CE.
     let coverage := if row.ecnBefore && row.isData then covHit coverage "ce_already_set" else coverage
-    let depth := row.queuedBytesBefore + row.packetSizeBytes
+    let coverage := if row.action == .trim then covHit coverage "trim" else coverage
+    let coverage := if row.eventPhase == 2 then covHit coverage "departure" else coverage
+    let depth := row.queuedBytesBefore + row.addedBytes
     if !Aqm.queueByteSumRepresentable row.queuedBytesBefore row.packetSizeBytes then
       covHit coverage "byte_overflow_drop"
     else if row.capacityBytes < depth then

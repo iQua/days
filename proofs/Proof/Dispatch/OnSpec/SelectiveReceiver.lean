@@ -2,6 +2,7 @@ import Proof.Dispatch.OnSpec.Stageless
 import Proof.Dispatch.SelectiveData
 import Proof.Selective.Receiver
 import Proof.Selective.Send
+import Proof.Trim.Reply
 import Proof.Dispatch.AnswerCase
 import Proof.Dispatch.ReceiverLaws
 
@@ -59,7 +60,8 @@ theorem arrive_received {r r' : roce_selective.RoceSelectiveReceiverState} {pack
   obtain ⟨⟨o, r1⟩, receive, run⟩ := bound run
   obtain rfl : packet.ecn_marked = ce := by
     unfold image.PacketDescriptor.ecn_codepoint at code
-    cases marked : packet.ecn_marked <;> simp [marked, data, image.PacketKind.is_data] at code <;> subst code <;>
+    cases marked : packet.ecn_marked <;> simp [marked, data, image.PacketKind.travels_forward, image.PacketKind.is_data] at code <;>
+      subst code <;>
       simpa [image.EcnCodepoint.Insts.CoreCmpPartialEqEcnCodepoint.eq, image.EcnCodepoint.read_discriminant] using mark
   cases o with
   | none => simp [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
@@ -170,5 +172,152 @@ theorem selective_segment {net : image.SimulationImage} {content : Nat → Nat �
     cases Option.some.inj (chosen.2.symm.trans here)
     exact same named
   · rw [← serves]; cases busy <;> simp
+
+/-! ## The header of a cut packet -/
+
+/-- The NACK names the original attempt. Its byte count is the size before cutting, as a 32-bit field. -/
+def NamesAttempt (r : roce_selective.RoceSelectiveReceiverState) (header : image.RoceTrimmedHeader)
+    (choice : Option Nat) (h : image.RoceSelectiveNackHeader) (n : TrimSpec.Nack) : Prop :=
+  TrimProof.Says r.mtu_bytes.val h n ∧ n.choice = choice ∧ h.echoed_sent_time_ns = header.sent_time_ns ∧
+    h.acknowledged_bytes.val = sizeOfOrd r.mtu_bytes.val r.total_bytes.val n.target.targetOrd % 2 ^ 32
+
+/-- For an MTU that fits the field there is no truncation. -/
+theorem NamesAttempt.bytes {r header choice h n} (named : NamesAttempt r header choice h n)
+    (small : r.mtu_bytes.val < 2 ^ 32) :
+    h.acknowledged_bytes.val = sizeOfOrd r.mtu_bytes.val r.total_bytes.val n.target.targetOrd :=
+  named.2.2.2.trans (Nat.mod_eq_of_lt (lt_of_le_of_lt (Nat.min_le_left ..) small))
+
+/-- The window and the reason of a successful answer, including silence on either side of the window. -/
+private theorem trimmed_answer {r : roce_selective.RoceSelectiveReceiverState} {header : image.RoceTrimmedHeader}
+    {ce : Bool} {answer : trim.TrimmedAnswer} (ask : trim.answer_trimmed r header ce = ok answer) (valid : answer ≠ .Invalid)
+    (choice : Option Nat) :
+    ∃ reply, TrimSpec.onTrimmed r.mtu_bytes.val r.total_bytes.val r.reorder_packets.val (receiverState r)
+        (TrimProof.arrivalOf header ce choice) = some ⟨receiverState r, 0, reply⟩ ∧
+      match answer, reply with
+      | .Silent, none => True
+      | .Nack h, some n => NamesAttempt r header choice h n
+      | _, _ => False := by
+  unfold trim.answer_trimmed at ask
+  split at ask
+  · exact absurd (same ask).symm valid
+  rename_i nonzero
+  split at ask
+  · exact absurd (same ask).symm valid
+  rename_i inside
+  have zero : r.mtu_bytes.val ≠ 0 := by simpa [UScalar.eq_equiv] using nonzero
+  have past : ¬r.total_bytes.val ≤ header.psn.val := inside
+  obtain ⟨rem, hrem, vrem⟩ := Protocols.success (U64.rem_spec header.psn (y := r.mtu_bytes) zero)
+  rw [hrem, bind_ok] at ask
+  split at ask
+  · exact absurd (same ask).symm valid
+  rename_i aligned
+  have edge : header.psn.val % r.mtu_bytes.val = 0 := by simpa [UScalar.eq_equiv, vrem] using aligned
+  obtain ⟨ord, hord, vord⟩ := Protocols.success (U64.div_spec header.psn (y := r.mtu_bytes) zero)
+  have wide : (UScalar.cast .U64 r.reorder_packets).val = r.reorder_packets.val := by
+    rw [UScalar.cast_val_eq, UScalarTy.U64_numBits_eq]
+    exact Nat.mod_eq_of_lt (by have := U32.le_max r.reorder_packets; omega)
+  have window := TrimProof.outside_refines r.expected_ord (UScalar.cast .U64 r.reorder_packets) ord
+  rw [wide, vord] at window
+  simp only [hord, bind_ok, lift, window] at ask
+  have named : (receiverState r).expectedOrd = r.expected_ord.val := rfl
+  simp only [TrimSpec.onTrimmed, TrimProof.arrivalOf, zero, past, edge, ne_eq, not_true_eq_false,
+    decide_false, Bool.false_or, Bool.false_eq_true, ite_false, named]
+  split at ask
+  · rename_i outside
+    cases same ask
+    exact ⟨none, by rw [ite_eq_left outside], trivial⟩
+  rename_i near
+  rw [ite_eq_right near]
+  have fits : ord.val * r.mtu_bytes.val ≤ r.total_bytes.val := by
+    rw [vord]; exact (Nat.div_mul_le_self ..).trans (Nat.le_of_not_ge past)
+  obtain ⟨size, read, bytes⟩ := size_of_ord_refines _ _ _ fits
+  have field : (UScalar.cast .U32 size).val = sizeOfOrd r.mtu_bytes.val r.total_bytes.val (header.psn.val / r.mtu_bytes.val) % 2 ^ 32 := by
+    rw [UScalar.cast_val_eq, UScalarTy.U32_numBits_eq, bytes, vord]
+  simp only [read, bind_ok] at ask
+  split at ask <;> rename_i hop <;> cases same ask <;>
+    exact ⟨_, rfl, ⟨rfl, rfl, rfl, by simp [hop], rfl⟩, rfl, rfl, field⟩
+
+/-- A header never delivers data or advances a stage. The reply, when due, takes a fresh id and wakes
+    an idle transmitter. The choice travels beside the packet, so the result holds for any path choice. -/
+def TrimmedReply (node : event.NodeId) (count : U64) (st next : image.HostState) (packet : image.PacketDescriptor)
+    (header : image.RoceTrimmedHeader) (r : roce_selective.RoceSelectiveReceiverState)
+    (out : Option (image.PacketDescriptor × Bool)) : Prop :=
+  ∀ choice, ∃ reply, TrimSpec.onTrimmed r.mtu_bytes.val r.total_bytes.val r.reorder_packets.val (receiverState r)
+      (TrimProof.arrivalOf header packet.ecn_marked choice) = some ⟨receiverState r, 0, reply⟩ ∧
+    match reply, out with
+    | none, none => next.next_payload_seq = st.next_payload_seq ∧ next.sourced_packets = st.sourced_packets ∧
+        next.tx_ready_pending = st.tx_ready_pending
+    | some n, some (d, wake) => ∃ h, NamesAttempt r header choice h n ∧
+        d = { packet with id := d.id, size_bytes := r.ack_size_bytes, ecn_marked := false, kind := .RoceSelectiveNack h } ∧
+        RoceProof.freshPayload node count st.next_payload_seq st.sourced_packets d.id next.next_payload_seq next.sourced_packets ∧
+        wake = (st.in_service.isNone && !st.tx_ready_pending) ∧ next.tx_ready_pending = (st.tx_ready_pending || wake)
+    | _, _ => False
+
+theorem trimmed_reply {st next : image.HostState} {node : event.NodeId} {count : U64} {packet : image.PacketDescriptor}
+    {header : image.RoceTrimmedHeader} {out : Option (image.PacketDescriptor × Bool)}
+    (run : scalar.selective.trimmed_reply st node count packet header = ok (.Ok out, next)) :
+    ∃ sel position r, st.roce_selective = some sel ∧ Selects sel packet.flow position r ∧
+      TrimmedReply node count st next packet header r out := by
+  unfold scalar.selective.trimmed_reply at run
+  obtain ⟨⟨o, back⟩, look, run⟩ := bound run
+  cases o with
+  | none => simp at run
+  | some r =>
+  obtain ⟨sel, position, has, chosen, _⟩ := selective_lent look
+  simp only [uncurry] at run
+  obtain ⟨answer, ask, run⟩ := bound run
+  refine ⟨sel, position, r, has, chosen, fun choice => ?_⟩
+  have valid : answer ≠ .Invalid := by rintro rfl; simp at run
+  obtain ⟨reply, rule, spec⟩ := trimmed_answer ask valid choice
+  refine ⟨reply, rule, ?_⟩
+  cases answer with
+  | Invalid => exact absurd rfl valid
+  | Silent =>
+    cases reply with
+    | some => exact spec.elim
+    | none => cases same run; exact ⟨rfl, rfl, rfl⟩
+  | Nack nack =>
+    cases reply with
+    | none => exact spec.elim
+    | some n =>
+    obtain ⟨⟨status, seq, sourced⟩, alloc, run⟩ := bound run
+    cases status with
+    | Err => simp [core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok id =>
+    have fresh := RoceProof.allocated (node := node) (count := count) (next := st.next_payload_seq)
+      (sourced := st.sourced_packets) (id := id) (next' := seq) (sourced' := sourced) alloc
+    cases idle : st.in_service <;> cases waits : st.tx_ready_pending <;>
+      simp [core.result.Result.Insts.CoreOpsTry.branch, core.option.Option.is_none, idle, waits] at run <;>
+      obtain ⟨rfl, rfl⟩ := run <;> exact ⟨nack, spec, rfl, fresh, by simp, by simp⟩
+
+/-- The complete receiver step for the header of a cut packet, with or without stages. -/
+def TrimmedSegment (net : image.SimulationImage) (content : Sent) (a : Raw) (mark : Bool) (seq : Nat)
+    (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
+  let st := input.privateState.rest.state
+  ∃ (packet : image.PacketDescriptor) (header : image.RoceTrimmedHeader) (sel : roce_selective.HostSelectiveRoceState)
+    (position : Usize) (r : roce_selective.RoceSelectiveReceiverState) (count : U64) (busy : Option event.PayloadId)
+    (out : Option (image.PacketDescriptor × Bool)) (next : image.HostState) (plan : Plan HostArm.Kept),
+    Brings content a packet ∧ packet.kind = .RoceTrimmed header ∧ st.roce_selective = some sel ∧
+    sel.receivers.val[position.val]? = some r ∧ r.flow = packet.flow ∧ count.val = net.nodes.val.length ∧
+    (busy.map (·.val)).toList = input.committedService ∧
+    TrimmedReply a.target count { st with in_service := busy, tx_ready_pending := input.privateState.wake } next packet header r out ∧
+    plan = settles input a { st with next_payload_seq := next.next_payload_seq, sourced_packets := next.sourced_packets }
+      next.tx_ready_pending out (ends := some .Trimmed) ∧
+    headerReplies content .host input a plan none ∧ Follows input a mark seq plan res
+
+theorem trimmed_segment {net : image.SimulationImage} {content : Sent} {a : Raw} {mark : Bool} {seq slot : Nat}
+    {input : RoleState Rows .host} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer} {res : TransitionResult Rows .host}
+    (now : OccursAt net slot input.privateState.rest) (does : headerReplies content .host input a plan timer)
+    (follows : Follows input a mark seq plan res timer) : TrimmedSegment net content a mark seq input res := by
+  have row := does
+  obtain ⟨packet, header, count, busy, out, next, came, kind, size, serves, run, made, rfl⟩ := does
+  obtain ⟨sel, position, r, has, chosen, step⟩ := trimmed_reply run
+  rw [now.occurs.image] at size
+  refine ⟨packet, header, sel, position, r, count, busy, out, next, plan, came, kind, has, chosen.2, ?_,
+    size, serves, step, made, row, follows⟩
+  obtain ⟨t, here, named⟩ := position_flow chosen.1
+  cases Option.some.inj (chosen.2.symm.trans here)
+  exact same named
 
 end DispatchProof.OnSpec

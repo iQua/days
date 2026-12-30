@@ -49,8 +49,9 @@ private theorem counted (good : PauseSound p) (small : lane.val < 8) :
 /-- **The arrival at a monitor is the one of the PFC specification.** -/
 theorem gauge_spec (good : PauseSound p) (small : lane.val < 8) {d : Option QueueSpec.Action} {choice : Option scalar.QueueAdmissionAction}
     {signals : Threshold.Signals} (run : gauge p a packet lane incoming d = some (choice, signals, p')) :
-    ∃ u, Threshold.arrive (counts a packet incoming lane) (meter p incoming lane small)
-        (Threshold.decision (QueueRole.verdict a.target d)) = .ok ⟨choice.map Threshold.policyAction, u⟩ ∧
+    ∃ policy u, choice = policy.map Threshold.raw ∧
+      Threshold.arrive (counts a packet incoming lane) (meter p incoming lane small)
+        (Threshold.decision (QueueRole.verdict a.target d)) = .ok ⟨policy, u⟩ ∧
       Gauged p p' incoming lane small signals u := by
   unfold gauge at run
   replace run := of_result (Option.join_eq_some_iff.mp run)
@@ -61,7 +62,8 @@ theorem gauge_spec (good : PauseSound p) (small : lane.val < 8) {d : Option Queu
   obtain ⟨t, trig, run⟩ := bound run
   cases same trig
   obtain ⟨status, j, call, view⟩ := Threshold.arrive_refines (counted (a := a) (packet := packet) (incoming := incoming) good small)
-    (answering a.target) d (QueueRole.verdict a.target d) (fun _ => rfl)
+    (answering a.target) d (QueueRole.verdict a.target d)
+    (by rcases d with _ | (_ | _ | _) <;> first | rfl | trivial) (fun _ => rfl)
   obtain ⟨⟨r, watch'⟩, call', run⟩ := bound run
   cases same (call.symm.trans call')
   unfold Threshold.ArrivalView at view
@@ -70,7 +72,7 @@ theorem gauge_spec (good : PauseSound p) (small : lane.val < 8) {d : Option Queu
   · rename_i result spec
     obtain ⟨choice', actual, rfl, policy, out⟩ := view
     cases same run
-    refine ⟨result.update, spec.trans (by rw [policy]), Pressure.of_write (write j) out, rfl⟩
+    exact ⟨result.policy, result.update, policy, spec, Pressure.of_write (write j) out, rfl⟩
 
 /-- **The departure at a monitor is the one of the PFC specification.** -/
 theorem settle_spec (good : PauseSound p) (small : lane.val < 8) {signals : Threshold.Signals}

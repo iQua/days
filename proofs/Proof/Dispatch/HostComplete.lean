@@ -134,6 +134,7 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
   obtain ⟨cf, again, record⟩ := bound record
   cases same again
   obtain ⟨x4, ended, chosenKept, choices, rfl⟩ := finish_mode finish
+  have raw := finish_transmission_raw (by exact real.whole) (by exact real.store) ended
   obtain ⟨e, stored, rfl, sending, ⟨ps, rfl⟩, inv, view⟩ :=
     finished (by exact real.whole) (by exact real.store) ended
   have wrote := departure_wrote record
@@ -207,11 +208,11 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
     sent := by
       rw [grown, empty]
       simp only [wake, named, next]; cases s.tx_ready_pending <;> cases may <;> rfl
-    stored := stored, table := view, store := inv, whole := rfl, single := real.single, timers := rfl
+    raw := raw, stored := stored, table := view, store := inv, whole := rfl, single := real.single, timers := rfl
     net := rfl, quiet := senders_kept (row_at (sentBits := sentBits) E.state)
       (hosts_set finalStates finalIndices rfl rfl) ⟨rfl, rfl⟩ rfl ⟨rfl, rfl, congrArg Prod.snd finalIndices⟩
     paths := (chosenKept inv).around rfl rfl rfl rfl rfl
-    records := funext fun m => funext fun p => held_host E.state finalStates rfl fun _ _ => rfl
+    records := funext fun m => funext fun p => held_host E.state finalStates rfl (fun _ _ => rfl) (fun _ _ => rfl)
     wrote := wrote }
 
 variable {image : SimulationImage (family (Role Kept))}
@@ -221,11 +222,11 @@ variable {image : SimulationImage (family (Role Kept))}
 theorem finishing_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
-    {fix : Fixed Facts (Option Hops) (Option spray.DecodedPath)}
+    {fix : Fixed Facts SideRecords (Option spray.DecodedPath)}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
-    (packet : ∀ {p t}, fix.identity p = some t → image.packetIdentity p = ⟨p, t.flow.val, t.size.val, t.kind⟩)
+    (_packet : ∀ {p t}, fix.identity p = some t → image.packetIdentity p = ⟨p, t.flow.val, t.size.val, t.kind⟩)
     (routes : Routes d .HostTxComplete (scalar.host.TransitionState.host_tx_complete SPRAY))
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostTxComplete
       (Completes image (ports finishing)) reached)
@@ -241,6 +242,7 @@ theorem finishing_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
   have here := sync.valid.2.2.2.2.2.2.2.2.2
   have call' : Call d image fix.marks (hostStorage sentBits).timers x shown before n .HostTxComplete a old children :=
     ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
+  have cut := run.cuts here call'
   have told := run.marked here call'
   have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) here call'
   obtain ⟨blank, empty, ran⟩ := routes ran
@@ -265,7 +267,7 @@ theorem finishing_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
   have input := input read E.old
   refine E.shown (disc := ports finishing) owned ids oracle distinct buf held rest' sync wf live
     mem owner rfl kindA input ?_ keeps ?_ ?_ trivial trivial trivial (run.still here) told
-    (packet (run.known here _ _ (by change (packets x _).map _ = _; rw [E.stored]; rfl))) stays
+    cut ?_ stays
   · change _ = if _ then _ else _
     split <;> rfl
   · intro r inside
@@ -273,5 +275,7 @@ theorem finishing_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     exact fine r inside
   · change N.rest.payloads ≥ R.rest.payloads
     rw [keeps]
+  · intro _
+    exact .inr ⟨rfl, by split <;> rfl⟩
 
 end DispatchProof.HostArm

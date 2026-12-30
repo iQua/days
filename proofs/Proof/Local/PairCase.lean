@@ -54,10 +54,10 @@ def p₁ : image.HostState := { host 9#u64 [] none 3#u64 with
 
 def pairs : image.SimulationImage := { net with stop_time_ns := 1000000#u64, host_states := vec [ticks, p₁] }
 
-def token' : scalar.ResidentPacket := ⟨⟨7#u64, 0#u64, 0#u64, false, .RocePacingTimer⟩, none, 0#u64, false⟩
-def first : scalar.ResidentPacket := ⟨⟨8#u64, 1#u64, 1000#u64, false, .Data⟩, none, 0#u64, false⟩
-def comes (time : Option U64) : scalar.ResidentPacket := ⟨⟨10#u64, 0#u64, 1000#u64, false, .Data⟩, time, 0#u64, false⟩
-def waits : scalar.ResidentPacket := ⟨⟨9#u64, 0#u64, 1000#u64, false, .Data⟩, some 5000#u64, 0#u64, false⟩
+def token' : scalar.ResidentPacket := ⟨⟨7#u64, 0#u64, 0#u64, false, .RocePacingTimer⟩, none, 0#u64, 0#u32, false⟩
+def first : scalar.ResidentPacket := ⟨⟨8#u64, 1#u64, 1000#u64, false, .Data⟩, none, 0#u64, 0#u32, false⟩
+def comes (time : Option U64) : scalar.ResidentPacket := ⟨⟨10#u64, 0#u64, 1000#u64, false, .Data⟩, time, 0#u64, 0#u32, false⟩
+def waits : scalar.ResidentPacket := ⟨⟨9#u64, 0#u64, 1000#u64, false, .Data⟩, some 5000#u64, 0#u64, 0#u32, false⟩
 
 def q (h : image.HostState) : scalar.TransitionState := { state .Full none (.Table ⟨vec [h, p₁] (by simp), vec [listed 0#u64, listed 1#u64]⟩) [switch 1#u64 none, switch 2#u64 none] [vec [0#u64], vec [0#u64]]
   [token', first, waits, comes (some 4000#u64)] (by decide) (by decide) (by decide) with has_selective_roce := true, image := pairs }
@@ -91,13 +91,14 @@ theorem timeout_local : ∃ l' c, timeout (q₀ ticks) n₀ expires (vec []) = o
 set_option maxHeartbeats 1000000 in
 theorem timeout_serial : ∃ g' c, timeout (q ticks) n₀ expires (vec []) = ok (.Ok (), g', c) ∧ told c = [(.RetransmissionTimeout, 29000, 7)] := ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit]⟩
 theorem service_local : ∃ l' c, service (q₀ queues) n₀ serves (vec []) none = ok (.Ok (), l', c, none) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14000, 9)] := ⟨_, _, by runs [], by simp [told, vlit]⟩
-theorem service_serial : ∃ g' c, service (q queues) n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14000, 9)] := ⟨_, _, by runs [], by simp [told, vlit]⟩
+theorem service_serial : ∃ g' c, service (q queues) n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14000, 9)] ∧ ¬Tabled g' :=
+  ⟨_, _, by runs [], by simp [told, vlit], by simp [Tabled, HostArm.states, vlit]⟩
 set_option maxHeartbeats 1000000 in
 theorem frame_local : ∃ l' c, service (q₀ turns) n₀ serves (vec []) none = ok (.Ok (), l', c, none) ∧ told c = [(.PacingTimer, 21000, 7), (.TxComplete, 14000, 12), (.RemoteArrival, 14000, 12)] :=
   ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit]⟩
 set_option maxHeartbeats 1000000 in
-theorem frame_serial : ∃ g' c, service (q turns) n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ told c = [(.PacingTimer, 21000, 7), (.TxComplete, 14000, 12), (.RemoteArrival, 14000, 12)] :=
-  ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit]⟩
+theorem frame_serial : ∃ g' c, service (q turns) n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ told c = [(.PacingTimer, 21000, 7), (.TxComplete, 14000, 12), (.RemoteArrival, 14000, 12)] ∧ ¬Tabled g' :=
+  ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit], by simp [Tabled, HostArm.states, vlit]⟩
 theorem source_local : ∃ l' c, source_start q₁ n₁ starts (vec []) = ok (.Ok (), l', c) ∧ told c = [(.PacketArrival, 21000, 13), (.TxReady, 13000, 8)] := ⟨_, _, by runs [], by simp [told, vlit]⟩
 theorem source_serial : ∃ g' c, source_start (q ticks) n₁ starts (vec []) = ok (.Ok (), g', c) ∧ told c = [(.PacketArrival, 21000, 13), (.TxReady, 13000, 8)] := ⟨_, _, by runs [], by simp [told, vlit]⟩
 theorem plain_local : ∃ l' c, feedback q₁ n₁ reaches (vec []) = ok (.Ok (), l', c) ∧ told c = [] := ⟨_, _, by runs [], by simp [told, vlit]⟩
@@ -142,8 +143,9 @@ theorem pair₀ (line : ∀ p ∈ waiting (q₀ h), p = 9) : Part n₀ (q h) (q�
   orders := nofun
   store := pair_store h
   lstore := by stores [q₀, token', waits]
+  bare := uncut
   rests := nofun
-  held := each' (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd (line _ w) (by decide)) (gone fun w => absurd (line _ w) (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) (gone fun w => absurd (line _ w) (by decide)) fun p x y z w => by
+  held := each' (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd (line _ w) (by decide)) (gone fun w => absurd (line _ w) (by decide)) (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun _ => ⟨rfl, rfl⟩) (gone fun w => absurd (line _ w) (by decide)) fun p x y z w => by
     have out := fun w => z (line p w)
     revert out; generalize (p ∈ waiting (q₀ h)) = m; intro out
     simp only [q, q₀, pairs_entries]; simp [token', first, waits, comes, Ne.symm x, Ne.symm y, Ne.symm z, Ne.symm w]; exact gone out
@@ -169,8 +171,9 @@ theorem pair₁ : Part n₁ (q h) q₁ where
   orders := nofun
   store := pair_store h
   lstore := by stores [q₁, first, comes]
+  bare := uncut
   rests := nofun
-  held := each' (gone (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) (gone (by decide)) (both ⟨⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) fun p x y z w => by
+  held := each' (gone (by decide)) (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) (gone (by decide)) (both ⟨fun _ => ⟨_, rfl, id⟩, Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ fun w => absurd w (by decide)) fun p x y z w => by
     rw [show waiting q₁ = [] from rfl]; simp only [q, q₁, pairs_entries]; simp [token', first, waits, comes, Ne.symm x, Ne.symm y, Ne.symm z, Ne.symm w]; exact gone (by simp)
 
 theorem pair_share (p : ℕ) : sent (packets q₁ p) + sent (packets (q₀ h) p) ≤ sent (packets (q h) p) := by
@@ -211,7 +214,7 @@ theorem pacing_case : ∃ g' l' c, pacing (q ticks) n₀ paces (vec []) = ok (.O
   obtain ⟨l', c', local', _⟩ := pacing_local
   have P := pair₀ ticks (line₀ (.inl rfl))
   obtain ⟨rfl, T⟩ := host_pacing_same P rfl rfl (idle₀ _ _) (by decide) (fun _ => rfl) serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_pacing_elsewhere (pair₁ _) P rfl rfl apart₀ (pair_share _) (fun _ => rfl) (idle₀ _ _) (by decide) (fun _ => rfl) serial local'⟩
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_pacing_elsewhere (pair₁ _) P rfl rfl apart₀ (pair_share _) (fun _ => rfl) (idle₀ _ _) (by decide) (fun _ => rfl) (lone uncut) serial local'⟩
 
 /-- The oldest packet of the queue pair is lost, and the sender starts again at it. -/
 theorem timeout_case : ∃ g' l' c, timeout (q ticks) n₀ expires (vec []) = ok (.Ok (), g', c) ∧ timeout (q₀ ticks) n₀ expires (vec []) = ok (.Ok (), l', c) ∧ told c ≠ [] ∧
@@ -220,25 +223,31 @@ theorem timeout_case : ∃ g' l' c, timeout (q ticks) n₀ expires (vec []) = ok
   obtain ⟨l', c', local', _⟩ := timeout_local
   have P := pair₀ ticks (line₀ (.inl rfl))
   obtain ⟨rfl, T⟩ := host_timeout_same P rfl (chosen₀ _) (fun _ _ _ h => by cases h) serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_timeout_elsewhere (pair₁ _) P rfl (chosen₀ _) apart₀ (pair_share _) (fun _ _ _ h => by cases h) serial local'⟩
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_timeout_elsewhere (pair₁ _) P rfl (chosen₀ _) apart₀ (pair_share _) (fun _ _ _ h => by cases h) (lone uncut) serial local'⟩
 
 /-- The link of host 0 starts the packet that waits. -/
 theorem service_case : ∃ g' l' c, service (q queues) n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ service (q₀ queues) n₀ serves (vec []) none = ok (.Ok (), l', c, none) ∧ told c ≠ [] ∧
     Part n₀ g' l' ∧ Part n₁ g' q₁ := by
-  obtain ⟨g', c, serial, told⟩ := service_serial
+  obtain ⟨g', c, serial, told, plain⟩ := service_serial
   obtain ⟨l', c', local', _⟩ := service_local
   have P := pair₀ queues line₁
-  obtain ⟨rfl, T⟩ := host_tx_ready_same (S := false) P rfl (by decide) (roots₀ _ own₀.1) (needless rfl) nofun serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_tx_ready_elsewhere (S := false) (pair₁ _) P apart₀ rfl (pair_share _) (by decide) (roots₀ _ own₀.1) (needless rfl) nofun serial local'⟩
+  obtain ⟨rfl, z, moved, T⟩ := host_tx_ready_same (S := false) P rfl (by decide) uncut (roots₀ _ own₀.1) (needless rfl) nofun serial local'
+  cases (moved.handed T.whole).bare plain
+  obtain ⟨z, moved, Q⟩ := host_tx_ready_elsewhere (S := false) (pair₁ _) P apart₀ rfl (pair_share _) (by decide) uncut (roots₀ _ own₀.1) (needless rfl) nofun serial local'
+  cases (moved.handed Q.whole).bare plain
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, Q⟩
 
 /-- It is the turn of the queue pair: the host builds its next frame, and the link starts it. -/
 theorem frame_case : ∃ g' l' c, service (q turns) n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ service (q₀ turns) n₀ serves (vec []) none = ok (.Ok (), l', c, none) ∧ told c ≠ [] ∧
     Part n₀ g' l' ∧ Part n₁ g' q₁ := by
-  obtain ⟨g', c, serial, told⟩ := frame_serial
+  obtain ⟨g', c, serial, told, plain⟩ := frame_serial
   obtain ⟨l', c', local', _⟩ := frame_local
   have P := pair₀ turns (line₀ (.inr rfl))
-  obtain ⟨rfl, T⟩ := host_tx_ready_same (S := false) P rfl (by decide) (roots₀ _ own₀.2) (needless rfl) nofun serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_tx_ready_elsewhere (S := false) (pair₁ _) P apart₀ rfl (pair_share _) (by decide) (roots₀ _ own₀.2) (needless rfl) nofun serial local'⟩
+  obtain ⟨rfl, z, moved, T⟩ := host_tx_ready_same (S := false) P rfl (by decide) uncut (roots₀ _ own₀.2) (needless rfl) nofun serial local'
+  cases (moved.handed T.whole).bare plain
+  obtain ⟨z, moved, Q⟩ := host_tx_ready_elsewhere (S := false) (pair₁ _) P apart₀ rfl (pair_share _) (by decide) uncut (roots₀ _ own₀.2) (needless rfl) nofun serial local'
+  cases (moved.handed Q.whole).bare plain
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, Q⟩
 
 /-- The constant source sends its first packet. The serial engine and host 0 use selective repeat, and host 1 does not. -/
 theorem source_case : ∃ g' l' c, source_start (q ticks) n₁ starts (vec []) = ok (.Ok (), g', c) ∧ source_start q₁ n₁ starts (vec []) = ok (.Ok (), l', c) ∧ told c ≠ [] ∧
@@ -247,7 +256,7 @@ theorem source_case : ∃ g' l' c, source_start (q ticks) n₁ starts (vec []) =
   obtain ⟨l', c', local', _⟩ := source_local
   have fresh : ∀ y, packets q₁ starts.payload.val = some y → y.resident.transmitters = 0 := fun _ h => by cases h; rfl
   obtain ⟨rfl, T⟩ := host_packet_arrival_same (S := false) (pair₁ _) rfl fresh nofun serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_packet_arrival_elsewhere (S := false) (pair₀ _ (line₀ (.inl rfl))) (pair₁ _) rfl apart₁ (fun p => Nat.add_comm _ _ ▸ pair_share _ p) rfl fresh nofun serial local'⟩
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, host_packet_arrival_elsewhere (S := false) (pair₀ _ (line₀ (.inl rfl))) (pair₁ _) rfl apart₁ (fun p => Nat.add_comm _ _ ▸ pair_share _ p) rfl (lone uncut) fresh nofun serial local'⟩
 
 /-- A packet without a transport arrives at host 1. The two engines run different variants of the handler. -/
 theorem plain_case : ∃ g' l' c, feedback (q ticks) n₁ reaches (vec []) = ok (.Ok (), g', c) ∧ feedback q₁ n₁ reaches (vec []) = ok (.Ok (), l', c) ∧
@@ -256,7 +265,7 @@ theorem plain_case : ∃ g' l' c, feedback (q ticks) n₁ reaches (vec []) = ok 
   obtain ⟨l', c', local', _⟩ := plain_local
   have fresh : ∀ y, packets q₁ reaches.payload.val = some y → y.resident.transmitters = 0 := fun _ h => by cases h; rfl
   obtain ⟨rfl, T⟩ := remote_arrival_same (pair₁ _) rfl rfl (chosen₁ _) fresh (by decide) (unpicked rfl) nofun serial local'
-  exact ⟨g', l', c, serial, local', T.part, remote_arrival_elsewhere (pair₀ _ (line₀ (.inl rfl))) (pair₁ _) rfl rfl (chosen₁ _) apart₁ (fun p => Nat.add_comm _ _ ▸ pair_share _ p) (fun _ h => by cases h) fresh
+  exact ⟨g', l', c, serial, local', T.part, remote_arrival_elsewhere (pair₀ _ (line₀ (.inl rfl))) (pair₁ _) rfl rfl (chosen₁ _) (lone uncut) apart₁ (fun p => Nat.add_comm _ _ ▸ pair_share _ p) (fun _ h => by cases h) fresh
     (by decide) (unpicked rfl) nofun serial local'⟩
 
 end LocalCase

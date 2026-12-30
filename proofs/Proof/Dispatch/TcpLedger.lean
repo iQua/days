@@ -12,6 +12,7 @@ namespace DispatchProof.TcpLedger
 
 open Aeneas Aeneas.Std Result RustTime
 open Completion TcpSend
+open HostArm (kindOf)
 
 variable {V : Type}
 
@@ -881,26 +882,26 @@ of its packet. -/
 /-- One segment of the table comes from the old segments `q` of its flow, or it is one of `ps`. -/
 private def Stems (flow : event.FlowId) (q : List (U64 × image.PacketDescriptor)) (ps : List image.PacketDescriptor)
     (s : U64 × image.PacketDescriptor) : Prop :=
-  (∃ t ∈ q, t.2.id = s.2.id ∧ t.2.flow = s.2.flow ∧ t.2.ecn_marked = s.2.ecn_marked) ∨
-  ∃ p ∈ ps, p.id = s.2.id ∧ p.flow = flow ∧ s.2.flow = flow ∧ s.2.ecn_marked = false
+  (∃ t ∈ q, t.2.id = s.2.id ∧ t.2.flow = s.2.flow ∧ t.2.ecn_marked = s.2.ecn_marked ∧ kindOf t.2.kind = kindOf s.2.kind) ∨
+  ∃ p ∈ ps, p.id = s.2.id ∧ p.flow = flow ∧ s.2.flow = flow ∧ s.2.ecn_marked = false ∧ kindOf p.kind = .data ∧ kindOf s.2.kind = .data
 
 /-- **From `l` to `l'` the table took at most the packets `ps`**, each among the segments of its flow
-    and without its CE bit. -/
+    and without its CE bit. Only data gets into the table. -/
 def Adds (l l' : Table) (ps : List image.PacketDescriptor) : Prop :=
   ∀ e ∈ l'.entries, ∀ s ∈ e.2.entries,
-    (∃ f ∈ l.entries, f.1 = e.1 ∧ ∃ t ∈ f.2.entries, t.2.id = s.2.id ∧ t.2.flow = s.2.flow ∧ t.2.ecn_marked = s.2.ecn_marked) ∨
-    ∃ p ∈ ps, p.id = s.2.id ∧ p.flow = e.1 ∧ s.2.flow = e.1 ∧ s.2.ecn_marked = false
+    (∃ f ∈ l.entries, f.1 = e.1 ∧ ∃ t ∈ f.2.entries, t.2.id = s.2.id ∧ t.2.flow = s.2.flow ∧ t.2.ecn_marked = s.2.ecn_marked ∧ kindOf t.2.kind = kindOf s.2.kind) ∨
+    ∃ p ∈ ps, p.id = s.2.id ∧ p.flow = e.1 ∧ s.2.flow = e.1 ∧ s.2.ecn_marked = false ∧ kindOf p.kind = .data ∧ kindOf s.2.kind = .data
 
 theorem Adds.refl (l : Table) (ps : List image.PacketDescriptor) : Adds l l ps :=
-  fun e mem s inside => .inl ⟨e, mem, rfl, s, inside, rfl, rfl, rfl⟩
+  fun e mem s inside => .inl ⟨e, mem, rfl, s, inside, rfl, rfl, rfl, rfl⟩
 
 theorem Adds.trans {l m n : Table} {ps qs : List image.PacketDescriptor} (one : Adds l m ps) (two : Adds m n qs) :
     Adds l n (ps ++ qs) := by
   intro e mem s inside
   rcases two e mem s inside with ⟨f, memF, flow, t, insideF, id', flow', bit⟩ | ⟨p, mem', more⟩
-  · rcases one f memF t insideF with ⟨g, memG, flowG, u, insideG, idG, flowG', bitG⟩ | ⟨p, mem', idP, flowP, flowT, bitT⟩
-    · exact .inl ⟨g, memG, flowG.trans flow, u, insideG, idG.trans id', flowG'.trans flow', bitG.trans bit⟩
-    · exact .inr ⟨p, List.mem_append_left _ mem', idP.trans id', flowP.trans flow, (flow'.symm.trans flowT).trans flow, bit.symm.trans bitT⟩
+  · rcases one f memF t insideF with ⟨g, memG, flowG, u, insideG, idG, flowG', bitG, bitT'⟩ | ⟨p, mem', idP, flowP, flowT, bitT⟩
+    · exact .inl ⟨g, memG, flowG.trans flow, u, insideG, idG.trans id', flowG'.trans flow', bitG.trans bit.1, bitT'.trans bit.2⟩
+    · exact .inr ⟨p, List.mem_append_left _ mem', idP.trans id', flowP.trans flow, (flow'.symm.trans flowT).trans flow, bit.1.symm.trans bitT.1, bitT.2.1, bit.2.symm.trans bitT.2.2⟩
   · exact .inr ⟨p, List.mem_append_right _ mem', more⟩
 
 theorem Adds.more {l m : Table} {ps qs : List image.PacketDescriptor} (one : Adds l m ps) (sub : ∀ p ∈ ps, p ∈ qs) : Adds l m qs :=
@@ -912,7 +913,7 @@ private theorem adds_of {l l' : Table} {flow : event.FlowId} {q : List (U64 × i
     (rest : ∀ e ∈ l'.entries, e ∈ l.entries ∨ e.1 = flow ∧ ∀ s ∈ e.2.entries, Stems flow q ps s) : Adds l l' ps := by
   intro e mem s inside
   rcases rest e mem with old | ⟨rfl, all⟩
-  · exact .inl ⟨e, old, rfl, s, inside, rfl, rfl, rfl⟩
+  · exact .inl ⟨e, old, rfl, s, inside, rfl, rfl, rfl, rfl⟩
   · rcases all s inside with ⟨t, mem', same⟩ | new
     · obtain ⟨f, memF, flow, insideF⟩ := source t mem'
       exact .inl ⟨f, memF, flow, t, insideF, same⟩
@@ -947,7 +948,7 @@ private theorem inserted_mem {q q' : Queue} {k : U64} {p : image.PacketDescripto
 /-- `acknowledge` keeps segments, and may cut one. -/
 private theorem acknowledge_stems {q q' : Queue} {flow f : event.FlowId} {ack : U64} {r}
     (run : tcp_ledger.acknowledge ledger.SegmentsInst q flow ack = ok (r, q')) : ∀ s ∈ q'.entries, Stems f q.entries [] s := by
-  have part : ∀ s ∈ q.entries, Stems f q.entries [] s := fun s mem => .inl ⟨s, mem, rfl, rfl, rfl⟩
+  have part : ∀ s ∈ q.entries, Stems f q.entries [] s := fun s mem => .inl ⟨s, mem, rfl, rfl, rfl, rfl⟩
   unfold tcp_ledger.acknowledge at run
   obtain ⟨⟨high, low⟩, split', run⟩ := bound run
   have split' : (do
@@ -983,7 +984,7 @@ private theorem acknowledge_stems {q q' : Queue} {flow f : event.FlowId} {ack : 
           cases same run
           intro s mem
           rcases inserted_mem put s mem with rfl | old
-          · exact .inl ⟨_, here, rfl, rfl, rfl⟩
+          · exact .inl ⟨_, here, rfl, rfl, rfl, by rw [kind]; rfl⟩
           · exact above s old
         | some original =>
           dsimp only at run
@@ -1067,8 +1068,8 @@ theorem seeded_adds {l l' : Table} {packet : image.PacketDescriptor} {r}
     obtain ⟨⟨o, q1⟩, insert, record⟩ := bound record
     have all : ∀ s ∈ q1.entries, Stems packet.flow q.entries [packet] s := fun s mem => by
       rcases inserted_mem insert s mem with rfl | old
-      · exact .inr ⟨packet, List.mem_cons_self, rfl, rfl, rfl, rfl⟩
-      · exact .inl ⟨s, old, rfl, rfl, rfl⟩
+      · exact .inr ⟨packet, List.mem_cons_self, rfl, rfl, rfl, rfl, by rw [kind]; rfl, by rw [kind]; rfl⟩
+      · exact .inl ⟨s, old, rfl, rfl, rfl, rfl⟩
     have done : Adds l (back q1) [packet] := adds_of source fun e mem => (rest q1 e mem).imp_right fun eq => by subst eq; exact ⟨rfl, all⟩
     simp only [uncurry] at record
     cases o with
@@ -1139,10 +1140,10 @@ theorem _root_.DispatchProof.HostArm.SentOnce.step {x y : Completion.Rust} {ps :
       obtain rfl := Option.some.inj at'
       exact eq.trans flow
   refine ⟨⟨fun e mem s inside => ?_, fun e mem f mem' s inside t inside' same => ?_, flows⟩, ?_⟩
-  · rcases adds e mem s inside with ⟨f, memF, flow, t, insideF, _, flow', bit⟩ | ⟨_, _, _, _, own⟩
+  · rcases adds e mem s inside with ⟨f, memF, flow, t, insideF, _, flow', bit⟩ | ⟨_, _, _, _, own, bit, _, data⟩
     · obtain ⟨own, plain⟩ := once.own f memF t insideF
-      exact ⟨(flow'.symm.trans own).trans flow, bit.symm.trans plain⟩
-    · exact own
+      exact ⟨(flow'.symm.trans own).trans flow, bit.1.symm.trans plain.1, bit.2.symm.trans plain.2⟩
+    · exact ⟨own, bit, data⟩
   · have new : ∀ e ∈ y.tcp_sent_segments.entries, ∀ s ∈ e.2.entries, ∀ f ∈ y.tcp_sent_segments.entries, ∀ t ∈ f.2.entries,
         s.2.id = t.2.id → (∃ p ∈ ps, p.id = s.2.id ∧ p.flow = e.1) → e.1 = f.1 := by
       rintro e _ s _ f memF t insideF same ⟨p, mem', id', flow⟩

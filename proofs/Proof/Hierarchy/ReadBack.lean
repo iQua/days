@@ -16,34 +16,32 @@ open RecursiveWitness (roleLookup)
 variable {p : Profile} {e : Edge} {stride : Nat} {hosts : List Nat}
     {rows : List Row} {entry : Nat → Waits}
 
-/-- All fields of a typed collective identity in the observation's order. -/
-def roleOf (s : Stage) : List Nat :=
-  [0,s.collective_id.val,s.group_size.val,s.rank.val,(read_discriminant s.algorithm).val,
-    s.declared_total_bytes.val,(read_discriminant s.phase).val,s.channel.val,s.step.val,
-    (read_discriminant s.chunk_policy).val,(read_discriminant s.channel_policy).val,
-    s.chunk_offset_bytes.val,s.chunk_bytes.val]
+private def tagOf (t : RustHierarchy.image.RendezvousStage) : RustRecursive.image.RendezvousStage :=
+  { task := t.task, slots := t.slots, consumes := t.consumes
+    connection := t.connection, chunk := t.chunk }
 
-/-- Matching the complete role vector identifies one typed stage. The
-four enum comparisons use the discriminants exported by the extraction. -/
-theorem roleOf_injective : Function.Injective roleOf := by
-  have alg (x y : RustHierarchy.image.CollectiveAlgorithm) :
-      (read_discriminant x).val = (read_discriminant y).val ↔ x = y := by
-    cases x <;> cases y <;> simp only [reduceCtorEq, iff_false] <;> decide
-  have ph (x y : RustHierarchy.image.CollectivePhase) :
-      (read_discriminant x).val = (read_discriminant y).val ↔ x = y := by
-    cases x <;> cases y <;> simp only [reduceCtorEq, iff_false] <;> decide
-  have ch (x y : RustHierarchy.image.CollectiveChannelPolicy) :
-      (read_discriminant x).val = (read_discriminant y).val ↔ x = y := by
-    cases x <;> cases y <;> simp only [reduceCtorEq, iff_false] <;> decide
-  have cp (x y : RustHierarchy.image.CollectiveChunkPolicy) :
-      (read_discriminant x).val = (read_discriminant y).val ↔ x = y := by
-    cases x <;> cases y <;> simp only [reduceCtorEq, iff_false] <;> decide
-  intro x y eq
-  cases x
-  cases y
-  simp only [roleOf,List.cons.injEq,alg,ph,ch,cp] at eq
-  simp only [RustHierarchy.image.CollectiveStageIdentity.mk.injEq,UScalar.eq_equiv]
-  tauto
+private def record (s : Stage) : RecursiveProof.Stage :=
+  { collective_id := s.collective_id, algorithm := s.algorithm, channel := s.channel
+    group_size := s.group_size, declared_total_bytes := s.declared_total_bytes
+    rank := s.rank, phase := s.phase, step := s.step
+    chunk_policy := s.chunk_policy, channel_policy := s.channel_policy
+    chunk_offset_bytes := s.chunk_offset_bytes, chunk_bytes := s.chunk_bytes
+    rendezvous := s.rendezvous.map tagOf }
+
+private theorem record_injective : Function.Injective record := by
+  intro x y same
+  have tags : x.rendezvous = y.rendezvous := by
+    have eq : x.rendezvous.map tagOf = y.rendezvous.map tagOf :=
+      congrArg RustRecursive.image.CollectiveStageIdentity.rendezvous same
+    apply Option.map_injective _ eq
+    intro a b h
+    cases a; cases b; cases h; rfl
+  cases x; cases y; cases tags; cases same; rfl
+
+def roleOf (s : Stage) : List Nat := RecursiveWitness.roleOf (record s)
+
+theorem roleOf_injective : Function.Injective roleOf :=
+  RecursiveWitness.roleOf_injective.comp record_injective
 
 theorem observed_role (h : p.fits = true) (limit : stride < 65536) (he : e ∈ edges p)
     (hosts : List Nat) (entry : Nat → Waits) :
@@ -51,7 +49,7 @@ theorem observed_role (h : p.fits = true) (limit : stride < 65536) (he : e ∈ e
   have m := stageOf_matches h he stride limit 0#u64
   have ph : (read_discriminant (phase e.gather)).val = e.gather.toNat := by
     cases e.gather <;> rfl
-  simp only [sent,transfer,roleOf,m.size,m.total,m.rank,m.step,m.channel,m.offset,m.bytes]
+  simp only [sent,transfer,roleOf,record,RecursiveWitness.roleOf,m.size,m.total,m.rank,m.step,m.channel,m.offset,m.bytes]
   simp only [stageOf,ph]
   rfl
 

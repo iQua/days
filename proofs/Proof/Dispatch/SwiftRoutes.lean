@@ -14,13 +14,13 @@ namespace DispatchProof.Into
 open Aeneas Aeneas.Std Result RustTime Completion SwitchArm
 open HostArm (packet_read)
 
-variable {A Y : Type} {d : Driver A Rust Y} {HPCC SPRAY : Bool}
+variable {A Y : Type} {d : Driver A Rust Y} {HPCC SPRAY TRIM : Bool}
 
 attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
   core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
 
-/-- The dispatcher of a run with Swift. -/
-def swiftly : Selected := scalar.TransitionState.dispatch_swift_selected
+/-- The dispatcher of a run with Swift. `SPRAY` says that the run also chooses paths: PLB does so. -/
+def swiftly (SPRAY TRIM : Bool) : Selected := scalar.TransitionState.dispatch_swift_selected SPRAY TRIM
 
 /-- Reading a triple and returning it again changes nothing. -/
 private theorem pass3 {R C D : Type} {m : Result (R × C × D)} : (do let (r, x, out) ← m; ok (r, x, out)) = m := by
@@ -30,8 +30,8 @@ private theorem pass3 {R C D : Type} {m : Result (R × C × D)} : (do let (r, x,
   | div => simp
 
 /-- **`dispatch_into` clears the buffer and calls `dispatch_swift_selected`** in a run with Swift. -/
-theorem enters_swift (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY true) :
-    Enters d swiftly := fun x n h a old => by
+theorem enters_swift (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY true TRIM) :
+    Enters d (swiftly SPRAY TRIM) := fun x n h a old => by
   rw [ops]
   simp only [scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.dispatch_into, alloc.vec.Vec.clear, swiftly,
     bind_ok, ite_true]
@@ -89,7 +89,7 @@ theorem Carries.clocked {P : image.PacketKind → Prop} {x : Rust} {a : event.Ev
       let o ← packet_store.PacketStore.get scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
         scalar.ResidentPacket.Insts.CoreMarkerCopy x.packets a.payload
       core.option.Option.is_some_and
-        scalar.TransitionState.dispatch_swift_selected.closure.Insts.CoreOpsFunctionFnOnceTupleShared2ResidentPacketBool
+        (scalar.TransitionState.dispatch_swift_selected.closure.Insts.CoreOpsFunctionFnOnceTupleShared2ResidentPacketBool SPRAY TRIM)
         o ()) = ok b) : ∃ k, P k ∧ (b = true ↔ k = .SwiftPacingTimer) := by
   obtain ⟨store, e, stored, is⟩ := carries
   obtain ⟨o, got, read⟩ := bound read
@@ -116,7 +116,7 @@ theorem unclocked {x : Rust} {a : event.Event} (store : StoreProof.StoreInv Stor
       let o ← packet_store.PacketStore.get scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
         scalar.ResidentPacket.Insts.CoreMarkerCopy x.packets a.payload
       core.option.Option.is_some_and
-        scalar.TransitionState.dispatch_swift_selected.closure.Insts.CoreOpsFunctionFnOnceTupleShared2ResidentPacketBool
+        (scalar.TransitionState.dispatch_swift_selected.closure.Insts.CoreOpsFunctionFnOnceTupleShared2ResidentPacketBool SPRAY TRIM)
         o ()) = ok b) : b = false := by
   cases stored : packets x a.payload.val with
   | some e =>
@@ -140,8 +140,8 @@ private theorem hosted (k : model.NodeKind) :
   cases k <;> simp [model.NodeKind.Insts.CoreCmpPartialEqNodeKind.eq, model.NodeKind.read_discriminant]
 
 /-- **The Swift dispatcher leaves these calls to `dispatch_selected`.** -/
-theorem common {x n h a blank y out} (is : Common x n a) (run : swiftly x n h a blank = ok (.Ok (), y, out)) :
-    shipped false false x n h a blank = ok (.Ok (), y, out) := by
+theorem common {x n h a blank y out} (is : Common x n a) (run : swiftly SPRAY TRIM x n h a blank = ok (.Ok (), y, out)) :
+    shipped false SPRAY TRIM x n h a blank = ok (.Ok (), y, out) := by
   unfold swiftly scalar.TransitionState.dispatch_swift_selected at run
   obtain ⟨b, test, iff⟩ := hosted n.kind
   rw [test, bind_ok] at run
@@ -184,18 +184,18 @@ theorem common {x n h a blank y out} (is : Common x n a) (run : swiftly x n h a 
     exact run
 
 /-- The driver of a run without Swift. -/
-private def plain (d : Driver A Rust Y) : Driver A Rust Y :=
-  { d with ops := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch false false false }
+private def plain (SPRAY TRIM : Bool) (d : Driver A Rust Y) : Driver A Rust Y :=
+  { d with ops := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch false SPRAY false TRIM }
 
 /-- **A common call runs the handler of a run without Swift.** `without` is the route there. -/
 theorem commonly {arm : model.TransitionHandler}
     {step : Rust → image.NodeDescriptor → event.Event → alloc.vec.Vec event.Event →
       Result (core.result.Result Unit scalar.ExecutionError × Rust × alloc.vec.Vec event.Event)}
-    (enters : Enters d swiftly)
-    (without : ∀ {d : Driver A Rust Y}, Enters d (shipped false false) → Routes d arm step) :
+    (enters : Enters d (swiftly SPRAY TRIM))
+    (without : ∀ {d : Driver A Rust Y}, Enters d (shipped false SPRAY TRIM) → Routes d arm step) :
     RoutesFor d arm step Common := fun is run =>
-  without (d := plain d) (Into.enters rfl) (old := alloc.vec.Vec.new _) (by
-    rw [Into.enters (d := plain d) (HPCC := false) (SPRAY := false) rfl]
+  without (d := plain SPRAY TRIM d) (Into.enters rfl) (old := alloc.vec.Vec.new _) (by
+    rw [Into.enters (d := plain SPRAY TRIM d) (HPCC := false) (SPRAY := SPRAY) (TRIM := TRIM) rfl]
     exact common is (enters _ _ _ _ _ ▸ run))
 
 /-- **On the common calls the driver of a Swift run has the routes of a run without Swift.** So each arm of such a
@@ -203,8 +203,8 @@ theorem commonly {arm : model.TransitionHandler}
 theorem common_routes {arm : model.TransitionHandler}
     {step : Rust → image.NodeDescriptor → event.Event → alloc.vec.Vec event.Event →
       Result (core.result.Result Unit scalar.ExecutionError × Rust × alloc.vec.Vec event.Event)}
-    (enters : Enters d swiftly)
-    (without : ∀ {d : Driver A Rust Y}, Enters d (shipped false false) → Routes d arm step) :
+    (enters : Enters d (swiftly SPRAY TRIM))
+    (without : ∀ {d : Driver A Rust Y}, Enters d (shipped false SPRAY TRIM) → Routes d arm step) :
     Routes (d.only Common) arm step := fun ran =>
   have ⟨is, ran⟩ := Driver.only_ran ran
   commonly enters without is ran
@@ -220,11 +220,11 @@ variable {arm : model.TransitionHandler} {x y : Rust} {n : image.NodeDescriptor}
   {old out : alloc.vec.Vec event.Event} {e : StoreSpec.Entry image.PacketDescriptor}
 
 private theorem ready_call {blank r probe}
-    (run : scalar.TransitionState.dispatch_selected false false x n .HostTxReady a blank none = ok (r, y, out, probe)) :
-    HostArm.step false false x n a blank = ok (r, y, out) := by
+    (run : scalar.TransitionState.dispatch_selected false SPRAY false x n .HostTxReady a blank none = ok (r, y, out, probe)) :
+    HostArm.step false SPRAY x n a blank = ok (r, y, out) := by
   simp only [scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, bind_ok] at run
   unfold HostArm.step
-  change scalar.host.TransitionState.host_tx_ready false false x n a blank none = _ at run
+  change scalar.host.TransitionState.host_tx_ready false SPRAY x n a blank none = _ at run
   rw [run, bind_ok]; rfl
 
 /-- The read of the packet of an event. -/
@@ -250,11 +250,11 @@ local macro "arrival" : tactic => `(tactic| (
   · simp at run))
 
 /-- **A Swift data packet** goes to `host_swift_data_arrival`. -/
-theorem swift_data {header : image.SwiftDataHeader} (enters : Enters d swiftly) (host : n.kind = .Host)
+theorem swift_data {header : image.SwiftDataHeader} (enters : Enters d (swiftly SPRAY TRIM)) (host : n.kind = .Host)
     (due : a.kind = .RemoteArrival) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (kind : e.descriptor.kind = .SwiftData header)
     (run : d.ops.dispatch_into x n arm a old = ok (.Ok (), y, out)) :
-    scalar.host.TransitionState.host_swift_data_arrival x n a e.descriptor header (alloc.vec.Vec.new _) = ok (.Ok (), y, out) := by
+    scalar.host.TransitionState.host_swift_data_arrival SPRAY x n a e.descriptor header (alloc.vec.Vec.new _) = ok (.Ok (), y, out) := by
   arrival
   simpa [kind, stage_index.StageScanProbe.note_dispatch] using run
 
@@ -264,11 +264,11 @@ def SwiftSays : image.PacketKind → swift.SwiftFeedbackKind → image.SwiftAckH
   | _, _, _ => False
 
 /-- **An ACK, NACK or resource NACK of Swift** goes to `host_swift_feedback_arrival`. -/
-theorem swift_feedback {said : swift.SwiftFeedbackKind} {header : image.SwiftAckHeader} (enters : Enters d swiftly)
+theorem swift_feedback {said : swift.SwiftFeedbackKind} {header : image.SwiftAckHeader} (enters : Enters d (swiftly SPRAY TRIM))
     (host : n.kind = .Host) (due : a.kind = .RemoteArrival) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (kind : SwiftSays e.descriptor.kind said header)
     (run : d.ops.dispatch_into x n arm a old = ok (.Ok (), y, out)) :
-    scalar.host.TransitionState.host_swift_feedback_arrival x n a e.descriptor said header (alloc.vec.Vec.new _) =
+    scalar.host.TransitionState.host_swift_feedback_arrival SPRAY x n a e.descriptor said header (alloc.vec.Vec.new _) =
       ok (.Ok (), y, out) := by
   arrival
   cases is : e.descriptor.kind <;> cases said <;> rw [is] at kind <;> first
@@ -277,7 +277,7 @@ theorem swift_feedback {said : swift.SwiftFeedbackKind} {header : image.SwiftAck
        simpa [is, stage_index.StageScanProbe.note_dispatch] using run)
 
 /-- **The tick of a Swift pair** goes to `host_pair_tick`, as for the other pairs. -/
-theorem swift_pacing (enters : Enters d swiftly) (host : n.kind = .Host) (due : a.kind = .PacingTimer)
+theorem swift_pacing (enters : Enters d (swiftly SPRAY TRIM)) (host : n.kind = .Host) (due : a.kind = .PacingTimer)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
     (kind : e.descriptor.kind = .SwiftPacingTimer) (run : d.ops.dispatch_into x n arm a old = ok (.Ok (), y, out)) :
     scalar.host.pair.TransitionState.host_pair_tick x n a e.descriptor.flow (alloc.vec.Vec.new _) = ok (.Ok (), y, out) := by
@@ -285,7 +285,7 @@ theorem swift_pacing (enters : Enters d swiftly) (host : n.kind = .Host) (due : 
   simpa [kind, stage_index.StageScanProbe.note_dispatch] using run
 
 /-- **The drain timer of a Swift receiver** goes to `host_swift_drain_timer`. -/
-theorem swift_drain (enters : Enters d swiftly) (host : n.kind = .Host) (due : a.kind = .PacingTimer)
+theorem swift_drain (enters : Enters d (swiftly SPRAY TRIM)) (host : n.kind = .Host) (due : a.kind = .PacingTimer)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
     (kind : e.descriptor.kind = .SwiftDrainTimer) (run : d.ops.dispatch_into x n arm a old = ok (.Ok (), y, out)) :
     scalar.host.TransitionState.host_swift_drain_timer x n a e.descriptor (alloc.vec.Vec.new _) = ok (.Ok (), y, out) := by
@@ -293,7 +293,7 @@ theorem swift_drain (enters : Enters d swiftly) (host : n.kind = .Host) (due : a
   simpa [kind, stage_index.StageScanProbe.note_dispatch] using run
 
 /-- **The timeout of a Swift pair** goes to `host_swift_timeout`. -/
-theorem swift_timeout (enters : Enters d swiftly) (host : n.kind = .Host) (due : a.kind = .RetransmissionTimeout)
+theorem swift_timeout (enters : Enters d (swiftly SPRAY TRIM)) (host : n.kind = .Host) (due : a.kind = .RetransmissionTimeout)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
     (kind : e.descriptor.kind = .SwiftPacingTimer) (run : d.ops.dispatch_into x n arm a old = ok (.Ok (), y, out)) :
     scalar.host.timeout.TransitionState.host_swift_timeout x n a (alloc.vec.Vec.new _) = ok (.Ok (), y, out) := by
@@ -311,9 +311,9 @@ theorem swift_timeout (enters : Enters d swiftly) (host : n.kind = .Host) (due :
 
 /-- **A turn of the transmitter** goes to the common handler. Then the dispatcher writes the time of the event into the packet
     that leaves, if it is a Swift packet. -/
-theorem swift_ready (enters : Enters d swiftly) (host : n.kind = .Host) (due : a.kind = .TxReady)
+theorem swift_ready (enters : Enters d (swiftly SPRAY TRIM)) (host : n.kind = .Host) (due : a.kind = .TxReady)
     (run : d.ops.dispatch_into x n .HostTxReady a old = ok (.Ok (), y, out)) :
-    ∃ x1, HostArm.step false false x n a (alloc.vec.Vec.new _) = ok (.Ok (), x1, out) ∧
+    ∃ x1, HostArm.step false SPRAY x n a (alloc.vec.Vec.new _) = ok (.Ok (), x1, out) ∧
       scalar.host.TransitionState.stamp_swift_service x1 n a.key.time_ns = ok (.Ok (), y) := by
   rw [enters] at run
   unfold swiftly scalar.TransitionState.dispatch_swift_selected at run

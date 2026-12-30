@@ -1,8 +1,9 @@
 import Proof.Dispatch.Loaded
 import Proof.Dispatch.Open
 import Proof.Dispatch.PauseSound
+import Proof.Dispatch.SackRanges
 import Proof.Dispatch.Setup
-import Proof.Dispatch.StartSpray
+import Proof.Dispatch.StartSteers
 import Proof.Dispatch.Walks
 
 /-! # What the arms ask of the image
@@ -27,9 +28,12 @@ variable {HeapT M A Y : Type} {im : Image} {l : Launch HeapT M A Y}
 structure Bounded (im : Image) : Prop where
   echoes : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ t, g.kind = .Tcp t → ∀ f,
     scalar.image_flow im g.flow = ok (.Ok f) → validate.tcp.dctcp t f.dctcp = ok true
-  heard : ∀ s ∈ im.host_states.val, ∀ r ∈ s.tcp_receivers.val, ∃ h ∈ im.host_states.val, ∃ g ∈ h.generators.val,
+  heard : ∀ s ∈ im.host_states.val, ∀ r ∈ (HostArm.tcpRows s.tcp_receivers).val, ∃ h ∈ im.host_states.val, ∃ g ∈ h.generators.val,
     g.flow = r.flow ∧ ∃ t, g.kind = .Tcp t ∧
       validate.tcp.receive_ranges r.next_expected_sequence r.out_of_order.deref t.total_bytes = ok (.Ok ())
+  /-- A TCP receiver is at the target of its flow (`owns TCP receiver for flow`, in `validate_generators`). -/
+  aimed : ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s, im.host_states.val[d.state_slot.val]? = some s → ∀ r ∈ (HostArm.tcpRows s.tcp_receivers).val,
+    ∀ f, HostArm.flowOf im r.flow = some f → f.target = d.id
   pairs : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ r, g.kind = .Roce r → validate.qp.mode r = ok (.Ok ()) ∧
     r.controller.config.validate = ok (.Ok ()) ∧ validate.dcqcn.controller_state r.controller = ok (.Ok ())
   windows : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ q, g.kind = .Hpcc q →
@@ -37,17 +41,28 @@ structure Bounded (im : Image) : Prop where
       q.int_wire_bytes = ok none) ∧
     (∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none)
 
-/-- `Bounded`, and three facts that follow from other calls (`Accept.Accepted.bounds`): the data of a TCP flow is TCP segments, each PFC
-    monitor of a switch has its thresholds in order, and the sets of controllers at a host are in order. -/
+/-- `Bounded`, and four facts that follow from other calls (`Accept.Accepted.bounds`): the data of a TCP flow is TCP segments, each PFC
+    monitor of a switch has its thresholds in order, and the sets of controllers at a host are in order, and a TCP flow has bytes to send. -/
 structure Bound (im : Image) : Prop extends Bounded im where
   segments : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data → ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val,
     g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d
   paused : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, ∀ p, pfcOf q.pfc = some p → PauseSound p
   ascending : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l → ∀ c ∈ l.paused_by_controller.val, SwitchArm.Ascending c
+  /-- `tcp::positive_sizes`. -/
+  positive : HostArm.Positive im
+  /-- The ranges of each receiver with SACK (`sack::receiver`). -/
+  ranged : ∀ s ∈ im.host_states.val, HostArm.Ranged im s.tcp_receivers
 
 /-- **Each TCP sender runs the congestion control of its flow.** -/
 theorem Bound.controlled (bound : Bound im) : HostArm.Controlled im := fun s inS g inG t f kind flow =>
   TcpProof.mode_of_admission t f.dctcp (bound.echoes s inS g inG t kind f flow)
+
+/-- **Each TCP receiver is at the target of its flow**, in the model's image. -/
+theorem Bounded.aims (bound : Bounded im) {image : SimulationImage Rows} (nodes : image.nodes = im.nodes.val.map descriptor) :
+    HostArm.Aimed image im := by
+  intro m mem kind s here r inside f flow
+  obtain ⟨n, own, rfl⟩ := List.mem_map.mp (nodes ▸ mem)
+  exact congrArg UScalar.val (bound.aimed n own (HostArm.hosted_by kind.symm) s here r inside f flow)
 
 /-- **No two senders of an accepted image have one flow.** This is `one` in `Accepted`. -/
 theorem Passed.single {via : Wiring.Choices} (p : Passed im via) : HostArm.OneSender im :=
@@ -84,12 +99,19 @@ theorem Passed.flow_of {via : Wiring.Choices} (p : Passed im via) :
 theorem Passed.known {via : Wiring.Choices} (p : Passed im via) : ∀ q ∈ im.initial_packets.val, ∃ f, HostArm.flowOf im q.flow = some f :=
   p.carried.known p.flowIds p.flowed
 
-/-- **No data packet of a TCP flow is empty.** -/
-theorem Passed.nonempty {via : Wiring.Choices} (p : Passed im via) (one : HostArm.OneSender im) (bound : Bound im) :
+/-- **No data packet of a TCP flow is empty.** A packet that was cut belongs to a RoCE pair. -/
+theorem Passed.nonempty {via : Wiring.Choices} (p : Passed im via) (one : HostArm.OneSender im) (bound : Bound im) (cutting : Cutting im via) :
     Edges.Nonempty im (Edges.Fits im) := by
   rintro t (⟨⟨q, mem, rfl⟩, _⟩ | fits) kind s inS g inG flow ⟨u, tcp⟩
-  · obtain ⟨d, is⟩ := bound.segments q mem kind s inS g inG flow ⟨u, tcp⟩
-    exact p.full q mem d is
+  · rw [SwitchArm.Facts.original_flow] at flow
+    by_cases cut : kindOf q.kind = .roceTrimmed
+    · obtain ⟨h, is⟩ : ∃ h, q.kind = .RoceTrimmed h := by cases k : q.kind <;> rw [k] at cut <;> first | exact ⟨_, rfl⟩ | cases cut
+      obtain ⟨_, _, s', inS', g', inG', flow', r, roce, _⟩ := cutting.sized q mem h is
+      cases HostArm.OneSender.single one s' inS' g' inG' s inS g inG (flow'.trans flow.symm)
+      rw [tcp] at roce; cases roce
+    · rw [SwitchArm.Facts.intact (t := SwitchArm.factsOf q) cut] at kind ⊢
+      obtain ⟨d, is⟩ := bound.segments q mem kind s inS g inG flow ⟨u, tcp⟩
+      exact p.full q mem d is
   · have := fits.2.2
     simp only [kind] at this
     obtain ⟨s₀, inS₀, g₀, inG₀, own, _, least, _⟩ := this
@@ -97,16 +119,34 @@ theorem Passed.nonempty {via : Wiring.Choices} (p : Passed im via) (one : HostAr
     simpa only [HostArm.fixedOf, tcp, HostArm.Transport.least] using least
 
 /-- **`Open.covered`**: a declared channel covers each packet that the run knows. `walks` and `ledger` are the walks of
-    `validate_packets_and_derive_delays` and the use of their notes in `validate_channels`. -/
+    `validate_packets_and_derive_delays` and the use of their notes in `validate_channels`, and `short` is its last loop, about the
+    packets that a port cuts. -/
 theorem Launch.covered [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable l.im)
     {via : Wiring.Choices} (p : Passed l.im via) (start : Starts l.im mode l.x)
     (fits : l.fits = Edges.Fits l.im) {t : Tables l.setting.d l.setting.image}
     (tabled : Wiring.Tabled l.setting.d l.setting.image l.setting.net t) {T : Type} {n : Wiring.Notebook T} {last : T}
-    (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last l.im) :
+    (ledger : Wiring.Used t.channels (n.limit last) (n.needed last)) (walks : Wiring.Walks n last l.im)
+    (short : 0 < headerSize l.im → Wiring.Shortened n last l.im (headerSize l.im)) (unique : UniqueNodeIds l.setting.image)
+    (cutting : Cutting l.im via) (single : Edges.Single l.im) (loaded : ∀ q, l.setting.image.cut q = some .imported ↔ IsHeader l.x q) :
     Wiring.Covered l.setting.image l.setting.net (pathsOf l.setting.values.chosen)
       (Identified l.setting.net l.setting.fits l.setting.values.identity) := by
-  refine Wiring.covered_run tabled ledger walks Launch.listed spraying.woven (fun f on mem => ?_) (fun q known => ?_)
-    fun d _ tells way is => ?_
+  refine Wiring.covered_run tabled unique ledger walks (fun t is => ?_) Launch.listed (fun q mem cut t is _ => ?_) (fun q mem cut i => ?_) spraying.woven
+    (fun f on mem => ?_) (fun q known => ?_) fun d _ tells way is => ?_
+  · have some' : 0 < headerSize l.im := by
+      refine Nat.pos_of_ne_zero fun no => ?_
+      change (if headerSize l.im = 0 then none else some _) = some t at is
+      rw [no] at is; cases is
+    rw [runImage_size is]
+    exact short some'
+  · obtain ⟨c, kind⟩ : ∃ c, q.kind = .RoceTrimmed c := by cases k : q.kind <;> rw [k] at cut <;> first | exact ⟨_, rfl⟩ | cases cut
+    have length := (cutting.attempt single mem kind).1
+    rw [runImage_size is]
+    simp only [Facts.original, factsOf, kind, kindOf, edgeOf, ite_true, Option.getD_some]
+    exact length.le
+  · have inside : q ∈ imported l.im := List.mem_filter.mpr ⟨mem, by cases k : q.kind <;> rw [k] at cut <;> first | (simp [isTcpData, k]; done) | cases cut⟩
+    have header := (loaded q.id.val).mpr ((start.header).mpr ⟨q, inside, rfl, cut⟩)
+    unfold SimulationImage.headerAt
+    rw [header]
   · rw [slice_val] at mem
     obtain ⟨plan, is, on⟩ := (Option.any_eq_true ..).mp on
     obtain ⟨s, at', routed⟩ := (Option.any_eq_true ..).mp on
@@ -120,8 +160,9 @@ theorem Launch.covered [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY 
       exact ⟨way, ⟨plan, s, 0#u32, is, at', routed, run⟩, route⟩
   · obtain ⟨u, is, _⟩ := known
     refine ⟨u, is, ((identified_iff.mp is).2).imp (fun held => ?_) fun new => ?_⟩
-    · obtain ⟨d, inside, id, facts⟩ := start.identity held
-      exact ⟨d, image_packet inside, id, facts, p.keeps moded start inside⟩
+    · obtain ⟨e, stored, facts⟩ := Option.map_eq_some_iff.mp held
+      obtain ⟨inside, id, _⟩ := start.entry stored
+      exact ⟨e.descriptor, image_packet inside, id, facts, p.keeps moded start inside⟩
     · replace new : l.fits u := new
       rw [fits] at new; exact new
   · obtain ⟨u, known, _, data, on, each⟩ := Launch.offered is

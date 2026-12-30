@@ -23,7 +23,7 @@ def held (waiting : List Id) (served : Option Id) : List (Nat × Bool) :=
 def hostHeld (h : image.HostState) : List (Nat × Bool) := held h.queue.contents h.in_service
 
 def switchHeld (s : image.SwitchState) : List (Nat × Bool) :=
-  s.queues.val.flatMap fun q => held q.queue.contents q.in_service
+  s.queues.val.flatMap fun q => held (Completion.waitingPackets q) q.in_service
 
 /-- The packets at the LP whose role state `n` names. -/
 def nodeHeld (hosts : List image.HostState) (switches : List image.SwitchState)
@@ -236,11 +236,36 @@ private theorem sliced {q : alloc.collections.vec_deque.VecDeque Id alloc.alloc.
     simp [Slice.from_val]
   · simp at run
 
+theorem high_read {q : image.SwitchQueueState} {port : Option trim.TrimQueueState}
+    (run : image.SwitchQueueState.trim_state q = ok port) :
+    Completion.high q.pfc = (port.map (·.high.contents)).getD [] := by
+  unfold image.SwitchQueueState.trim_state at run
+  cases ctl : q.pfc with
+  | none => rw [ctl] at run; cases same run; rfl
+  | some ctrl =>
+    rw [ctl] at run
+    cases ctrl with
+    | Sack p =>
+      cases high : p.trim <;> simp [high, core.option.Option.as_deref, core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref] at run <;>
+        subst port <;> simp [Completion.high, high]
+    | _ => cases same run; rfl
+
+/-- The validator claims the data FIFO and the transmitter first.
+The state view lists waiting high packets first, in service order. -/
+theorem Holds.high {m : Map} {l : List (Nat × Bool)} {low top : List Id} {busy : Option Id}
+    (h : Holds m (l ++ held low busy ++ held top none)) :
+    Holds m (l ++ held (top ++ low) busy) := by
+  have perm : (l ++ held low busy ++ held top none).Perm (l ++ held (top ++ low) busy) := by
+    rw [List.append_assoc]
+    apply List.Perm.append_left
+    simpa [held, List.append_assoc] using List.perm_append_comm (l₁ := held low busy) (l₂ := held top none)
+  exact ⟨h.entries.trans perm, (perm.map Prod.fst).nodup_iff.mp h.once⟩
+
 theorem claim_switch_loop {node : event.NodeId} {queues : Slice image.SwitchQueueState}
     {m' : Map} (n : Nat) : ∀ {i : Usize} {m : Map} {l : List (Nat × Bool)},
     queues.val.length - i.val = n → Holds m l →
     validate.ownership.claim_switch_loop m node queues i = ok (.Ok (), m') →
-    Holds m' (l ++ (queues.val.drop i.val).flatMap fun q => held q.queue.contents q.in_service) := by
+    Holds m' (l ++ (queues.val.drop i.val).flatMap fun q => held (Completion.waitingPackets q) q.in_service) := by
   induction n using Nat.strong_induction_on with
   | _ n ih =>
     intro i m l size holds run
@@ -253,12 +278,31 @@ theorem claim_switch_loop {node : event.NodeId} {queues : Slice image.SwitchQueu
       obtain ⟨⟨r, m1⟩, claim, run⟩ := bound run
       obtain ⟨cf, branch, run⟩ := bound run
       rcases carried branch with ⟨t, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
-      · obtain ⟨j, step, run⟩ := bound run
-        have step := next step
+      · obtain ⟨port, trimAt, run⟩ := bound run
+        have high := high_read trimAt
         have here := slice_at at'
         have inside := (List.getElem?_eq_some_iff.mp here).1
-        have := ih _ (by omega) rfl (claim_queue holds claim) run
-        rwa [drop_at here, List.flatMap_cons, ← step, ← List.append_assoc, ← sliced cut]
+        have first := claim_queue holds claim
+        rw [sliced cut] at first
+        rw [drop_at here, List.flatMap_cons, ← List.append_assoc, Completion.waitingPackets, high]
+        cases port with
+        | none =>
+          obtain ⟨j, step, run⟩ := bound run
+          have step := next step
+          rw [← step]
+          exact ih _ (by omega) rfl first run
+        | some t =>
+          obtain ⟨⟨u, v⟩, slices, run⟩ := bound run
+          obtain ⟨⟨r, m2⟩, more, run⟩ := bound run
+          obtain ⟨cf, branch, run⟩ := bound run
+          rcases carried branch with ⟨_, rfl, rfl⟩ | ⟨_, rfl, rfl⟩
+          · obtain ⟨j, step, run⟩ := bound run
+            have step := next step
+            have both := claim_queue first more
+            rw [sliced slices] at both
+            rw [← step]
+            exact ih _ (by omega) rfl both.high run
+          · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
       · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
     next more =>
       have past : queues.val.length ≤ i.val := by simpa [Slice.len] using more

@@ -1,0 +1,45 @@
+# Three ranks send four messages each. Each 3,000-byte message needs three grants.
+seed = 7
+duration = 0.001
+edges = [[0, 3], [1, 3], [2, 3]]
+hosts = [0, 1, 2]
+
+[switch]
+port_rate = 8000000000
+capacity = 128
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[[collective]]
+name = "ring"
+collective_type = "RingAllReduce"
+flow_type = "TCP"
+priority = 3
+flow_count = 3
+sources = [0, 1, 2]
+sinks = [1, 2, 0]
+
+[collective.rendezvous]
+slots = 4
+chunk_bytes = 1000
+cts_bytes = 64
+cts_priority = 6
+consume_ns = 50
+
+[collective.traffic]
+initial_delay = 0.0
+size = 9000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[compute]]
+name = "finish"
+hosts = [0, 1, 2]
+duration_ns = 100
+after = "ring"

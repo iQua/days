@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use days_executor::plb::{PlbFlow, feedback_key};
 use days_executor::spray::{
     DIR_FORWARD, MAX_ENTROPY_COUNT, SprayConfig, SprayFabric, SprayFabricKind, SprayFeedbackState,
     SprayFlowState, SprayImage, SprayMode, collect_pair_forward_hops, config_valid,
@@ -16,8 +17,8 @@ use days_executor::spray::{
 use days_executor::{FlowDescriptor, LinkId};
 
 use super::{
-    CollectiveKey, CompileError, ComputeKey, FlowInput, RoceRecoveryKey, RoceTrafficKey,
-    SourceRouting, TrafficKind, descriptors, generator_seed, roce_key,
+    CollectiveKey, CompileError, ComputeKey, FlowInput, RoceControlKey, RoceRecoveryKey,
+    RoceTrafficKey, SourceRouting, TrafficKind, descriptors, generator_seed, roce_key,
 };
 use crate::scenario::ids::{LinkKey, PhysicalNodeKey, StableIds};
 use crate::topos::build::TopologyProfile;
@@ -76,7 +77,7 @@ pub(super) fn parse_spray_config(routing: &SourceRouting) -> Result<SprayConfig,
     };
 
     let cfg = match mode {
-        SprayMode::Random | SprayMode::Permute => {
+        SprayMode::Static | SprayMode::Random | SprayMode::Permute => {
             if routing.entropy_count.is_some() {
                 return Err(CompileError::Invalid(format!(
                     "`routing.entropy_count` is not allowed when `routing.spray = \"{mode_name}\"`"
@@ -184,29 +185,45 @@ pub(super) fn build_spray_image(
         host_topology_ids,
         host_attachment_switches,
         ids,
-    )?;
+    )
+    .map_err(|error| {
+        if roce_keys.iter().any(|key| key.control.plb().is_some()) {
+            CompileError::Unsupported(format!(
+                "PLB requires a canonical fat tree or SpectrumX rail with leaf hosts: {error}"
+            ))
+        } else {
+            error
+        }
+    })?;
 
     let mut spray_flows = Vec::with_capacity(flows.len());
     for (index, flow) in flows.iter().enumerate() {
-        if !flow.routed() {
+        let roce = match flow.traffic.kind {
+            TrafficKind::Roce(ordinal) => Some(roce_key(roce_keys, ordinal)),
+            _ => None,
+        };
+        let plb = roce.and_then(|key| key.control.plb());
+        if !flow.routed() || (config.mode == SprayMode::Static && plb.is_none()) {
             spray_flows.push(SprayFlowState {
                 flow_key: 0,
                 send_ordinal: 0,
                 src_slot: 0,
                 dst_slot: 0,
-                routed: false,
+                plb: None,
                 feedback: None,
             });
             continue;
         }
-        if let TrafficKind::Roce(ordinal) = flow.traffic.kind {
-            if !matches!(
-                roce_key(roce_keys, ordinal).recovery,
-                RoceRecoveryKey::Selective { .. }
-            ) {
+        if let Some(key) = roce.filter(|_| plb.is_none()) {
+            if matches!(key.control, RoceControlKey::Swift(_)) {
                 return Err(CompileError::Unsupported(format!(
-                    "sprayed reliable RoCE flow {} -> {} requires selective recovery (R25); \
-                     Go-Back-N RoCE is refused under `routing.policy = \"Spray\"`",
+                    "Swift under Spray requires PLB for flow {} -> {}",
+                    flow.source, flow.target
+                )));
+            }
+            if !matches!(key.recovery, RoceRecoveryKey::Selective { .. }) {
+                return Err(CompileError::Unsupported(format!(
+                    "sprayed reliable RoCE flow {} -> {} requires selective recovery (R25)",
                     flow.source, flow.target
                 )));
             }
@@ -239,14 +256,22 @@ pub(super) fn build_spray_image(
 
         let semantic_seed = generator_seed(seed, &flow.key, collectives, computes, roce_keys);
         let fk = flow_key(seed, semantic_seed, DIR_FORWARD, flow.source, flow.target);
-        let feedback = (config.mode == SprayMode::Feedback)
+        let feedback = (plb.is_none() && config.mode == SprayMode::Feedback)
             .then(|| SprayFeedbackState::new(config.entropy_count));
         spray_flows.push(SprayFlowState {
             flow_key: fk,
             send_ordinal: 0,
             src_slot,
             dst_slot,
-            routed: true,
+            plb: plb.map(|&config| {
+                Box::new(PlbFlow {
+                    config,
+                    src_host: flow.source,
+                    dst_host: flow.target,
+                    feedback_key: feedback_key(seed, semantic_seed, flow.source, flow.target),
+                    state: Default::default(),
+                })
+            }),
             feedback,
         });
     }

@@ -1,0 +1,4 @@
+time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,queue_id,payload_id,packet_kind,queued_bytes_before,packet_size_bytes,ecn_before,ecn_after,seed,capacity_bytes,kmin_bytes,kmax_bytes,pmax_numerator,pmax_denominator,action
+1662,2,6,3,6,0,14,roce_data,4096,4096,0,1,7,8192,4096,4096,1,1,mark
+1984,0,11,5,6,0,30,roce_data,8192,4096,0,0,7,8192,4096,4096,1,1,trim
+2002,0,11,7,6,0,16,roce_data,4096,4096,0,1,7,8192,4096,4096,1,1,mark

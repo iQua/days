@@ -114,13 +114,14 @@ def collectiveKey (r : GroupRow) : CollectiveProof.Key where
   traffic :=
     let roce := r.label = "ar" ∨ r.chunk = 2
     { plainTraffic r.total with
-      kind := if roce then .Roce (w64 0) else .Tcp .Reno
+      kind := if roce then .Roce (w64 0) else .Tcp .Reno false
       interval_ns := w64 (if roce then 500 else 1) }
   «name» := some r.label
   after := afterOf r.after
   shape := if r.chunk = 2 then
     some (.Seeded (matrix (if r.label = "d1" then 1 else 2)))
     else none
+  rendezvous := none
   chunk := match r.chunk with
     | 0 => .EqualRemainderLast
     | 1 => .UniformFloor

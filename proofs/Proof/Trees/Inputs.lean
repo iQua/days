@@ -63,8 +63,8 @@ def Declared (key : Key) (c : U32) (S : U64) : Prop :=
   scenario.compile.admission.endpoints .TreeAllReduce key.flow_count
     (some key.sources.slice) none false = ok (.Ok ()) ∧
   scenario.compile.admission.key (.TreeAllReduce, key.flow_count) (key.sources, key.sinks)
-    key.priority key.traffic = ok (.Ok ⟨0#u32,.TreeAllReduce,key.flow_count,key.sources,
-      key.sinks,key.priority,key.traffic,none,none,none,.EqualRemainderLast⟩) ∧
+    key.priority key.traffic = ok (.Ok
+      (initialKey .TreeAllReduce key.flow_count key.sources key.sinks key.priority key.traffic)) ∧
   RustTrees.trees.fits key.flow_count c S = ok true ∧
   scenario.compile.admission.participants tools raw () = ok (.Ok (),raw)
 

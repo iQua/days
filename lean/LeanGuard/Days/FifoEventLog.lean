@@ -14,10 +14,10 @@ def Kind.isInitial : Kind → Bool
   | _ => false
 
 def parseKind : String → Except String Kind
-  | "initial" | "SP" | "DRR" | "WRR" | "WFQ" => pure .initial
-  | "initial_queued" => pure .initialQueued
+  | "initial" | "initial_trim" | "SP" | "DRR" | "WRR" | "WFQ" => pure .initial
+  | "initial_queued" | "initial_high" => pure .initialQueued
   | "initial_in_service" => pure .initialInService
-  | "enqueue" => pure .enqueue
+  | "enqueue" | "enqueue_high" | "trim" => pure .enqueue
   | "schedule" => pure .schedule
   | "depart" => pure .depart
   | other => throw s!"invalid FIFO kind: '{other}'"
@@ -34,6 +34,9 @@ abbrev QueueId := Nat × Nat
 structure Row where
   key : DaysExecutor.EventKey
   kind : Kind
+  high : Bool
+  trimmed : Bool
+  trimSize : Option Nat
   id : QueueId
   egress : Option Nat
   ingress : Option Nat
@@ -52,13 +55,23 @@ def parseRow (line : Nat) (idx : Std.HashMap String Nat) (fields : Array String)
     Except String Row := do
   let read := getField idx fields
   let parse : Except String Row := do
-    let kind ← parseKind (← read "kind")
+    let name ← read "kind"
+    let kind ← parseKind name
+    let trimmed := name == "trim"
+    let high := trimmed || name == "enqueue_high" || name == "initial_high"
     let rate ← parseNat (← read "rate_bps")
     if rate = 0 then throw "FIFO rate must be positive"
     if rate ≥ 2^64 then throw "FIFO rate exceeds u64"
     let monitor ← parseBit (← read "pfc_monitor")
+    let trimSize ← if name == "initial_trim" then do
+        let size ← parseNat (← read "size_bytes")
+        unless !monitor && size ≥ 64 && size < 2^64 do throw "invalid FIFO trim size"
+        pure (some size)
+      else pure none
     let packet ← if kind = .initial then do
-        for name in ["payload", "flow_id", "size_bytes", "pfc_priority"] do
+        if trimSize.isNone && !(← read "size_bytes").isEmpty then
+          throw "FIFO initial row contains packet fields"
+        for name in ["payload", "flow_id", "pfc_priority"] do
           unless (← read name).isEmpty do throw "FIFO initial row contains packet fields"
         pure none
       else do
@@ -97,7 +110,7 @@ def parseRow (line : Nat) (idx : Std.HashMap String Nat) (fields : Array String)
     let paused ← parseNatList (← read "paused_priorities")
     unless WfqLog.strictlyIncreasing paused && paused.all (· < 8) &&
            (monitor || paused.isEmpty) do throw "invalid FIFO paused priorities"
-    pure { kind, key, id, egress, ingress, nextNode, propagation, initialPriority, rate, monitor, packet, paused, departure, readyTime, line }
+    pure { kind, high, trimmed, trimSize, key, id, egress, ingress, nextNode, propagation, initialPriority, rate, monitor, packet, paused, departure, readyTime, line }
   parse.mapError fun error => s!"line {line}: {error}"
 
 /-- Boundary row kinds: an external departure enqueued at a FIFO queue (`external_depart`),
@@ -181,6 +194,8 @@ structure Queue where
   rate : Nat
   monitor : Bool
   waiting : List Packet := []
+  high : List Packet := []
+  trimming : Bool := false
   inService : Option (Packet × Nat) := none
   pauses : Std.HashMap Nat WfqLog.PauseState := {}
   /-- Timestamp and source line of a pending service decision, including an imported TxReady. -/
@@ -190,7 +205,7 @@ def Queue.isPaused (q : Queue) (priority : Nat) : Bool :=
   (q.pauses.getD priority (.controllers [])).paused
 
 def Queue.firstEligible (q : Queue) : Option Packet :=
-  q.waiting.find? fun packet => !q.isPaused packet.priority
+  q.high.head?.orElse fun _ => q.waiting.find? fun packet => !q.isPaused packet.priority
 
 /-- An enqueue or effective resume cannot replace a TxReady already pending in the initial image. -/
 def Queue.requestService (q : Queue) (time line : Nat) : Option (Nat × Nat) :=
@@ -208,6 +223,7 @@ ownership at exactly the upstream deadline, before the upstream phase-1 departur
 structure PayloadHistory where
   flow : Nat
   sizeBytes : Nat
+  high : Bool := false
   /-- The first observed class from a monitor or an imported packet descriptor. -/
   priority : Option Nat := none
   visited : Std.HashSet Nat := {}
@@ -226,7 +242,9 @@ def trackPayload (payloads : Payloads) (row : Row) : Except String Payloads := d
   | .initialQueued | .initialInService | .enqueue =>
     let prior := payloads.get? p.payload
     let history := prior.getD { flow := p.flow, sizeBytes := p.sizeBytes }
-    require row.line (p.flow = history.flow && p.sizeBytes = history.sizeBytes)
+    require row.line (!history.high || (row.high && !row.trimmed))
+      s!"FIFO payload {p.payload} left the high class or was trimmed twice"
+    require row.line (p.flow = history.flow && (row.trimmed || p.sizeBytes = history.sizeBytes))
       s!"FIFO payload {p.payload} changed flow or size"
     let priority := knownPriority row p
     if let some observed := priority then
@@ -238,6 +256,8 @@ def trackPayload (payloads : Payloads) (row : Row) : Except String Payloads := d
     require row.line (!history.visited.contains row.id.1)
       s!"FIFO payload {p.payload} revisits switch {row.id.1}"
     return payloads.insert p.payload { history with
+      high := row.high
+      sizeBytes := p.sizeBytes
       priority := priority.orElse (fun _ => history.priority)
       visited := history.visited.insert row.id.1
       releaseTime := row.departure }
@@ -248,7 +268,8 @@ def trackPayload (payloads : Payloads) (row : Row) : Except String Payloads := d
     return payloads.insert p.payload { history with releaseTime := row.departure }
   | .initial | .depart => return payloads
 
-def checkConfig (q : Queue) (row : Row) : Except String Unit :=
+def checkConfig (q : Queue) (row : Row) : Except String Unit := do
+  require row.line (!row.high || q.trimming) "high FIFO without a trim declaration"
   require row.line (q.rate = row.rate && q.monitor = row.monitor)
     "FIFO queue configuration changed"
 
@@ -259,7 +280,7 @@ def initial (queues : Std.HashMap QueueId Queue) (row : Row) :
     let pauses := row.paused.foldl (fun states priority => states.insert priority .pausedAtStart)
       ({} : Std.HashMap Nat WfqLog.PauseState)
     let decision := row.readyTime.map (fun time => (time, row.line))
-    return queues.insert row.id { rate := row.rate, monitor := row.monitor, pauses, decision }
+    return queues.insert row.id { rate := row.rate, monitor := row.monitor, trimming := row.trimSize.isSome, pauses, decision }
   let some q := queues.get? row.id | throw s!"line {row.line}: missing FIFO initial row"
   checkConfig q row
   require row.line row.paused.isEmpty "FIFO initial packet repeats the paused set"
@@ -268,6 +289,7 @@ def initial (queues : Std.HashMap QueueId Queue) (row : Row) :
     require row.line q.inService.isNone "multiple FIFO packets in service"
     let due ← requireSome row.line "departure_time_ns" row.departure
     return queues.insert row.id { q with inService := some (packet, due) }
+  if row.high then return queues.insert row.id { q with high := q.high ++ [packet] }
   return queues.insert row.id { q with waiting := q.waiting ++ [packet] }
 
 def step (q : Queue) (row : Row) : Except String Queue := do
@@ -278,7 +300,9 @@ def step (q : Queue) (row : Row) : Except String Queue := do
   let time := row.key.timeNs
   match row.kind with
   | .enqueue =>
-    return { q with waiting := q.waiting ++ [packet], decision := q.requestService time row.line }
+    let decision := q.requestService time row.line
+    if row.high then return { q with high := q.high ++ [packet], decision }
+    return { q with waiting := q.waiting ++ [packet], decision }
   | .schedule =>
     require row.line q.inService.isNone "FIFO schedule while transmitting"
     if let some (reserved, _) := q.decision then
@@ -292,7 +316,9 @@ def step (q : Queue) (row : Row) : Except String Queue := do
     let due := time + DaysExecutor.serializationTimeNs packet.sizeBytes q.rate
     require row.line (row.departure = some due && due < 2^64)
       s!"FIFO serialization deadline must be {due} ns"
-    return { q with waiting := q.waiting.erase head, inService := some (packet, due), decision := none }
+    let q := if q.high.isEmpty then { q with waiting := q.waiting.erase head }
+      else { q with high := q.high.drop 1 }
+    return { q with inService := some (packet, due), decision := none }
   | .depart =>
     let some (busy, due) := q.inService
       | throw s!"line {row.line}: FIFO departure before arrival or schedule for payload {packet.payload}"
@@ -410,7 +436,7 @@ private def replay (rows : List Row) (pfc : Option (List PfcLog.Row)) : Except S
   let mut queues ← initialRows.foldlM initial {}
   for (id, q) in queues do
     if let some (_, line) := q.decision then
-      require line (q.inService.isNone && !q.waiting.isEmpty)
+      require line (q.inService.isNone && (!q.waiting.isEmpty || !q.high.isEmpty))
         "FIFO initial TxReady requires an idle queue with a waiting packet"
     else if q.inService.isNone && q.firstEligible.isSome then
       throw s!"FIFO initial queue {id} has eligible backlog without a TxReady reservation"
@@ -498,6 +524,7 @@ a zero-propagation phase-0 arrival precedes its sibling phase-1 completion in ca
 private def checkHops (rows : List Row) (boundaries : List Boundary) (pfc : List PfcLog.Row) :
     Except String Unit := do
   let mut egresses : Std.HashMap QueueId Nat := {}
+  let mut trimSizes : Std.HashMap QueueId Nat := {}
   let mut fifoSenders : Std.HashSet Nat := {}
   let mut links : Std.HashMap Nat Link := {}
   let mut classes : Std.HashMap Nat Nat := {}
@@ -510,6 +537,7 @@ private def checkHops (rows : List Row) (boundaries : List Boundary) (pfc : List
       let egress ← requireSome row.line "egress_link" row.egress
       let propagation ← requireSome row.line "propagation_ns" row.propagation
       links := links.insert egress { sender := row.id.1, propagation }
+      if let some size := row.trimSize then trimSizes := trimSizes.insert row.id size
       fifoSenders := fifoSenders.insert row.id.1
       egresses := egresses.insert row.id egress
     | _ =>
@@ -573,7 +601,9 @@ private def checkHops (rows : List Row) (boundaries : List Boundary) (pfc : List
       s!"FIFO arrival of payload {packet.payload} disagrees with its sender or receiver"
     require row.line (source.arrivalTime = row.key.timeNs && source.sequence.all (· = row.key.originSeq))
       s!"FIFO arrival of payload {packet.payload} disagrees with its transmission's arrival key"
-    require row.line (source.packet.flow = packet.flow && source.packet.sizeBytes = packet.sizeBytes)
+    let size := if row.trimmed then min source.packet.sizeBytes (trimSizes.getD row.id 0)
+      else source.packet.sizeBytes
+    require row.line (source.packet.flow = packet.flow && size = packet.sizeBytes)
       s!"FIFO arrival of payload {packet.payload} disagrees with its transmitted flow or size"
     let priorLink := (lastHop.get? packet.payload).bind egresses.get?
     match source.boundary with

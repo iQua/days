@@ -174,17 +174,18 @@ impl Dict {
             let r = &self.routes[idx];
             match s.role {
                 0 => check(
-                    s.step != 0
-                        && matches!(
-                            (s.algorithm, s.phase),
-                            (0..=4, 0..=3)
-                                | (5, 4 | 5)
-                                | (6 | 9, 0 | 1)
-                                | (7, 0)
-                                | (8, 1)
-                                | (10, 5)
-                                | (11, 4 | 5)
-                        ),
+                    (s.algorithm <= 10 && matches!(s.phase, 6 | 7) && s.channel == 0)
+                        || s.step != 0
+                            && matches!(
+                                (s.algorithm, s.phase),
+                                (0..=4, 0..=3)
+                                    | (5, 4 | 5)
+                                    | (6 | 9, 0 | 1)
+                                    | (7, 0)
+                                    | (8, 1)
+                                    | (10, 5)
+                                    | (11, 4 | 5)
+                            ),
                     "invalid collective",
                 )?,
                 1 => check(

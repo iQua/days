@@ -98,11 +98,7 @@ fn position(n: u32, channel: u32, rank: u32, target: u32, down: bool) -> Collect
 }
 
 fn key(stamp: Stamp, channel: u32, rank: u32, target: u32, down: bool) -> StageKey {
-    StageKey::Collective {
-        collective: stamp.collective,
-        duplicate_ordinal: stamp.duplicate_ordinal,
-        stage: position(stamp.group_size, channel, rank, target, down),
-    }
+    stamp.message(position(stamp.group_size, channel, rank, target, down))
 }
 
 /// An upward send or a root broadcast waits for the rank's external

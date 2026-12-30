@@ -1,4 +1,4 @@
-import DaysExecutor.WireEffects
+import DaysExecutor.WireStep
 
 namespace DaysExecutor
 
@@ -68,17 +68,18 @@ instance (left right : PacketDescriptor) : Decidable (descriptorLE left right) :
   unfold descriptorLE
   infer_instance
 
-/--
-The first observation supplies the packet identity. Later observations OR in the CE bit
-(`observe` in `executor/src/scalar/record.rs`, `install_observed` in
-`executor/src/cpu/end.rs`). Coherence below excludes conflicting identities, which CPU result
-assembly rejects.
--/
+/-- Full joins CE and prefers the intact observation in either LP order
+(`merge_observed` in executor/src/result.rs). A lone header stays a
+header. ObservationOf fixes the two possible descriptors of the ID. -/
+def joinedObservation (old new : PacketDescriptor) : PacketDescriptor :=
+  let kept := if old.kind = .roceTrimmed ∧ new.kind ≠ .roceTrimmed then new else old
+  { kept with ecnMarked := old.ecnMarked || new.ecnMarked }
+
 def installDescriptor (descriptor : PacketDescriptor) : List PacketDescriptor → List PacketDescriptor
   | [] => [descriptor]
   | head :: tail =>
       if descriptor.id = head.id then
-        { head with ecnMarked := head.ecnMarked || descriptor.ecnMarked } :: tail
+        joinedObservation head descriptor :: tail
       else if descriptorLE descriptor head then
         descriptor :: head :: tail
       else
@@ -432,7 +433,12 @@ private theorem canonicalizeDescriptors_exists_iff
       rw [installDescriptor]
       split
       · rename_i hid
-        simp [hjoin head d hid, or_assoc, or_left_comm]
+        have hj : p (joinedObservation head d) ↔ p head ∨ p d := by
+          unfold joinedObservation
+          split
+          · rw [Bool.or_comm, hjoin d head hid.symm, or_comm]
+          · exact hjoin head d hid
+        simp [hj, or_assoc, or_left_comm]
       · split
         · simp
         · simp [ih, or_left_comm]
@@ -473,6 +479,23 @@ def DescriptorListCoherent
     (descriptors.map PacketDescriptor.id).Nodup ∧
       ∀ descriptor ∈ descriptors,
         descriptor.identity = image.packetIdentity descriptor.id
+
+/-- A partial result can contain a header alone. The intact form wins
+as soon as either side contributes it. The original predicate still
+describes observations of intact attempts, including a Full run with
+no imported headers once the cutting switches have contributed. -/
+def ObservedListCoherent (image : SimulationImage State) (ds : List PacketDescriptor) : Prop :=
+  match image.trimming with
+  | none => DescriptorListCoherent image ds
+  | some _ =>
+    ds.Pairwise (fun left right => left.id < right.id) ∧
+      (ds.map PacketDescriptor.id).Nodup ∧
+      ∀ d ∈ ds, ObservationOf image d
+
+instance (image : SimulationImage State) (ds : List PacketDescriptor) :
+    Decidable (ObservedListCoherent image ds) := by
+  unfold ObservedListCoherent DescriptorListCoherent
+  split <;> infer_instance
 
 /--
 Apply structurally checked exact-owner releases followed by queue/in-service acquisitions.
@@ -678,7 +701,7 @@ def AppliesTransitionResult
       (before.localState node) result (before.packetStore node) ∧
     ReferenceIncrementsValid image node (before.localState node) result ∧
     TimerUpdateValid image node event (before.localState node) result before.pending ∧
-    WireEffectsValid image node event (before.localState node) result
+    WireStepValid image node event (before.localState node) result
 
 /--
 Scalar application releases the parent's pending hold if present. Queue and service
@@ -708,7 +731,7 @@ def AppliesScalarTransitionResult
       (before.localState node) result (before.packetStore node) ∧
     ReferenceIncrementsValid image node (before.localState node) result ∧
     TimerUpdateValid image node event (before.localState node) result before.pending ∧
-    WireEffectsValid image node event (before.localState node) result
+    WireStepValid image node event (before.localState node) result
 
 /--
 One arbitrary available-event step used to define an explicit candidate reordering; unlike the
@@ -854,7 +877,7 @@ def MachineWellFormed
       OwnedReferencesMatchStore
         (machineOwnedReferencesFor image machine node)
         (machine.packetStore node)) ∧
-    DescriptorListCoherent image machine.observedPackets
+    ObservedListCoherent image machine.observedPackets
 
 /--
 Initial machine relation resolving Rust's role arena plus `state_slot` representation
@@ -876,7 +899,8 @@ def InitialMachine
     (∀ node ∈ image.nodes,
       stateAt? image node = some (machine.localState node) ∧
         machine.packetStore node = initialPacketStore image node) ∧
-    MachineWellFormed image machine
+    MachineWellFormed image machine ∧
+    InitialCopiesValid image
 
 /--
 Six fields of `executor/src/scalar.rs::RunResult`. The optional `DiagnosticPlanes` lie
@@ -969,17 +993,36 @@ theorem gatherResidents_wakeup_only_iff {image : SimulationImage State}
   · contradiction
   all_goals rcases honly e hm hp with h | h <;> simp [h] at hk
 
+/-- Resident export needs the current wire form, independently of the
+Full join. At a zero-propagation cut the upstream transmitter may still
+own the original. LP order must not choose between the two. -/
+def residentCopies (image : SimulationImage State) (m : MachineState State)
+    (packets : List PacketDescriptor) : List PacketDescriptor :=
+  match image.trimming with
+  | none => packets
+  | some t =>
+    let held := image.nodes.flatMap fun n =>
+      (m.localState n).wireCopies.filter (image.headerAt n.id)
+    let flying := m.pending.filterMap fun e =>
+      if e.kind == .remoteArrival && image.headerAt e.key.originNode e.payload then
+        some e.payload
+      else none
+    packets.map fun d =>
+      if t.cut d.id == some .imported || held.contains d.id || flying.contains d.id then
+        ((image.packetIdentity d.id).header t.sizeBytes).toDescriptor d.ecnMarked
+      else d
+
 /-- The six non-arena fields of the modeled result. Counts remain visible
 through per-LP store equality, and roles supply the normalized sender seeds. -/
 def projectRunResult
     (image : SimulationImage State)
     (machine : MachineState State) : RunResultView :=
   { summary := machine.summary
-    residentPackets := gatherResidents image machine.pending
+    residentPackets := residentCopies image machine (gatherResidents image machine.pending
       ((image.nodes.flatMap machine.packetStore).map PacketStoreEntry.descriptor)
       (image.nodes.flatMap fun node => (machine.localState node).wireCopies)
       (image.nodes.flatMap fun node => (machine.localState node).marked)
-      (image.nodes.flatMap fun node => image.tcpSegments node (machine.localState node))
+      (image.nodes.flatMap fun node => image.tcpSegments node (machine.localState node)))
     observedPackets := canonicalizeDescriptors machine.observedPackets
     departures := machine.departures.map RecordedDeparture.departure
     arrivals := machine.arrivals.map RecordedArrival.arrival

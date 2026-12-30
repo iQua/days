@@ -25,7 +25,7 @@ variable {HeapT M A Y : Type}
 abbrev Rows : StateFamily := family (Role HostArm.Kept)
 
 /-- The values that a run fixes. -/
-abbrev Values := Fixed SwitchArm.Facts (Option Hops) (Option spray.DecodedPath)
+abbrev Values := Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)
 
 /-- **One run of the driver**: what it starts from, and its log. `good` is what the
     arms assume of each switch queue. -/
@@ -36,6 +36,8 @@ structure Setting (HeapT M A Y : Type) where
   net : RustTime.image.SimulationImage
   HPCC : Bool
   SPRAY : Bool
+  /-- The image has a port that trims, marks at departure or carries SACK options. -/
+  TRIM : Bool
   fits : SwitchArm.Facts → Prop
   good : SwitchArm.Kept → Prop
   course : Course
@@ -47,7 +49,7 @@ namespace Setting
 
 variable (r : Setting HeapT M A Y)
 
-abbrev facts : Reads Rows Rust SwitchArm.Facts (Option Hops) (Option spray.DecodedPath) :=
+abbrev facts : Reads Rows Rust SwitchArm.Facts SideRecords (Option spray.DecodedPath) :=
   reads r.SPRAY r.net r.fits payloads
 
 noncomputable abbrev values : Values := valuesOf r.facts r.image r.x₀ r.events r.log
@@ -95,14 +97,16 @@ theorem keeps_emptied (m : Machine r) (y : Rust) (s : MachineState Rows) :
     ⟨fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle, h.leaves⟩,
       fun h => ⟨h.whole, h.single, h.store, h.counted, h.idle, h.leaves⟩⟩
   have still : Still r.net (Into.emptied y) ↔ Still r.net y := by
-    constructor <;> rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21⟩ <;>
-      exact ⟨h1, ⟨h2.table, h2.steered⟩, h3, h4, ⟨h5.at'⟩, ⟨h6.at'⟩, h7, h8, h9, h10, ⟨h11.at'⟩, ⟨h12.at'⟩, ⟨h13.at'⟩, ⟨h14.at'⟩, h15, h16, h17, h18, h19, ⟨h20.at'⟩, ⟨h21.at'⟩⟩
+    constructor <;> rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22⟩ <;>
+      exact ⟨h1, ⟨h2.table, h2.steered⟩, h3, h4, ⟨h5.at'⟩, ⟨h6.at'⟩, h7, h8, h9, h10, ⟨h11.at'⟩, ⟨h12.at'⟩, ⟨h13.at'⟩, ⟨h14.at'⟩, h15, h16, h17, h18, h19, ⟨h20.at'⟩, ⟨h21.at'⟩, ⟨h22.at'⟩⟩
   have stage := Stage.clear_iff (c := r.c) (d := r.d) (image := r.image) (course := r.course) (x₀ := r.x₀)
-    (events := r.events) (log := r.log) (x := y) (s := s) m.reuse (fun _ => rfl) (fun _ => rfl) still
+    (events := r.events) (log := r.log) (x := y) (s := s) m.reuse (fun _ => rfl) (fun _ => Iff.rfl) (fun _ => rfl) still
     (fun _ _ => rfl) (fun _ => rfl) (fun _ => Iff.rfl) (fun _ => Iff.rfl)
     ⟨fun h => ⟨h.own, h.one, h.stored⟩, fun h => ⟨h.own, h.one, h.stored⟩⟩ (fun _ => Iff.rfl)
+  have copies : SavedCopies r.image (Into.emptied y) s ↔ SavedCopies r.image y s :=
+    ⟨fun h => ⟨h.single, h.serving, h.origin, h.header⟩, fun h => ⟨h.single, h.serving, h.origin, h.header⟩⟩
   exact and_congr real (and_congr Iff.rfl (and_congr Iff.rfl (and_congr Iff.rfl (and_congr Iff.rfl
-    (and_congr Iff.rfl (and_congr Iff.rfl stage))))))
+    (and_congr Iff.rfl (and_congr (and_congr Iff.rfl copies) stage))))))
 
 /-- The timer buffer, the same for all arms. -/
 noncomputable def buffer (m : Machine r) : TimerBuffer r.d r.shape :=
@@ -137,7 +141,7 @@ theorem Proves.of_arm {m : Machine r} {choice : Choice Rows} {arm : model.Transi
     Swift leaves alone. -/
 structure Worker (r : Setting HeapT M A Y) where
   d : Driver A Rust Y
-  routed : Into.Routed d r.HPCC r.SPRAY
+  routed : Into.Routed d r.HPCC r.SPRAY r.TRIM
   buffer : TimerBuffer d r.shape
   held : buffer.held = (hostStorage r.values.sent).timers
   rest : buffer.rest = Rest (hostStorage r.values.sent) r.image r.Keeps
@@ -159,7 +163,7 @@ theorem Shares.of_arm {choice : Choice Rows} {arm : model.TransitionHandler} {bo
 
 /-- **In a run without Swift** the driver itself is the worker. -/
 theorem Shares.proves {m : Machine r} {choice : Choice Rows} {arm : model.TransitionHandler} {body : Body Rows}
-    (one : Shares r choice arm body) (enters : Into.Enters r.d (Into.shipped r.HPCC r.SPRAY)) : Proves m choice arm body :=
+    (one : Shares r choice arm body) (enters : Into.Enters r.d (Into.shipped r.HPCC r.SPRAY r.TRIM)) : Proves m choice arm body :=
   ⟨one.protocol, one.lawful, one.handles ⟨r.d, fun without => without enters, m.buffer, rfl, rfl⟩⟩
 
 /-- What holds at the start, and for the containers of the queue. -/
@@ -169,6 +173,21 @@ structure Whole (r : Setting HeapT M A Y) (q last : Queue HeapT M) (y : Y) (fina
   memory : ∀ visit ∈ r.log, StorageOK r.c visit
   start : Represents r.c r.image q s
   sync : Synced r.image r.shape r.x₀ s
+
+/-- Only a start puts data on a link. -/
+theorem sent_ready {image : SimulationImage Rows} {choice : Choice Rows} {body : Body Rows} (lawful : Lawful image choice body)
+    {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw} {mark : Bool} {input : RoleState Rows n.kind} {seq : U64}
+    {rows : List Recorded} {req : Option scalar.SupersededTimer} {after : TransitionResult Rows n.kind}
+    (does : body h n a mark input seq rows req after) :
+    ∀ b ∈ after.children, b.kind = .remoteArrival → (image.packetIdentity b.payload).kind = .data →
+      (wire a mark).kind = .txReady := by
+  intro b mem arrives data
+  have ready : a.kind = .TxReady := by
+    by_contra other
+    have none' := (lawful.starts does).quiet other
+    simp only [carried, List.map_eq_nil_iff, List.filter_eq_nil_iff, decide_eq_true_eq] at none'
+    exact none' b mem ⟨arrives, by rw [data]; rfl⟩
+  simp only [wire, project, ready]; rfl
 
 /-- **The run of the shipped driver, from its nine arms.** Each arm keeps the one
     invariant, so the union of their bodies does. -/
@@ -182,7 +201,7 @@ theorem assembled (m : Machine r) {choice : Choice Rows} {arms : model.Transitio
   have arm : ∀ h, Arm m.buffer r.image (arms h) r.c.marks h := fun h => by
     rw [m.marks]
     exact ⟨(each h).protocol, (each h).handles (Stage.inRun m.reuse m.nodes m.stop (each h).protocol m.owned
-      m.distinct m.marks m.mode h)⟩
+      m.distinct (sent_ready (each h).lawful) m.marks m.mode h)⟩
   have binding := Arms.binding_decoded m.buffer arm m.nodes m.stop m.static (valid_decoded m.ids)
   obtain ⟨frames, after, loop, same, related, sees, told, shown⟩ := assemble binding w.calls w.memory w.start w.sync
   obtain ⟨serial, pending⟩ := run binding.protocol.laws w.start loop

@@ -38,6 +38,7 @@ def key : CollectiveProof.Key where
   after := afterOf group.after
   shape := some (.Broadcast (w32 p.root) (vec (p.rings.map lane)))
   chunk := .EqualRemainderLast
+  rendezvous := none
 
 def layout : Layout := ⟨vec [], vec [], vec []⟩
 

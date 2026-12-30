@@ -3,7 +3,7 @@
 //! exact byte counters, notifications and each transport's restart state.
 
 use super::{
-    BTreeMap, BTreeSet, CollectivePartitionState, CollectivePosition, FlowIndex, SimulationImage,
+    BTreeMap, BTreeSet, CollectivePartitionState, CollectivePosition, SimulationImage,
     ValidationError, collective_identity, flow, is_notify_generator,
 };
 use crate::{
@@ -111,7 +111,7 @@ fn bind(slot: &mut Option<NodeId>, host: NodeId) -> bool {
 
 pub(super) fn check(
     image: &SimulationImage,
-    index: &FlowIndex,
+    index: &super::rendezvous::Messages,
     positions: &BTreeMap<CollectivePosition, FlowId>,
     id: u64,
     state: &CollectivePartitionState,

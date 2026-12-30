@@ -329,9 +329,9 @@ def trafficOf (t : List Nat) : Option Traffic :=
     let k : Option Kind :=
       match kind with
       | 0 => some .constant
-      | 1 => some .reno
-      | 2 => some .cubic
-      | 6 => some .dctcp
+      | 1 => some (.reno false)
+      | 2 => some (.cubic false)
+      | 6 => some (.dctcp false)
       | 4 => some (.roce ⟨.dcqcn (dcqcnOf rest), rest[14]!, rest[15]!, rest[16]!, rest[17]! = 1,
           rest[18]!, rest[19]!, rest[20]! = 1, .goBackN⟩)
       | 5 => some (.roce ⟨.lineRate rest[0]!, rest[1]!, rest[2]!, rest[3]!, rest[4]! = 1, rest[5]!,
@@ -403,9 +403,9 @@ def rTraffic (t : List Nat) (i : Nat) : TrafficKey where
   kind :=
     match t[5]! with
     | 0 => .Constant
-    | 1 => .Tcp .Reno
-    | 2 => .Tcp .Cubic
-    | 6 => .Tcp .Dctcp
+    | 1 => .Tcp .Reno false
+    | 2 => .Tcp .Cubic false
+    | 6 => .Tcp .Dctcp false
     | _ => .Roce (w64 i)
 
 def rPhase : Nat → RustEndpoints.days_executor.image.CollectivePhase
@@ -435,6 +435,7 @@ def rCollective (f t : List Nat) (i : Nat) : CollectiveKey where
   after := none
   shape := none
   chunk := .EqualRemainderLast
+  rendezvous := none
 
 open RustEndpoints.scenario.compile in
 def rKey (f t : List Nat) (i : Nat) : FlowKey :=
@@ -444,7 +445,8 @@ def rKey (f t : List Nat) (i : Nat) : FlowKey :=
     .SetMember ⟨w64 fc, w8 p, rTraffic t i, rPairing pairing⟩ (w64 dup) (w64 m) (w64 f[1]!)
       (w64 f[2]!)
   | [3, _, dup, phase, ch, rank, step] =>
-    .CollectiveStage (w64 i) (w64 dup) ⟨rPhase phase, w32 ch, w32 rank, w32 step⟩
+    .CollectiveStage (w64 i) (w64 dup) (.Message {
+      phase := rPhase phase, channel := w32 ch, rank := w32 rank, step := w32 step })
   | _ => .ComputeStage (w64 i) 0#u32
 
 open RustEndpoints.scenario.compile in
