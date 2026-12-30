@@ -3,16 +3,16 @@
 set -euo pipefail
 if [[ $# == 0 ]]; then
   failed=0
-  for case_name in target_tie fabric_guard loss_cut nic_guard sub_unity_ipg timer_test plb_stale plb_delay; do
+  for case_name in unstamped_data target_tie fabric_guard loss_cut nic_guard sub_unity_ipg timer_test plb_stale plb_delay; do
     "$0" "$case_name" || failed=1
   done
   exit $failed
 fi
 
 case "$#:$1" in
-  1:target_tie|1:fabric_guard|1:loss_cut|1:nic_guard|1:sub_unity_ipg) group=Swift ;;
+  1:unstamped_data|1:target_tie|1:fabric_guard|1:loss_cut|1:nic_guard|1:sub_unity_ipg) group=Swift ;;
   1:timer_test|1:plb_stale|1:plb_delay) group=Time ;;
-  *) echo "usage: $0 [target_tie|fabric_guard|loss_cut|nic_guard|sub_unity_ipg|timer_test|plb_stale|plb_delay]" >&2; exit 2 ;;
+  *) echo "usage: $0 [unstamped_data|target_tie|fabric_guard|loss_cut|nic_guard|sub_unity_ipg|timer_test|plb_stale|plb_delay]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=compiler-mutation.sh
@@ -20,12 +20,16 @@ source "$(dirname "$0")/compiler-mutation.sh" "$group" Swift
 swift=executor/src/swift.rs
 
 case "$1" in
+  unstamped_data)
+    # The packet sent to the switch must carry the departure bit as well as T1.
+    mutate unstamped_data "$swift" Timestamp.stamp_data_departure_refines \
+      '        departed: true,' '        departed: false,' 'unsolved goals' ;;
   plb_stale)
     mutate plb_stale "$swift" Plb.plb_event_refines \
-      '|| header.acknowledgment < before.snd_una' '|| false' '' ;;
+      '|| header.acknowledgment < before.snd_una' '|| false' 'omega could not prove the goal' ;;
   plb_delay)
     mutate plb_delay "$swift" Plb.plb_event_refines \
-      'smoothed_delay_ns: after.smoothed_delay_ns,' 'smoothed_delay_ns: before.smoothed_delay_ns,' '' ;;
+      'smoothed_delay_ns: after.smoothed_delay_ns,' 'smoothed_delay_ns: before.smoothed_delay_ns,' 'omega could not prove the goal' ;;
   target_tie)
     mutate target_tie "$swift" Sender.compute_fabric_window_refines \
       'let raw: u128 = if smoothed_delay_ns <= target {' \

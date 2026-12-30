@@ -62,16 +62,16 @@ if [[ $selected == all || $selected == step ]]; then
     '(true, AqmTransitionAction::Enqueue)' 'Application type mismatch'
   mutate trim-double-place "$queue" High.high_admission \
     'choice: Some(QueueAdmissionAction::Enqueue | QueueAdmissionAction::Mark),' \
-    'choice: Some(QueueAdmissionAction::Enqueue | QueueAdmissionAction::Mark | QueueAdmissionAction::Trim),' ''
+    'choice: Some(QueueAdmissionAction::Enqueue | QueueAdmissionAction::Mark | QueueAdmissionAction::Trim),' 'unsolved goals'
   # An already cut packet leaves the data charge unchanged on admission.
-  # High.high_admission message: to be recorded
-  mutate raw-high-charge executor/src/scalar/pfc/egress.rs High.high_admission \
+  # SwitchCharge unfolds the same match first. High.high_admission fails too (checked by hand on Dec 30).
+  proof_dir=Pfc mutate raw-high-charge executor/src/scalar/pfc/egress.rs SwitchCharge.charge_refines \
     'Some(QueueAdmissionAction::High | QueueAdmissionAction::Trim)' \
-    'Some(QueueAdmissionAction::Trim)' ''
+    'Some(QueueAdmissionAction::Trim)' 'Type mismatch'
   mutate precomputed-mark "$queue" High.precomputed \
     'return Ok(action);' \
     'return Ok(match action {
                     QueueAdmissionAction::Mark => QueueAdmissionAction::Enqueue,
                     _ => action,
-                });' ''
+                });' 'unsolved goals'
 fi

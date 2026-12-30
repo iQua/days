@@ -103,7 +103,6 @@ fi
 
 if [[ $selected == all || $selected == ledger ]]; then
   # Only data segments belong in the retransmission ledger.
-  # Image.seed_segment message: to be recorded
   mutate ledger-ack "$ledger" Image.seed_segment \
     '    let PacketKind::TcpData(header) = packet.kind else {
         return Ok(());
@@ -113,7 +112,7 @@ if [[ $selected == all || $selected == ledger ]]; then
     }
     let PacketKind::TcpData(header) = packet.kind else {
         return Ok(());
-    };' ''
+    };' 'unsolved goals'
 fi
 
 if [[ $selected == all || $selected == control ]]; then
@@ -138,14 +137,12 @@ if [[ $selected == all || $selected == host ]]; then
   mutate timeout-base "$host" Timeout.timeout \
     '.saturating_add(timer.rto_ns)' '.saturating_add(sender.rto_ns)' 'unsolved goals'
   # Publish every attempt of a batch, including each later retransmission.
-  # Publish.publish_loop message: to be recorded
   mutate sack-batch-gap "$host" Publish.publish_loop \
     '        sink.send::<SPRAY>(node, now_ns, packets[i])?;
         i += 1;' \
     '        sink.send::<SPRAY>(node, now_ns, packets[i])?;
-        i += 2;' ''
+        i += 2;' 'Type mismatch'
   # Return the wake token after marking the idle transmitter pending.
-  # Publish.wake message: to be recorded
   mutate tcp-wake-lost "$host" Publish.wake \
     '    if head.is_some() {
         *pending = true;
@@ -154,5 +151,5 @@ if [[ $selected == all || $selected == host ]]; then
     '    if head.is_some() {
         *pending = true;
     }
-    None' ''
+    None' 'unsolved goals'
 fi

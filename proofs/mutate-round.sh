@@ -7,6 +7,11 @@ source "$(dirname "$0")/compiler-mutation.sh" Time Round
 mutate loader-waits executor/src/cpu/start.rs Setup.Hold.hold_run \
   'Use::Waits => found.waits = true,' \
   'Use::Waits => found.in_service = true,' ''
+# The worker needs the headers waiting in the high FIFO as well as the ordinary queue.
+mutate loader-high executor/src/cpu/start.rs Setup.Hold.hold_ports_loop \
+  '        if let Some(trim) = ports[port].trim_state() {
+            hold_port(packets, listed, share, slot, trim.high.as_slices(), None)?;
+        }' '' 'Application type mismatch'
 # Only a retransmission timeout names no packet.
 mutate loader-timeouts executor/src/cpu/start.rs Setup.Events.share_events_loop \
   'if pending.kind != EventKind::RetransmissionTimeout {' \
@@ -16,24 +21,21 @@ mutate loader-pins executor/src/cpu/start.rs Setup.Pin.keep_run \
   '    share.pinned.insert(packet.id);' \
   '    share.pinned.remove(&packet.id);' ''
 # Keep the segments of a SACK flow out of the worker's TCP ledger.
-# Setup.Pin.share_packet_eq message: to be recorded
 mutate loader-sack executor/src/cpu/start.rs Setup.Pin.share_packet_eq \
   'if input.sack_sender(packet.flow).is_none() {' \
-  'if input.sack_sender(packet.flow).is_some() {' ''
+  'if input.sack_sender(packet.flow).is_some() {' 'Tactic `rfl` failed'
 # The serial ledger excludes the same segments (segments_agree).
-# Ledgers.image_put message: to be recorded
 mutate ledger-sack executor/src/tcp_ledger.rs Ledgers.image_put \
   'if matches!(p.kind, PacketKind::TcpData(_)) && network.sack_sender(p.flow).is_none() {' \
-  'if matches!(p.kind, PacketKind::TcpData(_)) {' ''
+  'if matches!(p.kind, PacketKind::TcpData(_)) {' 'Tactic `split` failed'
 # The result of the run counts the packets of each switch port, not only those of the hosts.
 mutate end-summary executor/src/cpu/end.rs End.Code.gather_lp_adds \
   '    add_summary_checked(&mut all.summary, local.summary, local.node.id)?;' \
   '    if local.node.kind == crate::NodeKind::Host { add_summary_checked(&mut all.summary, local.summary, local.node.id)?; }' ''
 # Append one row to a batch that already has options.
-# Code.Records.pushed_sack message: to be recorded
 mutate sack-twice executor/src/cpu/rounds.rs Code.Records.pushed_sack \
   'Self::WithSack(pair) => pair.1.push(reply),' \
-  'Self::WithSack(pair) => { pair.1.push(reply); pair.1.push(reply); },' ''
+  'Self::WithSack(pair) => { pair.1.push(reply); pair.1.push(reply); },' 'Application type mismatch'
 # The table of the placement names the place of a process in the list of its worker, not its slot.
 mutate placement-slots executor/src/cpu/start.rs Setup.Dealing.locate_worker_run \
   '        table.owner_slots[slot] = i;' \
@@ -51,38 +53,31 @@ mutate local-flows executor/src/scalar.rs Sprayers.sourced_loop \
   '            if network.flows[i].source == source {' \
   '            if network.flows[i].target == source {' ''
 # The outgoing option belongs to the target of the child.
-# Code.Process.sent message: to be recorded
 mutate sack-target executor/src/cpu/rounds.rs Code.Process.sent \
   '.push_sack((child.target, child.payload, row))' \
-  '.push_sack((lp.node.id, child.payload, row))' ''
+  '.push_sack((lp.node.id, child.payload, row))' 'Application type mismatch'
 # Sending a remote SACK option removes it from the sender.
-# Code.Process.sent message: to be recorded
 mutate sack-retained executor/src/cpu/rounds.rs Code.Process.sent \
   'let row = lp.transitions.take_sack(lp.node, child.payload)?;' \
   'let row = lp.transitions.take_sack(lp.node, child.payload)?;
-        lp.transitions.put_sack(lp.node, child.payload, row)?;' ''
+        lp.transitions.put_sack(lp.node, child.payload, row)?;' 'Application type mismatch'
 # Install a reply under the payload id carried by its message.
-# Code.Merges.merged_sack_reply message: to be recorded
 mutate sack-wrong-id executor/src/cpu/rounds.rs Code.Merges.merged_sack_reply \
   'Ok(lp) => lp.transitions.put_sack(lp.node, id, row),' \
-  'Ok(lp) => lp.transitions.put_sack(lp.node, PayloadId(id.0.wrapping_add(1)), row),' ''
+  'Ok(lp) => lp.transitions.put_sack(lp.node, PayloadId(id.0.wrapping_add(1)), row),' 'Application type mismatch'
 # Install even the last row popped from the inbound batch.
-# Code.Merges.merged_sack message: to be recorded
 mutate sack-lost executor/src/cpu/rounds.rs Code.Merges.merged_sack \
   'merge_sack_reply(state, reply, placement)?;' \
-  'if !items.is_empty() { merge_sack_reply(state, reply, placement)?; }' ''
+  'if !items.is_empty() { merge_sack_reply(state, reply, placement)?; }' 'Unknown identifier `r`'
 # Merge the received options even if spraying is off.
-# Code.Merges.merge_batch message: to be recorded
 mutate sack-guard executor/src/cpu/rounds.rs Code.Merges.merge_batch \
   'merge_sack(state, &mut pair.1, placement)?;' \
-  'if SPRAY { merge_sack(state, &mut pair.1, placement)?; }' ''
+  'if SPRAY { merge_sack(state, &mut pair.1, placement)?; }' 'Application type mismatch'
 # The Swift driver still handles an LP with path choices.
-# Code.Rounds.ran_first message: to be recorded
 mutate swift-plb executor/src/cpu/rounds.rs Code.Rounds.ran_first \
   'if !HPCC && lp.transitions.has_swift() {' \
-  'if !HPCC && !SPRAY && lp.transitions.has_swift() {' ''
+  'if !HPCC && !SPRAY && lp.transitions.has_swift() {' 'Application type mismatch'
 # Pass the path flag into the Swift worker.
-# Code.Rounds.ran_first message: to be recorded
 mutate swift-drops-paths executor/src/cpu/rounds.rs Code.Rounds.ran_first \
   '        run_process::<false, SPRAY, true, _>(' \
-  '        run_process::<false, false, true, _>(' ''
+  '        run_process::<false, false, true, _>(' 'Application type mismatch'

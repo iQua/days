@@ -31,10 +31,10 @@ if [[ $selected == all || $selected == totals ]]; then
                 ..packet
             })' 'Ok(packet)' 'unsolved goals'
   mutate trim-original-size "$switch" TrimRecord.record_cut \
-    'let size = self.packet(packet.id)?.size_bytes;' 'let size = packet.size_bytes;' ''
+    'let size = self.packet(packet.id)?.size_bytes;' 'let size = packet.size_bytes;' 'unsolved goals'
   mutate trim-delivered "$record" TrimRecord.header_refines \
     'ArrivalDisposition::Trimmed => {}' \
-    'ArrivalDisposition::Trimmed => count(&mut totals.received_packets, &mut totals.received_bytes, size, node)?,' ''
+    'ArrivalDisposition::Trimmed => count(&mut totals.received_packets, &mut totals.received_bytes, size, node)?,' 'unsolved goals'
 fi
 
 if [[ $selected == all || $selected == rows ]]; then
@@ -42,11 +42,11 @@ if [[ $selected == all || $selected == rows ]]; then
     'let marked = existing.ecn_marked || incoming.ecn_marked;' \
     'let marked = incoming.ecn_marked;' ''
   mutate merge-last-copy "$result" Observation.merge_observed \
-    '*existing = whole;' '*existing = incoming;' ''
+    '*existing = whole;' '*existing = incoming;' 'unsolved goals'
   # A matching PSN and send time still require the same retransmission bit.
   mutate merge-attempt "$result" Observation.merge_conflict \
     'crate::trim::trimmed_header(data, header.last_hop) != header' \
-    'data.psn != header.psn || data.sent_time_ns != header.sent_time_ns' ''
+    'data.psn != header.psn || data.sent_time_ns != header.sent_time_ns' 'unsolved goals'
   mutate drop-enqueues "$record" Record.arrived_spec \
     'if let ArrivalDisposition::Admitted = disposition {' \
     'if let ArrivalDisposition::Dropped = disposition {' 'unsolved goals'

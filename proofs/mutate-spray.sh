@@ -24,7 +24,7 @@ case "$1" in
   static_gbn)
     mutate static_gbn "$val" Admit.validate_static_neighbor \
       'if matches!(config.mode, SprayMode::Static) && sf.plb.is_none() {' \
-      'if matches!(config.mode, SprayMode::Static) && sf.plb.is_none() && !is_roce_gbn {' '' ;;
+      'if matches!(config.mode, SprayMode::Static) && sf.plb.is_none() && !is_roce_gbn {' 'unsolved goals' ;;
   reply_direction)
     mutate reply_direction "$core" Path.slots_refines \
       'if reply { (dst, src) } else { (src, dst) }' \

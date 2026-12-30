@@ -41,14 +41,14 @@ case "$1" in
     mutate header_received "$selective" Trim.trimmed_reply_refines \
       'TrimmedAnswer::Nack(nack) => {' \
       'TrimmedAnswer::Nack(nack) => {
-            let _ = crate::roce_selective::ring_set(&mut receiver.received, header.psn / receiver.mtu_bytes);' '' ;;
+            let _ = crate::roce_selective::ring_set(&mut receiver.received, header.psn / receiver.mtu_bytes);' 'Unknown identifier `status`' ;;
   stale_blame)
     mutate stale_blame "$host" Trim.trim_blame_refines \
       'Ok(crate::trim::blames_path(' \
-      'Ok(matches!(header.reason, crate::RoceNackReason::Trimmed) || crate::trim::blames_path(' '' ;;
+      'Ok(matches!(header.reason, crate::RoceNackReason::Trimmed) || crate::trim::blames_path(' 'unsolved goals' ;;
   fixed_header_size)
     mutate fixed_header_size "$validate" Admit.validate_selective_packet_admits_header \
-      'config.size_bytes.min(pacer.total_bytes - header.psn)' 'config.size_bytes' '' ;;
+      'config.size_bytes.min(pacer.total_bytes - header.psn)' 'config.size_bytes' 'Type mismatch' ;;
   sack_or)
     mutate sack_or "$core" Ring.ring_or_sack_refines \
       'acked[w0] |= lo_mask;' 'acked[w0] = lo_mask;' '' ;;

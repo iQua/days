@@ -22,6 +22,9 @@ if [[ $selected == all || $selected == residency ]]; then
     'packet.terminal = true;' 'packet.terminal = false;' 'unsolved goals'
   mutate enter-busy "$residency" Residency.enter_refines \
     'transmitters: 0,' 'transmitters: 1,' 'unsolved goals'
+  # A fresh entry has no original length saved from an earlier cut.
+  mutate enter-saved "$residency" Residency.enter_refines \
+    'before_trim: 0,' 'before_trim: 1,' 'unsolved goals'
 fi
 
 if [[ $selected == all || $selected == assoc ]]; then

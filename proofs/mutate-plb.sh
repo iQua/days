@@ -45,17 +45,16 @@ mutate feedback_addresses "$plb" Label.feedback_key_refines \
 # A source records a move after an acknowledgment.
 mutate plb_forget_move executor/src/scalar.rs Source.plb_ack_writes \
   'labelled.state = crate::plb::compute_plb(labelled.config, labelled.state, event).0;' \
-  'labelled.state = crate::plb::compute_plb(labelled.config, labelled.state, event).0; labelled.state.moves = 0;' ''
+  'labelled.state = crate::plb::compute_plb(labelled.config, labelled.state, event).0; labelled.state.moves = 0;' 'unsolved goals'
 mutate plb_first_label executor/src/scalar.rs Source.injection_label \
   'crate::plb::label_of(self.image.seed, sf.flow_key, labelled.state.moves)' \
-  'crate::plb::label_of(self.image.seed, sf.flow_key, 0)' ''
+  'crate::plb::label_of(self.image.seed, sf.flow_key, 0)' 'unsolved goals'
 # Store the live label with the newly injected packet.
-# Source.injection_label message: to be recorded
 mutate plb-undrawn executor/src/scalar.rs Source.injection_label \
   '            runtime.packets.insert(SprayPacketEntry { payload, value });
             return Ok(());' \
   '            let _ = value;
-            return Ok(());' ''
+            return Ok(());' 'unsolved goals'
 # A reply uses its own key at the switches.
 mutate feedback_path "$plb" Path.path_of_label_eq \
   '(pair.feedback_key, pair.dst_slot, pair.src_slot)' \
@@ -63,12 +62,11 @@ mutate feedback_path "$plb" Path.path_of_label_eq \
   'Tactic `rfl` failed'
 mutate plb_forward_key executor/src/spray.rs Path.labelled_path \
   'feedback_key: labelled.feedback_key,' \
-  'feedback_key: self.flow_key,' ''
+  'feedback_key: self.flow_key,' 'unsolved goals'
 # A reply needs the reverse endpoints as well as its own key.
-# Path.labelled_path message: to be recorded
 mutate plb-direction executor/src/spray.rs Path.labelled_path \
   'return crate::plb::path_of_label(fabric, pair, reply, value);' \
-  'return crate::plb::path_of_label(fabric, pair, !reply, value);' ''
+  'return crate::plb::path_of_label(fabric, pair, !reply, value);' 'unsolved goals'
 mutate leaf "$plb" Admit.accept_refines \
   '&& fabric.host_switch[dst_slot] < fabric.param_a' \
   '&& fabric.host_switch[src_slot] < fabric.param_a' \

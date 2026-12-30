@@ -6,63 +6,54 @@ source "$(dirname "$0")/compiler-mutation.sh" Time Dispatch
 mutate exclude-stop executor/src/scalar.rs Drive.drive_guard \
   '        time_ns <= stop_time_ns' '        time_ns < stop_time_ns' ''
 # The receiver keeps the new ranges as well as returning the right blocks.
-# OnSpec.SackReceive.receive_spec message: to be recorded
 mutate sack-stale-ranges executor/src/scalar/sack.rs OnSpec.SackReceive.receive_spec \
   '        let old = *frontier;
         held.receive(' \
   '        let old = *frontier;
         let mut held = held.clone();
-        held.receive(' ''
+        held.receive(' '`simp` made no progress'
 # The option carries the triggering segment length independently of the ACK edge.
-# OnSpec.SackAttach.attach_spec message: to be recorded
 mutate sack-trigger-size executor/src/scalar/sack.rs OnSpec.SackAttach.attach_spec \
   'acknowledged_bytes: header.acknowledged_bytes,
                 ranges: blocks.ranges,' \
   'acknowledged_bytes: header.acknowledgment,
-                ranges: blocks.ranges,' ''
+                ranges: blocks.ranges,' 'Application type mismatch'
 # Match the timer deadline as well as the attempt (expired_spec).
-# OnSpec.SackExpired.timerTest message: to be recorded
 mutate sack-expired executor/src/scalar/sack.rs OnSpec.SackExpired.timerTest \
   'x.attempt == parent.payload && x.deadline_ns == parent.key.time_ns' \
-  'x.attempt == parent.payload' ''
+  'x.attempt == parent.payload' 'Application type mismatch'
 # A retransmission uses a payload id but no fresh packet count (attempts_spec).
-# OnSpec.SackStep.attempts_loop message: to be recorded
 mutate sack-fresh-repair executor/src/scalar/sack.rs OnSpec.SackStep.attempts_loop \
   '        if !segment.again {
             generator.packets_emitted = tcp::add(node, generator.packets_emitted, 1)?;' \
   '        generator.packets_emitted = tcp::add(node, generator.packets_emitted, 1)?;
-        if !segment.again {' ''
+        if !segment.again {' 'Tactic `rewrite` failed'
 # Cancel the active timer even if another attempt has been sent since.
-# OnSpec.SackStep.feedback_spec message: to be recorded
 mutate sack-cancel-last executor/src/scalar/sack.rs OnSpec.SackStep.feedback_spec \
   'payload: timer.attempt,
                         deadline_ns: timer.deadline_ns,' \
   'payload: tcp.last_attempt,
-                        deadline_ns: timer.deadline_ns,' ''
+                        deadline_ns: timer.deadline_ns,' 'Type mismatch'
 # An expiry publishes the retransmission selected by the scoreboard.
-# OnSpec.SackStep.expiry_spec message: to be recorded
 mutate sack-timeout-drop executor/src/scalar/sack.rs OnSpec.SackStep.expiry_spec \
   'out.push(rule::on_timeout(&mut tcp, board));' \
-  'let _ = rule::on_timeout(&mut tcp, board);' ''
+  'let _ = rule::on_timeout(&mut tcp, board);' 'Type mismatch'
 # The ACK must update the stored scoreboard even when its attempts are correct.
-# OnSpec.SackStep.feedback_spec message: to be recorded
 mutate sack-stale-board executor/src/scalar/sack.rs OnSpec.SackStep.feedback_spec \
   '            let action = rule::on_ack(&mut tcp, board, &ack, source.now, &mut out);' \
   '            let mut copy = board.clone();
-            let action = rule::on_ack(&mut tcp, &mut copy, &ack, source.now, &mut out);' ''
+            let action = rule::on_ack(&mut tcp, &mut copy, &ack, source.now, &mut out);' 'Type mismatch'
 # A later resend in a SACK batch keeps its retransmission flag.
-# OnSpec.SackStep.attempts_loop message: to be recorded
 mutate sack-retry-flag executor/src/scalar/sack.rs OnSpec.SackStep.attempts_loop \
   'packets.push(source.data(id, segment.start, segment.size, segment.again));' \
-  'packets.push(source.data(id, segment.start, segment.size, segment.again && i == 0));' ''
+  'packets.push(source.data(id, segment.start, segment.size, segment.again && i == 0));' 'Application type mismatch'
 # A sender timeout leaves the host's receiver ranges intact.
-# OnSpec.SackStep.expiry_spec message: to be recorded
 mutate sack-timeout-receivers executor/src/scalar/sack.rs OnSpec.SackStep.expiry_spec \
   '            tcp.active_timer = None;
             out.push(rule::on_timeout(&mut tcp, board));' \
   '            tcp.active_timer = None;
             table.receivers = std::collections::BTreeMap::new();
-            out.push(rule::on_timeout(&mut tcp, board));' ''
+            out.push(rule::on_timeout(&mut tcp, board));' 'Type mismatch'
 # The partitioned slot selector maps the local node to slot zero.
 mutate local-slot executor/src/scalar.rs Local.local_slot_self \
   '        Some(local) if local == node => Ok(0),' '        Some(local) if local == node => Ok(1),' ''
@@ -170,10 +161,9 @@ mutate card-queue executor/src/scalar/host.rs HostPick.round_at \
   'link.next != 0 && !resident_packet(packets, payload)?.kind.is_roce_control()' \
   'link.next != 0 && resident_packet(packets, payload)?.kind.is_roce_control()' ''
 # Use the sender's own row to select the SACK branch on an ACK.
-# TcpRoute.sack_probe message: to be recorded
 mutate plain-as-sack executor/src/scalar/host.rs TcpRoute.sack_probe \
   '                if self.sack_endpoint(node, packet.flow, true)? =>' \
-  '                if !self.sack_endpoint(node, packet.flow, true)? =>' ''
+  '                if !self.sack_endpoint(node, packet.flow, true)? =>' 'Application type mismatch'
 # A sender that began or stopped to wait changes its place at the card.
 mutate card-reseat executor/src/scalar/host.rs Reseat.Attended \
   '    if waits == waited {' \
@@ -182,13 +172,12 @@ mutate card-reseat executor/src/scalar/host.rs Reseat.Attended \
 mutate timers-taken executor/src/scalar.rs Into.take \
   '        sink.append(&mut self.superseded_timers);' '        self.superseded_timers.append(sink);' ''
 # The serial dispatcher transfers a crossing ACK's option immediately.
-# SackTable.forwarded message: to be recorded
 mutate sack-no-handoff executor/src/scalar/sack.rs SackTable.forwarded \
   '            if let Ok(next) = target {
                 let row = self.take_sack(node, id)?;' \
   '            if let Ok(next) = target {
                 if *next != node.id { return Ok(()); }
-                let row = self.take_sack(node, id)?;' ''
+                let row = self.take_sack(node, id)?;' 'Unknown identifier `r`'
 # A constant source injects the packet that arrives.
 mutate spray-arrival executor/src/scalar/host.rs Arrival.constant_stored \
   '        let next = self.constant_departure(node, parent, packet, position, children)?;
@@ -311,27 +300,23 @@ mutate switch-ready-record executor/src/scalar/switch.rs SwitchLeave.arm_served 
 # The SACK blocks of an acknowledgment go to the next LP with the packet.
 mutate sack-forward executor/src/scalar/switch.rs SwitchLeave.arm_served \
   'if TRIM_OR_DEPARTURE && matches!(packet.kind, PacketKind::TcpSackAck(_)) {' \
-  'if TRIM_OR_DEPARTURE && matches!(packet.kind, PacketKind::TcpAck(_)) {' ''
+  'if TRIM_OR_DEPARTURE && matches!(packet.kind, PacketKind::TcpAck(_)) {' 'Application type mismatch'
 # A port that trims marks only data at departure.
 mutate departure-control executor/src/scalar/switch.rs SwitchLeave.arm_served \
   'if queue.trim_state().is_none() || packet.kind.is_data() {' \
-  'if queue.trim_state().is_none() || !packet.kind.is_data() {' ''
+  'if queue.trim_state().is_none() || !packet.kind.is_data() {' 'Application type mismatch'
 # A fixed path still records the links after the source.
-# Covered.walk_notes message: to be recorded
 mutate cut-all-links executor/src/validate/route.rs Covered.walk_notes \
   '        if skip != Some(link.source) {' \
-  '        if skip.is_none() {' ''
+  '        if skip.is_none() {' 'Application type mismatch'
 # The arrival of a transmission is the event right after its completion.
 mutate sibling-order executor/src/validate/placement.rs Transmission.one_transmission \
   '        && adds(completion.key.origin_seq, 1, arrival.key.origin_seq)' \
   '        && adds(completion.key.origin_seq, 0, arrival.key.origin_seq)' ''
 # The high FIFO wins even when data is waiting.
-# SwitchTook.serve_split message: to be recorded
 mutate data-before-high executor/src/scalar/switch.rs SwitchTook.serve_split \
-  '                Some(port) => crate::trim::next_high(port),
-                None => None,' \
-  '                Some(port) if queue.queue.is_empty() => crate::trim::next_high(port),
-                _ => None,' ''
+  '        if let Some(head) = high {' \
+  '        if let (Some(head), 0) = (high, queue.queue.len()) {' 'Application type mismatch'
 # An ACK has the size that the receiver declares, not that of the data.
 mutate ack-size executor/src/scalar/tcp.rs Sizes.tcp_ack \
   '        size_bytes: receiver.ack_size_bytes,' '        size_bytes: packet.size_bytes,' ''
@@ -379,30 +364,26 @@ mutate tcp-stage-window executor/src/scalar/host.rs TcpSend.begun \
   '        self.prepare_tcp_attempts(node, flow, now, tcp::Request::START)' \
   '        self.prepare_tcp_attempts(node, flow, now, tcp::Request { fill: false, ..tcp::Request::START })' ''
 # Keep a SACK sender's first packet out of the ordinary ledger.
-# TcpSend.started message: to be recorded
 mutate sack-seeded executor/src/scalar/host.rs TcpSend.started \
   '        if !self.sack_endpoint(node, packet.flow, true)? {
             if let Err(conflict) =' \
   '        if self.sack_endpoint(node, packet.flow, true)? {
-            if let Err(conflict) =' ''
+            if let Err(conflict) =' 'Application type mismatch'
 # Even a late start opens a new SACK window.
-# TcpSend.begun message: to be recorded
 mutate sack-start executor/src/scalar/host.rs TcpSend.begun \
   'sack::Input::Start)?.plan' \
-  'if now == 0 { sack::Input::Start } else { sack::Input::Expiry })?.plan' ''
+  'if now == 0 { sack::Input::Start } else { sack::Input::Expiry })?.plan' 'Application type mismatch'
 # The round robin state moves on when a packet leaves a port with credits.
 mutate switch-credit-round executor/src/scalar/switch.rs SwitchCreditArm.credited_took \
   '                queue.scheduler = updated;' '                let _ = updated;' ''
 # Use the trimming rule to decide whether a NACK blames this path (dispatch_moves).
-# OnSpec.SprayCalls.host_remote_arrival_maybe_selective message: to be recorded
 mutate trim-blame executor/src/scalar/host.rs OnSpec.SprayCalls.host_remote_arrival_maybe_selective \
   'if SPRAY && self.image.trim_config().is_some() {' \
-  'if SPRAY && self.image.trim_config().is_none() {' ''
+  'if SPRAY && self.image.trim_config().is_none() {' 'Application type mismatch'
 # The data test gates injection of a preloaded packet (dispatch_injects).
-# OnSpec.SprayEnters.preloaded_injects message: to be recorded
 mutate reply-injected executor/src/scalar/host.rs OnSpec.SprayEnters.preloaded_injects \
   '        if SPRAY && packet.kind.is_data() {' \
-  '        if SPRAY {' ''
+  '        if SPRAY {' 'Tactic `rewrite` failed'
 # A later run needs every packet that stays, also the one with the smallest id.
 mutate first-resident executor/src/scalar.rs Resumed.resumable \
   '    let mut descriptors = Vec::with_capacity(packets.len());
@@ -417,21 +398,21 @@ mutate spray-tcp-timeout executor/src/scalar/host/timeout.rs TcpTimeout.split \
   'self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)' \
   'self.install_tcp_attempts::<false>(node, parent, plan, children)' ''
 # An admitted SACK acknowledgment keeps its option while it waits.
-# SwitchAdmit.taken_at message: to be recorded
 mutate admission-loses-option executor/src/scalar/switch.rs SwitchAdmit.taken_at \
   '            rank(queue, packet, parent.key.time_ns, rate_bps, node.id)?;' \
   '            rank(queue, packet, parent.key.time_ns, rate_bps, node.id)?;
             if let Some(SwitchLinkControl::Sack(port)) = &mut queue.pfc {
                 port.live.remove(&packet.id);
-            }' ''
+            }' 'Application type mismatch'
 # A packet that a switch drops is recorded as dropped.
 mutate record-drop executor/src/scalar/switch.rs SwitchSteps.admission_decided \
   'record::decided(self, node, parent, packet, admission.kept, admission.mark)' \
   'record::decided(self, node, parent, packet, true, admission.mark)' ''
 # The record of a cut packet has the size that is left, not the size that arrived.
-mutate record-cut executor/src/scalar/switch.rs SwitchSteps.admission_cut \
+# TrimRecord checks the stored size first. SwitchSteps.admission_cut fails too (checked by hand on Dec 30).
+proof_dir=Queue mutate record-cut executor/src/scalar/switch.rs TrimRecord.record_cut \
   '            let size = self.packet(packet.id)?.size_bytes;' \
-  '            let size = packet.size_bytes;' ''
+  '            let size = packet.size_bytes;' 'unsolved goals'
 # WFQ ranks a packet with the rate of the egress link.
 mutate switch-rank-rate executor/src/scalar/switch.rs SwitchGate.place_joins \
   'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.rate_bps)),' \
@@ -454,15 +435,13 @@ mutate silent-replies executor/src/validate/packets.rs PacketWalks.sent_of \
   '        let live = live || caused || data(flow.id);' \
   '        let live = live || caused || (caused && data(flow.id));' ''
 # Exclude the source link when walking a cut packet (Packed.of).
-# PacketWalks.Packed message: to be recorded
 mutate cut-first-link executor/src/validate/packets.rs PacketWalks.Packed \
   '        PacketKind::RoceTrimmed(_) => Some(flow.source),' \
-  '        PacketKind::RoceTrimmed(_) => None,' ''
+  '        PacketKind::RoceTrimmed(_) => None,' 'Type mismatch'
 # The sprayed walk also records every hop after the source.
-# PacketWalks.spread_notes message: to be recorded
 mutate cut-all-hops executor/src/validate/packets.rs PacketWalks.spread_notes \
   '                if skip != Some(link.source) {' \
-  '                if skip.is_none() {' ''
+  '                if skip.is_none() {' 'Application type mismatch'
 # With one packet at a port with credits, the discipline does not choose.
 mutate switch-credit-single executor/src/scalar/switch.rs SwitchLent.lent_at \
   '                queue::Waiting::count(&queue.queue) == 1' '                queue::Waiting::count(&queue.queue) == 2' ''
@@ -629,13 +608,12 @@ mutate hpcc-token-step executor/src/scalar/host.rs Paces.paced \
 mutate inner-host executor/src/validate/route.rs Returned.hop_relays \
   '    if !last && !forwards(nodes, target) {' '    if !last && !forwards(nodes, link.source) {' ''
 # Even a local routed flow needs a path (Routed.relays before RoutedBy.routes).
-# Returned.Routed message: to be recorded
 mutate empty-forward-route executor/src/validate/flows.rs Returned.Routed \
   'if flow.route.is_empty() {
         return Err(Rule::Empty);' \
   'if flow.route.is_empty() {
         if flow.source == flow.target { return Ok(()); }
-        return Err(Rule::Empty);' ''
+        return Err(Rule::Empty);' 'unsolved goals'
 # The timer that an ACK replaces is withdrawn.
 mutate timer-kept executor/src/scalar/host.rs RoceFeedback.roce_heard \
   '        self.supersede(node.id, settled.token, settled.superseded_ns);
@@ -710,7 +688,7 @@ mutate tcp-stage-bytes executor/src/scalar/host.rs TcpData.tcp_received \
 # The timer that an acknowledgment replaces at a SACK sender is withdrawn.
 mutate sack-timer executor/src/scalar/host.rs SackCalled.sack_called \
   '            self.superseded_timers.push(timer);' \
-  '            let _ = timer;' ''
+  '            let _ = timer;' 'Application type mismatch'
 # Feedback of Swift arms the timers with the token of the sender.
 mutate swift-feedback-token executor/src/scalar/host.rs SwiftFeedback.swift_heard \
   '                token,
@@ -801,9 +779,8 @@ mutate swift-drain-kind executor/src/scalar/host.rs SwiftDrain.drain_does \
 # The header of a cut packet is no delivery.
 mutate header-delivered executor/src/scalar/host.rs HeaderArrival.header_does \
   'packet, ArrivalDisposition::Trimmed)?;' \
-  'packet, ArrivalDisposition::Delivered)?;' ''
+  'packet, ArrivalDisposition::Delivered)?;' 'Application type mismatch'
 # A busy transmitter still queues the NACK for an in-window header.
-# HeaderArrival.header_does message: to be recorded
 mutate header-no-nack executor/src/scalar/host.rs HeaderArrival.header_does \
   '        if let Some((nack, ready)) = reply {
             self.send_reply::<SPRAY>(node, parent, &nack, echoed, ready, children)?;
@@ -812,7 +789,7 @@ mutate header-no-nack executor/src/scalar/host.rs HeaderArrival.header_does \
             if ready {
                 self.send_reply::<SPRAY>(node, parent, &nack, echoed, ready, children)?;
             }
-        }' ''
+        }' 'Application type mismatch'
 # A packet that arrives at its source leaves on the first link of its path.
 mutate first-step executor/src/validate/placement.rs StartSpray.Offered \
   '    let mut step = 0;
