@@ -433,13 +433,14 @@ theorem Handles.starts (host : n.kind = .Host) (due : parent.kind = .TxReady) (r
 theorem swift_ready_same (P : Part n g l) (host : n.kind = .Host) (due : parent.kind = .TxReady) (once : (waiting l).Nodup) (roots : Roots g.image n l.hosts) (ready : Ready n nothing (g, l))
     (dry : ∀ p, SwitchArm.saved g.packets p = 0#u32) (steered : S = true → DispatchProof.Completion.Steered g)
     (plain : F = false → ∀ s p, (HostArm.states g'.hosts)[(home n).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → dated x.descriptor.kind = false)
+    (flags : SameFlag n g l g')
     (serial : Handles true S D g n .HostTxReady parent g' c) (local' : Handles F S D' l n .HostTxReady parent l' c') :
     c = c' ∧ ∃ z, Handing n parent (alloc.vec.Vec.new _) c z g' ∧ Twin n (.sends l') (g, l) z l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧ ∃ x y, packets z q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor := by
   cases F with
-  | true => exact swift_start_same P host once roots ready dry steered (serial.starts host due) (local'.starts host due)
+  | true => exact swift_start_same P host once roots ready dry steered flags (serial.starts host due) (local'.starts host due)
   | false =>
-    obtain ⟨eq, z, over, T, leaves⟩ := plain_start_same P host once roots ready dry steered (plain rfl) (serial.starts host due) (ready_run local')
-    exact ⟨eq, z, over, T.may_stamp _ fun _ h => h.elim, leaves⟩
+    obtain ⟨eq, z, over, T, leaves⟩ := plain_start_same P host once roots ready dry steered (plain rfl) flags (serial.starts host due) (ready_run local')
+    exact ⟨eq, z, over, T, leaves⟩
 
 /-! ## The other workers -/
 
@@ -475,8 +476,9 @@ theorem swift_ready_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart m
     (alone : ∀ q, Serving k' q → packets l q = none) (host : m.kind = .Host) (due : parent.kind = .TxReady) (once : (waiting k).Nodup) (roots : Roots g.image m k.hosts) (ready : Ready m nothing (g, k))
     (dry : ∀ p, SwitchArm.saved g.packets p = 0#u32) (steered : S = true → DispatchProof.Completion.Steered g)
     (plain : F = false → ∀ s p, (HostArm.states g'.hosts)[(home m).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → dated x.descriptor.kind = false)
+    (flags : SameFlag m g k g')
     (serial : Handles true S D g m .HostTxReady parent g' c) (local' : Handles F S D' k m .HostTxReady parent k' c') : ∃ z, Handing m parent (alloc.vec.Vec.new _) c z g' ∧ Part n z l := by
-  obtain ⟨-, z, over, T, -⟩ := swift_ready_same Q host due once roots ready dry steered plain serial local'
+  obtain ⟨-, z, over, T, -⟩ := swift_ready_same Q host due once roots ready dry steered plain flags serial local'
   exact ⟨z, over, T.keeps P apart share (fun _ h => h.elim) (fun _ h => h.elim) (fun p cut => absurd (dry p) cut) fun q serves y here => nomatch (alone q serves).symm.trans here⟩
 
 end LocalProof

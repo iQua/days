@@ -1,4 +1,5 @@
 import Proof.Trim.Reply
+import Proof.Selective.Lookup
 import Proof.Pfc.ValidatedTable
 
 /-! The selective receiver never passes a trimmed header to its ordinary
@@ -10,30 +11,6 @@ namespace SelectiveProof
 open Aeneas Aeneas.Std Result RustTime RustTime.image RustTime.roce_selective
 open PfcControl.Validated (bound read)
 open TrimProof
-
-private theorem give_back {rs : Option HostSelectiveRoceState} {flow : event.FlowId}
-    {r : RoceSelectiveReceiverState} {back}
-    (lookup : scalar.selective.find_receiver_mut rs flow = ok (some r, back)) :
-    back (some r) = rs := by
-  unfold scalar.selective.find_receiver_mut at lookup
-  cases rs with
-  | none => rw [ok.injEq] at lookup; cases lookup
-  | some s =>
-    obtain ⟨pos, _, rest⟩ := bound lookup
-    cases pos with
-    | none => rw [ok.injEq] at rest; cases rest
-    | some i =>
-      obtain ⟨⟨v, put⟩, atSlot, rest⟩ := bound rest
-      simp only [uncurry, ok.injEq, Prod.mk.injEq, Option.some.injEq] at rest
-      obtain ⟨rfl, rfl⟩ := rest
-      unfold Slice.index_mut_usize at atSlot
-      obtain ⟨x, got, eq⟩ := bound atSlot
-      rw [ok.injEq] at eq; cases eq
-      obtain ⟨hi, value⟩ := List.getElem?_eq_some_iff.mp (read got)
-      have same : s.receivers.set i v = s.receivers := by
-        rw [Slice.eq_iff]
-        simp [← value]
-      simp [same]
 
 /-- Accounting and the transmitted descriptor for one targeted reply. -/
 def Responded (state next : HostState) (node : event.NodeId) (count : U64)
@@ -56,8 +33,9 @@ def Responded (state next : HostState) (node : event.NodeId) (count : U64)
 theorem trimmed_reply_refines (state next : HostState) (node : event.NodeId) (count : U64)
     (pkt : PacketDescriptor) (h : RoceTrimmedHeader) (choice : Option Nat)
     (r : RoceSelectiveReceiverState) (small : r.mtu_bytes.val < 2 ^ 32)
-    (back : Option RoceSelectiveReceiverState → Option HostSelectiveRoceState)
-    (lookup : scalar.selective.find_receiver_mut state.roce_selective pkt.flow = ok (some r, back))
+    (counted : Option U64)
+    (back : Option (RoceSelectiveReceiverState × Option U64) → Option HostSelectiveRoceState)
+    (lookup : scalar.selective.find_receiver_mut state.roce_selective pkt.flow = ok (some (r, counted), back))
     (answer : Option (PacketDescriptor × Bool))
     (run : scalar.selective.trimmed_reply state node count pkt h = ok (.Ok answer, next)) :
     next.roce_selective = state.roce_selective ∧
@@ -68,9 +46,9 @@ theorem trimmed_reply_refines (state next : HostState) (node : event.NodeId) (co
       | none, none => next = state
       | some n, some (reply, wake) => Responded state next node count pkt h choice r n reply wake
       | _, _ => False := by
-  have same := give_back lookup
+  obtain ⟨rows, slot, held, -, -, place, read, -⟩ := find_receiver_spec lookup
   obtain ⟨a, call, spec⟩ := answer_refines r h pkt.ecn_marked choice small
-  simp only [scalar.selective.trimmed_reply, lookup, bind_ok, uncurry, call, same] at run
+  simp only [scalar.selective.trimmed_reply, held, deref_refines, place, read, bind_ok, uncurry, call] at run
   cases step : TrimSpec.onTrimmed r.mtu_bytes.val r.total_bytes.val r.reorder_packets.val
       (receiverState r) (arrivalOf h pkt.ecn_marked choice) with
   | none =>
@@ -100,9 +78,9 @@ theorem trimmed_reply_refines (state next : HostState) (node : event.NodeId) (co
         cases idle : state.in_service <;> cases pending : state.tx_ready_pending <;>
           simp [core.result.Result.Insts.CoreOpsTry.branch, core.option.Option.is_none, idle, pending] at run <;>
           obtain ⟨rfl, rfl⟩ := run <;>
-          refine ⟨rfl, out, rfl, stable.1, stable.2, ?_⟩ <;>
+          refine ⟨held.symm, out, rfl, stable.1, stable.2, ?_⟩ <;>
           rw [sent] <;>
-          exact ⟨nack, named, path, echo, bytes, rfl, alloc, by simp [idle, pending], by simp [idle, pending]⟩
+          exact ⟨nack, named, path, echo, bytes, rfl, alloc, by simp [idle, pending], by simp [idle, pending, held]⟩
 
 /-- The path decision is taken on the sender obtained from this flow,
 before the selective feedback handler updates it. The source borrow is

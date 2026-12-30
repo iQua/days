@@ -103,13 +103,14 @@ private theorem not_both {net : image.SimulationImage} {flow : event.FlowId}
     {position : Usize} {g : image.FlowGeneratorState} {a : Raw} {out : Option Renewal}
     (none' : plain sel flow) (step : selectiveQp net flow sel position g a out) : False := by
   obtain ⟨_, _, _, _, found, _⟩ := step
-  unfold scalar.selective.find_sender_mut at found
+  have look := found_of_mut found
   cases sel with
-  | none => simp at found
+  | none => cases same look
   | some state =>
-    dsimp only at found
-    rw [none' state rfl, bind_ok] at found
-    simp at found
+    have search := none' state rfl
+    unfold roce_selective.HostSelectiveRoceState.senders at search
+    simp only [scalar.selective.find_sender, SelectiveProof.deref_refines, bind_ok, search] at look
+    cases same look
 
 theorem anyQp_unique {net : image.SimulationImage} {flow : event.FlowId}
     {sel : Option roce_selective.HostSelectiveRoceState}

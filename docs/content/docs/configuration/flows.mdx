@@ -251,7 +251,7 @@ DCQCN queue pairs send ECN-capable data. Use the ECN ramp (`switch.ecn` or `swit
 
 ## RoCE queue pairs
 
-A RoCE queue pair is a reliable flow with Go-back-N: a PSN on every data packet, cumulative ACKs, NACKs, and a retransmission timeout. By default (`congestion_control = "dcqcn"`) it is paced by the DCQCN controller above, and its congestion feedback is the ECN echo its ACKs and NACKs carry. With `congestion_control = "none"` it has no controller and sends at its host's link rate; see [Without congestion control](#without-congestion-control). With `"swift"` it follows the delays that its feedback measures; see [Swift](#swift). With `"hpcc"` it follows the queue lengths that switches report; see [HPCC](#hpcc). A queue pair completes when its last byte is acknowledged.
+A RoCE queue pair is a reliable flow that completes when its last byte is acknowledged. It uses Go-back-N by default and also supports selective recovery. The default controller, [DCQCN](#dcqcn), paces the sender using ECN echoes on ACKs and NACKs. [Swift](#swift) measures delay. [HPCC](#hpcc) uses queue lengths reported by switches. [NSCC](#nscc) reads both delay and ECN and requires selective recovery. A pair [without congestion control](#without-congestion-control) sends at its host's link rate.
 
 ```toml
 [[flow]]
@@ -278,7 +278,7 @@ window_bytes = 250_000
 
 | `[flow.traffic.roce]` key | Required | Meaning |
 | --- | --- | --- |
-| `congestion_control` | no | `"dcqcn"` (the default), `"none"`, `"swift"` or `"hpcc"`, in lowercase. `"none"` removes the controller and the `[flow.traffic.dcqcn]` table; see [Without congestion control](#without-congestion-control). `"swift"` replaces that table with `[flow.traffic.swift]`; see [Swift](#swift). `"hpcc"` replaces it with `[flow.traffic.hpcc]`; see [HPCC](#hpcc). |
+| `congestion_control` | no | `"dcqcn"` (the default), `"none"`, `"swift"`, `"hpcc"` or `"nscc"`, in lowercase. Include the table named after the controller, such as `[flow.traffic.nscc]`. With `"none"`, omit all controller tables. |
 | `retransmit_timeout_ns` | yes | The initial retransmission timeout in nanoseconds. Selective recovery doubles it after each expiry. Swift adjusts it to the measured round trip. Other Go-back-N pairs keep it fixed. Only Go-back-N accepts `0` to turn it off. |
 | `recovery` | no | `"go_back_n"` (the default) or `"selective"`; see [Selective recovery](#selective-recovery). |
 | `reorder_packets` | with `"selective"` | Reorder window in packets, in `1..=32640`. A new packet is sent only inside this window above the first unacknowledged packet. Refused with `"go_back_n"`. |
@@ -343,7 +343,60 @@ reorder_packets = 64
 retry_limit = 8
 ```
 
-It needs a positive `retransmit_timeout_ns`, `ack_every_packets = 1`, `duplicate_ack = true` and an `ack_size_bytes` of at least `32`. It works with DCQCN and without congestion control, and is refused with Swift and HPCC. RoCE flows need it under [`Spray`](/docs/configuration/topology#per-packet-spraying).
+It needs a positive `retransmit_timeout_ns`, `ack_every_packets = 1`, `duplicate_ack = true` and an `ack_size_bytes` of at least `32`. It supports DCQCN, [NSCC](#nscc) and pairs without congestion control. Swift and HPCC require Go-back-N. RoCE flows need it under [`Spray`](/docs/configuration/topology#per-packet-spraying).
+
+### NSCC
+
+NSCC is Ultra Ethernet's sender-based congestion controller. Each RoCE queue pair paces at the slower of the two host link rates. Its congestion window limits the bytes in flight. To send any packet, including a repair or a short final packet, the sender needs room for one full MTU. The [selective recovery](#selective-recovery) reorder window also limits new packets.
+
+Use these tables in a RoCE flow. For a flow set, collective or collective set, replace the `flow` prefix with `flow_set`, `collective` or `collective_set`.
+
+```toml
+[flow.traffic.roce]
+congestion_control = "nscc"
+recovery = "selective"
+reorder_packets = 64
+retry_limit = 12
+retransmit_timeout_ns = 100_000
+
+[flow.traffic.nscc]
+base_rtt_ns = 5400
+```
+
+| Key in `traffic.nscc` | Meaning | Without trimming | With `switch.trim` |
+| --- | --- | --- | --- |
+| `base_rtt_ns` | Round trip of a full packet and its ACK on the longest unloaded path | Required | Required |
+| `target_qdelay_ns` | Target queueing delay | `base_rtt_ns` | Three quarters of `base_rtt_ns`, rounded down |
+| `qa_threshold_ns` | Delay above which quick adaptation can start | Four times `base_rtt_ns` | Off by default. A trim NACK can still trigger it. |
+
+Include serialization through the last bit of the data and the returning ACK in `base_rtt_ns`. Samples can only lower the estimate. A value set too low makes ordinary transit time look like queueing. Choose a timeout longer than the slowest expected round trip, including time spent waiting for a paused link or a busy card. One expiry can charge an entire window as lost.
+
+The three values are positive integers in nanoseconds. The base and target must each fit in 32 bits, including a computed target. The maximum window starts at 1.5 bandwidth-delay products, rounded down with a floor of one MTU, and must fit in 32 bits. The packet count and the rounded-up count of 256-byte units must each fit in 32 bits. Days also checks the bounds of intermediate products and the bytes a sender could transmit, including repairs. The simulation stop time must be at most `2^41 − 1` ns (about 36 minutes).
+
+**Marks and losses.** Select [marking at departure](/docs/configuration/switches#marking-at-departure) with `ecn_mark = "departure"` in a switch with an ECN ramp. This is the marking point assumed by Ultra Ethernet. The default arrival marking also runs. The sender computes delay from the ACK timestamp and reads the echoed ECN mark of the packet that triggered it. Below the target, an unmarked sample can increase the window proportionally. At or above the target, an unmarked sample earns a fair increase and a marked sample can reduce the window. With [trimming](/docs/configuration/switches#packet-trimming), a header returns a NACK that can start a repair before the timer expires.
+
+**Combinations.** NSCC requires its own table, selective recovery, a positive timeout, an ACK for each packet and the default duplicate replies. Omit other controller tables. Leave `window_bytes` at zero and `variable_window` at false. NSCC works with packet spraying, clear-to-send, and PFC without trimming. Fixed-rate and DCQCN pairs can share the scenario, subject to the trimming rule below. Link credits, HPCC, partitioned CUDA execution and ECMP manifest export are unsupported. ECMP routing itself works. Metal and CUDA also refuse a scenario that combines NSCC with Swift, PLB or TCP SACK.
+
+#### Three senders sharing a port
+
+In `configs/roce/nscc.toml`, three senders each send 128,000 bytes to the same host over 100 Gb/s links. The FIFO holds 24,000 bytes, or six full packets. The switch marks at departure. Completion is the first simulated time when all three senders have received a cumulative ACK through their last byte.
+
+| Controller | Trimming | Completion (ns) | Trim NACKs | Retransmissions |
+| --- | --- | ---: | ---: | ---: |
+| NSCC | On | 115,642 | 49 | 49 |
+| NSCC | Off | 192,408 | 0 | 50 |
+| DCQCN | Off | 130,761 | 0 | 58 |
+
+The first two runs isolate trimming. Both set `target_qdelay_ns = 4000` and `qa_threshold_ns = 21600` explicitly. The last two isolate the controller. **Selective DCQCN cannot use trimming.** Comparing the first and third rows changes both settings. These times describe this incast only.
+
+Run the example as written, then remove the `[switch.trim]` table for the second row. For the third, keep trimming off, change each `congestion_control` to `"dcqcn"` and replace each `[flow.traffic.nscc]` table with `[flow.traffic.dcqcn]` containing only `max_rate_gbps = 100.0`. The remaining [DCQCN settings](#dcqcn) take their defaults. The test `documented_incast_changes_only_trimming_and_controller` checks all three results.
+
+#### Differences from Ultra Ethernet 1.0.2
+
+- **Controller scope.** Days gives each pair a fresh controller, even when pairs share endpoints and a traffic class. Both adjustment clocks start at flow or stage release. The model omits receiver credits, receiver window penalties, TFC, CSIG, base-RTT probes, idle updates and eager-size estimates. Quick adaptation is enabled. Selective recovery already answers every in-window packet.
+- **Timing and units.** The packet size includes all bytes on the link. Days adds no extra 40 bytes. It uses the slower endpoint rate for both the bandwidth-delay product and the maximum window. It measures arrival at the last bit and subtracts the receiver's wait before sending its ACK in exact nanoseconds. An ACK supplies no round-trip sample if the packet is already acknowledged or the sender cannot identify which copy arrived. The receiver counts each fresh packet once and reports cumulative bytes rounded up to 256-byte units without wrapping. It omits the out-of-order count.
+- **Loss accounting.** One timer covers a pair. Each expiry charges only newly queued repairs. A trim is the only reason for a NACK. Another NACK for an already queued repair has no effect. If an ACK cancels a pending repair, Days restores the bytes deducted on loss before applying the receive count. This avoids deducting them twice. Rounding alone can subtract up to 255 extra bytes, so the count can be negative.
+- **Arithmetic and ties.** Assignments round down. The proportional gain and average delay use 16 fractional bits. The average starts at zero and weights each sample by 1/80. A delay below 1,000 ns counts as near zero. A window with exactly one MTU free allows a send. A timeout alone does not trigger quick adaptation. A fair increase leaves fast increase mode unchanged.
 
 ### HPCC
 
@@ -427,7 +480,7 @@ Run `cargo run --release --bin days -- configs/roce/plb.toml --engine scalar --o
 
 ### Without congestion control
 
-`congestion_control = "none"` in `[flow.traffic.roce]` gives a queue pair no rate controller. The key takes `"dcqcn"` (the default: the queue pair described above), `"none"`, [`"swift"`](#swift) or [`"hpcc"`](#hpcc), in lowercase, and every `[*.traffic.roce]` table accepts it: `flow`, `flow_set`, `collective` and `collective_set`. The collective tables refuse `"swift"`. The AICB adapter does not expose it: `[workload.aicb]` requires `CC_MODE 1` and writes a DCQCN table for every queue pair (see [Workloads](/docs/configuration/workloads)).
+`congestion_control = "none"` gives a queue pair no rate controller. Use this setting in the `traffic.roce` table of a flow, flow set, collective or collective set. All four also support the default `"dcqcn"`, [HPCC](#hpcc) and [NSCC](#nscc). Only flows and flow sets support [Swift](#swift). The AICB adapter requires `CC_MODE 1` and writes a DCQCN table for every queue pair (see [Workloads](/docs/configuration/workloads)).
 
 A pair without congestion control has no `[flow.traffic.dcqcn]` table. It sends at the rate of its source host's link, which is `switch.port_rate`, or the NIC rate on the [Spectrum-X](/docs/configuration/topology#spectrum-x) topology.
 

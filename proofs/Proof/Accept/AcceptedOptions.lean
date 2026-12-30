@@ -113,7 +113,7 @@ theorem Accepted.sized (a : Accepted HPCC SPRAY SWIFT TRIM im last) {s : image.H
   | some x =>
     unfold Asked at asked
     rw [kind] at asked
-    have := AttemptRows.recorded (asked.2 x _ look').1
+    have := AttemptRows.recorded (asked.2 _ _ look').1
     exact ⟨this.1.1, this.1.2.1, this.2⟩
 
 /-- **A RoCE data packet of the image was made as one attempt**: one MTU from its start, or the rest of the flow. -/
@@ -123,14 +123,14 @@ theorem Accepted.placed (a : Accepted HPCC SPRAY SWIFT TRIM im last) {q : Packet
   have check := a.fit q mq s ms g mg flow
   rw [data] at check
   obtain ⟨r, kind⟩ : ∃ r, g.kind = .Roce r := by
-    rcases check with ⟨_, f, arg, peer, _, run⟩ | ⟨record, receiver, trim, run⟩
+    rcases check with ⟨_, f, arg, peer, _, run⟩ | ⟨record, receiver, trim, first, ack, run⟩
     · unfold validate.qp.packet at run
       cases kind : g.kind <;> rw [kind] at run <;> first | exact ⟨_, rfl⟩ | exact nomatch Start.same run
     · unfold validate.selective.packet at run
       cases kind : g.kind <;> rw [kind] at run <;> first | exact ⟨_, rfl⟩ | exact nomatch Start.same run
   have sized := a.sized ms mg kind
   refine ⟨r, kind, ?_⟩
-  rcases check with ⟨_, f, arg, peer, _, run⟩ | ⟨record, receiver, trim, run⟩
+  rcases check with ⟨_, f, arg, peer, _, run⟩ | ⟨record, receiver, trim, first, ack, run⟩
   · obtain ⟨sent, size⟩ := AttemptRows.placed_go_back_n kind data run
     exact ⟨sent.trans_le sized.2.2, size⟩
   · exact AttemptRows.placed kind data sized.1 run

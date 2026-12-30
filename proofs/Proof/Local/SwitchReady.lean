@@ -509,16 +509,38 @@ variable {S : Bool} {c c' : alloc.vec.Vec event.Event} {m : Node} {g' l' k k' : 
 /-- A packet that this call may take into service: it waited at the switch when the call began. -/
 abbrev Departs (A : Owned) (o : State × State) (d : Packet) : Prop := A.stamped d.id.val ∧ packets o.2 d.id.val ≠ none
 
-/-- The start reads once from the packet whether it brings SACK blocks. -/
-theorem kind_sort (p : Packet) : aqm_trace.packet_kind.match_1 (fun _ => Result (image.PacketKind × Bool)) p.kind
-    (fun _ => ok (image.PacketKind.Data, false)) (fun _ => ok (image.PacketKind.Feedback, false)) (fun _ => ok (p.kind, false))
-    (fun _ => ok (p.kind, false)) (fun _ => ok (p.kind, false)) (fun _ => ok (p.kind, false)) (fun _ => ok (p.kind, false)) (fun _ => ok (p.kind, false))
-    (fun _ => ok (image.PacketKind.RocePacingTimer, false)) (fun _ => ok (image.PacketKind.StageNotify, false)) (fun _ => ok (p.kind, false))
-    (fun _ => ok (p.kind, false)) (fun _ => ok (p.kind, false)) (fun _ => ok (p.kind, false)) (fun _ => ok (p.kind, false)) (fun _ => ok (p.kind, false))
-    (fun _ => ok (p.kind, false)) (fun _ => ok (image.PacketKind.SwiftPacingTimer, false)) (fun _ => ok (image.PacketKind.SwiftDrainTimer, false))
-    (fun _ => ok (p.kind, false)) (fun _ => ok (p.kind, false)) (fun _ => ok (p.kind, false)) (fun _ => ok (image.PacketKind.HpccPacingTimer, false))
-    (fun _ => ok (p.kind, false)) (fun _ => ok (p.kind, false)) (fun _ => ok (p.kind, true)) =
-      ok (p.kind, HostArm.SackTable.carries p.kind) := by
+/-- The packet test in the generated switch. Keep the unit constructors
+    explicit, since the code returns them together with the SACK bit. -/
+def serviceKind (p : Packet) : Result (image.PacketKind × Bool) :=
+  match p.kind with
+  | .Data => ok (.Data, false)
+  | .Feedback => ok (.Feedback, false)
+  | .TcpData _ => ok (p.kind, false)
+  | .TcpAck _ => ok (p.kind, false)
+  | .Pfc _ => ok (p.kind, false)
+  | .RoceData _ => ok (p.kind, false)
+  | .RoceAck _ => ok (p.kind, false)
+  | .RoceNack _ => ok (p.kind, false)
+  | .RocePacingTimer => ok (.RocePacingTimer, false)
+  | .StageNotify => ok (.StageNotify, false)
+  | .CreditReturn _ => ok (p.kind, false)
+  | .RoceSelectiveAck _ => ok (p.kind, false)
+  | .RoceSelectiveNack _ => ok (p.kind, false)
+  | .SwiftData _ => ok (p.kind, false)
+  | .SwiftAck _ => ok (p.kind, false)
+  | .SwiftNack _ => ok (p.kind, false)
+  | .SwiftResourceNack _ => ok (p.kind, false)
+  | .SwiftPacingTimer => ok (.SwiftPacingTimer, false)
+  | .SwiftDrainTimer => ok (.SwiftDrainTimer, false)
+  | .HpccData _ => ok (p.kind, false)
+  | .HpccAck _ => ok (p.kind, false)
+  | .HpccNack _ => ok (p.kind, false)
+  | .HpccPacingTimer => ok (.HpccPacingTimer, false)
+  | .RoceTrimmed _ => ok (p.kind, false)
+  | .RoceNsccAck _ => ok (p.kind, false)
+  | .TcpSackAck _ => ok (p.kind, true)
+
+theorem kind_sort (p : Packet) : serviceKind p = ok (p.kind, HostArm.SackTable.carries p.kind) := by
   rcases p with ⟨_, _, _, _, kind⟩
   cases kind <;> rfl
 

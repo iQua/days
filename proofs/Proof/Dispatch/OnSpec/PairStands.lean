@@ -1,14 +1,16 @@
 import Proof.Dispatch.Recorded
 import Proof.Dispatch.Unrecorded
 import Proof.Selective.Admission
+import Proof.Nscc.Holds
 import Proof.Hpcc.State
 import Proof.Swift.State
 
 /-! # A queue pair between two of its steps
 
-A queue pair uses Go-back-N, selective recovery, HPCC or Swift. For each of the four, the folder of the transport says what
+A queue pair uses Go-back-N, selective recovery with or without NSCC, HPCC or Swift. For each transport its folder says what
 holds of a sender between two of its steps (`Stands` in `Proof/Roce`, `Proof/Selective`, `Proof/Hpcc` and `Proof/Swift`).
-`PairStands` puts them together. `PairFresh` is a pair whose collective stage has not started: it has sent nothing, and it
+`PairStands` puts them together. For NSCC this part tracks the two rows. `Nscc.Known` also relates
+them to a history, carried separately through the run. `PairFresh` is a pair whose collective stage has not started: it has sent nothing, and it
 starts with the first tick that the stage gives it. -/
 
 namespace DispatchProof.OnSpec
@@ -32,7 +34,9 @@ theorem QueuePair.of_waits {g : image.FlowGeneratorState} {b : Bool} (waits : sc
     (`hpcc_anew`). -/
 inductive PairStands (sel : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop
   | goBackN {r} (record : recordFor sel g.flow = none) (stands : RoceProof.Stands g r)
-  | selective {r s} (record : recordFor sel g.flow = some s) (stands : SelectiveProof.Stands g r s)
+  | selective {r s} (record : recordFor sel g.flow = some s) (plain : controlFor sel g.flow = none)
+      (stands : SelectiveProof.Stands g r s)
+  | nscc {r s n} (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s) (control : controlFor sel g.flow = some n)
   | hpcc {q} (stands : HpccProof.Stands 0 g q [])
   | swift {q} (stands : SwiftProof.Stands g q)
 
@@ -52,7 +56,8 @@ variable {sel sel' : Option roce_selective.HostSelectiveRoceState} {g : image.Fl
 theorem PairStands.pair (stands : PairStands sel g) : QueuePair g := by
   cases stands with
   | goBackN _ s => exact .inl ⟨_, s.kind⟩
-  | selective _ s => exact .inl ⟨_, s.kind⟩
+  | selective _ _ s => exact .inl ⟨_, s.kind⟩
+  | nscc kind => exact .inl ⟨_, kind⟩
   | hpcc s => exact .inr (.inl ⟨_, s.kind⟩)
   | swift s => exact .inr (.inr ⟨_, s.kind⟩)
 
@@ -64,10 +69,17 @@ theorem PairFresh.pair (fresh : PairFresh sel g) : QueuePair g := by
   | swift kind => exact .inr (.inr ⟨_, kind⟩)
 
 /-- A step of another pair leaves the record of this one. -/
-theorem PairStands.beside (stands : PairStands sel g) (same : recordFor sel' g.flow = recordFor sel g.flow) : PairStands sel' g := by
+theorem PairStands.beside (stands : PairStands sel g) (same : recordFor sel' g.flow = recordFor sel g.flow)
+    (shape : (controlFor sel' g.flow).isSome = (controlFor sel g.flow).isSome) : PairStands sel' g := by
   cases stands with
   | goBackN record s => exact .goBackN (same.trans record) s
-  | selective record s => exact .selective (same.trans record) s
+  | selective record plain s =>
+    rw [plain] at shape
+    exact .selective (same.trans record) (Option.isNone_iff_eq_none.mp (Option.isSome_eq_false_iff.mp shape)) s
+  | nscc kind record control =>
+    rw [control] at shape
+    obtain ⟨_, next⟩ := Option.isSome_iff_exists.mp shape
+    exact .nscc kind (same.trans record) next
   | hpcc s => exact .hpcc s
   | swift s => exact .swift s
 
@@ -103,13 +115,27 @@ inductive CanSend (sel : Option roce_selective.HostSelectiveRoceState) (g : imag
       (sends : LeanGuard.Days.Roce.need (RoceProof.senderConfig r) (RoceProof.rate r) (RoceProof.senderState g r) = .send)
   | selective {r s} (stands : SelectiveProof.Stands g r s) (record : recordFor sel g.flow = some s)
       (sends : SelectiveSpec.need (SelectiveProof.conf r s) (RoceProof.rate r) (SelectiveProof.selectiveSenderState g r s) = .send)
+  | nscc {r s n} (kind : g.kind = .Roce r) (record : recordFor sel g.flow = some s) (control : controlFor sel g.flow = some n)
+      (waits : scalar.card.waits g = ok true)
+      (sends : ∀ {bytes budget q}, NsccProof.Holds g r s n bytes budget q →
+        NsccSpec.need (SelectiveProof.conf r s) (NsccProof.configOf n.config) q = .send)
   | hpcc {q} (stands : HpccProof.Stands 0 g q []) (sends : (HpccProof.senderOf g q []).need (HpccProof.flowOf q) = .send)
   | swift {q} (stands : SwiftProof.Stands g q) (sends : SwiftSpec.need (SwiftProof.senderConfigOf q) (SwiftProof.senderOf g q) = .send)
+
+/-- The card reads the waiting bit of the same recovery pacer. -/
+theorem nscc_waiting {r s n bytes budget q} (h : NsccProof.Holds g r s n bytes budget q)
+    (waits : scalar.card.waits g = ok true) : q.recovery.pacer = .waiting := by
+  rw [h.stands.recovery]
+  unfold scalar.card.waits at waits
+  rw [h.kind] at waits
+  cases armed : r.pacer_armed <;> cases status : g.next_emission.status <;> cases ended : s.exhausted <;>
+    simp [SelectiveProof.selectiveSenderState, CardProof.pacerOf, armed, status, ended, CardProof.status_eq, CardProof.statusOf] at waits ⊢
 
 theorem PairStands.can_send (stands : PairStands sel g) (waits : scalar.card.waits g = ok true) : CanSend sel g := by
   cases stands with
   | goBackN record s => exact .goBackN s record (s.can_send (by simpa [s.waits] using waits))
-  | selective record s => exact .selective s record (s.can_send (by simpa [s.waits] using waits))
+  | nscc kind record control => exact .nscc kind record control waits fun h => h.can_send (nscc_waiting h waits)
+  | selective record _ s => exact .selective s record (s.can_send (by simpa [s.waits] using waits))
   | hpcc s => exact .hpcc s (s.can_send (by simpa [s.waits] using waits))
   | swift s => exact .swift s (s.can_send (by simpa [s.waits] using waits))
 

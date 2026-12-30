@@ -86,11 +86,11 @@ theorem roce_questioned {stop : U64} {selective : Option roce_selective.HostSele
 /-- `Attended`, with the engine's search for each record. -/
 theorem received_of {im : Image} (receivers : ∀ h ∈ im.host_states.val, ∀ state, h.roce_selective = some state →
       ∀ p ∈ state.receivers.val, ∃ h' ∈ im.host_states.val, ∃ g ∈ h'.generators.val, ∃ r s, g.flow = p.flow ∧ g.kind = .Roce r ∧
-        (∃ back, scalar.selective.find_sender_mut h'.roce_selective g.flow = ok (some s, back)) ∧
+        scalar.selective.find_sender h'.roce_selective g.flow = ok (some s) ∧
         validate.selective.receiver r s p = ok (.Ok ())) : Attended im := by
   intro h mh state has p mp
-  obtain ⟨h', mh', g, mg, r, s, flow, kind, ⟨_, look⟩, run⟩ := receivers h mh state has p mp
-  exact ⟨h', mh', g, mg, r, s, flow, kind, HostArm.recordFor_some look, run⟩
+  obtain ⟨h', mh', g, mg, r, s, flow, kind, look, run⟩ := receivers h mh state has p mp
+  exact ⟨h', mh', g, mg, r, s, flow, kind, HostArm.recordFor_of look, run⟩
 
 /-- `ConstantsAll` from the checks of each sender. A sender has another kind, or it has a stage, or its three checks return. -/
 theorem constants_of {im : Image} (each : ∀ h ∈ im.host_states.val, ∀ x ∈ h.generators.val.zipIdx,
@@ -171,7 +171,7 @@ theorem carded_of {im : Image}
       (∀ c ∈ l.paused_by_controller.val, c.entries = []) ∧ (∀ w ∈ l.waiting.val, w.entries = []) ∧ l.next = 0#usize)
     (bare : ∀ s ∈ im.host_states.val, s.pfc = none → ∀ g ∈ s.generators.val, validate.card.takes_part g.kind = ok false)
     (scheduled : ∀ s ∈ im.host_states.val, ∀ x ∈ s.generators.val.zipIdx, ∃ record, scalar.selective.find_sender s.roce_selective x.1.flow = ok record ∧
-      Scheduled im.stop_time_ns x.1 record (gated (stageAt s.stages.val x.2)))
+      Scheduled im.stop_time_ns s.roce_selective x.1 record (gated (stageAt s.stages.val x.2)))
     (quiet : ∀ s ∈ im.host_states.val, s.pfc.isSome → ∀ x ∈ s.generators.val.zipIdx,
       validate.card.waits_in (reads (classOf im)) x.1 (stageAt s.stages.val x.2) s.roce_selective () = ok none) : Carded im where
   ascending s ms l is c mem := by simp [SwitchArm.Ascending, (still s ms l is).1 c mem]
@@ -205,10 +205,10 @@ theorem swift_questioned {stop : U64} {selective : Option roce_selective.HostSel
   exact ⟨⟨_, config⟩, state⟩
 
 /-- `Scheduled` for a Swift sender with a tick to come and no packet on its way. -/
-theorem swift_scheduled {stop : U64} {g : image.FlowGeneratorState} {q} {record : Option roce_selective.RoceSelectiveSenderState} {off : Bool}
+theorem swift_scheduled {stop : U64} {sel} {g : image.FlowGeneratorState} {q} {record : Option roce_selective.RoceSelectiveSenderState} {off : Bool}
     (kind : g.kind = .Swift q) (token : Packet)
     (run : RustSwift.validate.swift.validate_sender_timers g q off (some token) 1#usize 0#u64 0#u64 stop = ok (.Ok ())) :
-    Scheduled stop g record off := by
+    Scheduled stop sel g record off := by
   unfold Scheduled
   rw [kind]
   exact ⟨_, _, _, _, run⟩
@@ -255,6 +255,14 @@ theorem questioned : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.
          refine ⟨by compute, by compute, by compute, by compute, by compute, _, by compute; rfl, ?_, by simp⟩
          compute))
 
+/-- Read both parts of a selective sender before evaluating the generated
+    need function. A Go-back-N pair calls its own function directly. -/
+macro "read_need" : tactic => `(tactic| (
+  simp (config := {failIfUnchanged := false}) [selectiveNeed, HostArm.controlFor,
+    SelectiveProof.controlOf, SelectiveProof.tableOf, SelectiveProof.entry]
+  compute
+  rfl))
+
 set_option hygiene false in
 /-- `Carded`, for an image in which each queue pair whose stage has started has a tick to come. -/
 macro "carded_premise" : command => `(
@@ -278,8 +286,10 @@ theorem carded : Carded compiled := by
       refine ⟨_, by compute; rfl, ?_⟩
       first
         | (unfold Scheduled; trivial)
-        | (unfold Scheduled; refine ⟨_, 1#usize, by compute; rfl, ?_⟩; compute [gated, stageAt, one_tick, no_bits, first_word, first_bit]; done)
-        | (unfold Scheduled; refine ⟨_, 0#usize, by compute; rfl, ?_⟩; compute [gated, stageAt, no_tick]; done)
+        | (unfold Scheduled; refine ⟨_, 1#usize, by read_need, ?_⟩
+           compute [gated, stageAt, one_tick, no_bits, first_word, first_bit]; done)
+        | (unfold Scheduled; refine ⟨_, 0#usize, by read_need, ?_⟩
+           compute [gated, stageAt, no_tick]; done)
         | (unfold Scheduled; intro _; refine ⟨_, by compute; rfl, ?_⟩; compute; done)
         | (unfold Scheduled; intro off; simp [gated, stageAt] at off; done)
         | (refine swift_scheduled rfl packets[0] ?_; swift_check [compiled, packets, gated, stageAt]; done)
@@ -326,7 +336,7 @@ theorem received : Attended compiled := by
          obtain rfl := Option.some.inj has
          each []
          all_goals
-           sender_found (⟨_, _, rfl, rfl, ⟨_, by compute; exact ⟨rfl, rfl⟩⟩, by compute [no_bits, first_word, first_bit]⟩))
+           sender_found (⟨_, _, rfl, rfl, by compute; rfl, by compute [no_bits, first_word, first_bit]⟩))
 theorem vetted : OnSpec.Vetted compiled := by
   first
     | (apply vetted_of; each [HostArm.receiversOf, HostArm.tcpRows]; done)
@@ -397,7 +407,7 @@ theorem bound : Bound compiled := by
            refine ⟨?_, ?_, ?_⟩
            · first
                | (simp [validate.qp.mode, not_none]; done)
-               | (compute [none_none, half, lit_sat, last_u64]; done)
+               | (compute [half, lit_sat, last_u64]; done)
            · compute [half, lit_sat]
            · unfold validate.dcqcn.controller_state
              compute [half, lit_sat])

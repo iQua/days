@@ -27,7 +27,8 @@ def portIn (input : RoleState (family (Role Kept)) .host) : TcpBurst.Port where
 /-- **The host after the starts**: its senders, stages and index, and its sending side. -/
 def Kept.after (rest : Kept) (slot : stage_index.HostStageSlot) (c : Board) : Kept :=
   { rest with
-    state := { rest.state with generators := c.senders, stages := c.stages, next_payload_seq := c.next, sourced_packets := c.port.sourced,
+    state := { rest.state with generators := c.senders, stages := c.stages, roce_selective := c.pairs,
+                                 next_payload_seq := c.next, sourced_packets := c.port.sourced,
                                  tcp_receivers := rescored c.port.boards rest.state.tcp_receivers }
     index := some { slot with index := c.index }, segments := c.port.sent.entries }
 

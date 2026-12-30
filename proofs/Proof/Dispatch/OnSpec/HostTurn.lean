@@ -17,24 +17,7 @@ variable {sel : Option roce_selective.HostSelectiveRoceState} {g : image.FlowGen
 
 /-- The two look-ups of the engine find the same record. -/
 theorem looks_record {flow : event.FlowId} {found} (look : scalar.selective.find_sender sel flow = ok found) :
-    recordFor sel flow = found := by
-  have ⟨_, borrow⟩ : ∃ back, scalar.selective.find_sender_mut sel flow = ok (found, back) := by
-    unfold scalar.selective.find_sender at look
-    unfold scalar.selective.find_sender_mut
-    cases sel with
-    | none => cases same look; exact ⟨_, rfl⟩
-    | some state =>
-      obtain ⟨o, position, look⟩ := bound look
-      simp only [position, bind_ok]
-      cases o with
-      | none => cases same look; exact ⟨_, rfl⟩
-      | some position =>
-        obtain ⟨s, at', look⟩ := bound look
-        cases same look
-        simp [Slice.index_mut_usize, at']
-  cases found with
-  | none => exact recordFor_none borrow
-  | some s => exact recordFor_some borrow
+    recordFor sel flow = found := recordFor_of look
 
 /-! ## The credits of the packet -/
 
@@ -65,7 +48,7 @@ theorem PairFrames.fits {c : scalar.host.pair.Context} {link : image.LinkDescrip
       congrArg (·.2.bytes) step.step
     rw [show o.packet = _ from step.data]
     exact size.trans_le price
-  | @selective r s _ _ _ _ packet kind some' _ step =>
+  | @selective r s _ _ _ _ packet kind some' _ step plain =>
     obtain rfl := record.symm.trans some'
     obtain ⟨ordinal, finds, price⟩ := CreditProof.selective_price kind look priced
     have price := price.fits enough
@@ -73,7 +56,8 @@ theorem PairFrames.fits {c : scalar.host.pair.Context} {link : image.LinkDescrip
     | goBackN no => cases some'.symm.trans no
     | hpcc h => cases kind.symm.trans h.kind
     | swift h => cases kind.symm.trans h.kind
-    | selective is h =>
+    | nscc _ _ control => cases control.symm.trans plain
+    | selective is _ h =>
       cases kind.symm.trans h.kind
       cases some'.symm.trans is
       obtain ⟨ordinal', finds', value⟩ := SelectiveProof.next_ordinal_refines (ackSize := LeanGuard.Days.RoceSelective.minAckSizeBytes) h.inv h.cursor
@@ -91,13 +75,23 @@ theorem PairFrames.fits {c : scalar.host.pair.Context} {link : image.LinkDescrip
           split_ifs <;> rfl
         rw [show o.packet = _ from step.data]
         exact size.trans_le price
+  | nscc kind some' _ _ call =>
+    obtain rfl := record.symm.trans some'
+    obtain ⟨ordinal, finds, price⟩ := CreditProof.selective_price kind look priced
+    obtain ⟨packet, ord, made, chosen, _, sized⟩ := Sizes.selective_frame call
+    cases same (finds.symm.trans chosen)
+    have size : o.packet.size_bytes = packet.bytes :=
+      congrArg (·.size_bytes) (same made).symm
+    rw [size, Sizes.ordinal_size sized]
+    exact price.fits enough
   | @hpcc q kind _ step =>
     obtain ⟨_, _, packet, wire, step⟩ := step []
     have wire' : q.pacer.mtu_bytes.val + q.int_wire_bytes.val ≤ U64.max := by
       cases stands with
       | hpcc h => cases kind.symm.trans h.kind; have := h.flow.wire; rw [U64.max_eq]; exact this
       | goBackN _ h => cases kind.symm.trans h.kind
-      | selective _ h => cases kind.symm.trans h.kind
+      | selective _ _ h => cases kind.symm.trans h.kind
+      | nscc k => cases kind.symm.trans k
       | swift h => cases kind.symm.trans h.kind
     have more : q.next_psn.val < q.pacer.total_bytes.val := by
       have filled : 0 < HpccSpec.packetPayloadBytes q.pacer.mtu_bytes.val q.pacer.total_bytes.val q.next_psn.val :=

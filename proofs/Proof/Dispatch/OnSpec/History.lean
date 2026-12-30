@@ -1,0 +1,114 @@
+import Proof.Dispatch.OnSpec.HistoryClock
+import Proof.Dispatch.HostCase
+
+/-! # One history through a whole execution
+
+A protocol chooses what to remember at a host and on a packet, and what
+constitutes its step. Only the acting LP needs a local proof. The other LPs
+keep their states. Their facts and the packets already in flight are carried
+forward to the enlarged history. There is no FIFO or delivery hypothesis. -/
+
+namespace DispatchProof.OnSpec
+
+open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
+open Model Completion SwitchArm HostArm Assembly
+
+variable {H M A Y X : Type} {r : Setting H M A Y} {s t : MachineState Rows} {f : Frame Rows}
+
+/-- The contents on the link, including any CE bit set at departure. -/
+def Carries (r : Setting H M A Y) (e : DaysExecutor.Event) (p : image.PacketDescriptor) : Prop :=
+  ∃ time, r.values.content e.payload e.target = some (time, p)
+
+/-- `onWire` applies to arrivals and to packets waiting at a switch.
+    `atHost` also sees the host queue, before any stamp at service. -/
+structure History (X : Type) where
+  atHost : MachineState Rows → X → NodeDescriptor → RoleState Rows .host → Prop
+  onWire : X → image.PacketDescriptor → Prop
+  record : X → Frame Rows → X → Prop
+  beside : ∀ {s t f h h' n st}, Crossing r s f t → record h f h' → n ≠ f.node →
+    atHost s h n st → atHost t h' n st
+  later : ∀ {f h h' p}, record h f h' → onWire h p → onWire h' p
+
+namespace History
+
+variable {C : History (r := r) X} {h h' : X}
+
+def localAt (C : History (r := r) X) (s : MachineState Rows) (h : X) :
+    (n : NodeDescriptor) → RoleState Rows n.kind → Prop
+  | ⟨id, .host, slot⟩, st => C.atHost s h ⟨id, .host, slot⟩ st
+  | ⟨_, .switch, _⟩, st => ∀ time p, some (time, p) ∈ st.privateState.waiting → C.onWire h p
+
+/-- All the witnesses at one cut. -/
+structure At (C : History (r := r) X) (s : MachineState Rows) (h : X) : Prop where
+  nodes : ∀ n ∈ r.image.nodes, C.localAt s h n (s.localState n)
+  links : ∀ e ∈ s.pending, e.kind = .remoteArrival → ∀ p, Carries r e p → C.onWire h p
+
+/-- The three obligations of one call. The protocol supplies the row of
+    this flow or a step beside it, the state it writes, and any new packets. -/
+structure Advances (C : History (r := r) X) (t : MachineState Rows) (h : X) (f : Frame Rows) (h' : X) : Prop where
+  record : C.record h f h'
+  here : C.localAt t h' f.node f.result.nextState
+  sends : ∀ e ∈ f.result.children, e.kind = .remoteArrival → ∀ p, Carries r e p → C.onWire h' p
+
+theorem At.input (a : C.At s h) (step : Crossing r s f t) : C.localAt s h f.node f.input :=
+  step.input.symm ▸ a.nodes _ step.member
+
+theorem At.arrives {a : Raw} {mark : Bool} {p : image.PacketDescriptor} (old : C.At s h)
+    (live : wire a mark ∈ s.pending) (remote : a.kind = .RemoteArrival) (came : Brings r.values.content a p) :
+    C.onWire h p :=
+  old.links _ live (by change kind a.kind = _; rw [remote]; rfl) _ came
+
+theorem Advances.keeps (step : Crossing r s f t) (a : C.At s h) (move : C.Advances t h f h') : C.At t h' := by
+  constructor
+  · intro n mem
+    by_cases same : n = f.node
+    · subst n; rw [step.here]; exact move.here
+    rw [step.away _ same]
+    have old := a.nodes n mem
+    obtain ⟨id, role, slot⟩ := n
+    cases role with
+    | host => exact C.beside step move.record same old
+    | switch => exact fun time p inside => C.later move.record (old time p inside)
+  · intro e mem remote p carried
+    rcases step.sent mem with child | was
+    · exact move.sends e child remote p carried
+    · exact C.later move.record (a.links e was remote p carried)
+
+/-- Consecutive rows share the same history and machine state at the cut. -/
+inductive Trace (C : History (r := r) X) :
+    MachineState Rows → X → List (Frame Rows) → MachineState Rows → X → Prop
+  | done {s : MachineState Rows} {h : X} (atEnd : C.At s h) : Trace C s h [] s h
+  | next {s t u : MachineState Rows} {h h' last : X} {f : Frame Rows} {fs : List (Frame Rows)} (atStart : C.At s h) (step : Crossing r s f t) (move : C.Advances t h f h')
+      (tail : Trace C t h' fs u last) : Trace C s h (f :: fs) u last
+
+theorem Trace.atEnd {fs} (tr : C.Trace s h fs t h') : C.At t h' := by
+  induction tr with
+  | done last => exact last
+  | next _ _ _ _ ih => exact ih
+
+theorem Trace.each {fs} (tr : C.Trace s h fs t h') : ∀ f ∈ fs, ∃ u v i j, C.At u i ∧ Crossing r u f v ∧ C.Advances v i f j ∧ C.At v j := by
+  induction tr with
+  | done => simp
+  | next a step move _ ih =>
+    intro g mem
+    rcases List.mem_cons.mp mem with rfl | mem
+    · exact ⟨_, _, _, _, a, step, move, move.keeps step a⟩
+    · exact ih g mem
+
+/-- The single induction used for any protocol that needs history. -/
+theorem follow {body : Body Rows} {cut : Option Nat} {fs : List (Frame Rows)}
+    (stop : r.image.stopTimeNs = r.net.stop_time_ns.val)
+    (calls : Through (Across r.image body r.shape cut) s fs t)
+    (start : C.At s h)
+    (advance : ∀ f ∈ fs, ∀ {s t h}, Crossing r s f t → C.At s h → ∃ h', C.Advances t h f h') :
+    ∃ last, C.Trace s h fs t last := by
+  induction calls generalizing h with
+  | done => exact ⟨_, .done start⟩
+  | next head _ ih =>
+    have step := crossing stop head
+    obtain ⟨_, move⟩ := advance _ List.mem_cons_self step start
+    obtain ⟨_, tail⟩ := ih (move.keeps step start) (fun f mem => advance f (List.mem_cons_of_mem _ mem))
+    exact ⟨_, .next start step move tail⟩
+
+end History
+end DispatchProof.OnSpec

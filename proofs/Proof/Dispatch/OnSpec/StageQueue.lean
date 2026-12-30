@@ -92,7 +92,7 @@ theorem Launched.bursts {t t' : Tables} {ms : List Begun} (all : Launched net no
     ∀ d ∈ ms.flatMap Begun.burst, ¬W d.flow := by
   induction all with
   | done => simp
-  | @more t t' m ms p g s port first sender stage launch rest ih =>
+  | @more t t' m ms p g s port _ first sender stage launch _ rest ih =>
     obtain ⟨⟨_, own⟩, kept⟩ := launch.queued
     intro d mem
     rw [List.flatMap_cons] at mem
@@ -108,7 +108,7 @@ theorem Launched.tame {t t' : Tables} {ms : List Begun} (all : Launched net node
     (old : Tame W t.port.queue.2) : Tame W t'.port.queue.2 := by
   induction all with
   | done => exact old
-  | @more t t' m ms p g s port first sender stage launch rest ih =>
+  | @more t t' m ms p g s port _ first sender stage launch _ rest ih =>
     obtain ⟨⟨queue, own⟩, kept⟩ := launch.queued
     refine ih (quiet.set p fun t is => ?_) ?_
     · obtain ⟨flow, t0, kind⟩ := kept t is
@@ -400,7 +400,7 @@ theorem Adds.replies (now : OccursAt net slot input.privateState.rest) (one : On
     rcases how with ⟨_, g, found, at', one', rfl, _⟩ | ⟨_, _, rfl, _⟩ <;> exact ⟨tame, rfl⟩
   | roceFeedback => exact .pairs awake tame (pair_plans now one joined told old quiet .inl does)
   | selectiveData =>
-    obtain ⟨packet, _, sel, _, _, _, _, _, _, reply, _, _, _, _, _, out, i, ms, c, _, brings, data, _, _, _, _, _, _, carries, index, rfl, starts, rfl, _⟩ := does
+    obtain ⟨packet, _, _, _, _, _, _, _, _, _, reply, _, _, _, _, _, out, i, ms, c, _, brings, data, _, _, _, _, _, carries, index, rfl, starts, rfl, _⟩ := does
     have table := arrived_table starts
     rw [own'] at starts
     refine .fed index (tame.answered fun r is => ?_) tcps (starts.feeds (hosted_after now one joined index rfl rfl) old.senders rfl) table
@@ -578,8 +578,8 @@ theorem Adds.step (now : OccursAt r.net slot input.privateState.rest) (one : One
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩
     exact ⟨tame, rfl⟩
   cases h with
-  | HostTxReady => exact .wakes (write := fun _ d => d) tame (by rw [writing_none rfl]; exact call)
-  | SwitchTxReady => exact .wakes (write := fun _ d => d) tame (by rw [writing_none rfl]; exact call)
+  | HostTxReady => exact .wakes (write := fun _ d => d) tame (by rw [writing_none]; exact call)
+  | SwitchTxReady => exact .wakes (write := fun _ d => d) tame (by rw [writing_none]; exact call)
   | HostTxComplete => exact complete call
   | SwitchTxComplete => exact complete call
   | HostPacketArrival =>

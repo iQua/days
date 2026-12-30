@@ -38,7 +38,7 @@ structure Trimmed (im : Image) (config : Option trim.TrimConfig) : Prop where
     ∀ origin ∈ im.nodes.val, origin.id = e.key.origin_node → validate.trim.arrives q origin.kind e.target f.target = ok true
   /-- Rows of `validate_roce_packets`, for the packets that a port has cut. -/
   cuts : ∀ q ∈ im.initial_packets.val, ∀ h, q.kind = .RoceTrimmed h → ∃ s ∈ im.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧
-    ∃ record peer, scalar.selective.find_sender s.roce_selective g.flow = ok (some record) ∧ validate.selective.packet q g record peer config = ok (.Ok ())
+    ∃ record peer first ack, scalar.selective.find_sender s.roce_selective g.flow = ok (some record) ∧ validate.selective.packet q g record peer config first ack = ok (.Ok ())
 
 section
 variable {config : Option trim.TrimConfig}
@@ -66,7 +66,7 @@ theorem Trimmed.cut (t : Trimmed im config) (paced : ∀ s ∈ im.host_states.va
     ∃ s ∈ im.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧ (∃ record, scalar.selective.find_sender s.roce_selective g.flow = ok (some record)) ∧
       ∃ r c, g.kind = .Roce r ∧ config = some c ∧ h.psn.val < r.pacer.total_bytes.val ∧
       h.psn.val % r.pacer.mtu_bytes.val = 0 ∧ q.size_bytes.val = min c.size_bytes.val (r.pacer.total_bytes.val - h.psn.val) := by
-  obtain ⟨s, ms, g, mg, flow, record, peer, look, run⟩ := t.cuts q mq h is
+  obtain ⟨s, ms, g, mg, flow, record, peer, first, ack, look, run⟩ := t.cuts q mq h is
   obtain ⟨r, kind⟩ : ∃ r, g.kind = .Roce r := by
     unfold validate.selective.packet at run
     cases kind : g.kind <;> rw [kind] at run <;> first | exact ⟨_, rfl⟩ | exact nomatch same run

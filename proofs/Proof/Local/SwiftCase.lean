@@ -167,9 +167,9 @@ theorem start_case : ∃ g' l' c, Handles true false false (z queues) n₀ .Host
   obtain ⟨g', c, serial, told, plain⟩ := start_serial
   obtain ⟨l', c', local', _, sends⟩ := start_local
   have P := part₀ queues line₁
-  obtain ⟨rfl, y, moved, T, leaves⟩ := swift_ready_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl (by decide) (roots₀ _ own₀.1) (needless rfl) uncut nofun nofun serial local'
+  obtain ⟨rfl, y, moved, T, leaves⟩ := swift_ready_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl (by decide) (roots₀ _ own₀.1) (needless rfl) uncut nofun nofun (fun _ => rfl) serial local'
   cases (moved.handed T.whole).bare plain
-  obtain ⟨y, moved, Q⟩ := swift_ready_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) (fun q h => by rw [(serving sends q).mp h]; rfl) rfl rfl (by decide) (roots₀ _ own₀.1) (needless rfl) uncut nofun nofun serial local'
+  obtain ⟨y, moved, Q⟩ := swift_ready_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) (fun q h => by rw [(serving sends q).mp h]; rfl) rfl rfl (by decide) (roots₀ _ own₀.1) (needless rfl) uncut nofun nofun (fun _ => rfl) serial local'
   cases (moved.handed Q.whole).bare plain
   exact ⟨g', l', c, serial, local', by rw [told]; simp, (leaves 9 ((serving sends _).mpr rfl)).2, T.part, Q⟩
 
@@ -179,9 +179,9 @@ theorem frame_case : ∃ g' l' c, Handles true false false (z turns) n₀ .HostT
   obtain ⟨g', c, serial, told, plain⟩ := frame_serial
   obtain ⟨l', c', local', _, sends⟩ := frame_local
   have P := part₀ turns (line₀ (.inr rfl))
-  obtain ⟨rfl, y, moved, T, leaves⟩ := swift_ready_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl (by decide) (roots₀ _ own₀.2) (needless rfl) uncut nofun nofun serial local'
+  obtain ⟨rfl, y, moved, T, leaves⟩ := swift_ready_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl (by decide) (roots₀ _ own₀.2) (needless rfl) uncut nofun nofun (fun _ => rfl) serial local'
   cases (moved.handed T.whole).bare plain
-  obtain ⟨y, moved, Q⟩ := swift_ready_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) (fun q h => by rw [(serving sends q).mp h]; rfl) rfl rfl (by decide) (roots₀ _ own₀.2) (needless rfl) uncut nofun nofun serial local'
+  obtain ⟨y, moved, Q⟩ := swift_ready_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) (fun q h => by rw [(serving sends q).mp h]; rfl) rfl rfl (by decide) (roots₀ _ own₀.2) (needless rfl) uncut nofun nofun (fun _ => rfl) serial local'
   cases (moved.handed Q.whole).bare plain
   exact ⟨g', l', c, serial, local', by rw [told]; simp, (leaves 12 ((serving sends _).mpr rfl)).2, T.part, Q⟩
 

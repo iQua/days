@@ -23,6 +23,7 @@ def SackRow (x : scalar.TransitionState) (node : image.NodeDescriptor) (flow : e
     replies. For a NACK in a run with trimming it judges by `trim_blame` instead (`Congested`). -/
 def ActsOn (x : scalar.TransitionState) (node : image.NodeDescriptor) (packet : image.PacketDescriptor) : Prop := match packet.kind with
   | .RoceSelectiveAck header => header.ce_echo = true ∧ x.has_selective_roce = true
+  | .RoceNsccAck header => header.ce_echo = ok true ∧ x.has_selective_roce = true
   | .RoceSelectiveNack _ => Congested x node packet ∧ x.has_selective_roce = true
   | .TcpAck _ => packet.ecn_marked = true ∧ ((∃ flow, x.flow packet.flow = ok (.Ok flow) ∧ flow.dctcp = true) ∨ SackRow x node packet.flow true)
   | .TcpSackAck _ => packet.ecn_marked = true ∧ SackRow x node packet.flow true
@@ -88,7 +89,7 @@ theorem selective_hears (may : asks.drop) (drawn : x.spray_packet_choice packet.
 
 /-- The packet is none of selective recovery. -/
 def Common (packet : image.PacketDescriptor) : Prop := match packet.kind with
-  | .RoceData _ | .RoceSelectiveAck _ | .RoceSelectiveNack _ | .RoceTrimmed _ => False
+  | .RoceData _ | .RoceSelectiveAck _ | .RoceSelectiveNack _ | .RoceNsccAck _ | .RoceTrimmed _ => False
   | _ => True
 
 /-- The handler of selective recovery does nothing with another packet. -/
@@ -102,7 +103,9 @@ theorem common_passes (common : Common packet) :
     | (split <;> first | rfl | (exfalso; simp_all))
 
 theorem marked_hears {b} (may : asks.drop) (drawn : x.spray_packet_choice packet.id = ok (some value))
-    (tells : (∃ header, header.ce_echo = true ∧ packet.kind = .RoceSelectiveAck header) ∨ ∃ header, Congested x node packet ∧ packet.kind = .RoceSelectiveNack header)
+    (tells : (∃ header, header.ce_echo = true ∧ packet.kind = .RoceSelectiveAck header) ∨
+      (∃ header, header.ce_echo = ok true ∧ packet.kind = .RoceNsccAck header) ∨
+      ∃ header, Congested x node packet ∧ packet.kind = .RoceSelectiveNack header)
     (run : scalar.host.TransitionState.host_remote_arrival_maybe_selective true x node parent packet old = ok (.Ok b, y, children)) :
     b = true ∧ Heard parent.key.time_ns asks packet value x y := by
   -- After the judgement of the reply its handler notes the choice, in a state with the same sprayer.
@@ -124,9 +127,12 @@ theorem marked_hears {b} (may : asks.drop) (drawn : x.spray_packet_choice packet
       ((Moved.scalar.host.TransitionState.choice_same rests.2 _).trans drawn) (Moved.passed went ▸ first)
     exact ⟨rfl, z', w, rests.trans rests', rest⟩
   unfold scalar.host.TransitionState.host_remote_arrival_maybe_selective at run
-  rcases tells with ⟨header, echo, kind⟩ | ⟨header, congested, kind⟩
+  rcases tells with ⟨header, echo, kind⟩ | ⟨header, echo, kind⟩ | ⟨header, congested, kind⟩
   · rw [kind] at run
     simp only [echo] at run
+    exact notes x ⟨rfl, rfl⟩ run
+  · rw [kind] at run
+    simp only [echo, bind_ok] at run
     exact notes x ⟨rfl, rfl⟩ run
   · unfold Congested at congested
     rw [kind] at run congested
@@ -365,7 +371,9 @@ theorem feedback_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.
 
 /-- A reply of selective recovery that reports congestion notes its choice. -/
 theorem echo_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (on : x.has_selective_roce = true)
-    (tells : (∃ header, header.ce_echo = true ∧ packet.kind = .RoceSelectiveAck header) ∨ ∃ header, Congested x node packet ∧ packet.kind = .RoceSelectiveNack header)
+    (tells : (∃ header, header.ce_echo = true ∧ packet.kind = .RoceSelectiveAck header) ∨
+      (∃ header, header.ce_echo = ok true ∧ packet.kind = .RoceNsccAck header) ∨
+      ∃ header, Congested x node packet ∧ packet.kind = .RoceSelectiveNack header)
     (drawn : x.spray_packet_choice packet.id = ok (some value))
     (run : scalar.host.TransitionState.host_remote_arrival HPCC true x node parent old = ok (.Ok (), y, children)) :
     Heard parent.key.time_ns asks packet value x y := by
@@ -438,7 +446,8 @@ theorem arrival_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.p
   unfold ActsOn at heeds
   cases kind : packet.kind <;> rw [kind] at heeds <;> try exact heeds.elim
   case RoceSelectiveAck header => exact echo_hears may there heeds.2 (.inl ⟨header, heeds.1, kind⟩) drawn run
-  case RoceSelectiveNack header => exact echo_hears may there heeds.2 (.inr ⟨header, heeds.1, kind⟩) drawn run
+  case RoceNsccAck header => exact echo_hears may there heeds.2 (.inr (.inl ⟨header, heeds.1, kind⟩)) drawn run
+  case RoceSelectiveNack header => exact echo_hears may there heeds.2 (.inr (.inr ⟨header, heeds.1, kind⟩)) drawn run
   case Feedback => exact feedback_hears may there kind heeds drawn run
   case TcpAck header =>
     obtain ⟨mark, who⟩ := heeds
@@ -523,7 +532,7 @@ inductive Replies (SWIFT : Bool) (x : scalar.TransitionState) (node : image.Node
       (test : scalar.host.TransitionState.has_selective_receiver x node packet.flow = ok (.Ok true))
       (host : x.host_parts_mut node = ok (.Ok (state, index), back))
       (serves : scalar.selective.find_receiver_mut state.roce_selective packet.flow = ok (some receiver, put))
-      (arrives : scalar.selective.arrive receiver packet header = ok (.Ok arrival, receiver')) (wants : arrival.outcome.reply ≠ none)
+      (arrives : scalar.selective.arrive receiver.1 packet header = ok (.Ok arrival, receiver')) (wants : arrival.outcome.reply ≠ none)
   | trimmed {header state back state' nack ready} (kind : packet.kind = .RoceTrimmed header) (on : x.has_selective_roce = true)
       (host : x.host_state_mut node = ok (.Ok state, back))
       (answers : scalar.selective.trimmed_reply state node.id (UScalar.cast .U64 (alloc.vec.Vec.len x.image.nodes)) packet header =
@@ -764,7 +773,7 @@ theorem trimmed_copies {header state back state' nack ready} (may : asks.drop) (
 theorem selective_copies {header state index back receiver receiver' put arrival} (may : asks.drop) (drawn : x.spray_packet_choice packet.id = ok (some value))
     (host : x.host_parts_mut node = ok (.Ok (state, index), back))
     (serves : scalar.selective.find_receiver_mut state.roce_selective packet.flow = ok (some receiver, put))
-    (arrives : scalar.selective.arrive receiver packet header = ok (.Ok arrival, receiver')) (wants : arrival.outcome.reply ≠ none)
+    (arrives : scalar.selective.arrive receiver.1 packet header = ok (.Ok arrival, receiver')) (wants : arrival.outcome.reply ≠ none)
     (run : scalar.host.TransitionState.host_roce_selective_data_arrival true x node parent packet header old = ok (.Ok (), y, children)) :
     Copied parent.key.time_ns asks node packet value x y := by
   unfold scalar.host.TransitionState.host_roce_selective_data_arrival at run
@@ -796,7 +805,7 @@ theorem selective_copies {header state index back receiver receiver' put arrival
   | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
   | Continue v' =>
   dsimp only at run
-  obtain ⟨⟨r, i1, i2, i3, b1⟩, answered, run⟩ := Completion.bound run
+  obtain ⟨⟨r, counted, i1, i2, i3, b1⟩, answered, run⟩ := Completion.bound run
   dsimp only [uncurry] at run
   obtain ⟨cf, went, run⟩ := Completion.bound run
   cases cf with
@@ -821,10 +830,10 @@ theorem selective_copies {header state index back receiver receiver' put arrival
   cases feedback with
   | none => exact absurd (selective_silent _ answered _ _ (Moved.passed went)) wants
   | some feedback =>
-  have number := selective_feedback _ answered _ _ _ (Moved.passed went)
+  obtain ⟨number, back⟩ := selective_feedback _ answered _ _ _ (Moved.passed went)
   dsimp only at run
   obtain ⟨reply, made, run⟩ := Completion.bound run
-  obtain ⟨answers, own⟩ := selective_answers _ made
+  obtain ⟨answers, own⟩ := selective_answers back _ made
   obtain ⟨⟨r, s, c⟩, sent, run⟩ := Completion.bound run
   dsimp only [uncurry] at run
   obtain ⟨cf, went, run⟩ := Completion.bound run

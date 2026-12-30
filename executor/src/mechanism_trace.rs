@@ -915,6 +915,7 @@ pub fn roce_sender_transitions_csv(
         csv.push_str(match record.congestion_control {
             crate::RoceCongestionControl::Dcqcn => ",dcqcn",
             crate::RoceCongestionControl::None => ",none",
+            crate::RoceCongestionControl::Nscc => ",nscc",
         });
         writeln!(csv, ",{}", record.after.last_frame_ns).expect("writing to String cannot fail");
     }
@@ -1076,6 +1077,7 @@ pub fn roce_selective_sender_transitions_csv(
         csv.push_str(match record.congestion_control {
             crate::RoceCongestionControl::Dcqcn => ",dcqcn",
             crate::RoceCongestionControl::None => ",none",
+            crate::RoceCongestionControl::Nscc => ",nscc",
         });
         writeln!(csv, ",{}", record.after.last_frame_ns).expect("writing to String cannot fail");
     }

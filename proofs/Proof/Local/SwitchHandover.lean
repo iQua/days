@@ -28,7 +28,7 @@ def closes (HPCC TRIM : Bool) (x : State) (node : Node) (parent : event.Event) (
   | core.ops.control_flow.ControlFlow.Continue _ =>
     if TRIM
     then
-      let (pk, b1) ← ok (packet.kind, carries packet.kind)
+      let (pk, b1) ← serviceKind packet
       if b1
       then
         let (r3, self3) ←
@@ -302,7 +302,7 @@ set_option maxHeartbeats 3200000 in
 theorem switches_as {H S C : Bool} {x : State} {n : Node} {parent : event.Event} {children} {out} :
     scalar.switch.TransitionState.switch_tx_ready_with H S C x n parent children out = switchOf (closes H C) H S C x n parent children out := by
   unfold scalar.switch.TransitionState.switch_tx_ready_with switchOf closes
-  cases C <;> simp only [kind_sort, bind_ok, if_true, Bool.false_eq_true, if_false, uncurry]
+  cases C <;> simp only [ite_true, Bool.false_eq_true, ite_false, uncurry]
   · rfl
   · apply rest_same; intro r
     apply rest_same; intro cf
@@ -352,8 +352,9 @@ theorem switches_as {H S C : Bool} {x : State} {n : Node} {parent : event.Event}
 theorem closes_plain {H C : Bool} {x : State} {n parent port packet target plan transition row children out bit} (free : C = true → carries packet.kind = false) :
     closes H C x n parent port packet target plan transition row children out bit = closing H x n parent port packet target plan transition row children out bit := by
   unfold closes closing
+  simp only [kind_sort]
   cases C
   · rfl
-  · simp only [free rfl, bind_ok, if_true, Bool.false_eq_true, if_false, uncurry]
+  · simp only [free rfl, bind_ok, ite_true, Bool.false_eq_true, ite_false, uncurry]
 
 end LocalProof

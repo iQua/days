@@ -44,7 +44,7 @@ def card (line : List Usize) (next : Usize) : image.HostPfcState :=
 /-- Host 0: `queue` waits, `woken` says that a token for the card is under way, `armed` that the timer of the sender is, and `line` who waits at the card. -/
 def p₀ (queue : List U64) (woken armed : Bool) (line : List Usize) : image.HostState := { host 0#u64 queue none 3#u64 with
   generators := vec [source' 0#u64 7#u64 (.Roce (pair armed)) 1#u64 1000#u64] (by simp), tx_ready_pending := woken
-  roce_selective := some ⟨slice [repeats], slice []⟩, pfc := some (card line 0#usize) }
+  roce_selective := some (.Plain ⟨slice [repeats], slice []⟩), pfc := some (card line 0#usize) }
 /-- The timer of the sender is under way, or packet 9 waits, or the sender waits for its turn. -/
 def ticks : image.HostState := p₀ [] false true []
 def queues : image.HostState := p₀ [9#u64] true true []
@@ -90,15 +90,30 @@ set_option maxHeartbeats 1000000 in
 theorem timeout_local : ∃ l' c, timeout (q₀ ticks) n₀ expires (vec []) = ok (.Ok (), l', c) ∧ told c = [(.RetransmissionTimeout, 29000, 7)] := ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit]⟩
 set_option maxHeartbeats 1000000 in
 theorem timeout_serial : ∃ g' c, timeout (q ticks) n₀ expires (vec []) = ok (.Ok (), g', c) ∧ told c = [(.RetransmissionTimeout, 29000, 7)] := ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit]⟩
+/-- The packet in service in these two calls is data. -/
+private theorem not_ack {x : State}
+    (plain : ((HostArm.states x.hosts)[(home n₀).val]?).any (fun s =>
+      s.in_service.any fun p => (packets x p.val).any fun e => HostArm.nsccAck true e.descriptor.kind) = false) :
+    ¬AckLeaves n₀ x := by
+  rintro ⟨s, q, f, at', is, h, ack⟩
+  rw [at'] at plain
+  simp [Option.any, is, h, ack] at plain
+
 theorem service_local : ∃ l' c, service (q₀ queues) n₀ serves (vec []) none = ok (.Ok (), l', c, none) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14000, 9)] := ⟨_, _, by runs [], by simp [told, vlit]⟩
-theorem service_serial : ∃ g' c, service (q queues) n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14000, 9)] ∧ ¬Tabled g' :=
-  ⟨_, _, by runs [], by simp [told, vlit], by simp [Tabled, HostArm.states, vlit]⟩
+theorem service_serial : ∃ g' c, service (q queues) n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ told c = [(.TxComplete, 14000, 9), (.RemoteArrival, 14000, 9)] ∧ ¬Tabled g' ∧ ¬AckLeaves n₀ g' :=
+  ⟨_, _, by runs [], by simp [told, vlit], by simp [Tabled, HostArm.states, vlit], by
+    apply not_ack
+    simp [n₀, home, HostArm.states, vlit, Option.any, packets, StoreProof.specOf, StoreProof.storeView,
+      StoreProof.lookup, StoreProof.payloadOf]; rfl⟩
 set_option maxHeartbeats 1000000 in
 theorem frame_local : ∃ l' c, service (q₀ turns) n₀ serves (vec []) none = ok (.Ok (), l', c, none) ∧ told c = [(.PacingTimer, 21000, 7), (.TxComplete, 14000, 12), (.RemoteArrival, 14000, 12)] :=
   ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit]⟩
 set_option maxHeartbeats 1000000 in
-theorem frame_serial : ∃ g' c, service (q turns) n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ told c = [(.PacingTimer, 21000, 7), (.TxComplete, 14000, 12), (.RemoteArrival, 14000, 12)] ∧ ¬Tabled g' :=
-  ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit], by simp [Tabled, HostArm.states, vlit]⟩
+theorem frame_serial : ∃ g' c, service (q turns) n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ told c = [(.PacingTimer, 21000, 7), (.TxComplete, 14000, 12), (.RemoteArrival, 14000, 12)] ∧ ¬Tabled g' ∧ ¬AckLeaves n₀ g' :=
+  ⟨_, _, by runs [roce.RocePacerState.read_discriminant], by simp [told, vlit], by simp [Tabled, HostArm.states, vlit], by
+    apply not_ack
+    simp [n₀, home, HostArm.states, vlit, Option.any, packets, StoreProof.specOf, StoreProof.storeView,
+      StoreProof.lookup, StoreProof.payloadOf]; rfl⟩
 theorem source_local : ∃ l' c, source_start q₁ n₁ starts (vec []) = ok (.Ok (), l', c) ∧ told c = [(.PacketArrival, 21000, 13), (.TxReady, 13000, 8)] := ⟨_, _, by runs [], by simp [told, vlit]⟩
 theorem source_serial : ∃ g' c, source_start (q ticks) n₁ starts (vec []) = ok (.Ok (), g', c) ∧ told c = [(.PacketArrival, 21000, 13), (.TxReady, 13000, 8)] := ⟨_, _, by runs [], by simp [told, vlit]⟩
 theorem plain_local : ∃ l' c, feedback q₁ n₁ reaches (vec []) = ok (.Ok (), l', c) ∧ told c = [] := ⟨_, _, by runs [], by simp [told, vlit]⟩
@@ -228,24 +243,24 @@ theorem timeout_case : ∃ g' l' c, timeout (q ticks) n₀ expires (vec []) = ok
 /-- The link of host 0 starts the packet that waits. -/
 theorem service_case : ∃ g' l' c, service (q queues) n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ service (q₀ queues) n₀ serves (vec []) none = ok (.Ok (), l', c, none) ∧ told c ≠ [] ∧
     Part n₀ g' l' ∧ Part n₁ g' q₁ := by
-  obtain ⟨g', c, serial, told, plain⟩ := service_serial
+  obtain ⟨g', c, serial, told, plain, bare⟩ := service_serial
   obtain ⟨l', c', local', _⟩ := service_local
   have P := pair₀ queues line₁
-  obtain ⟨rfl, z, moved, T⟩ := host_tx_ready_same (S := false) P rfl (by decide) uncut (roots₀ _ own₀.1) (needless rfl) nofun serial local'
+  obtain ⟨rfl, z, moved, T⟩ := host_tx_ready_same (S := false) P rfl (by decide) uncut (roots₀ _ own₀.1) (needless rfl) nofun (fun ack => (bare ack).elim) serial local'
   cases (moved.handed T.whole).bare plain
-  obtain ⟨z, moved, Q⟩ := host_tx_ready_elsewhere (S := false) (pair₁ _) P apart₀ rfl (pair_share _) (by decide) uncut (roots₀ _ own₀.1) (needless rfl) nofun serial local'
+  obtain ⟨z, moved, Q⟩ := host_tx_ready_elsewhere (S := false) (pair₁ _) P apart₀ rfl (pair_share _) (by decide) uncut (roots₀ _ own₀.1) (needless rfl) nofun (fun ack => (bare ack).elim) serial local'
   cases (moved.handed Q.whole).bare plain
   exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, Q⟩
 
 /-- It is the turn of the queue pair: the host builds its next frame, and the link starts it. -/
 theorem frame_case : ∃ g' l' c, service (q turns) n₀ serves (vec []) none = ok (.Ok (), g', c, none) ∧ service (q₀ turns) n₀ serves (vec []) none = ok (.Ok (), l', c, none) ∧ told c ≠ [] ∧
     Part n₀ g' l' ∧ Part n₁ g' q₁ := by
-  obtain ⟨g', c, serial, told, plain⟩ := frame_serial
+  obtain ⟨g', c, serial, told, plain, bare⟩ := frame_serial
   obtain ⟨l', c', local', _⟩ := frame_local
   have P := pair₀ turns (line₀ (.inr rfl))
-  obtain ⟨rfl, z, moved, T⟩ := host_tx_ready_same (S := false) P rfl (by decide) uncut (roots₀ _ own₀.2) (needless rfl) nofun serial local'
+  obtain ⟨rfl, z, moved, T⟩ := host_tx_ready_same (S := false) P rfl (by decide) uncut (roots₀ _ own₀.2) (needless rfl) nofun (fun ack => (bare ack).elim) serial local'
   cases (moved.handed T.whole).bare plain
-  obtain ⟨z, moved, Q⟩ := host_tx_ready_elsewhere (S := false) (pair₁ _) P apart₀ rfl (pair_share _) (by decide) uncut (roots₀ _ own₀.2) (needless rfl) nofun serial local'
+  obtain ⟨z, moved, Q⟩ := host_tx_ready_elsewhere (S := false) (pair₁ _) P apart₀ rfl (pair_share _) (by decide) uncut (roots₀ _ own₀.2) (needless rfl) nofun (fun ack => (bare ack).elim) serial local'
   cases (moved.handed Q.whole).bare plain
   exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, Q⟩
 

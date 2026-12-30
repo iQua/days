@@ -343,9 +343,9 @@ theorem serve_case : ∃ g' l' c, service' v n₀ serves (vec []) none = ok (.Ok
     Part n₀ g' l' ∧ Part n₁ g' v₁ := by
   obtain ⟨g', c, serial, told, plain⟩ := serve_serial
   obtain ⟨l', c', local', _⟩ := serve_local
-  obtain ⟨rfl, z, moved, T⟩ := host_tx_ready_same part₀ rfl (by decide) uncut roots₀ ready₀ (fun _ => steered) serial local'
+  obtain ⟨rfl, z, moved, T⟩ := host_tx_ready_same part₀ rfl (by decide) uncut roots₀ ready₀ (fun _ => steered) (fun _ => ⟨rfl, rfl⟩) serial local'
   cases (moved.handed T.whole).bare plain
-  obtain ⟨z, moved, P⟩ := host_tx_ready_elsewhere part₁ part₀ (apart (by decide) fun _ => by decide) rfl (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (by decide) uncut roots₀ ready₀ (fun _ => steered) serial local'
+  obtain ⟨z, moved, P⟩ := host_tx_ready_elsewhere part₁ part₀ (apart (by decide) fun _ => by decide) rfl (fun p => by rw [(idle p).1.2, (idle p).2.1]; exact Nat.zero_le _) (by decide) uncut roots₀ ready₀ (fun _ => steered) (fun _ => ⟨rfl, rfl⟩) serial local'
   cases (moved.handed P.whole).bare plain
   exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, P⟩
 

@@ -156,11 +156,6 @@ theorem Packed.of {q : image.PacketDescriptor} {x y : T}
     | true => cases same run; exact .computes isOwn is rfl
   | false =>
   simp only [Bool.false_eq_true, ↓reduceIte] at run
-  obtain ⟨odd, _, run⟩ := bound run
-  cases odd with
-  | true => simp at run
-  | false =>
-  simp only [Bool.false_eq_true, ↓reduceIte] at run
   obtain ⟨token, isToken, run⟩ := bound run
   by_cases empty : q.size_bytes = 0#u64
   · simp only [empty, ↓reduceIte] at run

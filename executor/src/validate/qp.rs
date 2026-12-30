@@ -11,6 +11,14 @@ use super::{card, roce_boundary};
 /// The fixed-rate profile has no active reaction point. Check this before the general
 /// DCQCN diagnostics so a malformed fixed-rate controller gets the specific refusal.
 pub(super) fn mode(sender: &RoceGenerator) -> Result<(), &'static str> {
+    if sender.congestion_control == RoceCongestionControl::Nscc
+        && (sender.controller
+            != DcqcnController::fixed_rate(sender.controller.config.initial_rate_bps)
+            || sender.variable_window
+            || sender.window_bytes != 0)
+    {
+        return Err("NSCC requires inert fixed-rate pacing and no other window");
+    }
     if sender.congestion_control == RoceCongestionControl::None {
         let rate = sender.controller.config.initial_rate_bps;
         if sender.controller != DcqcnController::fixed_rate(rate) {

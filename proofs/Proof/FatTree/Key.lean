@@ -25,11 +25,15 @@ def hpccOf (h : HpccTrafficKey) : Hpcc :=
   ⟨h.base_rtt_ns.val, h.target_ppm.val, h.ai_bytes.val, h.max_stage.val,
     h.min_rate_bps.val, h.max_rate_bps.val, h.int_bytes_per_hop.val, h.feedback_priority.val⟩
 
+def nsccOf (n : nscc.NsccTrafficKey) : Nscc :=
+  ⟨n.base_rtt_ns.val, n.target_ns.val, n.qa_threshold_ns.val, n.feedback_priority.val⟩
+
 def controlOf : RoceControlKey → Control
   | .Dcqcn d => .dcqcn (dcqcnOf d)
   | .LineRate p => .lineRate p.val
   | .Swift s => .swift (swiftOf s)
   | .Hpcc h => .hpcc (hpccOf h)
+  | .Nscc n => .nscc (nsccOf n)
 
 def recoveryOf : RoceRecoveryKey → Recovery
   | .GoBackN => .goBackN

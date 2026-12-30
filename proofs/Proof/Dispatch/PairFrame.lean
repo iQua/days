@@ -343,13 +343,14 @@ private theorem go_back_n_ships {r r' : image.RoceGenerator} {back} (counted : C
     exact ⟨(roce_kept counted kind absent keeps una kind1 S flow1 bytes fun idle => absurd idle (released freed)).advanced,
       own, rfl, id, grows, by unfold fixedOf; rw [kind]; exact made⟩
 
-private theorem selective_ships {r r' : image.RoceGenerator} {s s' : Record} {back} (counted : Counted sel g) (kind : g.kind = .Roce r)
-    (found : scalar.selective.find_sender_mut sel g.flow = ok (some s, back)) (own : c.flow = g.flow)
-    (run : scalar.host.pair.selective_frame c g r s next sourced link rows =
-      ok (.Ok f, g', r', s', next', sourced', rows')) :
-    scalar.host.pair.selective_frame (untraced c) g r s next sourced link ⟨none, none⟩ =
-        ok (.Ok f, g', r', s', next', sourced', ⟨none, none⟩) ∧
-      Shipped c sel next g ⟨⟨g', back (some s'), f.tick_ns, f.timer_ns⟩, f.data, next', sourced'⟩ := by
+private theorem selective_ships {r r' : image.RoceGenerator} {s s' : Record} {ctrl ctrl' : Option nscc.NsccSender}
+    {back} (counted : Counted sel g) (kind : g.kind = .Roce r)
+    (found : scalar.selective.find_sender_mut sel g.flow = ok (some (s, ctrl), back)) (own : c.flow = g.flow)
+    (run : scalar.host.pair.selective_frame c g r s ctrl next sourced link rows =
+      ok (.Ok f, g', r', s', ctrl', next', sourced', rows')) :
+    scalar.host.pair.selective_frame (untraced c) g r s ctrl next sourced link ⟨none, none⟩ =
+        ok (.Ok f, g', r', s', ctrl', next', sourced', ⟨none, none⟩) ∧
+      Shipped c sel next g ⟨⟨g', back (some (s', ctrl')), f.tick_ns, f.timer_ns⟩, f.data, next', sourced'⟩ := by
   obtain ⟨total, count, C, order, timed⟩ : ∃ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total ∧
       Counts (Idle g) s.high_ord.val s.una_ord.val total.val ∧ s.una_ord.val ≤ s.high_ord.val ∧ Timed r s := by
     have counted := counted
@@ -367,14 +368,24 @@ private theorem selective_ships {r r' : image.RoceGenerator} {s s' : Record} {ba
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
   obtain ⟨⟨se, b⟩, freed, run⟩ := bound run
   dsimp only [uncurry] at run
-  obtain ⟨⟨o, ctrl⟩, phase, run⟩ := bound run
+  obtain ⟨⟨o, dc⟩, phase, run⟩ := bound run
   dsimp only [uncurry] at run
   obtain ⟨res, ending, run⟩ := bound run
   cases res with
   | Err e => simp at run
   | Ok val1 =>
   simp only [bind_ok] at run
-  obtain ⟨⟨res, g2, r2⟩, settle, run⟩ := bound run
+  obtain ⟨⟨ctrl1, put⟩, framed, run⟩ := bound run
+  have shape : ∀ c', (put c').isSome = ctrl.isSome := by
+    cases ctrl with
+    | none => cases same framed; exact fun _ => rfl
+    | some _ =>
+      unfold scalar.selective.framed at framed
+      obtain ⟨_, _, framed⟩ := bound framed
+      obtain ⟨_, _, framed⟩ := bound framed
+      cases same framed; exact fun _ => rfl
+  dsimp only [uncurry] at run
+  obtain ⟨⟨res, g2, r2, ctrl2⟩, settle, run⟩ := bound run
   dsimp only [uncurry] at run
   cases res with
   | Err e => simp at run
@@ -397,13 +408,16 @@ private theorem selective_ships {r r' : image.RoceGenerator} {s s' : Record} {ba
     dsimp only [uncurry]
     rw [show scalar.host.pair.end_ns _ (untraced c).parent.key.time_ns _ = _ from ending, bind_ok]
     simp only [bind_ok]
-    rw [show scalar.selective.settle _ _ _ _ (untraced c).stop_time_ns = _ from settle, bind_ok]
+    rw [framed, bind_ok]
+    dsimp only [uncurry]
+    rw [show scalar.selective.settle _ _ _ _ _ (untraced c).stop_time_ns = _ from settle, bind_ok]
     dsimp only [uncurry]
     simp only [bind_ok]
     rw [show scalar.qp.data (untraced c).flow (untraced c).parent.key.time_ns _ = _ from built, bind_ok]
-  · obtain ⟨armed, rfl, kind1, S⟩ := selective_settles settle
+  · obtain ⟨_, armed, rfl, kind1, S⟩ := selective_settles settle
     cases same built
-    refine ⟨(selective_moved (r1 := { r1 with controller := ctrl, pacer_armed := armed }) counted kind found ⟨kin.token, kin.mtu, kin.total, kin.flow, kin.una, kin.order, kin.timed⟩
+    refine ⟨(selective_moved (r1 := { r1 with controller := dc, pacer_armed := armed }) counted kind found (shape ctrl2)
+      ⟨kin.token, kin.mtu, kin.total, kin.flow, kin.una, kin.order, kin.timed⟩
       (fun n is _ => by cases same (count.symm.trans is); exact most) kind1 S flow1 fun idle => absurd idle (released freed)).1,
       own, rfl, id, grows, by unfold fixedOf; rw [kind]; exact made⟩
 
@@ -430,7 +444,8 @@ theorem frame_ships {sel' : Option roce_selective.HostSelectiveRoceState} (count
       refine ⟨⟨_, by dsimp only; rw [quiet, bind_ok]; rfl⟩, ?_⟩
       rw [unchanged found]; exact ships
     | some s =>
-      obtain ⟨⟨r1, g1, q1, t1, n1, s1, rows1⟩, ran, run⟩ := bound run
+      obtain ⟨s, ctrl⟩ := s
+      obtain ⟨⟨r1, g1, q1, t1, ctrl1, n1, s1, rows1⟩, ran, run⟩ := bound run
       dsimp only [uncurry] at run
       cases same run
       obtain ⟨quiet, ships⟩ := selective_ships counted kind found own ran

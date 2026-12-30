@@ -227,11 +227,38 @@ theorem selective_need {r : image.RoceGenerator} {s : roce_selective.RoceSelecti
         cases b2 <;> cases same run <;> nofun
       · cases same run; nofun
 
+/-- Both controllers check for completion before deciding whether to send. -/
+theorem nscc_need {r : image.RoceGenerator} {s : roce_selective.RoceSelectiveSenderState} {c : nscc.NsccSender}
+    {need : scalar.card.Need} (run : nscc.need r s c = ok need) : need = .Finished ↔ Received r s := by
+  unfold nscc.need at run
+  obtain ⟨b, whole, run⟩ := bound run
+  unfold Received
+  rw [whole]
+  cases b with
+  | true => cases same run; simp
+  | false =>
+    refine iff_of_false ?_ (by simp)
+    simp only [Bool.false_eq_true, ite_false] at run
+    split at run
+    · cases same run; nofun
+    obtain ⟨b1, _, run⟩ := bound run
+    split at run
+    · obtain ⟨b2, _, run⟩ := bound run
+      split at run
+      · split at run
+        · obtain ⟨_, _, run⟩ := bound run
+          obtain ⟨_, _, run⟩ := bound run
+          split at run <;> cases same run <;> nofun
+        · cases same run; nofun
+      · cases same run; nofun
+    · cases same run; nofun
+
 /-- **`settle` of selective repeat.** -/
 theorem selective_settles {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
     {s : roce_selective.RoceSelectiveSenderState} {byNs stop : U64} {tick : Option U64}
-    (run : scalar.selective.settle g r s byNs stop = ok (.Ok tick, g', r')) :
-    ∃ armed, r' = { r with pacer_armed := armed } ∧ g'.kind = .Roce r' ∧ Settles (Received r s) True g g' := by
+    {c c' : Option nscc.NsccSender}
+    (run : scalar.selective.settle g r s c byNs stop = ok (.Ok tick, g', r', c')) :
+    c' = c ∧ ∃ armed, r' = { r with pacer_armed := armed } ∧ g'.kind = .Roce r' ∧ Settles (Received r s) True g g' := by
   unfold scalar.selective.settle at run
   obtain ⟨need, needs, run⟩ := bound run
   obtain ⟨⟨res, g1, r1⟩, decide', run⟩ := bound run
@@ -241,7 +268,10 @@ theorem selective_settles {g g' : image.FlowGeneratorState} {r r' : image.RoceGe
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
   obtain ⟨g2, install, run⟩ := bound run
   cases same run
-  exact decided (selective_need needs) (fun _ => trivial) decide' install
+  refine ⟨rfl, decided ?_ (fun _ => trivial) decide' install⟩
+  cases c with
+  | none => exact selective_need needs
+  | some _ => exact nscc_need needs
 
 /-! ## HPCC -/
 

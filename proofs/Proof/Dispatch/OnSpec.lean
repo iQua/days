@@ -193,8 +193,8 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
   have kind := congrArg Prod.snd branch
   cases h with
   | HostTxReady =>
-    have step := wake_step unwritten now old (by rw [writing_none rfl]; exact call)
-    rw [writing_none rfl] at step
+    have step := wake_step unwritten now old (by rw [writing_none]; exact call)
+    rw [writing_none] at step
     obtain ⟨ready, row | row | why⟩ := step
     exacts [.hostTurns ready row, .hostSends ready row, .hostIdle why]
   | HostTxComplete => exact .hostIdle (host_finishes call)

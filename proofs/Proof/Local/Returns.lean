@@ -167,7 +167,7 @@ partial def valueOf (compute : Compute) (m : Expr) (known : List Name := []) : M
           continue
       else
         let env ← getEnv
-        if !known.contains f && (env.getModuleIdxFor? f).any fun i => (`Proof.Time.Funs).isSuffixOf env.header.moduleNames[i.toNat]! then
+        if !known.contains f && (env.getModuleIdxFor? f).any fun i => timeFunctions env.header.moduleNames[i.toNat]! then
           if let some equation ← getUnfoldEqnFor? f (nonRec := true) then
             let h := mkAppN (mkConst equation m.getAppFn.constLevels!) args
             let some (_, _, m') := (← inferType h).eq? | throwError "no equation"

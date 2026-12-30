@@ -88,21 +88,25 @@ theorem arrive_received {r r' : roce_selective.RoceSelectiveReceiverState} {pack
 
 /-- **The answer of the receiver.** The host counts the packet. An answer gets the next id of the host, carries the header that the
     receiver made, and wakes a transmitter that is idle. -/
-def SelectiveAnswered (node : event.NodeId) (count : U64) (r : roce_selective.RoceSelectiveReceiverState)
+def SelectiveAnswered (key : event.EventKey) (packet : image.PacketDescriptor) (data : image.RoceDataHeader)
+    (counted counted' : Option U64) (node : event.NodeId) (count : U64) (r : roce_selective.RoceSelectiveReceiverState)
     (arrival : scalar.selective.SelectiveArrival) (idle pending : Bool) (received next sourced received' next' sourced' : U64)
     (answer : Option scalar.selective.SelectiveFeedback) (ready pending' : Bool) : Prop :=
   received'.val = received.val + 1 ∧ pending' = (pending || ready) ∧
   match arrival.outcome.reply with
-  | none => answer = none ∧ ready = false ∧ next' = next ∧ sourced' = sourced
-  | some header => ∃ id, RoceProof.freshPayload node count next sourced id next' sourced' ∧ answer = some ⟨id, r.ack_size_bytes, header⟩ ∧
-      ready = (idle && !pending)
+  | none => answer = none ∧ ready = false ∧ next' = next ∧ sourced' = sourced ∧ counted' = counted
+  | some header => ∃ id, RoceProof.freshPayload node count next sourced id next' sourced' ∧
+      ∃ kind, answer = some ⟨id, r.ack_size_bytes, kind⟩ ∧ ready = (idle && !pending) ∧
+        Packed key packet data r arrival counted counted' header kind
 
 theorem selective_answered {node : event.NodeId} {count : U64} {key : event.EventKey} {packet : image.PacketDescriptor}
     {header : image.RoceDataHeader} {r : roce_selective.RoceSelectiveReceiverState} {arrival : scalar.selective.SelectiveArrival}
     {idle pending : Bool} {received next sourced received' next' sourced' : U64} {answer : Option scalar.selective.SelectiveFeedback}
-    {ready pending' : Bool} (run : scalar.selective.answer node count key packet header r arrival received next sourced idle pending false =
-      ok (.Ok (answer, ready, none), received', next', sourced', pending')) :
-    SelectiveAnswered node count r arrival idle pending received next sourced received' next' sourced' answer ready pending' := by
+    {ready pending' : Bool} {counted counted' : Option U64}
+    (run : scalar.selective.answer node count key packet header r arrival counted received next sourced idle pending false =
+      ok (.Ok (answer, ready, none), counted', received', next', sourced', pending')) :
+    SelectiveAnswered key packet header counted counted' node count r arrival idle pending received next sourced received' next' sourced' answer ready pending' := by
+  have packed := (answer_packed run).2
   unfold scalar.selective.answer at run
   obtain ⟨o, add, run⟩ := bound run
   cases same add
@@ -120,7 +124,7 @@ theorem selective_answered {node : event.NodeId} {count : U64} {key : event.Even
   | none =>
     simp only [reply, Bool.false_eq_true, ite_false] at run
     cases same run
-    exact ⟨grown, by simp, rfl, rfl, rfl, rfl⟩
+    exact ⟨grown, by simp, rfl, rfl, rfl, rfl, rfl⟩
   | some h =>
     simp only [reply] at run
     obtain ⟨⟨r1, n1, s1⟩, issue, run⟩ := bound run
@@ -129,8 +133,14 @@ theorem selective_answered {node : event.NodeId} {count : U64} {key : event.Even
     | Ok id =>
     simp only [uncurry, bind_ok, Bool.false_eq_true, ite_false] at run
     have fresh : RoceProof.freshPayload node count next sourced id n1 s1 := RoceProof.allocated issue
-    cases idle <;> cases pending <;> simp at run <;> obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := run <;>
-      exact ⟨grown, rfl, id, fresh, rfl, rfl⟩
+    obtain ⟨w, send, run⟩ := bound run
+    obtain ⟨p, keep, run⟩ := bound run
+    obtain ⟨⟨_, _, _, kind, _⟩, _, run⟩ := bound run
+    simp only [uncurry] at run
+    cases same run
+    rw [reply] at packed
+    cases idle <;> cases pending <;> simp at send <;> subst send <;> simp at keep <;> subst keep <;>
+      exact ⟨grown, rfl, id, fresh, kind, rfl, rfl, packed⟩
 
 /-- **RoCE data at a receiver with selective recovery.** `Received` is the step of the specification. `SelectiveAnswered` gives the
     answer an id and counts it, and `Returned` is the packet that carries it. No other receiver and no sender changes. `index` is the
@@ -138,17 +148,19 @@ theorem selective_answered {node : event.NodeId} {count : U64} {key : event.Even
 def SelectiveSegment (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   let st := input.privateState.rest.state
-  ∃ (packet : image.PacketDescriptor) (header : image.RoceDataHeader) (sel : roce_selective.HostSelectiveRoceState) (position : Usize)
+  ∃ (packet : image.PacketDescriptor) (header : image.RoceDataHeader) (sel sel' : roce_selective.HostSelectiveRoceState)
+    (position : Usize) (counted' : Option U64)
     (r r' : roce_selective.RoceSelectiveReceiverState) (count total next sourced : U64) (idle : Bool)
     (arrival : scalar.selective.SelectiveArrival) (answer : Option scalar.selective.SelectiveFeedback) (ready wake : Bool)
     (out : Option (image.PacketDescriptor × Bool)) (index : Option stage_index.HostStageSlot) (first plan : Plan HostArm.Kept),
     Brings content a packet ∧ packet.kind = .RoceData header ∧ st.roce_selective = some sel ∧
     sel.receivers.val[position.val]? = some r ∧ r.flow = packet.flow ∧ count.val = net.nodes.val.length ∧
     (idle = true ↔ input.committedService = []) ∧ Received r packet header arrival r' ∧
-    SelectiveAnswered a.target count r' arrival idle input.privateState.wake st.received_packets st.next_payload_seq st.sourced_packets
+    SelectiveProof.ReceiverPut sel packet.flow (sel.receivers.set position r') counted' sel' ∧
+    SelectiveAnswered a.key packet header (SelectiveProof.receivedOf sel packet.flow) counted' a.target count r' arrival idle input.privateState.wake st.received_packets st.next_payload_seq st.sourced_packets
       total next sourced answer ready wake ∧ HostArm.Returned packet ready answer out ∧
     first = settles input a { st with
-      roce_selective := some { sel with receivers := sel.receivers.set position r' }, received_packets := total, next_payload_seq := next
+      roce_selective := some sel', received_packets := total, next_payload_seq := next
       sourced_packets := sourced } wake out (ends := some .Delivered) ∧
     plan = { first with rest := { first.rest with index := index } } ∧
     Follows input a mark seq plan res
@@ -160,14 +172,16 @@ theorem selective_segment {net : image.SimulationImage} {content : Nat → Nat �
     (good : ∀ state, input.privateState.rest.state.roce_selective = some state → ∀ p ∈ state.receivers.val, ReceiverInv p)
     (does : selectiveDataReplies content .host input a plan timer) (follows : Follows input a mark seq plan res timer) :
     SelectiveSegment net content a mark seq input res := by
-  obtain ⟨packet, header, sel, position, r, r', count, busy, arrival, answer, ready, total, next, sourced, wake, out, i, ms, c, first,
-    brought, kind, has, chosen, size, serves, arrive, respond, returned, index, rfl, arrived, rfl, rfl⟩ := does
+  obtain ⟨packet, header, counted, counted', back, r, r', count, busy, arrival, answer, ready, total, next, sourced, wake, out, i, ms, c, first,
+    brought, kind, look, size, serves, arrive, respond, returned, index, rfl, arrived, rfl, rfl⟩ := does
+  obtain ⟨sel, position, has, chosen, rfl, put⟩ := selective_lent look
+  obtain ⟨sel', wrote, updated⟩ := put r' counted' (answer_packed respond).1
   obtain ⟨rfl, index', rfl⟩ := unstaged_arrived (now.unstaged flat) rfl arrived
   rw [withStarts_indexed rfl] at follows
   rw [now.occurs.image] at size
-  refine ⟨packet, header, sel, position, r, r', count, total, next, sourced, busy.isNone, arrival, answer, ready, wake, out, _, _, _, brought,
+  refine ⟨packet, header, sel, sel', position, counted', r, r', count, total, next, sourced, busy.isNone, arrival, answer, ready, wake, out, _, _, _, brought,
     kind, has, chosen.2, ?_, size, ?_, (arrive_received (good sel has r (List.mem_of_getElem? chosen.2)) kind arrive).1,
-    selective_answered respond, returned, rfl, rfl, follows⟩
+    updated, selective_answered respond, returned, by rw [wrote], rfl, follows⟩
   · obtain ⟨t, here, named⟩ := position_flow chosen.1
     cases Option.some.inj (chosen.2.symm.trans here)
     exact same named
@@ -259,14 +273,19 @@ theorem trimmed_reply {st next : image.HostState} {node : event.NodeId} {count :
     ∃ sel position r, st.roce_selective = some sel ∧ Selects sel packet.flow position r ∧
       TrimmedReply node count st next packet header r out := by
   unfold scalar.selective.trimmed_reply at run
-  obtain ⟨⟨o, back⟩, look, run⟩ := bound run
+  cases has : st.roce_selective with
+  | none => simp [has] at run
+  | some sel =>
+  simp only [has, SelectiveProof.deref_refines, bind_ok] at run
+  obtain ⟨o, search, run⟩ := bound run
   cases o with
   | none => simp at run
-  | some r =>
-  obtain ⟨sel, position, has, chosen, _⟩ := selective_lent look
-  simp only [uncurry] at run
+  | some position =>
+  obtain ⟨r, here, _⟩ := position_flow search
+  have chosen : Selects sel packet.flow position r := ⟨search, here⟩
+  simp only [PfcControl.Validated.at_index here, bind_ok] at run
   obtain ⟨answer, ask, run⟩ := bound run
-  refine ⟨sel, position, r, has, chosen, fun choice => ?_⟩
+  refine ⟨sel, position, r, rfl, chosen, fun choice => ?_⟩
   have valid : answer ≠ .Invalid := by rintro rfl; simp at run
   obtain ⟨reply, rule, spec⟩ := trimmed_answer ask valid choice
   refine ⟨reply, rule, ?_⟩

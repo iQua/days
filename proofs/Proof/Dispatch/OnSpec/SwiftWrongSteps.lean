@@ -103,7 +103,7 @@ theorem turn_with_another_packet (on : a.kind = .TxReady) {i : Nat}
     obtain ⟨_, rfl⟩ := serving
     have built := turn.frame
     cases built with
-    | goBackN kind | selective kind | hpcc kind => cases swift.symm.trans kind
+    | goBackN kind | selective kind | nscc kind | hpcc kind => cases swift.symm.trans kind
     | @swift _ _ _ made kind _ step =>
       cases swift.symm.trans kind
       have sent := step.step
@@ -189,7 +189,7 @@ theorem ack_only_counted (on : a.kind = .RemoteArrival) {packet : image.PacketDe
     obtain rfl := sole _ _ there flow
     obtain rfl := Option.some.inj (there.symm.trans at')
     cases does with
-    | goBackN _ kind | ack _ _ kind | nack _ _ kind | hpcc _ _ _ _ kind => cases swift.symm.trans kind
+    | goBackN _ kind | ack _ _ kind | nack _ _ kind | nscc _ _ kind | hpcc _ _ _ _ kind => cases swift.symm.trans kind
     | swift word kind step _ _ _ _ _ _ ended =>
       cases swift.symm.trans kind
       rcases ends with ⟨_, rfl⟩ | ⟨some', _⟩

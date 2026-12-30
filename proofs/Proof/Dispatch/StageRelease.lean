@@ -1,3 +1,4 @@
+import Proof.Dispatch.PairRelease
 import Proof.Dispatch.StageCauses
 import Proof.Dispatch.TcpBurst
 import Proof.Dispatch.TcpTimeoutArm
@@ -51,7 +52,7 @@ def opened (net : image.SimulationImage) (node : event.NodeId) (flow : event.Flo
       some { sender := { g with next_emission := start.next }, next := seq', child := start.request.map fun r => (some r.1, r.2) }
     | _ => none
   | some .Roce =>
-    match ← ControlFrame.result (scalar.stage.start_roce g node now) with
+    match ← ControlFrame.result (startTick g node now) with
     | (some child, g') => some { sender := g', next := seq, child := some (none, child) }
     | _ => none
   | _ => none
@@ -106,6 +107,7 @@ structure Board where
   index : stage_index.HostStageIndex
   causes : scalar.PendingCauses
   port : TcpBurst.Port
+  pairs : Option roce_selective.HostSelectiveRoceState
 
 /-- **The start of the sender `g`**: a timer or a pacing tick, or the first window of a TCP sender. `port` is
     the sending side after it. -/
@@ -153,7 +155,7 @@ structure Opens (net : image.SimulationImage) (node : event.NodeId) (now : U64)
     b.senders.val[place.val]? = some g ∧
     b'.stages = b.stages.set position (some (started stage)) ∧
     Starts net node cause.flow now g (b'.stages.val[place.val]?.join) b m b'.port ∧
-    b'.senders = b.senders.set place m.sender ∧ b'.next = m.next
+    b'.senders = b.senders.set place m.sender ∧ b'.next = m.next ∧ StartsTable g node now b.pairs b'.pairs
 
 /-- **All releases of one event**, in order: until no stage is ready. -/
 inductive Openings (net : image.SimulationImage) (node : event.NodeId) (now : U64) :
@@ -165,8 +167,8 @@ inductive Openings (net : image.SimulationImage) (node : event.NodeId) (now : U6
 /-- The state fixes the release. -/
 theorem Opens.once {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c c' : Board} {m m' : Begun}
     (one : Opens net node now b c m) (two : Opens net node now b c' m') : c' = c ∧ m' = m := by
-  obtain ⟨p, q, s, w, g, k, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := one
-  obtain ⟨p', q', s', w', g', k', b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11⟩ := two
+  obtain ⟨p, q, s, w, g, k, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12⟩ := one
+  obtain ⟨p', q', s', w', g', k', b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12⟩ := two
   have eq := same (a1.symm.trans b1); simp only [Prod.mk.injEq, Option.some.injEq, and_true] at eq; subst eq
   obtain rfl : s = s' := Option.some.inj (Option.some.inj (a2.symm.trans b2))
   obtain rfl := Option.some.inj (a3.symm.trans b3)
@@ -179,10 +181,11 @@ theorem Opens.once {net : image.SimulationImage} {node : event.NodeId} {now : U6
   obtain rfl := Option.some.inj (a7.symm.trans b7)
   rw [b8, ← a8] at b9
   obtain ⟨rfl, port⟩ := a9.once b9
+  have pairs := b12.once a12
   refine ⟨?_, rfl⟩
   cases c; cases c'
-  simp only at a8 a10 a11 b8 b10 b11 index causes port
-  simp only [a8, a10, a11, b8, b10, b11, index, causes, port]
+  simp only at a8 a10 a11 b8 b10 b11 index causes port pairs
+  simp only [a8, a10, a11, b8, b10, b11, index, causes, port, pairs]
 
 /-- **The state fixes all releases.** -/
 theorem Openings.once {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c : Board} {ms : List Begun}
@@ -201,6 +204,17 @@ theorem Openings.once {net : image.SimulationImage} {node : event.NodeId} {now :
       obtain ⟨rfl, rfl⟩ := one.once one'
       obtain ⟨rfl, rfl⟩ := ih rest
       exact ⟨rfl, rfl⟩
+
+theorem Opens.recovery {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c : Board} {m : Begun}
+    (one : Opens net node now b c m) : SameRecovery b.pairs c.pairs := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, table⟩ := one
+  exact table.keeps.1
+
+theorem Openings.recovery {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c : Board} {ms : List Begun}
+    (all : Openings net node now b ms c) : SameRecovery b.pairs c.pairs := by
+  induction all with
+  | done _ => exact .refl _
+  | more one _ ih => exact one.recovery.trans ih
 
 /-! ## What the four parts of a round did -/
 
@@ -231,17 +245,17 @@ theorem ready_same {index index1 : stage_index.HostStageIndex} {gens : stage_ind
 
 /-- The tables of host `s` with index `i`, and its sending side. -/
 def boardOf (x : Rust) (s : image.HostState) (i : stage_index.HostStageSlot) (causes : scalar.PendingCauses) : Board :=
-  ⟨s.generators, s.stages, s.next_payload_seq, i.index, causes, TcpBurst.portOf (TcpTimeout.sends s) x s⟩
+  ⟨s.generators, s.stages, s.next_payload_seq, i.index, causes, TcpBurst.portOf (TcpTimeout.sends s) x s, s.roce_selective⟩
 
 /-- The host with the tables of `b`, the queue `q`, and its next event number. -/
 def Board.host (b : Board) (s : image.HostState) (q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global) (cursor : U64) : image.HostState :=
-  { s with generators := b.senders, stages := b.stages, next_payload_seq := b.next, next_origin_seq := cursor
+  { s with generators := b.senders, stages := b.stages, roce_selective := b.pairs, next_payload_seq := b.next, next_origin_seq := cursor
            queue := q, tx_ready_pending := b.port.wake, sourced_packets := b.port.sourced
            tcp_receivers := rescored b.port.boards s.tcp_receivers }
 
 /-- If the scoreboards stay, so do the side tables of the host. -/
 theorem Board.host_same {b : Board} {s : image.HostState} {q cursor} (stays : b.port.boards = scores s.tcp_receivers) :
-    b.host s q cursor = { s with generators := b.senders, stages := b.stages, next_payload_seq := b.next, next_origin_seq := cursor
+    b.host s q cursor = { s with generators := b.senders, stages := b.stages, roce_selective := b.pairs, next_payload_seq := b.next, next_origin_seq := cursor
                                  queue := q, tx_ready_pending := b.port.wake, sourced_packets := b.port.sourced } := by
   unfold Board.host
   rw [stays, rescored_self]
@@ -453,11 +467,11 @@ theorem first_same {index index1 : stage_index.HostStageIndex} {flow : event.Flo
 theorem relent {x : Rust} {slot : Nat} {flow : event.FlowId} {position : Usize} {s : image.HostState}
     {i : stage_index.HostStageSlot} {g g' : image.FlowGeneratorState} {seq : U64}
     {back : core.result.Result (Option (Usize × scalar.SourceView)) scalar.ExecutionError → Rust}
-    (L : Lent x slot flow position s i g back) :
-    Restocked x (back (.Ok (some (position, { SourceTick.view s g x.packets with generator := g', next_payload_seq := seq })))) ∧
-    Rewritten x (back (.Ok (some (position, { SourceTick.view s g x.packets with generator := g', next_payload_seq := seq }))))
-      slot { s with generators := s.generators.set position g', next_payload_seq := seq } i := by
-  obtain ⟨hs, eq, kept, own⟩ := L.back { SourceTick.view s g x.packets with generator := g', next_payload_seq := seq }
+    {pairs : Option roce_selective.HostSelectiveRoceState} (L : Lent x slot flow position s i g back) :
+    Restocked x (back (.Ok (some (position, { SourceTick.view s g x.packets with generator := g', selective := pairs, next_payload_seq := seq })))) ∧
+    Rewritten x (back (.Ok (some (position, { SourceTick.view s g x.packets with generator := g', selective := pairs, next_payload_seq := seq }))))
+      slot { s with generators := s.generators.set position g', roce_selective := pairs, next_payload_seq := seq } i := by
+  obtain ⟨hs, eq, kept, own⟩ := L.back { SourceTick.view s g x.packets with generator := g', selective := pairs, next_payload_seq := seq }
   rw [eq]
   refine ⟨⟨rfl, rfl⟩, own.trans rfl, ?_, congrArg Prod.snd kept, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   obtain ⟨inside, value⟩ := List.getElem?_eq_some_iff.mp L.index
@@ -472,15 +486,15 @@ theorem prepare_took {x x1 : Rust} {work work1 : scalar.stage.Work} {flow : even
       stage_index.HostStageIndex.first_generator i.index flow = ok (some place, i.index) →
       s.generators.val[place.val]? = some g → g.kind ≠ .Tcp t)
     (run : scalar.TransitionState.Insts.Days_executorScalarStageBatch.prepare x work flow = ok (.Ok plan, x1, work1)) :
-    ∃ s i place g m, (states x.hosts)[work.node.state_slot.val]? = some s ∧
+    ∃ s i place g m pairs, (states x.hosts)[work.node.state_slot.val]? = some s ∧
       (indices x.hosts)[work.node.state_slot.val]? = some i ∧
       stage_index.HostStageIndex.first_generator i.index flow = ok (some place, i.index) ∧
       s.generators.val[place.val]? = some g ∧
       opened x.image work.node.id flow work.parent.key.time_ns g (s.stages.val[place.val]?.join)
         s.next_payload_seq = some m ∧
       ((∃ o, plan = .Timer o ∧ m.child = o.map fun r => (some r.1, r.2)) ∨ ∃ c, plan = .Pace c ∧ m.child = some (none, c)) ∧
-      work1 = work ∧ Restocked x x1 ∧
-      Rewritten x x1 work.node.state_slot.val { s with generators := s.generators.set place m.sender, next_payload_seq := m.next }
+      work1 = work ∧ Restocked x x1 ∧ StartsTable g work.node.id work.parent.key.time_ns s.roce_selective pairs ∧
+      Rewritten x x1 work.node.state_slot.val { s with generators := s.generators.set place m.sender, roce_selective := pairs, next_payload_seq := m.next }
         i := by
   unfold scalar.TransitionState.Insts.Days_executorScalarStageBatch.prepare at run
   obtain ⟨⟨r, x2⟩, act, run1⟩ := bound run
@@ -581,9 +595,11 @@ theorem prepare_took {x x1 : Rust} {work work1 : scalar.stage.Work} {flow : even
     | Ok st =>
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at act9
     cases same act9
-    have R := relent (g' := { g with next_emission := st.next }) (seq := seq') L
+    have table : StartsTable g work.node.id work.parent.key.time_ns s.roce_selective s.roce_selective :=
+      .plain _ _ _ (fun r kind => by simp [scalar.stage.opening, kind] at opens)
+    have R := relent (pairs := s.roce_selective) (g' := { g with next_emission := st.next }) (seq := seq') L
     refine ⟨s, i, position, g, { sender := { g with next_emission := st.next }, next := seq', child := st.request.map fun r => (some r.1, r.2) },
-      host, slot, first, sender, ?_, .inl ⟨_, rfl, rfl⟩, rfl, R.1, back0 R.2⟩
+      s.roce_selective, host, slot, first, sender, ?_, .inl ⟨_, rfl, rfl⟩, rfl, R.1, table, back0 R.2⟩
     have count' : ControlFrame.nodes x.image = some count := by
       unfold ControlFrame.nodes
       rw [show U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from (alloc.vec.Vec.len x.image.nodes) = ok r2 from convert,
@@ -606,17 +622,18 @@ theorem prepare_took {x x1 : Rust} {work work1 : scalar.stage.Work} {flow : even
     obtain ⟨position, v1⟩ := p
     obtain ⟨rfl, rfl, L⟩ := found borrow
     try simp only [uncurry] at act8
-    obtain ⟨⟨o1, g1⟩, start, act9⟩ := bound act8
+    obtain ⟨⟨o1, g1, pairs⟩, start, act9⟩ := bound act8
     clear act8
-    have start' : scalar.stage.start_roce g work.node.id work.parent.key.time_ns = ok (o1, g1) := start
+    have run : scalar.stage.start_roce g s.roce_selective work.node.id work.parent.key.time_ns = ok (o1, g1, pairs) := start
+    have start' := start_tick run
     cases o1 with
     | none => cases same act9
     | some child =>
     try simp only [uncurry] at act9
     cases same act9
-    have R := relent (g' := g1) (seq := s.next_payload_seq) L
-    refine ⟨s, i, position, g, { sender := g1, next := s.next_payload_seq, child := some (none, child) }, host, slot, first, sender, ?_,
-      .inr ⟨child, rfl, rfl⟩, rfl, R.1, back0 R.2⟩
+    have R := relent (pairs := pairs) (g' := g1) (seq := s.next_payload_seq) L
+    refine ⟨s, i, position, g, { sender := g1, next := s.next_payload_seq, child := some (none, child) }, pairs, host, slot, first, sender, ?_,
+      .inr ⟨child, rfl, rfl⟩, rfl, R.1, ⟨_, _, run⟩, back0 R.2⟩
     simp only [opened, opening', start', Option.bind_some, Option.bind_eq_bind, ControlFrame.result_ok]
 
 /-- `y` holds the packets of `made` in addition to those of `x`. -/

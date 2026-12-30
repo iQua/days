@@ -17,7 +17,7 @@ variable {im : Image} {bits : SentBits} {c : Caches} {net : SimulationImage (fam
 theorem Starts.reports (start : Starts im mode x) (h : Imports bits im c net) (init : InitialMachine net s) : Reports x s := by
   obtain ⟨pending, counts, packets, departures, arrivals, _⟩ := init
   have empty (p : Nat) : ¬Trace.lookup p s.observedPackets ≠ none := by rw [packets]; simp [Trace.lookup]
-  refine ⟨⟨?_, fun full => ⟨full, ?_, fun i => ?_, ?_, ?_, ⟨fun _ => rfl, fun _ => by simp [HostArm.kindOf]⟩⟩⟩, fun p e _ _ some' => absurd some' (empty p), fun b mem done e here => .inl ?_⟩
+  refine ⟨⟨?_, fun full => ⟨full, ?_, fun i => ?_, ?_, ?_, ⟨fun _ => rfl, fun _ => by simp [HostArm.kindOf], fun _ => rfl⟩⟩⟩, fun p e _ _ some' => absurd some' (empty p), fun b mem done e here => .inl ?_⟩
   · exact start.unused.summary.trans counts.symm
   · exact start.unused.summary.trans counts.symm
   · simp [Completion.ledger, observe, packets, start.unused.observed, Completion.retainedIn, Trace.lookup]

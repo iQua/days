@@ -7,7 +7,7 @@ import Proof.Time.Key
 
 Relate the sink's payload table and append-only keyed logs to the
 executor's sorted outputs. A packet-kind projection is an explicit
-parameter. It must distinguish a cut header from its intact data.
+parameter. It distinguishes a cut header from its intact data and classifies both stamps of an NSCC ACK as feedback.
 Successful recording checks every repeated observation before combining
 the CE bits. No lane for credit returns is specified here.
 -/
@@ -69,7 +69,8 @@ theorem install {xs : List PacketDescriptor}
 /-- This is a property of the projection alone. No condition on a run. -/
 def Distinguishes (classify : Classify) : Prop :=
   (∀ h, classify (.RoceTrimmed h) = .roceTrimmed) ∧
-    ∀ d, classify (.RoceData d) ≠ .roceTrimmed
+  (∀ d, classify (.RoceData d) ≠ .roceTrimmed) ∧
+    ∀ h, classify (.RoceNsccAck h) = .feedback
 
 theorem descriptor_join {classify : Classify} (forms : Distinguishes classify)
     {q p : image.PacketDescriptor} (copies : QueueRecord.Copies q p) :
@@ -79,10 +80,12 @@ theorem descriptor_join {classify : Classify} (forms : Distinguishes classify)
   | same q ce =>
     have eq : original q {q with ecn_marked := ce} = q := by
       unfold original
-      cases q.kind <;> rfl
+      cases q.kind <;> simp
     simp [QueueRecord.join, eq, joinedObservation, descriptor]
   | later | earlier =>
-    simp [QueueRecord.join, original, joinedObservation, descriptor, forms.1, forms.2]
+    simp [QueueRecord.join, original, joinedObservation, descriptor, forms.1, forms.2.1]
+  | departs _ _ _ _ _ _ _ d | waits _ _ _ _ _ _ _ d =>
+    simp [QueueRecord.join, original, d.before, d.after, joinedObservation, descriptor, forms.2.2]
 
 /-- The recorder checks compatibility on every repeated ID. The intact
 copy wins in either order, and CE is joined in both orders. -/

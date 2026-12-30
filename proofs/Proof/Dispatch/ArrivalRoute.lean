@@ -79,7 +79,7 @@ theorem unsacked {SPRAY : Bool} {x : Rust} {node : image.NodeDescriptor} {a : Ra
 
 /-- The kinds that the check of selective RoCE handles. Go-back-N data passes it after a lookup of the receiver. -/
 def selectiveKind : image.PacketKind → Bool
-  | .RoceSelectiveAck _ | .RoceSelectiveNack _ | .RoceTrimmed _ | .RoceData _ => true
+  | .RoceSelectiveAck _ | .RoceNsccAck _ | .RoceSelectiveNack _ | .RoceTrimmed _ | .RoceData _ => true
   | _ => false
 
 theorem unselected {SPRAY : Bool} {x : Rust} {node : image.NodeDescriptor} {a : Raw} {p : image.PacketDescriptor} {blank : Children}

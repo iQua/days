@@ -1952,7 +1952,7 @@ fn a_timer_token_without_its_queue_pair_is_refused() {
     }
 }
 
-/// An unimplemented kind and a TCP option without a TCP sender.
+/// Two kinds of feedback on flows without the required sender.
 #[test]
 fn unsupported_and_unowned_feedback_are_refused_by_name() {
     use days_executor::{PacketKind, RoceNsccAckHeader, TcpSackAckHeader};
@@ -1961,11 +1961,10 @@ fn unsupported_and_unowned_feedback_are_refused_by_name() {
             PacketKind::RoceNsccAck(RoceNsccAckHeader {
                 sack_bitmap: 0,
                 expected_ord: 0,
-                trigger_ord: 0,
-                sent_plus_service_ns: 0,
-                meta: 0,
+                rcvd_units: 0,
+                stamp: 0,
             }),
-            "packet PayloadId(0) of kind roce_nscc_ack needs NSCC, which no engine supports yet",
+            "roce_nscc_ack packet PayloadId(0) requires a selective NSCC sender",
         ),
         (
             PacketKind::TcpSackAck(TcpSackAckHeader {

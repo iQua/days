@@ -182,12 +182,16 @@ theorem step_owned {x y : State} {flow now input a} (T : Twin n A o g l) (same' 
 /-- The answer to the header changes no queue. -/
 theorem trimmed_queue {s s' : image.HostState} {at' count header a} (run : scalar.selective.trimmed_reply s at' count p header = ok (a, s')) : s'.queue = s.queue := by
   unfold scalar.selective.trimmed_reply at run
-  obtain ⟨⟨r, back⟩, _, run⟩ := bound run
-  dsimp only [uncurry] at run
-  cases r with
+  cases has : s.roce_selective with
+  | none => rw [has] at run; cases same run; rfl
+  | some sel =>
+  rw [has] at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨o, _, run⟩ := bound run
+  cases o with
   | none => cases same run; rfl
-  | some r =>
-  dsimp only at run
+  | some position =>
+  obtain ⟨_, _, run⟩ := bound run
   obtain ⟨a, _, run⟩ := bound run
   cases a with
   | Invalid => cases same run; rfl

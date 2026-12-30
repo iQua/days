@@ -3,6 +3,17 @@
 set -euo pipefail
 # shellcheck source=compiler-mutation.sh
 source "$(dirname "$0")/compiler-mutation.sh" Time Accept
+# The sender's history must fit the arithmetic budget.
+# NsccInitial.controlled message: to be recorded
+mutate nscc-unbounded-budget executor/src/validate/selective.rs NsccInitial.controlled \
+  'if budget >= 1 << 62
+        || ' \
+  'if ' ''
+# A sender with no emitted packet starts at its configured state.
+# NsccInitial.controlled message: to be recorded
+mutate nscc-wrong-start executor/src/validate/selective.rs NsccInitial.controlled \
+  '        || (selective.high_ord == 0 && *s != NsccState::new(c, p.first_pacing_time_ns))
+' '' ''
 # An unfinished PLB round must fit below the maximum window.
 mutate plb-window executor/src/validate/spray.rs PlbRows.labelled \
   '        && (row.state.acked as u64) < sender.max_cwnd_packets

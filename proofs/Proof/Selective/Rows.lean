@@ -43,7 +43,7 @@ def senderRow (x : RoceSelectiveSenderRecord) (line : Nat) : SenderRow where
   kind := rowKind x.kind
   dataClass := x.data_class.val
   config := ⟨⟨x.mtu_bytes.val, x.total_bytes.val, x.rto_ns.val, x.window_bytes.val, x.variable_window, x.maximum_rate_bps.val,
-    x.initial_rate_bps.val, match x.congestion_control with | .Dcqcn => .dcqcn | .None => .none⟩, minAckSizeBytes,
+    x.initial_rate_bps.val, match x.congestion_control with | .Dcqcn => .dcqcn | .None | .Nscc => .none⟩, minAckSizeBytes,
     x.reorder_packets.val, x.retry_limit.val⟩
   rateBps := x.rate_bps.val
   inputAck := x.input_ack.map wire

@@ -91,7 +91,7 @@ The receiver sends a NACK for each in-window header, even a short final frame th
 
 **A fixed-rate incast can spend many rounds on repairs.** In one 64-to-1 run at 100 Gb/s, each sender sent four 4,096-byte frames through a two-packet FIFO. With 500 ns propagation per link, 64-byte headers, a 4,096-byte high FIFO, a 100,000 ns timeout and `retry_limit = 2`, delivery of all 256 frames took 9,409 trim NACKs. One sender received 200. The last feedback arrived at 442,744 ns. Only timeouts spend retries, so a stream of NACKs can keep a pair alive indefinitely.
 
-Days uses two classes, static limits and strict priority among the choices in Ultra Ethernet (UE). It counts whole frames, uses packet kinds in place of DSCP, applies the same threshold to repairs, and models no checksum. Only selective RoCE data can be trimmed. A pair with Go-back-N can still use DCQCN. Selective DCQCN, Swift, HPCC, PFC, link credits, WFQ, partitioned execution, the viewer and ECMP manifest export are incompatible with trimming.
+Days uses two classes, static limits and strict priority among the choices in Ultra Ethernet (UE). It counts whole frames, uses packet kinds in place of DSCP, applies the same threshold to repairs, and models no checksum. Only selective RoCE data can be trimmed. Use [NSCC](/docs/configuration/flows#nscc) or a pair without congestion control. A pair with Go-back-N can still use DCQCN. Selective DCQCN, Swift, HPCC, PFC, link credits, WFQ, partitioned execution, the viewer and ECMP manifest export are incompatible with trimming.
 
 ## Days: the ECN ramp
 
@@ -142,10 +142,11 @@ The default follows the DCQCN paper. SimAI and the simulator of the HPCC authors
 | --- | --- |
 | TCP with `DCTCP` | Marked; the sender cuts its window. |
 | `RoCE` with `congestion_control = "dcqcn"` (the default) | Marked; the sender cuts its rate. |
+| `RoCE` with [`"nscc"`](/docs/configuration/flows#nscc) | The sender uses both delay and the echoed mark to adjust its window. |
 | `RoCE` with `"none"`, `"swift"` or `"hpcc"` | Marked; the sender does not slow down. Swift reacts to delay, HPCC to the queue lengths that switches report. |
 | TCP with Reno or CUBIC, and `PacketDistribution` | Marked, not dropped; the sender ignores the mark. |
 
-In [RFC 3168, section 5](https://www.rfc-editor.org/rfc/rfc3168#section-5), a switch marks only packets of senders that use ECN; a packet of another sender is dropped instead. Days marks both, so for Reno, CUBIC and `PacketDistribution` the ramp has no effect: they lose packets only at `ecn_capacity_bytes`. If such a flow shares a queue with DCTCP or DCQCN flows, those slow down at the marks and it does not, so it can take most of the link. Use a ramp only in scenarios whose senders use DCTCP or RoCE with DCQCN.
+[RFC 3168, section 5](https://www.rfc-editor.org/rfc/rfc3168#section-5) calls for marking packets of ECN-capable senders and dropping other packets at the same threshold. Days marks both. Reno, CUBIC and `PacketDistribution` ignore the mark and lose packets only at `ecn_capacity_bytes`. They can take most of the link when they share a queue with senders that slow down on marks. Use a ramp with DCTCP or with RoCE running DCQCN or NSCC.
 
 The TCP table refuses `ecn = true` for Reno and CUBIC. That key concerns the sender; it does not keep a switch from marking the data.
 

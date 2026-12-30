@@ -18,6 +18,9 @@ using namespace metal;
 #ifndef DAYS_PLB
 #define DAYS_PLB 0
 #endif
+#ifndef DAYS_NSCC
+#define DAYS_NSCC 0
+#endif
 #ifndef DAYS_TRIM
 #define DAYS_TRIM 0
 #endif
@@ -469,6 +472,9 @@ constant ulong STAGE_NOTIFY_PACKET = 11;
 #if DAYS_SELECTIVE
 constant ulong ROCE_SELECTIVE_ACK_PACKET = 13;
 constant ulong ROCE_SELECTIVE_NACK_PACKET = 14;
+#if DAYS_NSCC
+constant ulong ROCE_NSCC_ACK_PACKET = 26;
+#endif
 #endif
 #if DAYS_SWIFT
 constant ulong SWIFT_DATA_PACKET = 15;
@@ -1912,6 +1918,9 @@ inline bool roce_control_kind(ulong kind_word) {
 #endif
 #if DAYS_SELECTIVE
         || kind == uint(ROCE_SELECTIVE_ACK_PACKET) || kind == uint(ROCE_SELECTIVE_NACK_PACKET)
+#if DAYS_NSCC
+        || kind == uint(ROCE_NSCC_ACK_PACKET)
+#endif
 #endif
 #if DAYS_SWIFT
         || kind == uint(SWIFT_ACK_PACKET) || kind == uint(SWIFT_NACK_PACKET)
@@ -2810,6 +2819,10 @@ inline ulong cubic_window_scaled(ulong w_max_scaled, ulong k_ns, ulong elapsed_n
 #else
 #define ROCE_ECHO(word) (word >> 32)
 #define SERVICE_RING(owner) owner
+#endif
+#if DAYS_NSCC
+#define NSCC_MULHI mulhi
+#define NSCC_DEVICE device
 #endif
 #include "kernels/nscc.inc"
 #include "kernels/sack.inc"
@@ -6140,6 +6153,9 @@ inline ulong sel_ring_fill_unacked(
     return total;
 }
 
+#if DAYS_NSCC
+#include "kernels/nscc_state.inc"
+#endif
 inline ulong roce_selective_tx_offset(
     ulong flow, const device ulong *params, const device ulong *tcp_state
 ) {
@@ -6262,6 +6278,9 @@ inline bool roce_feedback_arrival(
 #if DAYS_SELECTIVE
     ulong sel_tx_off = roce_selective_tx_offset(flow, params, tcp_state);
     bool is_sel_pkt =
+#if DAYS_NSCC
+        packet_kind == ROCE_NSCC_ACK_PACKET ||
+#endif
         packet_kind == ROCE_SELECTIVE_ACK_PACKET || packet_kind == ROCE_SELECTIVE_NACK_PACKET;
     if (flow >= params[P_FLOW_COUNT] || flows[flow * FLOW_WORDS] != node ||
         is_sel_pkt != (sel_tx_off != NONE) ||
@@ -6305,9 +6324,20 @@ inline bool roce_feedback_arrival(
 #if DAYS_SELECTIVE
     device ulong *sel_tx = is_sel_pkt ? (tcp_state + sel_tx_off) : tcp_state;
     bool exhausted = is_sel_pkt && (sel_tx[STX_FLAGS] & STX_FLAG_EXHAUSTED) != 0ul;
+#if DAYS_NSCC
+    bool nscc_ack_packet = packet_kind == ROCE_NSCC_ACK_PACKET;
+    if (nscc_ack_packet) {
+        packet_kind = ROCE_SELECTIVE_ACK_PACKET;
+    }
+#endif
     bool ce_echo = packet_kind == ROCE_SELECTIVE_ACK_PACKET
         ? (((event[PK_META_2] >> 48) & 1ul) != 0ul)
         : (ROCE_ECHO(event[PK_META_2]) != 0ul);
+#if DAYS_NSCC
+    if (nscc_ack_packet) {
+        ce_echo = (event[PK_META_2] & NSCC_STAMP_CE) != 0ul;
+    }
+#endif
 #if DAYS_SPRAY
 #if DAYS_TRIM
     bool blame = ce_echo;
@@ -6366,6 +6396,16 @@ inline bool roce_feedback_arrival(
         ulong cack_psn = event[PK_META_0];
         ulong sack_bitmap = event[PK_META_1];
         ulong meta2 = event[PK_META_2];
+#if DAYS_NSCC
+        if (nscc_ack_packet) {
+            // Use the same selective update, rebuilding its anchor from the trigger.
+            uint expected = (uint)event[PK_META_1];
+            ulong trigger = nscc_trigger_ord(expected, meta2);
+            cack_psn = sel_frontier_bytes(mtu, total, expected);
+            sack_bitmap = event[PK_META_0];
+            meta2 = (ulong)(uint)(trigger - expected) | ((sel_sack_anchor(expected, trigger) - expected) << 32);
+        }
+#endif
         if ((meta2 >> 49) != 0ul || cack_psn > total ||
             (cack_psn != total && (cack_psn % mtu) != 0ul)) {
             set_semantic_error(error, 84, node);
@@ -6409,6 +6449,16 @@ inline bool roce_feedback_arrival(
             device ulong *acked = sel_tx + STX_ACKED;
             device ulong *repairs = acked + words;
             ulong repair_count = sel_tx[STX_REPAIR_COUNT];
+#if DAYS_NSCC
+            ulong before = 0ul;
+            uint resends = 3u;
+            if (nscc_ack_packet) {
+                before = nscc_waiting(sel_tx, total, mtu);
+                if (trigger_ord >= old_una_ord && !sel_ring_test(acked, words, trigger_ord)) {
+                    resends = nscc_resends(sel_tx, trigger_ord);
+                }
+            }
+#endif
             ulong una_ord = old_una_ord;
             if (cack_ord > una_ord) {
                 sel_ring_clear_range(acked, words, una_ord, cack_ord);
@@ -6430,6 +6480,11 @@ inline bool roce_feedback_arrival(
             }
             sel_tx[STX_UNA_ORD] = una_ord;
             sel_tx[STX_REPAIR_COUNT] = repair_count;
+#if DAYS_NSCC
+            if (nscc_ack_packet) {
+                nscc_ack(sel_tx, total, mtu, now, before, resends, event[PK_META_1], event[PK_META_2]);
+            }
+#endif
             if (repair_count == 0ul || sel_tx[STX_REPAIR_CURSOR] < una_ord) {
                 sel_tx[STX_REPAIR_CURSOR] = una_ord;
             }
@@ -6485,6 +6540,11 @@ inline bool roce_feedback_arrival(
                 }
                 sel_tx[STX_TIMER_GEN] = next_gen;
                 sel_ring_set(repairs, words, target_ord);
+#if DAYS_NSCC
+                if (NSCC_PAIR(row)) {
+                    nscc_nack(sel_tx, total, mtu, now, target_ord, event[PK_META_1], event[PK_META_2]);
+                }
+#endif
                 sel_tx[STX_REPAIR_COUNT] += 1ul;
                 if (sel_tx[STX_REPAIR_COUNT] == 1ul ||
                     target_ord < sel_tx[STX_REPAIR_CURSOR]) {
@@ -6676,8 +6736,19 @@ inline bool roce_timeout(
             }
         } else {
             sel_tx[STX_RETRY_COUNT] += 1ul;
+#if DAYS_NSCC
+            ulong before = NSCC_PAIR(row)
+                ? nscc_waiting(sel_tx, row[G_RATE_TOTAL], row[G_RATE_PACKET_SIZE]) : 0ul;
+#endif
             sel_tx[STX_REPAIR_COUNT] = sel_ring_fill_unacked(
                 acked, repairs, words, sel_tx[STX_UNA_ORD], sel_tx[STX_HIGH_ORD]);
+#if DAYS_NSCC
+            if (NSCC_PAIR(row)) {
+                device ulong *p = NSCC_ROW(sel_tx);
+                ulong after = nscc_waiting(sel_tx, row[G_RATE_TOTAL], row[G_RATE_PACKET_SIZE]);
+                nscc_store(p, nscc_on_inferred_loss(nscc_config(p), nscc_load(p), after - before));
+            }
+#endif
             sel_tx[STX_REPAIR_CURSOR] = sel_tx[STX_UNA_ORD];
             ulong next_gen;
             if (!checked_add(sel_tx[STX_TIMER_GEN], 1ul, next_gen)) {
@@ -6834,6 +6905,10 @@ inline bool roce_data_arrival(
         ulong ord = psn / mtu;
         ulong w = rx[SRX_REORDER];
         ulong words = rx[SRX_WORDS];
+#if DAYS_NSCC
+        bool nscc_receiver = (words >> 32) != 0ul;
+        words = (uint)words;
+#endif
         device ulong *bitmap = rx + SRX_BITMAP;
         ulong total_pkts = sel_total_packets(mtu, total);
         ulong expected = rx[SRX_EXPECTED_ORD];
@@ -6843,6 +6918,11 @@ inline bool roce_data_arrival(
             feedback = false;
         } else if (ord >= expected && !sel_ring_test(bitmap, words, ord)) {
             sel_ring_set(bitmap, words, ord);
+#if DAYS_NSCC
+            if (nscc_receiver) {
+                bitmap[words] += size;
+            }
+#endif
             ulong next_ord = ord + 1ul;
             if (next_ord > rx[SRX_HIGH_ORD]) {
                 rx[SRX_HIGH_ORD] = next_ord;
@@ -6867,6 +6947,15 @@ inline bool roce_data_arrival(
             reply_m0 = rx[SRX_EXPECTED_PSN];
             reply_m1 = sack_bitmap;
             reply_m2 = ((ulong)(uint)trig_off) | ((sack_base - new_expected) << 32) | ce;
+#if DAYS_NSCC
+            if (nscc_receiver) {
+                reply_kind = ROCE_NSCC_ACK_PACKET;
+                reply_m0 = sack_bitmap;
+                reply_m1 = new_expected | (((bitmap[words] + 255ul) >> 8) << 32);
+                reply_m2 = nscc_stamp((uint)trig_off, now - event[PK_META_1], ce != 0ul,
+                    (event[PK_META_2] & 1ul) != 0ul);
+            }
+#endif
         }
     } else
 #endif
@@ -8108,6 +8197,12 @@ inline bool sender_needs(
             return false;
         }
         rests = !roce_selective_has_work(row, tx) || roce_selective_window_bound(row, tx);
+#if DAYS_NSCC
+        if (NSCC_PAIR(row) && !rests) {
+            const device ulong *p = NSCC_ROW(tx);
+            rests = !nscc_can_send(nscc_config(p), nscc_load(p));
+        }
+#endif
     } else
 #endif
 #if DAYS_HPCC
@@ -8296,6 +8391,11 @@ inline bool sender_frame(
         psn = ord * mtu;
         size = sel_size_of_ord(mtu, total, ord);
         retransmission = tx[STX_REPAIR_COUNT] > 0ull;
+#if DAYS_NSCC
+        if (NSCC_PAIR(row)) {
+            nscc_frame(tx, ord, size, retransmission);
+        }
+#endif
         if (retransmission) {
             ulong words = tx[STX_WORDS];
             sel_ring_clear(tx + STX_ACKED + words, words, ord);
@@ -8579,6 +8679,14 @@ inline bool stage_release(
 #else
     if (kind == GENERATOR_KIND_ROCE) {
 #endif
+#if DAYS_NSCC
+        if (NSCC_PAIR(row)) {
+            device ulong *tx = tcp_state + roce_selective_tx_offset(flow, params, tcp_state);
+            device ulong *p = NSCC_ROW(tx);
+            p[20] = now; // last_adjust_ns
+            p[21] = now; // last_dec_ns
+        }
+#endif
         row[G_RATE_FIRST] = now;
         row[G_PACER_ARMED] = 1;
         row[G_DEPARTURE] = now;
@@ -8740,6 +8848,9 @@ inline bool stage_after_event(
 #endif
 #if DAYS_SELECTIVE
                 || packet == ROCE_SELECTIVE_ACK_PACKET
+#if DAYS_NSCC
+                || packet == ROCE_NSCC_ACK_PACKET
+#endif
 #endif
 #if DAYS_SWIFT
                 || packet == SWIFT_ACK_PACKET || packet == SWIFT_NACK_PACKET
@@ -9536,6 +9647,18 @@ inline bool dispatch_tx_ready(
                 } else {
                     scheduler_state[ingress + CI_PENDING_RETURN_UNITS] = pending;
                 }
+            }
+        }
+#endif
+#if DAYS_NSCC
+        if (DAYS_MECHANISMS && role == HOST && (selected[PK_KIND] & PK_KIND_MASK) == ROCE_NSCC_ACK_PACKET) {
+            selected[PK_META_2] = nscc_depart(selected[PK_META_2], event[E_TIME]);
+            if (selected[PK_META_2] == 0ul) {
+                set_semantic_error(error, 79, node);
+                return false;
+            }
+            if (!append_observed(node, selected, error, params, observation_meta, observed)) {
+                return false;
             }
         }
 #endif
@@ -10707,6 +10830,9 @@ inline bool dispatch_host_other_remote(
 #if DAYS_SELECTIVE
         if (DAYS_MECHANISMS &&
             (packet_kind == ROCE_ACK_PACKET || packet_kind == ROCE_NACK_PACKET ||
+#if DAYS_NSCC
+                packet_kind == ROCE_NSCC_ACK_PACKET ||
+#endif
                 packet_kind == ROCE_SELECTIVE_ACK_PACKET ||
                 packet_kind == ROCE_SELECTIVE_NACK_PACKET)) {
             CardStep step = {false, false, false, false};

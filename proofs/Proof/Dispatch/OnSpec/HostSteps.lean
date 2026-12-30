@@ -89,13 +89,22 @@ theorem paired (now : OccursAt net slot k) (one : OneSender net) (old : HostStan
 theorem fed {time : U64} {side flow step} {t : Tables} {ms : List Begun} {c : Board} {i : stage_index.HostStageSlot}
     (old : HostStands net k) (feeds : Feeds net node time k.state.roce_selective side flow step t ms (tablesOf c))
     (senders : SendersStand net.stop_time_ns k.state.roce_selective t.senders k.state.stages.val) (stages : t.stages = k.state.stages.val)
-    (next : t.next = k.state.next_payload_seq)
+    (next : t.next = k.state.next_payload_seq) (pairs : t.pairs = k.state.roce_selective)
     (less : ∀ p, OnTimer t.senders k.state.stages.val p → OnTimer k.state.generators.val k.state.stages.val p) :
     HostSteps net node k (k.after i c) := by
   obtain ⟨stands, within, fewer⟩ := feeds.stands (stages ▸ senders) (stages ▸ old.within)
   have counts := feeds.numbered.1
   rw [stages, next] at counts
-  exact ⟨⟨stands, within, old.receivers, old.gates⟩, fun j off => stages ▸ fewer j off, .trans (.still le_rfl less) counts⟩
+  obtain ⟨same, controls⟩ := feeds.recovery
+  rw [pairs] at same controls
+  refine ⟨⟨stands.recorded same.record controls, within, ?_, old.gates⟩, fun j off => stages ▸ fewer j off,
+    .trans (.still le_rfl less) counts⟩
+  intro state is p mem
+  have rows := same.receivers
+  change (tablesOf c).pairs = some state at is
+  rw [is] at rows
+  obtain ⟨was, is', equal⟩ := Option.map_eq_some_iff.mp rows.symm
+  exact old.receivers was is' p (by rw [equal]; exact mem)
 
 end HostSteps
 
@@ -104,7 +113,7 @@ theorem PlanSteps.starts {node : event.NodeId} {time : U64} {side flow step} {fi
     {ms : List Begun} (one : PlanSteps net node k first)
     (feeds : Feeds net node time first.rest.state.roce_selective side flow step (tablesOf (boardAfter input first i)) ms (tablesOf c)) :
     PlanSteps net node k (withStarts first i c ms) :=
-  ⟨one.toHostSteps.trans (.fed one.stands feeds one.stands.senders rfl rfl fun _ => id),
+  ⟨one.toHostSteps.trans (.fed one.stands feeds one.stands.senders rfl rfl rfl fun _ => id),
     fun o mem => (List.mem_append.mp mem).elim (one.away o) (feeds.numbered.2 o)⟩
 
 section
@@ -248,14 +257,19 @@ theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.
     · exact ⟨.quiet old rfl rfl rfl le_rfl, by simp [quietly]⟩
   | roceFeedback => exact (pair_plans now one joined told old quiet .inl does).steps now one old quiet
   | selectiveData =>
-    obtain ⟨_, _, sel, position, _, r', _, _, _, answer, _, _, _, _, _, _, i, ms, c, _, _, data, some', chosen, _, _, arrive, respond, _, index, rfl, starts, rfl, _⟩ := does
-    rw [own'] at starts
+    obtain ⟨_, _, _, counted', _, _, r', _, _, _, answer, _, _, _, _, _, _, i, ms, c, _, _, data, look, _, _, arrive,
+      respond, _, index, rfl, starts, rfl, _⟩ := does
+    obtain ⟨sel, position, some', chosen, _, put⟩ := selective_lent look
+    obtain ⟨sel', wrote, changed⟩ := put r' counted' (answer_packed respond).1
+    rw [own', wrote] at starts
+    rw [wrote]
     have mid : HostStands net { input.privateState.rest with state := { input.privateState.rest.state with
-        roce_selective := some { sel with receivers := sel.receivers.set position r' } } } := by
+        roce_selective := some sel' } } := by
       refine ⟨?_, old.within, fun state is q mem => ?_, old.gates⟩
-      · have := old.senders; rw [some'] at this; exact this.recorded fun _ => recordFor_receivers _
+      · have := old.senders; rw [some'] at this; exact this.received changed
       · cases Option.some.inj is
-        rcases List.mem_or_eq_of_mem_set (by simpa using mem) with mem | rfl
+        simp only [roce_selective.HostSelectiveRoceState.receivers, changed.rows, Slice.set_val_eq] at mem
+        rcases List.mem_or_eq_of_mem_set mem with mem | rfl
         · exact old.receivers sel some' q mem
         · exact (arrive_received (old.receivers sel some' _ (List.mem_of_getElem? chosen.2)) data arrive).2
     refine .starts ⟨⟨⟨mid.senders, mid.within, mid.receivers, mid.gates⟩, fun _ => id, .still ?_ fun _ => id⟩, wakes_away⟩
@@ -286,7 +300,7 @@ theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.
     obtain ⟨packet, i, stages, index, causes, c, ms, brings, kind, has, counts, starts, rfl, _⟩ := does
     rw [own'] at starts
     have feeds := Arrived.feeds (now.hosted one joined has (portIn input)) old.senders rfl ⟨stages, index, causes, counts, starts⟩
-    exact ⟨.fed old feeds old.senders rfl rfl fun _ => id, by simpa [startsPlan] using feeds.numbered.2⟩
+    exact ⟨.fed old feeds old.senders rfl rfl rfl fun _ => id, by simpa [startsPlan] using feeds.numbered.2⟩
 
 /-- **A pacing timer of a stage.** -/
 theorem paces_steps {image : SimulationImage Rows} {timed : Nat → Option Content} (now : OccursAt net slot input.privateState.rest)
@@ -303,7 +317,7 @@ theorem paces_steps {image : SimulationImage Rows} {timed : Nat → Option Conte
     have over : ∀ p, ¬Awaits g' p := by
       rintro p ⟨is, _⟩
       cases E <;> simp [StageProof.finished, StageProof.sent] at is
-    have step := HostSteps.fed (i := i) old feeds (old.senders.constant at' kind' fun free => absurd free gated) rfl rfl
+    have step := HostSteps.fed (i := i) old feeds (old.senders.constant at' kind' fun free => absurd free gated) rfl rfl rfl
       fun p is => is.set fun _ _ => over p
     refine ⟨⟨⟨step.stands.senders, step.stands.within, step.stands.receivers, step.stands.gates⟩, step.fewer, step.counts⟩, fun o mem => ?_⟩
     refine (List.mem_append.mp mem).elim (fun mem => ?_) (feeds.numbered.2 o)
@@ -527,7 +541,7 @@ theorem host_steps (now : OccursAt r.net slot input.privateState.rest) (one : On
     CallSteps r.net a input.privateState.rest res := by
   have ready : Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       CallSteps r.net a input.privateState.rest res := fun call =>
-    wakes_steps unwritten now one old (by rw [writing_none rfl]; exact call)
+    wakes_steps unwritten now one old (by rw [writing_none]; exact call)
   have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       CallSteps r.net a input.privateState.rest res := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩

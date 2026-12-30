@@ -241,7 +241,9 @@ fn tick(
                 sender.pacing_timer_payload,
             )?;
             match selective::find_sender_mut(selective, context.flow) {
-                Some(pair) => selective_tick(context, generator, &mut sender, pair, rows),
+                Some((pair, control)) => {
+                    selective_tick(context, generator, &mut sender, pair, control, rows)
+                }
                 None => go_back_n_tick(context, generator, &mut sender, rows),
             }
         }
@@ -320,6 +322,7 @@ fn selective_tick(
     generator: &mut crate::FlowGeneratorState,
     sender: &mut crate::RoceGenerator,
     pair: &crate::RoceSelectiveSenderState,
+    control: Option<&mut crate::nscc::NsccSender>,
     rows: &mut RoceRows,
 ) -> Result<Option<u64>, ExecutionError> {
     let Context {
@@ -334,6 +337,7 @@ fn selective_tick(
         generator,
         sender,
         pair,
+        control,
         parent.key.time_ns,
         context.stop_time_ns,
     )?;
@@ -383,11 +387,12 @@ fn frame(
     let now = parent.key.time_ns;
     match generator.kind {
         FlowGeneratorKind::Roce(mut sender) => match selective::find_sender_mut(selective, flow) {
-            Some(pair) => selective_frame(
+            Some((pair, control)) => selective_frame(
                 context,
                 generator,
                 &mut sender,
                 pair,
+                control,
                 next,
                 sourced,
                 link,
@@ -507,6 +512,7 @@ fn selective_frame(
     generator: &mut crate::FlowGeneratorState,
     sender: &mut crate::RoceGenerator,
     pair: &mut crate::RoceSelectiveSenderState,
+    control: Option<&mut crate::nscc::NsccSender>,
     next: &mut u64,
     sourced: &mut u64,
     link: &crate::LinkDescriptor,
@@ -529,7 +535,8 @@ fn selective_frame(
     let controller = &mut sender.controller;
     rows.controller = pfc::host::phase_one(parent, flow, full, false, controller);
     let end = end_ns(link, now, emission.bytes)?;
-    let tick_ns = selective::settle(generator, sender, pair, end, context.stop_time_ns)?;
+    let control = selective::framed(control, sender.pacer.mtu_bytes, &emission);
+    let tick_ns = selective::settle(generator, sender, pair, control, end, context.stop_time_ns)?;
     if let Some(before) = before {
         rows.sender = Some(selective::sender_record(
             parent.key,

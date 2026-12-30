@@ -96,8 +96,8 @@ theorem host_untold {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq 
       Untold input.privateState.rest.state res.nextState.privateState.rest.state := by
     rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩; exact ⟨rfl, rfl, rfl⟩
   cases h with
-  | HostTxReady => exact .inl (wakes_unheard (r := r) (write := fun _ d => d) (by rw [writing_none rfl]; exact call))
-  | SwitchTxReady => exact .inl (wakes_unheard (r := r) (write := fun _ d => d) (by rw [writing_none rfl]; exact call))
+  | HostTxReady => exact .inl (wakes_unheard (r := r) (write := fun _ d => d) (by rw [writing_none]; exact call))
+  | SwitchTxReady => exact .inl (wakes_unheard (r := r) (write := fun _ d => d) (by rw [writing_none]; exact call))
   | HostTxComplete => exact .inl (complete call)
   | SwitchTxComplete => exact .inl (complete call)
   | HostPacketArrival =>

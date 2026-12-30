@@ -224,7 +224,7 @@ cc_algorithm = "TCPReno"
 "#
     );
     let source = toml::from_str::<SourceCollective>(&text).unwrap();
-    let mut key = validate_collective(source, &text, &mut Vec::new()).unwrap();
+    let mut key = validate_collective(source, &text, &mut Vec::new(), false).unwrap();
     if algorithm == "TreeAllReduce" {
         trees::place(&mut key, TopologyProfile::Custom).unwrap();
     }

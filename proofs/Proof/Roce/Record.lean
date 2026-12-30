@@ -22,7 +22,7 @@ structure Shows (x : roce.RoceSenderRecord) (key : EventKey) (node : NodeId) (fl
   kind : x.kind = kind
   priority : x.data_class = priority
   config : (⟨x.mtu_bytes.val, x.total_bytes.val, x.rto_ns.val, x.window_bytes.val, x.variable_window, x.maximum_rate_bps.val,
-    x.initial_rate_bps.val, match x.congestion_control with | .Dcqcn => .dcqcn | .None => .none⟩ : SenderConfig) = senderConfig r'
+    x.initial_rate_bps.val, match x.congestion_control with | .Dcqcn => .dcqcn | .None | .Nscc => .none⟩ : SenderConfig) = senderConfig r'
   rate : x.rate_bps.val = rate r'
   ack : x.input_acknowledgment = input.map (·.acknowledgment)
   echo : x.input_ce_echo = input.map (·.ce_echo)

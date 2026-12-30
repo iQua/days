@@ -23,7 +23,7 @@ theorem rank_cmp (canon : Canonical rs) {i j : U64} {a b : RoceTrafficKey}
       (list_before _ _).mpr (ordered _ _ hj hi gt)]
     rfl
 
-/-- In a fixed-route manifest both Swift settings have PLB disabled.
+/-- In a fixed-route manifest no pair has NSCC and both Swift settings have PLB disabled.
 Dropping the two equal presence words preserves comparison, also when
 additional fields follow the controller. -/
 private theorem fixed_cmp (a b : RoceTrafficKey) (ha : fixedRoute a) (hb : fixedRoute b)
@@ -54,10 +54,10 @@ theorem kind_cmp (canon : Canonical rs) {a b : TrafficKind} {ka kb : TrafficKind
   all_goals
     simp only [trafficKind, Option.some.injEq, Option.map_eq_some_iff, reduceCtorEq] at left right
   all_goals
-    first | subst ka | obtain ⟨ra, _, rfl⟩ := left
-    first | subst kb | obtain ⟨rb, _, rfl⟩ := right
-    try (cases control : ra.control <;> simp only [roce, control])
-    try (cases control : rb.control <;> simp only [roce, control])
+    first | subst ka | (obtain ⟨ra, fa, rfl⟩ := left; replace fa := (Option.filter_eq_some_iff.mp fa).2)
+    first | subst kb | (obtain ⟨rb, fb, rfl⟩ := right; replace fb := (Option.filter_eq_some_iff.mp fb).2)
+    try (cases control : ra.control <;> first | (simp [fixedRoute, control] at fa; done) | simp only [roce, control])
+    try (cases control : rb.control <;> first | (simp [fixedRoute, control] at fb; done) | simp only [roce, control])
   all_goals
     simp [Compares, TrafficKind.Insts.CoreCmpOrd.cmp, TcpAlgorithm.Insts.CoreCmpOrd.cmp,
       TrafficKind.read_discriminant, TcpAlgorithm.read_discriminant, flag_cmp, bind_ok,

@@ -328,7 +328,7 @@ theorem sack_ack_arrival {image : SimulationImage (family (Role Kept))} {HPCC SP
       rfl
     · have ended := C.ended.port (portIn input)
       unfold boardOf at ended
-      rw [stages1] at ended
+      rw [stages1, sel1] at ended
       rw [g1, c1]
       exact ended
     · have follows := S.follows
@@ -381,7 +381,7 @@ theorem sack_ack_arrival {image : SimulationImage (family (Role Kept))} {HPCC SP
     owned ids distinct listed begin' sized run given buf held rest' sync wf live mem owner rfl role ran' F E fixed empty
     issue (fun o is => ?_) ?_ ?_ ?_
     (fun news {_ _ _ _} _ => feedback_starts once armed hostKind owner call (flow := rows.gen.flow.val) feedback (by rw [flowOf, mine])
-      (host_state mem hostKind sync hostX) does (own ▸ E.begins) E.timers (by rw [E.port]; exact news) (E.sole distinct1)
+      (host_state mem hostKind sync hostX) does (own ▸ E.begins) E.recovery E.timers (by rw [E.port]; exact news) (E.sole distinct1)
       (fun entry inside => flowO ▸ E.begun distinct1 own2 kindO over entry inside) ?_ (fun seq => ?_) fun some' => now.trans (by rw [(over some').2]; rfl))
     minted (fun p is => sized _ ?_) (by simp) (by simp) (fun m declared p => ?_) ?_
     (ends := some .Feedback) (logged := ⟨e, stored, .trans (es := [.arrived e.descriptor a.key .Feedback]) C.books (L.books.frame rfl rfl)⟩) (now := issues_due)
@@ -393,7 +393,7 @@ theorem sack_ack_arrival {image : SimulationImage (family (Role Kept))} {HPCC SP
       exact ⟨own.symm, .inr (.inr rfl)⟩
     · obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp is)
       exact ⟨own.symm, .inl rfl⟩
-  · refine Keeps'.renewed (x := x) (port := (boardOf x s0 i noCauses).port) K C.slot index1 rfl rfl sel
+  · refine Keeps'.renewed (x := x) (port := (boardOf x s0 i noCauses).port) K C.slot index1 rfl rfl (by rw [sel]; exact .refl _)
       (by rw [shape]; simp only [receiversOf, tcpRows, pre.mode, tableIs]) ⟨by rw [shape], fun _ => by rw [shape]⟩ (ids := fun old k inside => ?_)
       (agreed := fun old => by
         rw [tables, writes, ← tables1]

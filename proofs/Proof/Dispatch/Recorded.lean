@@ -1,12 +1,12 @@
 import Proof.Dispatch.Route
 import Proof.Dispatch.AnswerCase
 import Proof.Dispatch.Sizes
-import Proof.Dispatch.Armed
+import Proof.Dispatch.RecordSearch
 
 /-! # The table of selective records at a host
 
 A step of a selective pair writes back the record that it found in the host's table. The table then has the same flows, a
-search finds the same records for all other flows (`records_kept`), and for this flow the new one (`found_before`). -/
+search finds the same records for all other flows (`WrotePair.others`), and for this flow the new one (`found_before`). -/
 
 namespace DispatchProof.HostArm
 
@@ -16,16 +16,18 @@ open Model Completion SwitchArm Sizes
 abbrev Record := roce_selective.RoceSelectiveSenderState
 
 /-- **A search finds the same place** after one entry was rewritten that keeps its flow. -/
-theorem place_kept {items items' : Slice Record} (same' : ∀ i : Nat, (items'.val[i]?).map (·.flow) = (items.val[i]?).map (·.flow))
+theorem position_kept {T : Type} (inst : scalar.OfFlow T) (key : T → event.FlowId)
+    (readsFlow : ∀ t, inst.flow t = ok (key t)) {items items' : Slice T}
+    (same' : ∀ i : Nat, (items'.val[i]?).map key = (items.val[i]?).map key)
     {flow : event.FlowId} {o : Option Usize}
-    (run : scalar.flow_position roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow items' flow = ok o) :
-    scalar.flow_position roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow items flow = ok o := by
+    (run : scalar.flow_position inst items' flow = ok o) :
+    scalar.flow_position inst items flow = ok o := by
   have length : items'.val.length = items.val.length := by
-    have := congrArg List.length (List.ext_getElem? (l₁ := items'.val.map (·.flow)) (l₂ := items.val.map (·.flow))
+    have := congrArg List.length (List.ext_getElem? (l₁ := items'.val.map key) (l₂ := items.val.map key)
       fun i => by simpa only [List.getElem?_map] using same' i)
     simpa using this
-  have reads : ∀ {i : Usize} {t : Record}, Slice.index_usize items' i = ok t →
-      ∃ t', Slice.index_usize items i = ok t' ∧ t'.flow = t.flow := by
+  have reads : ∀ {i : Usize} {t : T}, Slice.index_usize items' i = ok t →
+      ∃ t', Slice.index_usize items i = ok t' ∧ key t' = key t := by
     intro i t read
     have at' := DispatchProof.Route.slice_at read
     have one := same' i.val
@@ -33,12 +35,12 @@ theorem place_kept {items items' : Slice Record} (same' : ∀ i : Nat, (items'.v
     obtain ⟨t', here, eq⟩ := Option.map_eq_some_iff.mp one.symm
     exact ⟨t', by unfold Slice.index_usize; simp [here], eq⟩
   have loop : ∀ low high, Holds (scalar.flow_position_loop
-      roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow items' flow low high) fun res =>
-      scalar.flow_position_loop roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow items flow low high =
+      inst items' flow low high) fun res =>
+      scalar.flow_position_loop inst items flow low high =
         ok res := by
     refine scalar.flow_position_loop.fixpoint_induct _ items' flow
       (fun loop => ∀ low high, Holds (loop low high) fun res =>
-        scalar.flow_position_loop roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow items flow low
+        scalar.flow_position_loop inst items flow low
           high = ok res) ?_ ?_
     · repeat' apply Aeneas.DspecInduction.curry_admissible
       repeat' (first | exact Holds.call _ | (apply Lean.Order.admissible_pi; intro))
@@ -54,10 +56,8 @@ theorem place_kept {items items' : Slice Record} (same' : ∀ i : Nat, (items'.v
         obtain ⟨t, read, run⟩ := bound run
         obtain ⟨t', read', eq⟩ := reads read
         obtain ⟨f, called, run⟩ := bound run
-        have called' : scalar.OfFlow.flow roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow t' = ok f := by
-          rw [← called]
-          simp only [
-            roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow.flow, eq]
+        have called' : scalar.OfFlow.flow inst t' = ok f := by
+          rw [← called, readsFlow, readsFlow, eq]
         rw [one, bind_ok, two, bind_ok, three, bind_ok, read', bind_ok, called', bind_ok]
         split at run
         · rename_i below
@@ -84,192 +84,108 @@ theorem place_kept {items items' : Slice Record} (same' : ∀ i : Nat, (items'.v
     obtain ⟨t, read, run⟩ := bound run
     obtain ⟨t', read', eq⟩ := reads read
     obtain ⟨f', called, run⟩ := bound run
-    have called' : scalar.OfFlow.flow roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow t' = ok f' := by
-      rw [← called]
-      simp only [
-        roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow.flow, eq]
+    have called' : scalar.OfFlow.flow inst t' = ok f' := by
+      rw [← called, readsFlow, readsFlow, eq]
     rw [read', bind_ok]
     exact (congrArg (fun m => Aeneas.Std.bind m _) called').trans ((bind_ok _ _).trans run)
   · rename_i less
     rw [ite_eq_right less]; exact run
 
-/-- **The record that was found, rewritten.** The table has the same flows, and a search in it
-    finds the record that the old table has for this flow, or the new one in place of `s`. -/
-theorem found_before {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} {s s' : Record} {back}
-    (found : scalar.selective.find_sender_mut sel flow = ok (some s, back)) (keeps : s'.flow = s.flow) :
-    recorded (back (some s')) = recorded sel ∧
-      (∀ {other o back'}, scalar.selective.find_sender_mut (back (some s')) other = ok (o, back') →
-        ∃ o0 back0, scalar.selective.find_sender_mut sel other = ok (o0, back0) ∧ Option.Rel (fun a b => a = b ∨ a = s ∧ b = s') o0 o) ∧
-      ∃ back', scalar.selective.find_sender_mut (back (some s')) flow = ok (some s', back') := by
-  cases sel with
-  | none => cases same found
-  | some state =>
-  unfold scalar.selective.find_sender_mut at found
-  dsimp only at found
-  obtain ⟨o, search, found⟩ := bound found
-  cases o with
-  | none => cases same found
-  | some position =>
-  dsimp only at found
-  obtain ⟨⟨s0, put⟩, index, found⟩ := bound found
-  have e := same found
-  simp only [Prod.mk.injEq, Option.some.injEq] at e
-  obtain ⟨rfl, rfl⟩ := e
-  unfold Slice.index_mut_usize at index
-  obtain ⟨s1, read, index⟩ := bound index
-  have e := same index
-  simp only [Prod.mk.injEq] at e
-  obtain ⟨rfl, rfl⟩ := e
+/-- The sender lookup specializes the common flow search. -/
+theorem place_kept {items items' : Slice Record} (same' : ∀ i : Nat, (items'.val[i]?).map (·.flow) = (items.val[i]?).map (·.flow))
+    {flow : event.FlowId} {o : Option Usize}
+    (run : scalar.flow_position roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow items' flow = ok o) :
+    scalar.flow_position roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow items flow = ok o :=
+  position_kept _ (·.flow) (fun _ => rfl) same' run
+
+/-- A mutable lookup lends the sender and controller together. Returning the pair changes neither
+    any other sender nor anything on the receiving side, even on a host that mixes the two modes. -/
+structure WrotePair (sel next : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId)
+    (s : Record) (c : Option nscc.NsccSender) : Prop where
+  records : recorded next = recorded sel
+  record : recordFor next flow = some s
+  others : ∀ f, f ≠ flow → recordFor next f = recordFor sel f
+  control : controlFor next flow = c
+  controls : ∀ f, f ≠ flow → controlFor next f = controlFor sel f
+  receivers : next.map (·.receivers) = sel.map (·.receivers)
+  received : ∀ f, receivedFor next f = receivedFor sel f
+
+open SelectiveProof (rowsOf controlOf)
+
+theorem Counted.of_record {sel sel' : Option roce_selective.HostSelectiveRoceState} {g : image.FlowGeneratorState}
+    (eq : recordFor sel' g.flow = recordFor sel g.flow) (h : Counted sel g) : Counted sel' g := by
+  apply h.of_search
+  rw [record_search, record_search sel, eq]
+
+private theorem after_set {old new : roce_selective.HostSelectiveRoceState} {flow : event.FlowId}
+    {position : Usize} {s s' : Record} {c' : Option nscc.NsccSender}
+    (search : scalar.flow_position roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow
+      old.senders flow = ok (some position))
+    (read : old.senders.index_usize position = ok s) (keeps : s'.flow = s.flow)
+    (put : SelectiveProof.SenderPut old flow (old.senders.set position s') c' new) :
+    WrotePair (some old) (some new) flow s' c' := by
   have at' := DispatchProof.Route.slice_at read
-  obtain ⟨inside, is⟩ := List.getElem?_eq_some_iff.mp at'
-  dsimp only
-  have value : (state.senders.set position s').val = state.senders.val.set position.val s' := Slice.set_val_eq _ _ _
-  have flows : ∀ i : Nat, ((state.senders.set position s').val[i]?).map (·.flow) = (state.senders.val[i]?).map (·.flow) := by
+  obtain ⟨inside, _⟩ := List.getElem?_eq_some_iff.mp at'
+  have value : new.senders.val = old.senders.val.set position.val s' := by
+    unfold roce_selective.HostSelectiveRoceState.senders
+    rw [put.rows]
+    exact Slice.set_val_eq _ _ _
+  have recv : new.receivers = old.receivers := by
+    unfold roce_selective.HostSelectiveRoceState.receivers
+    rw [put.rows]
+  have flows : ∀ i : Nat, (new.senders.val[i]?).map (·.flow) = (old.senders.val[i]?).map (·.flow) := by
     intro i
     rw [value]
     by_cases here : position.val = i
     · subst here
       rw [List.getElem?_set_self inside, at']; exact congrArg some keeps
     · rw [List.getElem?_set_ne here]
-  have entry : ∀ (p : Usize) (t : Record), Slice.index_usize (state.senders.set position s') p = ok t →
-      ∃ t0, Slice.index_usize state.senders p = ok t0 ∧ (t0 = t ∨ t0 = s1 ∧ t = s') := by
-    intro p t got
-    have now := DispatchProof.Route.slice_at got
-    rw [value] at now
-    by_cases here : position.val = p.val
-    · obtain rfl := UScalar.eq_of_val_eq here
-      rw [List.getElem?_set_self inside] at now
-      obtain rfl := Option.some.inj now
-      exact ⟨_, read, .inr ⟨rfl, rfl⟩⟩
-    · rw [List.getElem?_set_ne here] at now
-      exact ⟨t, by unfold Slice.index_usize; simp [now], .inl rfl⟩
-  refine ⟨?_, ?_, ?_⟩
-  · unfold recorded
-    simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq, and_true]
-    rw [value]; exact List.ext_getElem? fun i => by simpa only [List.getElem?_map, value] using flows i
-  · intro other o back' run
-    unfold scalar.selective.find_sender_mut at run ⊢
-    dsimp only at run ⊢
-    obtain ⟨o1, search', run⟩ := bound run
-    rw [place_kept flows search', bind_ok]
-    cases o1 with
-    | none => obtain ⟨rfl, _⟩ := Prod.mk.inj (same run); exact ⟨_, _, rfl, .none⟩
-    | some p =>
-      dsimp only at run ⊢
-      obtain ⟨⟨t, put⟩, index', run⟩ := bound run
-      obtain ⟨rfl, _⟩ := Prod.mk.inj (same run)
-      unfold Slice.index_mut_usize at index' ⊢
-      obtain ⟨t1, got, index'⟩ := bound index'
-      obtain ⟨rfl, _⟩ := Prod.mk.inj (same index')
-      obtain ⟨t0, was, kin'⟩ := entry p t1 got
-      rw [was]
-      exact ⟨_, _, by simp only [bind_tc_ok, bind_ok, uncurry]; rfl, .some kin'⟩
-  · unfold scalar.selective.find_sender_mut
-    dsimp only
-    rw [place_kept (items := state.senders.set position s') (fun i => (flows i).symm) search, bind_ok]
-    unfold Slice.index_mut_usize
-    have now : Slice.index_usize (state.senders.set position s') position = ok s' := by
+  refine ⟨?_, ?_, fun f away => ?_, put.control, put.others, congrArg some recv, put.received⟩
+  · simp only [recorded, Option.map_some, recv, Option.some.injEq, Prod.mk.injEq, and_true]
+    exact List.ext_getElem? fun i => by simpa only [List.getElem?_map] using flows i
+  · apply recordFor_of
+    have now := place_kept (items := new.senders) (fun i => (flows i).symm) search
+    have got : new.senders.index_usize position = ok s' := by
       unfold Slice.index_usize; simp [value, inside]
-    dsimp only
-    rw [now]
-    exact ⟨_, by simp only [bind_tc_ok, bind_ok, uncurry]; rfl⟩
+    unfold roce_selective.HostSelectiveRoceState.senders at now got
+    simp only [scalar.selective.find_sender, SelectiveProof.deref_refines, bind_ok, now, got]
+  · obtain ⟨p, was⟩ := search_ends old f
+    have now := place_kept (items := new.senders) (fun i => (flows i).symm) was
+    unfold roce_selective.HostSelectiveRoceState.senders at now was
+    simp only [recordFor, scalar.selective.find_sender, SelectiveProof.deref_refines, bind_ok, now, was]
+    cases p with
+    | none => rfl
+    | some i =>
+      have ne : position.val ≠ i.val := by
+        intro eq
+        obtain rfl := UScalar.eq_of_val_eq eq
+        obtain ⟨t, here, named⟩ := position_flow was
+        obtain ⟨t', here', named'⟩ := position_flow search
+        cases Option.some.inj (here.symm.trans here')
+        exact away (same (named.symm.trans named'))
+      unfold roce_selective.HostSelectiveRoceState.senders at value
+      simp only [Slice.index_usize, Slice.getElem?_Usize_eq, value, List.getElem?_set_ne ne]
 
-/-- The search finds a record of the flow that it looks for. -/
-private theorem record_flow {items : Slice Record} {flow : event.FlowId} {position : Usize}
-    (run : scalar.flow_position roce_selective.RoceSelectiveSenderState.Insts.Days_executorScalarOfFlow items flow =
-      ok (some position)) : ∃ t, items.val[position.val]? = some t ∧ t.flow = flow := by
-  obtain ⟨t, at', named⟩ := position_flow run
-  exact ⟨t, at', same named⟩
-
-private theorem found_in {old new : roce_selective.HostSelectiveRoceState} {place : Nat} {flow f : event.FlowId}
-    (flows : ∀ i : Nat, (old.senders.val[i]?).map (·.flow) = (new.senders.val[i]?).map (·.flow))
-    (others : ∀ i : Nat, i ≠ place → new.senders.val[i]? = old.senders.val[i]?)
-    (here : ∀ t, old.senders.val[place]? = some t → t.flow = flow) (other : f ≠ flow) {t back}
-    (run : scalar.selective.find_sender_mut (some old) f = ok (some t, back)) :
-    ∃ back', scalar.selective.find_sender_mut (some new) f = ok (some t, back') := by
-  unfold scalar.selective.find_sender_mut at run ⊢
-  dsimp only at run ⊢
-  obtain ⟨o, search, run⟩ := bound run
-  rw [place_kept flows search, bind_ok]
-  cases o with
-  | none => cases same run
-  | some p =>
-    obtain ⟨u, at', named⟩ := record_flow search
-    have away : p.val ≠ place := fun eq => other (named.symm.trans (here u (eq ▸ at')))
-    dsimp only at run ⊢
-    obtain ⟨⟨t', put⟩, index, run⟩ := bound run
-    have e := same run
-    simp only [Prod.mk.injEq, Option.some.injEq] at e
-    obtain ⟨rfl, -⟩ := e
-    unfold Slice.index_mut_usize at index ⊢
-    obtain ⟨t1, got, index⟩ := bound index
-    obtain ⟨rfl, -⟩ := Prod.mk.inj (same index)
-    have now := DispatchProof.Route.slice_at got
-    have got' : Slice.index_usize new.senders p = ok t1 := by
-      unfold Slice.index_usize; simp [others _ away, now]
-    rw [got']
-    exact ⟨_, by simp only [bind_tc_ok, bind_ok, uncurry]; rfl⟩
-
-/-- **To write back the record of one flow** keeps the records of the other flows. -/
-theorem records_kept {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId} {s s' : Record} {back}
-    (found : scalar.selective.find_sender_mut sel flow = ok (some s, back)) (keeps : s'.flow = s.flow) {f : event.FlowId}
-    (other : f ≠ flow) : recordFor (back (some s')) f = recordFor sel f := by
+/-- **The record that was found, rewritten.** A controller cannot appear or disappear. -/
+theorem found_before {sel : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId}
+    {s s' : Record} {c c' : Option nscc.NsccSender} {back}
+    (found : scalar.selective.find_sender_mut sel flow = ok (some (s, c), back)) (keeps : s'.flow = s.flow)
+    (shape : c'.isSome = c.isSome) : WrotePair sel (back (some (s', c'))) flow s' c' := by
   cases sel with
   | none => cases same found
   | some state =>
-  unfold scalar.selective.find_sender_mut at found
-  dsimp only at found
-  obtain ⟨o, search, found⟩ := bound found
-  cases o with
-  | none => cases same found
-  | some position =>
-  obtain ⟨u, at', named⟩ := record_flow search
-  dsimp only at found
-  obtain ⟨⟨s0, put⟩, index, found⟩ := bound found
-  have e := same found
-  simp only [Prod.mk.injEq, Option.some.injEq] at e
-  obtain ⟨rfl, rfl⟩ := e
-  unfold Slice.index_mut_usize at index
-  obtain ⟨s1, read, index⟩ := bound index
-  have e := same index
-  simp only [Prod.mk.injEq] at e
-  obtain ⟨rfl, rfl⟩ := e
-  obtain rfl := Option.some.inj (at'.symm.trans (DispatchProof.Route.slice_at read))
-  obtain ⟨inside, is⟩ := List.getElem?_eq_some_iff.mp at'
-  dsimp only
-  let new : roce_selective.HostSelectiveRoceState := { state with senders := state.senders.set position s' }
-  change recordFor (some new) f = _
-  have value : new.senders.val = state.senders.val.set position.val s' := Slice.set_val_eq _ _ _
-  have others : ∀ i : Nat, i ≠ position.val → new.senders.val[i]? = state.senders.val[i]? := fun i ne => by
-    rw [value, List.getElem?_set_ne ne.symm]
-  have mine : new.senders.val[position.val]? = some s' := by rw [value, List.getElem?_set_self inside]
-  have flows : ∀ i : Nat, (new.senders.val[i]?).map (·.flow) = (state.senders.val[i]?).map (·.flow) := fun i => by
-    by_cases here : i = position.val
-    · subst here; rw [mine, at']; exact congrArg some keeps
-    · rw [others i here]
-  have forth := fun {t back} => found_in (old := state) (new := new) (t := t) (back := back) (fun i => (flows i).symm) others
-    (fun t is => by rw [at'] at is; exact Option.some.inj is ▸ named) other
-  have back' := fun {t back} => found_in (old := new) (new := state) (t := t) (back := back) flows (fun i ne => (others i ne).symm)
-    (fun t is => by rw [mine] at is; exact Option.some.inj is ▸ keeps.trans named) other
-  cases one : recordFor (some state) f with
-  | some t =>
-    unfold recordFor at one
-    split at one
-    · rename_i has
-      obtain ⟨b, look⟩ := has.choose_spec
-      obtain ⟨_, look⟩ := forth look
-      rw [recordFor_some look]; exact one
-    · cases one
-  | none =>
-    cases two : recordFor (some new) f with
-    | none => rfl
-    | some t =>
-      unfold recordFor at two
-      split at two
-      · rename_i has
-        obtain ⟨b, look⟩ := has.choose_spec
-        obtain ⟨_, look⟩ := back' look
-        rw [recordFor_some look] at one; cases one
-      · cases two
+    obtain ⟨put, parts, _, changed⟩ := SelectiveProof.sender_parts_refines state flow
+    simp only [scalar.selective.find_sender_mut, parts, bind_ok, uncurry] at found
+    obtain ⟨o, search, found⟩ := bound found
+    cases o with
+    | none => cases same found
+    | some position =>
+      obtain ⟨⟨t, set⟩, index, found⟩ := bound found
+      unfold Slice.index_mut_usize at index
+      obtain ⟨s0, read, index⟩ := bound index
+      cases same index
+      simp only [uncurry, ok.injEq, Prod.mk.injEq, Option.some.injEq] at found
+      obtain ⟨⟨rfl, rfl⟩, rfl⟩ := found
+      exact after_set search read keeps (changed _ _ shape)
 
 end DispatchProof.HostArm

@@ -261,6 +261,7 @@ theorem feedback_starts {image : SimulationImage (family (Role Kept))} {replies 
     {i : stage_index.HostStageSlot} {c : Board} {ms : List Begun} (does : replies .host R a (withStarts first i c ms) timer)
     {net : RustTime.image.SimulationImage} {l : List RustTime.image.FlowGeneratorState} {seq0 last : U64}
     (begins : AllBegin net a.target a.key.time_ns l seq0 ms last)
+    (recovery : SameRecovery first.rest.state.roce_selective c.pairs)
     (timers : (armedIn first.rest.state.roce_selective c.senders.val).Perm
       (armedIn first.rest.state.roce_selective first.rest.state.generators.val ++ ms.flatMap Begun.armed))
     (news : NewSegments image R c.port.queue.1 (ms.flatMap Begun.burst))
@@ -281,6 +282,7 @@ theorem feedback_starts {image : SimulationImage (family (Role Kept))} {replies 
   obtain ⟨rfl, rfl⟩ := once does call.does
   obtain rfl := call.result
   obtain ⟨tells, each⟩ := begins.alarms (flow := fun p => (image.packetIdentity p).flow) fun q inside => (news.data q inside).2
+  rw [← recovery.armed c.senders.val] at timers sole
   refine starting_effect armed (a := a) (seq := seq.val) (ops1 := first.ops) (ops2 := ms.flatMap Begun.ops) rfl owner rfl
     (by change kind a.kind = _; rw [came]; rfl) feedback others timers sole apart rfl tells
     (fun o inside alarm => ?_) (by change Swap id _ _ _ _ _; rw [show id = a.target.val from owner]; exact own seq.val)

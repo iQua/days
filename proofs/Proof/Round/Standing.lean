@@ -225,6 +225,23 @@ theorem Shipped.usual (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f) (
       (fun q => ⟨fun h => ⟨.inl event.symm, h⟩, fun h => h.2⟩) (fun _ h => h.elim) (fun _ h => h.elim) fun _ h => h
     exact fun inside => ids (.inl event.symm) (R.alike.lines n ▸ Part.lined P (.inr inside))
 
+/-- The host table names the packet that this LP transmits. -/
+theorem serving_at {h : image.HostState} {p : event.PayloadId} (host : n.kind = .Host)
+    (at' : (states z.hosts)[(home n).val]? = some h) (is : h.in_service = some p) : serves z n p.val ≠ 0 := by
+  unfold serves; rw [host]; dsimp only; rw [at']; simp [is]
+
+/-- An NSCC ACK in service enables both writes. The other hosts need not
+    have selective tables, even when the serial flag is set. -/
+theorem Shipped.flags (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f) (member : n ∈ s.before.image.nodes.val)
+    (owner : n.id = s.parent.target) (R : Rowed s.before k) (R' : Rowed s.called y) (P : Part n k l)
+    (host : n.kind = .Host) (due : s.parent.kind = .TxReady) : SameFlag n k l y := by
+  rintro ⟨h, p, e, slot, busy, here, ack⟩
+  obtain ⟨u, _, was, rfl⟩ := R'.rows _ _ slot
+  have enabled : selects k.image n = true := by
+    rw [R.alike.image, (still_of T.sync).image]
+    exact E.selective T member owner host due (serving_at host was busy) (R'.table ▸ here) ack
+  exact ((Backed.chosen T R host).flag enabled).trans (P.selective.trans enabled).symm
+
 /-- **Each handler does the same at the worker**, in a run without HPCC and Swift. -/
 theorem Shipped.agree_plain (E : Shipped r t false) (off : r.HPCC = false) (pinned : Pinned r pin) :
     AgreeOff r.c.marks r.SPRAY false r.TRIM (Left r) pin (Stands r false) := by
@@ -268,9 +285,22 @@ theorem Shipped.agree_plain (E : Shipped r t false) (off : r.HPCC = false) (pinn
     have dry : ∀ p, saved k.packets p = 0#u32 := fun p => (R.saves p).trans (Backed.dry T kind' p)
     have steered : r.SPRAY = true → DispatchProof.Completion.Steered k := fun _ plan rt => by
       rw [R.alike.image, R.alike.spray]; exact (still_of T.sync).choosing.steered plan rt
-    obtain ⟨rfl, z, W, T'⟩ := host_tx_ready_same P (role.1 trivial) (once.1 (role.1 trivial)) dry (E.roots T member R (role.1 trivial) P) (steering.wakes kind') steered run run'
-    refine ⟨rfl, z, E.handing T member owner R' kind' kids T'.whole W, _, T', fun _ h => h, fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩, fun _ h => h.elim, fun _ h => h.elim, fun _ h => h.elim⟩
-    rcases h with h | h | ⟨h, _⟩ <;> cases event.symm.symm.trans h
+    have host := role.1 trivial
+    obtain ⟨rfl, z, W, T', r, serves', way⟩ := ready_writes (fun q => Serving l' q ∧ AckLeaves n y)
+      P host (once.1 host) dry (E.roots T member R host P) (steering.wakes kind') steered
+      (fun _ _ => E.flags T member owner R R' P host kind') (fun ack _ _ serving => ⟨serving, ack⟩) run run'
+    refine ⟨rfl, z, E.handing T member owner R' kind' kids T'.whole W, _, T', fun _ h => h,
+      fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩, fun _ h => h.elim, fun _ h => h.elim, fun q stamped => ?_⟩
+    · rcases h with h | h | ⟨h, _⟩ <;> cases event.symm.symm.trans h
+    · obtain ⟨⟨p, serving, rfl⟩, h, p', e, slot, busy, here, ack⟩ := stamped
+      obtain ⟨from', x, w, old, new, same⟩ := way p (serves'.one serving)
+      obtain ⟨u, at', is⟩ := T'.serving serving
+      have rows := (W.handed T'.whole).rowed
+      obtain ⟨_, there⟩ := rows.host at'
+      cases slot.symm.trans there
+      obtain rfl : p = p' := Option.some.inj (is.symm.trans busy)
+      exact ⟨event.symm, from'.imp .inl And.left, fun _ => ⟨.inr ⟨e, rows.table ▸ here, ack⟩, serving_at host at' is⟩,
+        fun x' w' old' new' => by cases old.symm.trans old'; cases new.symm.trans new'; exact same.symm⟩
   all_goals
     obtain ⟨⟨_, _, _⟩, zero, eq⟩ := Completion.bound run₀
     cases same eq

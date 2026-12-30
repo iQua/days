@@ -339,7 +339,7 @@ theorem pair_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
     empty Q.batch Q.wires ?rings renewed ?request
     Q.released (fun news {_ _ _ _} _ => feedback_starts once armed kindN owner call (flow := g.flow.val)
       (by rw [listed.packet identity]; exact back) (by rw [listed.packet identity, flows]; rfl)
-      (host_state mem kindN sync R.host) does (own ▸ T.begins) T.timers (by rw [T.port]; exact news)
+      (host_state mem kindN sync R.host) does (own ▸ T.begins) T.recovery T.timers (by rw [T.port]; exact news)
       (T.sole distinct1) (fun entry inside => flow ▸ T.apart distinct1 mine (fun some' => (quits some').1) entry inside)
       others (fun seq => ?swap) fun some' => new.trans (quits some').2)
     (by simp) (by simp) (by simp) (by simp)

@@ -540,6 +540,10 @@ def ReceiversFit (im : image.SimulationImage) : Prop :=
 structure HostsStart (im : image.SimulationImage) : Prop where
   senders : ∀ s ∈ im.host_states.val, SendersStand im.stop_time_ns s.roce_selective s.generators.val s.stages.val
   receivers : ReceiversFit im
+  /-- For NSCC the validator checks the same selective recovery row before
+      the separate history proof starts tracking the congestion window. -/
+  nsccRows : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ r s n, g.kind = .Roce r →
+    recordFor h.roce_selective g.flow = some s → controlFor h.roce_selective g.flow = some n → SelectiveProof.SenderInv g r s
   stages : Startable im
   constants : ConstantsAll im
   /-- Only a flow of a queue pair has cut packets (`validate.senders.carries`). -/
@@ -562,7 +566,8 @@ theorem HostsStart.receivers_valid {im : image.SimulationImage} (start : HostsSt
       | hpcc kind' | swift kind' => cases kind.symm.trans kind'
     · cases (start.senders h' inH').stands at' pair off with
       | goBackN record => cases record.symm.trans look
-      | selective record stands => cases kind.symm.trans stands.kind; cases look.symm.trans record; exact stands.inv
+      | selective record _ stands => cases kind.symm.trans stands.kind; cases look.symm.trans record; exact stands.inv
+      | nscc _ _ control => exact start.nsccRows _ inH' g inG r s _ kind look control
       | hpcc stands | swift stands => cases kind.symm.trans stands.kind
   exact (SelectiveProof.validate_selective_receiver_admits inv.facts.mtu inv.facts.total inv.facts.reorder inv.facts.reorderMax check).1
 

@@ -36,6 +36,7 @@ pub(super) fn describe(cli: &Cli, image: &SimulationImage, lookahead: Option<u64
             FlowGeneratorKind::Roce(qp) => match qp.congestion_control {
                 RoceCongestionControl::Dcqcn => "RoCE with DCQCN",
                 RoceCongestionControl::None => "RoCE",
+                RoceCongestionControl::Nscc => "RoCE with NSCC",
             },
             FlowGeneratorKind::Swift(_) => "RoCE with Swift",
             FlowGeneratorKind::Hpcc(_) => "RoCE with HPCC",

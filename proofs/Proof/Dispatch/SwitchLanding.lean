@@ -688,7 +688,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         | none =>
           simp only [Landing.Becomes, short] at how
           subst how
-          exact .inl ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, .inr rfl⟩
+          exact .inl ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, .inr rfl⟩
         | some size => exact .inr ⟨rfl, size, rfl, (shape how short).1⟩
       | none =>
         obtain ⟨t, step, now'⟩ := T.ends where'

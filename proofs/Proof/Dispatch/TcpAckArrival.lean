@@ -72,7 +72,7 @@ def tcpAckReplies (sent : Sent) : Replies (Role Kept)
     ∃ packet header i gs note first b ms c, sacked input.privateState.rest.state.tcp_receivers packet.flow true = false ∧
       Credits (Brings sent) input a packet header i gs note first timer ∧
       PairStep input.privateState.rest.net packet (lastAck note header)
-        ⟨gs, input.privateState.rest.state.stages, input.privateState.rest.state.next_payload_seq, i.index, noCauses, portIn input⟩ b ∧
+        ⟨gs, input.privateState.rest.state.stages, input.privateState.rest.state.next_payload_seq, i.index, noCauses, portIn input, input.privateState.rest.state.roce_selective⟩ b ∧
       Ensues input.privateState.rest.net a.target a.key.time_ns
         { boardAfter input first i b.causes with stages := b.stages, index := b.index } ms c ∧
       plan = withStarts first i c ms
@@ -384,7 +384,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
     rw [port, stages2]
     rfl
   have ends : PairStep x.image e.descriptor (lastAck note header)
-      ⟨s.generators.set position g', s.stages, s.next_payload_seq, i.index, noCauses, portIn input⟩ b := by
+      ⟨s.generators.set position g', s.stages, s.next_payload_seq, i.index, noCauses, portIn input, s.roce_selective⟩ b := by
     rw [port_in]; exact C.ended
   have follows := S.follows
   rw [O.moved.others.2.1, own, ← board] at follows
@@ -439,7 +439,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
     owned ids distinct listed begin' sized run given buf held rest' sync wf live mem owner rfl role ran' F T fixed empty
     O.writes (fun o is => ?_) ?_ ?_ O.timers
     (fun news {_ _ _ _} _ => feedback_starts once armed hostKind owner call (flow := g.flow.val) feedback (by rw [flowOf, mine])
-      (host_state mem hostKind sync hostX) does (own ▸ T.begins) T.timers (by rw [T.port]; exact news) (T.sole distinct1)
+      (host_state mem hostKind sync hostX) does (own ▸ T.begins) T.recovery T.timers (by rw [T.port]; exact news) (T.sole distinct1)
       (fun entry inside => flow3 ▸ T.begun distinct1 own2 kind2 over entry inside) ?_ (fun seq => ?_) fun some' => now.trans (by rw [(over some').2]; rfl))
     minted (fun p is => sized _ (Segments.fits still single hostX logs p is)) (by simp) (by simp) (fun m _ p => .inl ?_) ?_
     (ends := some .Feedback) (logged := ⟨e, stored, O.books⟩) (now := issues_due)
@@ -450,7 +450,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
       exact ⟨own.symm, .inr (.inr rfl)⟩
     · obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp is)
       exact ⟨own.symm, .inl rfl⟩
-  · refine Keeps'.renewed (x := x) (port := (boardOf x s i noCauses).port) K C.slot index1 rfl rfl sel (by rw [shape]; rfl) ⟨by rw [shape], fun _ => by rw [shape]⟩ (ids := fun old k inside => ?_)
+  · refine Keeps'.renewed (x := x) (port := (boardOf x s i noCauses).port) K C.slot index1 rfl rfl (by rw [sel]; exact .refl _) (by rw [shape]; rfl) ⟨by rw [shape], fun _ => by rw [shape]⟩ (ids := fun old k inside => ?_)
       (agreed := fun old => by
         rw [tables, writes]
         exact Boarded.write old C.generator (fixed2.trans fixed1) fun _ _ => .inr (mine ▸ unsacked_sender (unlisted s hostX)))

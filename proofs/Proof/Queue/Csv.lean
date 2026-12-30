@@ -44,7 +44,7 @@ theorem packet_kind_exists (s x : String) (h : parsePacketKind s = .ok x) :
   · exact ⟨.SwiftResourceNack ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
   · exact ⟨.SwiftPacingTimer, rfl⟩
   · exact ⟨.SwiftDrainTimer, rfl⟩
-  · exact ⟨.RoceNsccAck ⟨0#u64, 0#u32, 0#u32, 0#u32, 0#u32⟩, rfl⟩
+  · exact ⟨.RoceNsccAck ⟨0#u64, 0#u32, 0#u32, 0#u64⟩, rfl⟩
   · exact ⟨.TcpSackAck ⟨0#u64, 0#u64, 0#u8⟩, rfl⟩
   · contradiction
 

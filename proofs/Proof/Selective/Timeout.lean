@@ -34,12 +34,16 @@ structure Expires (node : NodeId) (parent : Event) (flow : FlowId) (priority : U
 def Live (g : FlowGeneratorState) (r : RoceGenerator) (s : RoceSelectiveSenderState) (parent : Event) : Prop :=
   liveTimeout (selectiveSenderState g r s) parent.key.time_ns.val s.timer_generation.val = true ∧ r.pacing_timer_payload = parent.payload
 
+/-- A pair without NSCC has no controller to tell. -/
+theorem timed_out_none (total : U64) (s : RoceSelectiveSenderState) (waiting : U64) :
+    scalar.selective.timed_out none total s waiting = ok (none, fun _ => none) := rfl
+
 /-- **`selective::timeout` is `onTimeout`**, with `control` for the rate, and the sender stands. Any other timer of a timeout changes
-nothing. -/
+nothing. The pair has no NSCC. -/
 theorem timeout_spec {node : NodeId} {parent : Event} {flow : FlowId} {priority : U8} {stop : U64} {full : Bool}
-    {out : Option scalar.selective.SelectiveTimeoutResult} (stands : Stands g r s)
-    (run : scalar.selective.timeout g r s node parent flow priority stop full = ok (.Ok out, g', r', s')) :
-    match out with
+    {out : Option scalar.selective.SelectiveTimeoutResult} {control : Option nscc.NsccSender} (stands : Stands g r s)
+    (run : scalar.selective.timeout g r s none node parent flow priority stop full = ok (.Ok out, g', r', s', control)) :
+    control = none ∧ match out with
     | none => ¬Live g r s parent ∧ g' = g ∧ r' = r ∧ s' = s
     | some out => Live g r s parent ∧ Stands g' r' s' ∧ ∃ bound k, Expires node parent flow priority full stop g r s out g' r' s' bound k := by
   unfold scalar.selective.timeout at run
@@ -47,7 +51,7 @@ theorem timeout_spec {node : NodeId} {parent : Event} {flow : FlowId} {priority 
   split at run
   case isFalse dead =>
     cases CardProof.same run
-    exact ⟨fun h => dead (by simp [h.1, h.2]), rfl, rfl, rfl⟩
+    exact ⟨rfl, fun h => dead (by simp [h.1, h.2]), rfl, rfl, rfl⟩
   rename_i live
   have live : Live g r s parent := by
     rw [Bool.and_eq_true, decide_eq_true_eq] at live
@@ -69,12 +73,15 @@ theorem timeout_spec {node : NodeId} {parent : Event} {flow : FlowId} {priority 
   simp only [uncurry_apply_pair] at run
   obtain ⟨x', counting, run⟩ := ran run
   -- the timeout
+  simp only [core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ite_false, bind_ok, uncurry_apply_pair] at run
   obtain ⟨⟨res, r₁, s₁⟩, expired, run⟩ := ran run
   simp only [uncurry_apply_pair] at run
   cases res with
   | Err e => simp at run
   | Ok u =>
   dsimp only at run
+  rw [timed_out_none] at run
+  simp only [bind_ok, uncurry_apply_pair] at run
   obtain ⟨a₀, c₀, prior₀⟩ := prior_refines (ended r s) r bound stands.ready
   obtain ⟨rfl, rfl⟩ := prior_same prior₀ (start ▸ first) counting
   have inv₀ : SenderInv g { r with controller := c' } s :=
@@ -94,61 +101,60 @@ theorem timeout_spec {node : NodeId} {parent : Event} {flow : FlowId} {priority 
       rw [una]; exact Nat.not_le.mpr (ended_off.mp start).1
     rw [← gone, finishes, start]
     simp [ended, short]
-  obtain ⟨⟨r₂, s₂, x₂, froze⟩, step, run⟩ := ran run
-  have step : r₂ = { r₁ with controller := d } ∧ s₂ = s₁ ∧ x₂ = k ∧ froze = finishes r s s₁ := by
+  obtain ⟨⟨dc, x₂, froze⟩, step, run⟩ := ran run
+  have step : d = dc ∧ x₂ = k ∧ froze = finishes r s s₁ := by
     rw [← crossing] at ends ⊢
     cases over : u.exhausted_now <;> simp only [over, Bool.false_eq_true, ite_true, ite_false, Bool.false_and, Bool.true_and] at ends step ⊢
     · cases CardProof.same step
-      exact ⟨by rw [ends.1, ← ctrl₁], rfl, ends.2.symm, rfl⟩
+      exact ⟨by rw [ends.1, ← ctrl₁], ends.2.symm, rfl⟩
     · rw [uses_dcqcn, mode₁] at step
       simp only [bind_ok] at step
       cases on : enabled r <;> simp only [on, Bool.false_eq_true, ite_true, ite_false, bind_ok, uncurry_apply_pair] at ends step
       · cases CardProof.same step
-        exact ⟨by rw [ends.1, ← ctrl₁], rfl, ends.2.symm, rfl⟩
+        exact ⟨by rw [ends.1, ← ctrl₁], ends.2.symm, rfl⟩
       · obtain ⟨b, call, one, two, three, -⟩ := ends
         simp only [ctrl₁, call, bind_ok, uncurry_apply_pair, one, two, three] at step
         cases CardProof.same step
-        exact ⟨rfl, rfl, rfl, rfl⟩
-  obtain ⟨rfl, rfl, rfl, rfl⟩ := step
+        exact ⟨rfl, rfl, rfl⟩
+  obtain ⟨rfl, rfl, rfl⟩ := step
   simp only [uncurry_apply_pair] at run
   -- the row of the controller
-  obtain ⟨⟨r₃, line⟩, step, run⟩ := ran run
-  have step : r₃ = { r₁ with controller := d } ∧ line = controlRow parent.key node flow full false (finishes r s s₂) bound
+  obtain ⟨line, step, run⟩ := ran run
+  have step : line = controlRow parent.key node flow full false (finishes r s s₁) bound
       r.controller d x₂ := by
     unfold controlRow
     simp only [scalar.dcqcn_record, bind_ok, DcqcnProof.applied_rate_change_refines] at step
     cases full
     · cases CardProof.same step
       simp
-    · cases done : finishes r s s₂ <;>
+    · cases done : finishes r s s₁ <;>
         by_cases some_ : 0 < (counts x₂).increaseFires + (counts x₂).decreaseCuts <;>
         simp only [done, some_, ite_true, Bool.false_eq_true, ite_false, decide_true, decide_false] at step <;>
         cases CardProof.same step <;> simp [some_]
-  obtain ⟨rfl, rfl⟩ := step
-  simp only [uncurry_apply_pair] at run
+  subst step
   -- the next turn
-  obtain ⟨⟨res, g₂, r₄⟩, decided, rest⟩ := ran run
+  obtain ⟨⟨res, g₂, r₄, k₂⟩, decided, rest⟩ := ran run
   simp only [uncurry_apply_pair] at rest
   pass rest as found
-  obtain ⟨stands', here, after, reacts⟩ := reacted_spec stands inv cursor same (by rw [una]) acted decided
+  obtain ⟨-, stands', here, after, reacts⟩ := reacted_spec stands inv cursor same (by rw [una]) acted decided
   -- the row of the sender
-  have result : ∃ q, out = some q ∧ q.timer_ns = u.armed_deadline_ns ∧ q.tick_ns = found ∧
-      q.dcqcn = controlRow parent.key node flow full false (finishes r s s₂) bound r.controller d x₂ ∧
-      g' = g₂ ∧ r' = r₄ ∧ s' = s₂ ∧
-      Rowed full q.record fun x => Shows x parent.key node flow .Timeout priority g r s g₂ r₄ s₂ none none none none none := by
+  have result : control = none ∧ ∃ q, out = some q ∧ q.timer_ns = u.armed_deadline_ns ∧ q.tick_ns = found ∧
+      q.dcqcn = controlRow parent.key node flow full false (finishes r s s₁) bound r.controller d x₂ ∧
+      g' = g₂ ∧ r' = r₄ ∧ s' = s₁ ∧
+      Rowed full q.record fun x => Shows x parent.key node flow .Timeout priority g r s g₂ r₄ s₁ none none none none none := by
     cases full <;> simp only [Bool.false_eq_true, ite_true, ite_false] at seen
     · subst seen
       cases CardProof.same rest
-      exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      exact ⟨rfl, _, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     · obtain ⟨v, rfl, view⟩ := seen
       obtain ⟨w, made, rest⟩ := ran rest
       obtain ⟨m, wrote, rest⟩ := ran rest
       cases CardProof.same rest
-      refine ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+      refine ⟨rfl, _, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
       obtain ⟨x, rfl, shows⟩ := written_spec (row := m) stands' view (by rw [made, bind_ok]; exact wrote)
       exact ⟨x, rfl, shows⟩
-  obtain ⟨q, rfl, timer, tick, line, rfl, rfl, rfl, row⟩ := result
-  refine ⟨live, stands', bound, x₂, ⟨next, ?_, by rw [tick]; exact reacts, by rw [here]; exact line, row⟩⟩
+  obtain ⟨away, q, rfl, timer, tick, line, rfl, rfl, rfl, row⟩ := result
+  refine ⟨away, live, stands', bound, x₂, ⟨next, ?_, by rw [tick]; exact reacts, by rw [here]; exact line, row⟩⟩
   have same : conf r s = conf { r with controller := c' } s := by
     simp [conf, selectiveConfig, senderConfig, prior₀.config]
   have state := state.trans (congrArg (fun q =>

@@ -129,7 +129,7 @@ theorem bare_trimmed {SPRAY : Bool} {header} (whole : z.local_node = none) (bare
   swap
   · cases same run
   obtain ⟨here, -⟩ := HostArm.state_lent whole lent
-  simp [scalar.selective.trimmed_reply, scalar.selective.find_receiver_mut, bare _ here] at run
+  simp [scalar.selective.trimmed_reply, bare _ here] at run
 
 /-- A host without selective repeat gives each packet to its usual handler. -/
 theorem bare_arrival {SPRAY : Bool} {b} (inv : StoreInv payloadOf g.packets) (whole : g.local_node = none) (bare : Bare n g)
@@ -139,7 +139,7 @@ theorem bare_arrival {SPRAY : Bool} {b} (inv : StoreInv payloadOf g.packets) (wh
     unfold scalar.host.TransitionState.host_roce_selective_feedback_arrival at run
     cases echo
     all_goals
-      simp only [Bool.false_eq_true, ite_false, ite_true, bind_ok, uncurry, core.result.Result.Insts.CoreOpsTry.branch] at run
+      simp only [Bool.false_eq_true, ite_false, ite_true, uncurry, core.result.Result.Insts.CoreOpsTry.branch] at run
     · obtain ⟨⟨_ | _, z⟩, ends, run⟩ := bound run
       swap
       · simp at run
@@ -184,6 +184,11 @@ theorem bare_arrival {SPRAY : Bool} {b} (inv : StoreInv payloadOf g.packets) (wh
     simp at run
     obtain ⟨rfl, rfl, rfl⟩ := run
     exact ⟨rfl, rfl, rfl⟩
+  case RoceNsccAck =>
+    obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨⟨_ | _, _, _⟩, dead, run⟩ := bound run
+    · exact absurd dead none'
+    · simp at run
   case RoceSelectiveAck =>
     obtain ⟨⟨_ | _, _, _⟩, dead, run⟩ := bound run
     · exact absurd dead none'

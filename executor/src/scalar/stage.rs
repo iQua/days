@@ -365,11 +365,15 @@ pub(super) fn take(
 
 pub(super) fn start_roce(
     generator: &mut FlowGeneratorState,
+    pairs: &mut Option<Box<crate::HostSelectiveRoceState>>,
     host: NodeId,
     now: u64,
 ) -> Option<ChildEmission> {
     match generator.kind {
         FlowGeneratorKind::Roce(mut sender) => {
+            if let Some((_, Some(c))) = selective::find_sender_mut(pairs, generator.flow) {
+                c.state = crate::nscc::NsccState::new(&c.config, now);
+            }
             sender.pacer.first_pacing_time_ns = now;
             sender.pacer_armed = true;
             generator.next_emission = ScheduledEmission {

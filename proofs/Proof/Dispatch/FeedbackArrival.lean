@@ -90,10 +90,10 @@ def quietly (input : RoleState (family (Role Kept)) .host) (rest : Kept)
     transport, Swift feedback, HPCC feedback in a run without HPCC, selective feedback at a
     host without selective records, and an ACK with SACK blocks at a host where its sender has no SACK row (`row`). -/
 def Tallied (HPCC selective row : Bool) : RustTime.image.PacketKind → Prop
-  | .Feedback | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .RoceNsccAck _ => True
+  | .Feedback | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ => True
   | .TcpSackAck _ => row = false
   | .HpccAck _ | .HpccNack _ => HPCC = false
-  | .RoceSelectiveAck _ | .RoceSelectiveNack _ => selective = false
+  | .RoceSelectiveAck _ | .RoceSelectiveNack _ | .RoceNsccAck _ => selective = false
   | _ => False
 
 theorem Tallied.feedback {HPCC selective row : Bool} {kind : RustTime.image.PacketKind} (plain : Tallied HPCC selective row kind) :

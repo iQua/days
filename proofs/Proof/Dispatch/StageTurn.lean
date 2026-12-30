@@ -95,7 +95,7 @@ def StageTicks (message : Bool) (flow : event.FlowId) (k : Kept) (port : TcpBurs
       flow signal noCauses = ok (lentSenders (k.state.generators.set position g'), stages, index, causes) ∧
     MessageLeaves message k.net a flow way op ∧
     Ensues k.net a.target a.key.time_ns
-      ⟨k.state.generators.set position g', keptStages stages, k.state.next_payload_seq, index, causes, port⟩ ms c ∧
+      ⟨k.state.generators.set position g', keptStages stages, k.state.next_payload_seq, index, causes, port, k.state.roce_selective⟩ ms c ∧
     b = ⟨(k.after slot c).state, c.port.sent.entries, ms.flatMap Begun.burst,
       (ms.filterMap Begun.packet).map (·.id.val), op.toList ++ ms.flatMap Begun.ops⟩ ∧
     mark = some { slot with index := c.index }
@@ -128,7 +128,7 @@ theorem StageEnded.keeps {message : Bool} {way : U64} {x x1 : Rust} {node : imag
     (E : StageEnded message way x x1 node a flow s i position g g' stages index signal causes causes')
     (constant : ∃ c, g.kind = .Constant c) (port : TcpBurst.Port) :
     Keeps' s.roce_selective (boardOf x s i causes)
-      ⟨s.generators.set position g', keptStages stages, s.next_payload_seq, index, causes', port⟩ := by
+      ⟨s.generators.set position g', keptStages stages, s.next_payload_seq, index, causes', port, s.roce_selective⟩ := by
   obtain ⟨c, is⟩ := constant
   have is' : g'.kind = .Constant c := E.closed.kind.trans is
   obtain ⟨inside, value⟩ := List.getElem?_eq_some_iff.mp E.at'
@@ -276,12 +276,13 @@ structure StageTicked (SPRAY message : Bool) (x y z : Rust) (node : image.NodeDe
   host : (states x.hosts)[node.state_slot.val]? = some s
   slot : (indices x.hosts)[node.state_slot.val]? = some i
   does : ∀ {k : Kept}, k.index = some i → k.net = x.image → k.state.generators = s.generators → k.state.stages = s.stages →
-    k.state.next_payload_seq = s.next_payload_seq →
+    k.state.next_payload_seq = s.next_payload_seq → k.state.roce_selective = s.roce_selective →
     StageTicks message flow k (TcpBurst.portOf (TcpTimeout.sends s) x s) a ⟨(k.after i c).state, c.port.sent.entries, ms.flatMap Begun.burst,
       (ms.filterMap Begun.packet).map (·.id.val), op.toList ++ ms.flatMap Begun.ops⟩ (some { i with index := c.index })
   leaves : ∃ way g, MessageLeaves message x.image a flow way op ∧ g ∈ s.generators.val ∧ g.flow = flow ∧
     (message = true → ∃ c, g.kind = .Constant c ∧ way = c.first_departure_ns)
   keeps : Keeps' s.roce_selective (boardOf x s i noCauses) c
+  recovery : SameRecovery s.roce_selective c.pairs
   begins : AllBegin x.image node.id a.key.time_ns s.generators.val s.next_payload_seq ms c.next
   notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments (ms.flatMap Begun.burst)
   /-- With spraying each segment gets its path. -/
@@ -361,14 +362,14 @@ theorem stage_ticked {SPRAY message : Bool} {x y : Rust} {node : image.NodeDescr
     have feeds := follows.begets_from supplied1.sound supplied1.low supplied1.counted supplied1.unreleased K
     unfold boardOf at follows
     rw [port1] at follows
-    refine ⟨z, none, c, ms, q, last, ⟨host, slot, ?_, ⟨0#u64, g, rfl, List.mem_of_getElem? E.at', own E.first E.at', nofun⟩, K.trans S.keeps,
+    refine ⟨z, none, c, ms, q, last, ⟨host, slot, ?_, ⟨0#u64, g, rfl, List.mem_of_getElem? E.at', own E.first E.at', nofun⟩, K.trans S.keeps, S.follows.recovery,
       S.begins.earlier K, S.notes.fixed K.fixed, R1.trans S.row, S.port.trans (by rw [show TcpTimeout.sends s1 = TcpTimeout.sends s from sends_same K.fixed]; rfl),
       follows.queued.1, follows.woke S.begins,
       fun old => S.issued (E.ids (constant E.at' (Option.join_eq_some_iff.mp computes) role) old), fun old => S.agreed (E.agreed (constant E.at' (Option.join_eq_some_iff.mp computes) role) old), ends, S.holds, lengths, S.follows.woken (by simp [boardOf, TcpBurst.portOf]) S.begins, feeds, S.writes⟩⟩
-    intro k one net gens stages' seq
+    intro k one net gens stages' seq sel
     refine ⟨i, position, g, g', signal, 0#u64, stages, index, causes, none, c, ms, one, E.first, by rw [gens]; exact E.at',
       by rw [stages', ← owner]; exact E.ends, by rw [gens, stages']; exact E.counts, rfl, ?_, rfl, rfl⟩
-    rw [net, gens, seq, ← owner]; exact follows
+    rw [net, gens, seq, sel, ← owner]; exact follows
   | true =>
     obtain ⟨x1, x2, mid, s', i', position, g, g', stages, index, signal, causes, d, f, child, E, kind, look, deliver, send, rest⟩ :=
       notify_ticked whole run
@@ -405,18 +406,18 @@ theorem stage_ticked {SPRAY message : Bool} {x y : Rust} {node : image.NodeDescr
     rw [net2] at follows begins
     refine ⟨x2, some child, c, ms, q, last, ⟨host, slot, ?_,
       ⟨d.first_departure_ns, g, ⟨f, child, flow_found look, deliver, rfl⟩, List.mem_of_getElem? E.at',
-        own E.first E.at', fun _ => ⟨d, kind, rfl⟩⟩, K1.trans S.keeps,
+        own E.first E.at', fun _ => ⟨d, kind, rfl⟩⟩, K1.trans S.keeps, S.follows.recovery,
       begins.earlier K1, same'.2 ▸ S.notes.fixed K1.fixed, (R.trans R2).trans S.row,
       S.port.trans (by
         rw [show TcpTimeout.sends { s with generators := s.generators.set position g', stages := keptStages stages, next_origin_seq := next } =
           TcpTimeout.sends s from sends_same flows]
         rfl), follows.queued.1, follows.woke begins,
       fun old => by have := S.issued; rw [net2] at this; exact this (E.ids ⟨d, kind⟩ old), fun old => S.agreed (E.agreed ⟨d, kind⟩ old), ?_, S.holds, fun p _ => by rw [same'.1], S.follows.woken (by simp [boardOf, TcpBurst.portOf]) S.begins, feeds, W1.trans S.writes⟩⟩
-    · intro k one net gens stages' seq
+    · intro k one net gens stages' seq sel
       refine ⟨i, position, g, g', signal, d.first_departure_ns, stages, index, causes, some child, c, ms, one, E.first,
         by rw [gens]; exact E.at', by rw [stages', ← owner]; exact E.ends, by rw [gens, stages']; exact E.counts,
         ⟨f, child, by rw [net]; exact flow_found look, deliver, rfl⟩, ?_, rfl, rfl⟩
-      rw [net, gens, seq, ← owner]; exact follows
+      rw [net, gens, seq, sel, ← owner]; exact follows
     · simp only [ite_true, packets, same'.1]
 
 /-! ## The turn -/
@@ -741,9 +742,9 @@ theorem StageTicked.renewed (T : StageTicked SPRAY message x y z node a flow s i
   case card => exact .still (by simp only [tickPlan, state]; exact T.keeps.stands) (by simp only [tickPlan, state]; rfl) (by simp only [tickPlan, state]; exact fun _ => id)
   all_goals simp only [tickPlan, state]
   · exact T.keeps.rests
-  · exact T.keeps.counted
+  · exact fun all g mem => (T.keeps.counted all g mem).of_record (T.recovery.record _)
   · exact T.keeps.fixed
-  · rfl
+  · exact T.recovery.records
   · exact T.keeps.planned
   · exact T.keeps.unreleased
   · exact id

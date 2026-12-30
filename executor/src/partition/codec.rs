@@ -414,9 +414,8 @@ pub(crate) mod tests {
             PacketKind::RoceNsccAck(RoceNsccAckHeader {
                 sack_bitmap: u64::MAX,
                 expected_ord: 7,
-                trigger_ord: u32::MAX,
-                sent_plus_service_ns: 0x8000_0001,
-                meta: 0x03ff_ffff,
+                rcvd_units: u32::MAX,
+                stamp: 0xfffe_0fff_ffff_ffff,
             }),
             PacketKind::TcpSackAck(TcpSackAckHeader {
                 acknowledgment: 18_000,

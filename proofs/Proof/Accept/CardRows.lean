@@ -34,11 +34,16 @@ theorem gated_iff {stages : List (Option image.CollectiveStage)} {place : Nat} :
   unfold gated stageAt
   rcases stages[place]? with _ | _ | stage <;> simp
 
+/-- The choice made in `validate::card::need` and `validate::selective::validate_sender`. -/
+def selectiveNeed (r : image.RoceGenerator) (s : roce_selective.RoceSelectiveSenderState) : Option nscc.NsccSender → Result scalar.card.Need
+  | none => roce_selective.need r s
+  | some n => nscc.need r s n
+
 /-- **The check of the tick and the status of one sender**, by its transport. -/
-def Scheduled (stop : U64) (g : image.FlowGeneratorState) (record : Option roce_selective.RoceSelectiveSenderState) (off : Bool) : Prop :=
+def Scheduled (stop : U64) (records : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) (record : Option roce_selective.RoceSelectiveSenderState) (off : Bool) : Prop :=
   match g.kind, record with
   | .Roce r, none => ∃ need ticks, roce.need r = ok need ∧ validate.qp.schedule g r.pacer_armed need off ticks stop = ok (.Ok ())
-  | .Roce r, some s => ∃ need ticks, roce_selective.need r s = ok need ∧ validate.qp.schedule g r.pacer_armed need off ticks stop = ok (.Ok ())
+  | .Roce r, some s => ∃ need ticks, selectiveNeed r s (HostArm.controlFor records g.flow) = ok need ∧ validate.qp.schedule g r.pacer_armed need off ticks stop = ok (.Ok ())
   | .Hpcc q, _ => off = false → ∃ need, scalar.hpcc.need q = ok need ∧ validate.card.status g.next_emission q.pacer_armed need stop = ok (.Ok ())
   | .Swift q, _ => ∃ token ticks timeouts due, RustSwift.validate.swift.validate_sender_timers g q off token ticks timeouts due stop = ok (.Ok ())
   | _, _ => True
@@ -52,7 +57,7 @@ structure Carded (im : Image) : Prop where
       validate.card.agrees l.waiting found = ok true ∧ validate.card.round l s.generators.deref = ok true
   bare : ∀ s ∈ im.host_states.val, s.pfc = none → ∀ g ∈ s.generators.val, validate.card.takes_part g.kind = ok false
   scheduled : ∀ s ∈ im.host_states.val, ∀ (i : Nat) g, s.generators.val[i]? = some g → ∀ record,
-    scalar.selective.find_sender s.roce_selective g.flow = ok record → Scheduled im.stop_time_ns g record (gated (stageAt s.stages.val i))
+    scalar.selective.find_sender s.roce_selective g.flow = ok record → Scheduled im.stop_time_ns s.roce_selective g record (gated (stageAt s.stages.val i))
 
 /-! ## The comparison of two lists of sets -/
 
@@ -274,10 +279,46 @@ theorem waits_in_awake {T : Type} {rd : core.ops.function.Fn T event.FlowId (Opt
     have : s.activated = true := by simpa [gated] using awake
     simp only [validate.card.waits_in, this, ↓reduceIte]
 
+/-- The read-only lookup checks the first matching entry, like the mutable one. -/
+theorem read_entry {V : Type} (m : alloc.collections.btree.map.BTreeMap event.FlowId V alloc.alloc.Global) (f : event.FlowId) :
+    alloc.collections.btree.map.BTreeMap.get alloc.alloc.Global.Insts.CoreAllocAllocatorClone (core.borrow.Borrow.Blanket event.FlowId)
+      event.FlowId.Insts.CoreCmpOrd event.FlowId.Insts.CoreCmpOrd m f = ok (SelectiveProof.entry m f) := by
+  change Entries.find ok event.FlowId.Insts.CoreCmpOrd.cmp f m.entries = ok ((m.entries.find? fun e => decide (e.1 = f)).map (·.2))
+  generalize m.entries = l
+  induction l with
+  | nil => rfl
+  | cons e es ih =>
+    obtain ⟨t, w⟩ := e
+    have compared : event.FlowId.Insts.CoreCmpOrd.cmp f t = ok (compare f.val t.val) := rfl
+    by_cases eq : f = t
+    · subst eq; simp [Entries.find, compared]
+    · have other : compare f.val t.val ≠ .eq := fun h => eq (UScalar.eq_of_val_eq (Nat.compare_eq_eq.mp h))
+      simp only [Entries.find, bind_ok, compared, ih, List.find?_cons, show decide (t = f) = false by simp [Ne.symm eq]]
+
+theorem selective_need {g : image.FlowGeneratorState} {r : image.RoceGenerator} {records s need}
+    (kind : g.kind = .Roce r) (look : scalar.selective.find_sender records g.flow = ok (some s))
+    (request : selectiveNeed r s (HostArm.controlFor records g.flow) = ok need) :
+    validate.card.need g records = ok (some (need, r.pacer_armed)) := by
+  simp only [validate.card.need, kind, look, bind_ok]
+  cases records with
+  | none => simp [scalar.selective.find_sender] at look
+  | some h =>
+    cases h with
+    | Plain rows =>
+      change roce_selective.need r s = ok need at request
+      simp only [roce_selective.HostSelectiveRoceState.nscc, bind_ok, request]
+    | WithNscc both =>
+      obtain ⟨rows, table⟩ := both
+      change selectiveNeed r s (SelectiveProof.entry table.senders g.flow) = ok need at request
+      have read : roce_selective.HostSelectiveRoceState.nscc (.WithNscc (rows, table)) = ok (some table) := rfl
+      simp only [read, bind_ok, read_entry]
+      cases is : SelectiveProof.entry table.senders g.flow <;> rw [is] at request <;>
+        simp only [selectiveNeed] at request <;> simp only [request, bind_ok]
+
 /-- **The scan finds a sender exactly if the engine takes it for waiting.** `off`: a sender whose stage has not started has no turn. -/
 theorem waits_in_spec {T : Type} {rd : core.ops.function.Fn T event.FlowId (Option U8)} {p : T} {stop : U64} {g : image.FlowGeneratorState}
     {stage : Option image.CollectiveStage} {records : Option roce_selective.HostSelectiveRoceState} {o : Option U8}
-    (checked : ∀ record, scalar.selective.find_sender records g.flow = ok record → Scheduled stop g record (gated stage))
+    (checked : ∀ record, scalar.selective.find_sender records g.flow = ok record → Scheduled stop records g record (gated stage))
     (off : gated stage = true → ((∃ r, g.kind = .Roce r) ∨ ∃ q, g.kind = .Hpcc q) → g.next_emission.status = .Blocked)
     (run : validate.card.waits_in rd g stage records p = ok o) :
     ∃ w, scalar.card.waits g = ok w ∧ if w then rd.call p g.flow = ok o else o = none := by
@@ -342,7 +383,7 @@ theorem waits_in_spec {T : Type} {rd : core.ops.function.Fn T event.FlowId (Opti
     | some s =>
       simp only [Scheduled, kind, sleeps] at this
       obtain ⟨need, ticks, is, this⟩ := this
-      exact both (by simp only [validate.card.need, kind, look, bind_ok, is]) (turn this) (waits_of (.inl ⟨r, kind, rfl⟩))
+      exact both (selective_need kind look is) (turn this) (waits_of (.inl ⟨r, kind, rfl⟩))
   | Hpcc q =>
     obtain ⟨record, look⟩ := HostArm.record_search_ends records g.flow
     have := checked record look

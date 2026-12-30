@@ -18,18 +18,24 @@ def anchored (g : FlowGeneratorState) (r : RoceGenerator) (now : U64) : FlowGene
 def tick (host now : U64) (r : RoceGenerator) : ChildEmission :=
   ⟨host, .PacingTimer, r.pacing_timer_payload, now⟩
 
-/-- What `stage::start_roce` writes. All other fields of the generator and the controller stay as they were. -/
+/-- What `stage::start_roce` writes. All other fields of the generator and the controller stay as they were. `found` and `plain`: the
+tables of selective recovery have no controller of NSCC for this pair (`NsccProof.release_refines` is about a pair with one), and they
+get their row back as it was. -/
 theorem start_roce (g : FlowGeneratorState) (r : RoceGenerator) (host now : U64)
-    (kind : g.kind = .Roce r) :
-    stage.start_roce g host now = ok (some (tick host now r), anchored g r now) ∧
+    {pairs : Option roce_selective.HostSelectiveRoceState} {row back} (kind : g.kind = .Roce r)
+    (found : selective.find_sender_mut pairs g.flow = ok (row, back)) (plain : ∀ p ∈ row, p.2 = none) :
+    stage.start_roce g pairs host now = ok (some (tick host now r), anchored g r now, back row) ∧
     StageSpec.Paced now.val host.val r.pacing_timer_payload.val
       (armed r now).pacer.first_pacing_time_ns.val (armed r now).pacer_armed
       (anchored g r now).next_emission.departure_time_ns.val
       (anchored g r now).next_emission.payload.val (tick host now r).target.val
       (tick host now r).time_ns.val (tick host now r).payload.val := by
   constructor
-  · simp only [stage.start_roce, kind]
-    rfl
+  · simp only [stage.start_roce, kind, found, bind_ok, uncurry_apply_pair]
+    rcases row with _ | ⟨s, _ | c⟩
+    · rfl
+    · rfl
+    · exact nomatch plain _ rfl
   · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 def pacingChild (parent : Event) (r : RoceGenerator) (seq : U64) : Event :=

@@ -54,18 +54,6 @@ theorem header_ends {SPRAY : Bool} {x w y : Rust} {node : event.NodeId} {a : Raw
 
 /-! ## The answer of the receiver -/
 
-/-- The lent receiver goes back as it was. -/
-private theorem receiver_back {selective : Option roce_selective.HostSelectiveRoceState} {flow : event.FlowId}
-    {receiver : roce_selective.RoceSelectiveReceiverState}
-    {back : Option roce_selective.RoceSelectiveReceiverState → Option roce_selective.HostSelectiveRoceState}
-    (run : scalar.selective.find_receiver_mut selective flow = ok (some receiver, back)) : back (some receiver) = selective := by
-  obtain ⟨sel, position, rfl, ⟨_, at'⟩, put⟩ := selective_lent run
-  rw [put]
-  obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
-  have : sel.receivers.set position receiver = sel.receivers := by
-    rw [Slice.eq_iff, Slice.set_val_eq, ← eq]; exact List.set_getElem_self inside
-  rw [this]
-
 /-- The NACK `reply` that the receiver `r` sends for the header `packet`, with a new id. -/
 def Refused (packet : image.PacketDescriptor) (node : event.NodeId) (count next seq : U64) (r : roce_selective.RoceSelectiveReceiverState) :
     Option (image.PacketDescriptor × Bool) → Prop
@@ -89,23 +77,26 @@ theorem trimmed_does {s t next : image.HostState} {node : event.NodeId} {count :
   obtain ⟨own, number, total, busy, pending⟩ := like
   unfold scalar.selective.trimmed_reply at run ⊢
   rw [own, number, total, busy, pending]
-  obtain ⟨⟨o, back⟩, look, run⟩ := bound run
-  rw [look, bind_ok]
+  cases has : s.roce_selective with
+  | none => simp [has] at run
+  | some sel =>
+  simp only [has, SelectiveProof.deref_refines, bind_ok] at run ⊢
+  obtain ⟨o, search, run⟩ := bound run
+  rw [search, bind_ok]
   cases o with
   | none => simp at run
-  | some r =>
-  obtain ⟨sel, position, has, chosen, _⟩ := selective_lent look
-  have back := receiver_back look
-  simp only [uncurry] at run ⊢
+  | some position =>
+  obtain ⟨r, here, _⟩ := position_flow search
+  have chosen : Selects sel packet.flow position r := ⟨search, here⟩
+  simp only [PfcControl.Validated.at_index here, bind_ok] at run ⊢
   obtain ⟨answer, ask, run⟩ := bound run
   rw [ask, bind_ok]
   cases answer with
   | Invalid => simp at run
   | Silent =>
-    simp only [back] at run ⊢
     cases same run
-    refine ⟨sel, position, r, s.next_payload_seq, s.sourced_packets, s.tx_ready_pending, has, chosen, rfl, ?_, rfl⟩
-    rw [← own, ← number, ← total, ← pending]
+    refine ⟨sel, position, r, s.next_payload_seq, s.sourced_packets, s.tx_ready_pending, rfl, chosen, by rw [← has], ?_, rfl⟩
+    rw [← has, ← own, ← number, ← total, ← pending, ← busy]
   | Nack nack =>
     simp only at run ⊢
     obtain ⟨⟨status, seq, sourced⟩, alloc, run⟩ := bound run
@@ -114,9 +105,9 @@ theorem trimmed_does {s t next : image.HostState} {node : event.NodeId} {count :
     | Err e => simp at run
     | Ok id =>
     have issued := allocated alloc
-    refine ⟨sel, position, r, seq, sourced, s.tx_ready_pending || (s.in_service.isNone && !s.tx_ready_pending), has, chosen, ?_⟩
+    refine ⟨sel, position, r, seq, sourced, s.tx_ready_pending || (s.in_service.isNone && !s.tx_ready_pending), rfl, chosen, ?_⟩
     cases idle : s.in_service <;> cases waits : s.tx_ready_pending <;>
-      simp [core.option.Option.is_none, idle, waits, back] at run ⊢ <;>
+      simp [core.option.Option.is_none, idle, waits] at run ⊢ <;>
       obtain ⟨rfl, rfl⟩ := run <;>
       simp [Refused, issued]
 
@@ -284,7 +275,7 @@ theorem header_arrival {image : SimulationImage (family (Role Kept))} {HPCC SPRA
     have cause := (run.fits there a.payload.val u (identity_of stored)).imp_right (sized _).1
     have noEdge : ∀ k, edgeOf q.1 = some k → False := by intro k is; rw [eq] at is; cases is
     refine (sized _).2 (Edges.fits_forward_reply (base := q.1.size_bytes) still others' cause data (by rw [eq]; rfl)
-      (by rw [Facts.original_flow, eq]; rfl) (fun is => by rw [eq] at is; cases is) ?_ (.base _) (fun k is => (noEdge k is).elim) fun k is => (noEdge k is).elim)
+      (by rw [Facts.original_flow, eq]; rfl) (fun is => by rw [eq] at is; cases is) ?_ (.base _) (fun is => by rw [eq] at is; cases is) (fun k is => (noEdge k is).elim) fun k is => (noEdge k is).elim)
     refine List.mem_append_right _ ?_
     obtain ⟨r0, there', called⟩ := position_flow chosen.1
     obtain rfl : r0 = r := Option.some.inj (there'.symm.trans chosen.2)

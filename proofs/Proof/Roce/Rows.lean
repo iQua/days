@@ -35,7 +35,7 @@ def senderRow (x : roce.RoceSenderRecord) (line : Nat) : SenderRow where
   kind := rowKind x.kind
   dataClass := x.data_class.val
   config := ⟨x.mtu_bytes.val, x.total_bytes.val, x.rto_ns.val, x.window_bytes.val, x.variable_window, x.maximum_rate_bps.val,
-    x.initial_rate_bps.val, match x.congestion_control with | .Dcqcn => .dcqcn | .None => .none⟩
+    x.initial_rate_bps.val, match x.congestion_control with | .Dcqcn => .dcqcn | .None | .Nscc => .none⟩
   rateBps := x.rate_bps.val
   inputAcknowledgment := x.input_acknowledgment.map (·.val)
   inputCeEcho := x.input_ce_echo

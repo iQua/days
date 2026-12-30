@@ -77,23 +77,33 @@ theorem sent_some (h : SenderInv g r s) : (g.bytes_emitted != 0#u64) = (s.high_o
   · have := Nat.mul_pos pos mtu
     omega
 
-/-- **`selective::settle` is `settle`.** `was` says whether the sender had given up before the step. `live` is about a sender that is
-not at its end. It holds after `card::release`, and it holds between two steps (`Stands.live`). -/
-theorem settle_spec {byNs stop : U64} {tick : Option U64} {was : Bool} (ack : Nat) (h : SenderInv g r s)
+/-- **The end of a step, for any rule `need_` of what the sender can do.** Without NSCC the rule is `need`. With NSCC it is
+`NsccSpec.need`, which has the congestion window. `was` says whether the sender had given up before the step. `live` is about a sender
+that is not at its end. It holds after `card::release`, and it holds between two steps (`Stands.live`). The controller stays. -/
+theorem settle_by {byNs stop : U64} {tick : Option U64} {was : Bool} {control control' : Option nscc.NsccSender}
+    {need_ : LeanGuard.Days.Turn.Need} (ack : Nat) (h : SenderInv g r s)
+    (asks : ∃ n, (match control with
+      | none => roce_selective.need r s
+      | some c => nscc.need r s c) = ok n ∧ needOf n = need_)
+    (ended : need_ = .exhausted ↔ s.exhausted = true)
+    (more : need_ = .rest ∨ need_ = .send →
+      s.una_ord.val < totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val ∧ s.exhausted = false)
     (sticks : was = true → s.exhausted = true)
     (live : s.una_ord.val < totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val → s.exhausted = false →
       g.next_emission.status ≠ .Finished ∧ (r.pacer_armed = true → g.next_emission.status = .Scheduled))
-    (run : scalar.selective.settle g r s byNs stop = ok (.Ok tick, g', r')) :
+    (run : scalar.selective.settle g r s control byNs stop = ok (.Ok tick, g', r', control')) :
     let c := selectiveConfig r s ack
-    let before := { selectiveSenderState g r s with pacer := pacerOf was g.next_emission r.pacer_armed }
-    selectiveSenderState g' r' s = settle c (rate r) byNs.val stop.val before ∧
-      Kept (need c (rate r) before) g'.next_emission r'.pacer_armed ∧
-      tick.map (·.val) = before.pacer.scheduled (selectiveSenderState g' r' s).pacer ∧ Settled g r s g' r' := by
-  obtain ⟨n, asked, alike⟩ := need_refines ack h
-  have ended := need_exhausted (ack := ack) (rate_ := rate r) h
+    let turn := turnNs c (rate r) (selectiveSenderState g r s)
+    let before := pacerOf was g.next_emission r.pacer_armed
+    control' = control ∧
+      selectiveSenderState g' r' s =
+        { selectiveSenderState g r s with pacer := before.next need_ turn turn byNs.val stop.val } ∧
+      Kept need_ g'.next_emission r'.pacer_armed ∧
+      tick.map (·.val) = before.scheduled (selectiveSenderState g' r' s).pacer ∧ Settled g r s g' r' := by
+  obtain ⟨n, asked, alike⟩ := asks
   unfold scalar.selective.settle at run
   obtain ⟨n', again, run⟩ := ran run
-  obtain rfl := CardProof.same (asked.symm.trans again)
+  obtain rfl : n = n' := by cases control <;> exact CardProof.same (asked.symm.trans again)
   obtain ⟨⟨res, g1, r1⟩, chosen, run⟩ := ran run
   unfold scalar.qp.decide at chosen
   obtain ⟨⟨res', next, armed⟩, decided, chosen⟩ := ran chosen
@@ -105,18 +115,8 @@ theorem settle_spec {byNs stop : U64} {tick : Option U64} {was : Bool} (ack : Na
   obtain ⟨left, sub, installed⟩ := ran installed
   cases CardProof.same installed
   obtain ⟨-, value⟩ := CardProof.less sub
-  have more : n = .Rest ∨ n = .Send →
-      s.una_ord.val < totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val ∧ s.exhausted = false := by
-    intro which
-    constructor
-    · by_contra done
-      have : need (selectiveConfig r s ack) (rate r) (selectiveSenderState g r s) = .finished := by
-        unfold need
-        exact ite_eq_left (decide_eq_true (Nat.le_of_not_lt done))
-      rw [this] at alike
-      rcases which with rfl | rfl <;> cases alike
-    · rw [← alike] at ended
-      rcases which with rfl | rfl <;> simpa [needOf] using ended
+  replace more : n = .Rest ∨ n = .Send → _ := fun which =>
+    more (by rw [← alike]; rcases which with rfl | rfl <;> simp [needOf])
   have turn : n = .Send → ∀ o, scalar.qp.decide.closure.Insts.CoreOpsFunctionFnOnceTupleOptionU64.call_once
       (r.pacer, g.bytes_emitted != 0#u64, r.controller.current_rate_bps) () = ok (some o) →
         o.val = turnNs (selectiveConfig r s ack) (rate r) (selectiveSenderState g r s) ∧
@@ -135,11 +135,34 @@ theorem settle_spec {byNs stop : U64} {tick : Option U64} {was : Bool} (ack : Na
     (fun which => live (more which).1 (more which).2) turn decided
   rw [alike] at step
   obtain ⟨pacer, kept, timer, payload, departure⟩ := step
-  have shown : decide (need (selectiveConfig r s ack) (rate r) (selectiveSenderState g r s) = .exhausted) = s.exhausted := by
+  have shown : decide (need_ = .exhausted) = s.exhausted := by
     rw [Bool.eq_iff_iff, decide_eq_true_eq]; exact ended
   rw [shown] at pacer timer departure
-  refine ⟨?_, kept, timer, ⟨rfl, ?_, value, departure⟩⟩
+  refine ⟨rfl, ?_, kept, timer, ⟨rfl, ?_, value, departure⟩⟩
   · exact congrArg (fun p => ({ selectiveSenderState g r s with pacer := p } : SelectiveSenderState)) pacer
   · simp only [← payload]
+
+/-- **`selective::settle` is `settle`** for a pair without NSCC. See `settle_by` for `was` and `live`. -/
+theorem settle_spec {byNs stop : U64} {tick : Option U64} {was : Bool} {control : Option nscc.NsccSender} (ack : Nat)
+    (h : SenderInv g r s)
+    (sticks : was = true → s.exhausted = true)
+    (live : s.una_ord.val < totalPackets r.pacer.mtu_bytes.val r.pacer.total_bytes.val → s.exhausted = false →
+      g.next_emission.status ≠ .Finished ∧ (r.pacer_armed = true → g.next_emission.status = .Scheduled))
+    (run : scalar.selective.settle g r s none byNs stop = ok (.Ok tick, g', r', control)) :
+    let c := selectiveConfig r s ack
+    let before := { selectiveSenderState g r s with pacer := pacerOf was g.next_emission r.pacer_armed }
+    control = none ∧ selectiveSenderState g' r' s = settle c (rate r) byNs.val stop.val before ∧
+      Kept (need c (rate r) before) g'.next_emission r'.pacer_armed ∧
+      tick.map (·.val) = before.pacer.scheduled (selectiveSenderState g' r' s).pacer ∧ Settled g r s g' r' := by
+  refine settle_by (need_ := need (selectiveConfig r s ack) (rate r) (selectiveSenderState g r s)) ack h (need_refines ack h)
+    (need_exhausted h) (fun which => ⟨?_, ?_⟩) sticks live run
+  · by_contra done
+    have : need (selectiveConfig r s ack) (rate r) (selectiveSenderState g r s) = .finished := by
+      unfold need
+      exact ite_eq_left (decide_eq_true (Nat.le_of_not_lt done))
+    rw [this] at which
+    rcases which with x | x <;> cases x
+  · have ended := need_exhausted (ack := ack) (rate_ := rate r) h
+    rcases which with x | x <;> rw [x] at ended <;> simpa using ended
 
 end SelectiveProof

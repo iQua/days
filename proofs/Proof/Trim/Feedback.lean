@@ -15,13 +15,15 @@ theorem target_of_header {r : RoceGenerator} {hdr : RoceSelectiveNackHeader} {n 
   unfold nackOf
   rw [told.ord, told.psn, told.ce]
 
-/-- This is the shipped sender step for both trim reasons. It can add
-only the named repair and does not consume a retry or complete a stage. -/
+/-- This is the shipped sender step for both trim reasons at a pair without
+NSCC. It can add only the named repair and does not consume a retry or
+complete a stage. For a pair with NSCC the step is `NsccProof.nack_spec`. -/
 theorem targeted_repair {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s' : RoceSelectiveSenderState}
     {node : NodeId} {parent : Event} {pkt : PacketDescriptor} {hdr : RoceSelectiveNackHeader} {priority : U8}
     {stop : U64} {full : Bool} {out : scalar.selective.SelectiveFeedbackResult} {n : TrimSpec.Nack}
-    (told : Says r.pacer.mtu_bytes.val hdr n) (stands : Stands g r s)
-    (run : scalar.selective.feedback_nack g r s node parent pkt hdr priority stop full = ok (.Ok out, g', r', s')) :
+    {control : Option nscc.NsccSender} (told : Says r.pacer.mtu_bytes.val hdr n) (stands : Stands g r s)
+    (run : scalar.selective.feedback_nack g r s none node parent pkt hdr priority stop full =
+      ok (.Ok out, g', r', s', control)) :
     let before := selectiveSenderState g r s
     let after := selectiveSenderState g' r' s'
     (TrimSpec.onNack (conf r s) (RoceProof.rate r') parent.key.time_ns.val stop.val n before).map onClock =
@@ -32,7 +34,7 @@ theorem targeted_repair {g g' : FlowGeneratorState} {r r' : RoceGenerator} {s s'
     ∀ x, SelectiveSpec.mem x after.pendingRepairs = true →
       x = n.target.targetOrd ∨ SelectiveSpec.mem x before.pendingRepairs = true := by
   intro before after
-  obtain ⟨count, _, ready, _, reaction⟩ := nack_spec stands run
+  obtain ⟨-, count, _, ready, _, reaction⟩ := nack_spec stands run
   have step := reaction.step
   rw [target_of_header told] at step
   refine ⟨step, ready, reaction.stage, ?_⟩

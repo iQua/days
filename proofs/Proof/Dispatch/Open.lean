@@ -108,6 +108,9 @@ theorem stored {arm : model.TransitionHandler} {body : Body Rows}
 structure Shared (m : Machine r) (t : Tables r.d r.image) : Prop where
   declared : ∀ n ∈ r.net.nodes.val, descriptor n ∈ r.image.nodes
   mapped : Mapped r t
+  /-- Only the sender can hold the packet when a host starts service and writes its header. -/
+  first : ∀ {p t : Nat} {n : NodeDescriptor}, n ∈ r.image.nodes → n.kind = .host → Next r.course p n.id t →
+    (r.course p).head? = some n.id
   covered : Wiring.Covered r.image r.net (pathsOf r.values.chosen) (Identified r.net r.fits r.values.identity)
   listed : Listed r.image r.values.identity
   accepted : Accepted r
@@ -129,11 +132,12 @@ theorem Shared.wired {t : Tables r.d r.image} (m : Machine r) (o : Shared m t) :
 theorem Shared.arms {m : Machine r} {t : Tables r.d r.image} (o : Shared m t) (s : MachineState Rows) :
     ∀ h, h ≠ .HostRetransmissionTimeout → h ≠ .HostPacingTimer → Shares r (wakeChoice r.port) h (bodies r h)
   | .HostTxReady, _, _ => ⟨Wakes.protocol m.ids m.oracle, Wakes.lawful unwritten s, fun w run => by
-      have port : writing (fun _ d => d) r.port = r.port := writing_none rfl
+      have port : writing (fun _ d => d) r.port = r.port := writing_none
       change InRun w.d r.image r.facts r.course r.values .HostTxReady (Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port) r.During at run
       change HandlesAt w.buffer r.image (Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port) r.values.marks .HostTxReady
       rw [← port] at run ⊢
-      exact wake_handles m.owned m.ids m.oracle m.distinct unwritten (fun ⟨_, _, ne⟩ => absurd rfl ne)
+      exact wake_handles m.owned m.ids m.oracle m.distinct unwritten
+        ⟨o.first, fun there => o.accepted.filled (run.still there)⟩
         (ready_plain (w.routed Into.host_ready)) (o.wired m) o.listed o.accepted.count o.accepted.small o.accepted.steady o.accepted.one
         o.packetArrival.sprayer o.packetArrival.sized (fun there => o.accepted.filled (run.still there)) run w.buffer w.held w.rest⟩
   | .HostTxComplete, _, _ => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun w run =>

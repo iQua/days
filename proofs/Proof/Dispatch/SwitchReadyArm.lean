@@ -151,7 +151,7 @@ theorem Took.same (T : Took sentBits HPCC SPRAY TRIM policy x y node parent befo
   rcases (T.entry p).resolve_left old with ⟨same, _⟩ | ⟨_, e, _, was, now'⟩
   · exact ⟨e', same ▸ now, .refl _⟩
   · obtain rfl := Option.some.inj (now.symm.trans now')
-    exact ⟨e, was, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+    exact ⟨e, was, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
 
 theorem Took.lengths (T : Took sentBits HPCC SPRAY TRIM policy x y node parent before out slot R N) :
     saved y.packets = saved x.packets := by

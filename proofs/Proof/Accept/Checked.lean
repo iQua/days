@@ -31,7 +31,7 @@ theorem Accepted.uncut (a : Accepted HPCC SPRAY SWIFT TRIM im last) : OnSpec.Unc
   intro q mq cut s ms g mg c kind flow
   obtain ⟨h, is⟩ : ∃ h, q.kind = .RoceTrimmed h := by
     cases k : q.kind <;> rw [k] at cut <;> first | exact ⟨_, rfl⟩ | cases cut
-  obtain ⟨t, mt, g', mg', own, _, _, _, run⟩ := a.trimmed.choose_spec.cuts q mq h is
+  obtain ⟨t, mt, g', mg', own, _, _, _, _, _, run⟩ := a.trimmed.choose_spec.cuts q mq h is
   obtain ⟨_, rfl⟩ := sender_once a.lone ms mt mg mg' (flow.trans own.symm)
   unfold validate.selective.packet at run
   rw [kind] at run
@@ -46,6 +46,14 @@ theorem Attended.sound (a : Attended im) : OnSpec.ReceiversFit im := by
 /-- **The checks of the senders, the receivers and the stages**, as the theorems about the steps of a run ask for them. -/
 theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT TRIM im last) : OnSpec.Checked im :=
   { a with
+    nsccRows := fun h mh g mg r s _ kind row _ => by
+      obtain ⟨o, search⟩ := HostArm.record_search_ends h.roce_selective g.flow
+      obtain rfl := (HostArm.recordFor_of search).symm.trans row
+      have asked := a.asked h mh g mg
+      simp only [Questioned, kind] at asked
+      obtain ⟨state, _, _, _, _, timer⟩ := asked _ search
+      obtain ⟨_, okTimer⟩ := timed_pair timer
+      exact ((SelectiveProof.state_spec state).inv okTimer).1
     senders := senders_of a.bound a.carded a.rested a.constants a.asked
     rings := a.vetted.rings fun s ms g mg q kind => by
       have := a.asked s ms g mg

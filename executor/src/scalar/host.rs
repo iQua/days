@@ -465,7 +465,12 @@ impl TransitionState<'_> {
             }
             Err(error) => return Err(error),
         };
-        let Some(child) = stage::start_roce(source.generator, node.id, parent.key.time_ns) else {
+        let Some(child) = stage::start_roce(
+            source.generator,
+            source.selective,
+            node.id,
+            parent.key.time_ns,
+        ) else {
             return Err(ExecutionError::UnexpectedGeneratorEmission {
                 node: node.id,
                 flow,
@@ -804,7 +809,7 @@ impl TransitionState<'_> {
             });
         }
 
-        let packet = self.start_transmission(node.id, payload)?;
+        let packet = self.start_host_transmission(node.id, payload, parent.key.time_ns)?;
         let arrival_time_ns = link.arrival_time_ns(parent.key.time_ns, packet.size_bytes)?;
         let departure_time_ns = arrival_time_ns
             .checked_sub(link.propagation_ns)
@@ -826,6 +831,34 @@ impl TransitionState<'_> {
             target,
         }
         .emit(parent, &mut state.next_origin_seq, children)
+    }
+
+    /// At service an NSCC ACK trades its outward transit time for its departure stamp.
+    #[inline(always)]
+    fn start_host_transmission(
+        &mut self,
+        node: NodeId,
+        payload: PayloadId,
+        now_ns: u64,
+    ) -> Result<PacketDescriptor, ExecutionError> {
+        let mut packet = self.start_transmission(node, payload)?;
+        if let (true, PacketKind::RoceNsccAck(header)) = (self.has_selective_roce, packet.kind) {
+            let Some(stamped) = header.depart(now_ns) else {
+                return Err(ExecutionError::InconsistentRocePacket {
+                    flow: packet.flow,
+                    payload,
+                });
+            };
+            packet.kind = PacketKind::RoceNsccAck(stamped);
+            let Some(resident) = self.packets.get_mut(&payload) else {
+                return Err(ExecutionError::UnknownPacket(payload));
+            };
+            resident.descriptor = packet;
+            if self.observation_mode == ObservationMode::Full {
+                record::observe(self, packet)?;
+            }
+        }
+        Ok(packet)
     }
 
     /// Sends the INT prefix of a departing HPCC ACK or NACK ahead of the packet.
@@ -2039,6 +2072,16 @@ impl TransitionState<'_> {
         children: &mut Vec<Event>,
     ) -> Result<bool, ExecutionError> {
         match packet.kind {
+            PacketKind::RoceNsccAck(header) => {
+                self.host_roce_selective_feedback_arrival::<SPRAY>(
+                    node,
+                    *parent,
+                    packet,
+                    header.ce_echo(),
+                    children,
+                )?;
+                Ok(true)
+            }
             PacketKind::RoceSelectiveAck(header) => {
                 self.host_roce_selective_feedback_arrival::<SPRAY>(
                     node,
@@ -2215,30 +2258,33 @@ impl TransitionState<'_> {
         let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
             return Err(unknown);
         };
-        let sender = match selective::find_sender_mut(state.selective, packet.flow) {
+        let (sender, control) = match selective::find_sender_mut(state.selective, packet.flow) {
             Some(sender) => sender,
             None => return Err(unknown),
         };
         let waited = card::waits(generator);
         // `complete_pair` finds out whether the flow is a stage.
         let outcome = match packet.kind {
-            PacketKind::RoceSelectiveAck(header) => selective::feedback_ack(
-                generator,
-                &mut roce,
-                sender,
-                node.id,
-                parent,
-                *packet,
-                header,
-                flow.priority,
-                stop_time_ns,
-                true,
-                full,
-            )?,
+            PacketKind::RoceSelectiveAck(_) | PacketKind::RoceNsccAck(_) => {
+                selective::feedback_ack(
+                    generator,
+                    &mut roce,
+                    sender,
+                    control,
+                    node.id,
+                    parent,
+                    *packet,
+                    flow.priority,
+                    stop_time_ns,
+                    true,
+                    full,
+                )?
+            }
             PacketKind::RoceSelectiveNack(header) => selective::feedback_nack(
                 generator,
                 &mut roce,
                 sender,
+                control,
                 node.id,
                 parent,
                 *packet,
@@ -2289,15 +2335,16 @@ impl TransitionState<'_> {
                 Ok(parts) => parts,
                 Err(error) => return Err(error),
             };
-            let receiver = match selective::find_receiver_mut(state.roce_selective, packet.flow) {
-                Some(receiver) => receiver,
-                None => {
-                    return Err(ExecutionError::UnknownGenerator {
-                        node: node.id,
-                        flow: packet.flow,
-                    });
-                }
-            };
+            let (receiver, counted) =
+                match selective::find_receiver_mut(state.roce_selective, packet.flow) {
+                    Some(receiver) => receiver,
+                    None => {
+                        return Err(ExecutionError::UnknownGenerator {
+                            node: node.id,
+                            flow: packet.flow,
+                        });
+                    }
+                };
             let arrival = selective::arrive(receiver, *packet, header)?;
             record_inbound_progress(
                 state.generators,
@@ -2320,6 +2367,7 @@ impl TransitionState<'_> {
                 header,
                 receiver,
                 arrival,
+                counted,
                 state.received_packets,
                 state.next_payload_seq,
                 state.sourced_packets,

@@ -60,7 +60,7 @@ impl ProducerWitnesses {
         ]
     }
 
-    fn packet(&mut self, at: &str, packet: PacketDescriptor) {
+    fn packet(&mut self, image: &SimulationImage, at: &str, packet: PacketDescriptor) {
         use PacketKind::*;
         write!(
             self.packets,
@@ -160,7 +160,26 @@ impl ProducerWitnesses {
                 h.echoed_sent_time_ns,
                 if packet.ecn_marked { "1" } else { "" }
             ),
-            RoceTrimmed(_) | RoceNsccAck(_) => writeln!(csv, ",,,,,,,,,"),
+            // The ACK column holds the byte frontier used by stage replay. The sequence
+            // column carries the receive counter, and the echo word retains all stamp bits.
+            RoceNsccAck(h) => {
+                let flow = &image.flows[packet.flow.0 as usize];
+                let slot = image.nodes[flow.target.0 as usize].state_slot;
+                let peer = image.host_states[slot as usize]
+                    .selective_receiver(packet.flow)
+                    .unwrap();
+                writeln!(
+                    csv,
+                    "{},,{},{},{},{},{},,,",
+                    h.rcvd_units,
+                    bit(h.retransmission()),
+                    h.selective(peer.mtu_bytes, peer.total_bytes).acknowledgment,
+                    h.sack_bitmap,
+                    h.stamp,
+                    bit(h.ce_echo())
+                )
+            }
+            RoceTrimmed(_) => writeln!(csv, ",,,,,,,,,"),
         }
         .unwrap();
     }
@@ -193,7 +212,7 @@ pub fn run_scalar_with_witnesses(
         &capture.packets,
     );
     for &packet in &image.initial_packets {
-        capture.out.packet("initial", packet);
+        capture.out.packet(image, "initial", packet);
     }
     for &event in &image.initial_events {
         capture.event("initial", "pending", event);
@@ -229,7 +248,7 @@ pub fn run_scalar_with_witnesses(
     out.boundary("final", image, hosts, switches, &capture.packets);
     let result = state.finish(pending);
     for &packet in &result.resident_packets {
-        out.packet("final", packet);
+        out.packet(image, "final", packet);
     }
     Ok((result, out))
 }
@@ -398,7 +417,7 @@ impl<'a> Capture<'a> {
                 if let Some(row) = host.tcp_receivers.sack().and_then(|t| t.live.get(&id)) {
                     self.out.transport.sack_ack(&at, node.id.0, id, row);
                 }
-                self.out.packet(&at, packet);
+                self.out.packet(self.image, &at, packet);
                 affected.insert(packet.flow);
                 if state.observed_packet(id).is_some() {
                     enqueued.push(id.0);
@@ -449,7 +468,7 @@ impl<'a> Capture<'a> {
             {
                 let packet = state.packet_descriptor(child.payload)?;
                 self.packets.insert(packet.id, packet);
-                self.out.packet(&at, packet);
+                self.out.packet(self.image, &at, packet);
             }
             self.event(&at, "child", child);
         }

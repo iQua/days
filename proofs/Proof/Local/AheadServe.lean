@@ -1,5 +1,6 @@
 import Proof.Local.Chosen
 import Proof.Local.Carried
+import Proof.Local.SwitchHandover
 
 /-! # The start of a transmission at a switch, with and without the telemetry records that are on their way
 
@@ -202,7 +203,8 @@ variable {children : alloc.vec.Vec event.Event}
     Follow (Steps fun _ _ x y => x.2.1 = y.2.1 ∧ Mailed W net (x.1, x.2.2) (y.1, y.2.2) ∧ Announced y.2.2 y.2.1)
       (scalar.switch.TransitionState.switch_tx_ready_with true false TRIM g n parent children none)
       (scalar.switch.TransitionState.switch_tx_ready_with true false TRIM k n parent children (some fresh)) := by
-  unfold scalar.switch.TransitionState.switch_tx_ready_with
+  rw [switches_as, switches_as]
+  unfold switchOf closes
   have stays : Mails net W W fresh.val := .none
   have empty (c) : Announced (some fresh) c := .fresh
   cases TRIM <;> simp only [kind_sort, bind_ok, if_true, Bool.false_eq_true, if_false] <;> walk <;> first

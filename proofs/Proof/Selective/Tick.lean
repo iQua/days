@@ -42,11 +42,11 @@ theorem released {d : dcqcn.DcqcnController} (inv : SenderInv g r s) (fixed : d.
   simp [selectiveConfig, senderConfig, fixed]
 
 /-- **`selective_tick` is `onTick`**, and the sender stands. `none_`: the step gets no row of a sender (`host::pair::tick` starts with
-none). -/
-theorem tick_spec {context : scalar.host.pair.Context} {rows rows' : scalar.host.RoceRows} {tick : Option U64} (stands : Stands g r s)
-    (none_ : rows.sender = none)
-    (run : scalar.host.pair.selective_tick context g r s rows = ok (.Ok tick, g', r', rows')) :
-    Stands g' r' s ∧ Ticks context g r s tick g' r' rows' := by
+none). The pair has no NSCC. -/
+theorem tick_spec {context : scalar.host.pair.Context} {rows rows' : scalar.host.RoceRows} {tick : Option U64}
+    {control : Option nscc.NsccSender} (stands : Stands g r s) (none_ : rows.sender = none)
+    (run : scalar.host.pair.selective_tick context g r s none rows = ok (.Ok tick, g', r', control, rows')) :
+    control = none ∧ Stands g' r' s ∧ Ticks context g r s tick g' r' rows' := by
   unfold scalar.host.pair.selective_tick scalar.card.release at run
   obtain ⟨before, seen, run⟩ := ran run
   have seen := seen_spec stands seen
@@ -66,31 +66,31 @@ theorem tick_spec {context : scalar.host.pair.Context} {rows rows' : scalar.host
   simp only [uncurry_apply_pair] at run
   obtain ⟨⟨row, d⟩, phase, run⟩ := ran run
   simp only [uncurry_apply_pair] at run
-  obtain ⟨⟨res, g₂, r₂⟩, decided, run⟩ := ran run
+  obtain ⟨⟨res, g₂, r₂, k₂⟩, decided, run⟩ := ran run
   simp only [uncurry_apply_pair] at run
   pass run as found
   have advanced := phase_one_spec stands.ready phase
   obtain ⟨inv, state, cfg, pace, live⟩ := released stands.inv advanced.config
   have ready : Ready { r with controller := d, pacer_armed := false } :=
     stands.ready.advance advanced (congrArg (fun c : Config => c.sender) (cfg 0)) rfl
-  obtain ⟨stands', after, timer, settled⟩ := Stands.settled (was := false) inv stands.cursor ready (by simp) (fun _ _ => live) decided
+  obtain ⟨rfl, stands', after, timer, settled⟩ := Stands.settled (was := false) inv stands.cursor ready (by simp) (fun _ _ => live) decided
   have same : r₂.controller = d := by rw [settled.sender]
-  have ends : tick = found ∧ g' = g₂ ∧ r' = r₂ ∧ rows'.controller = row ∧
+  have ends : control = none ∧ tick = found ∧ g' = g₂ ∧ r' = r₂ ∧ rows'.controller = row ∧
       Rowed context.full rows'.sender fun x => Shows x context.parent.key context.node context.flow .Tick context.class
         g r s₁ g₂ r₂ s₁ none none none none none := by
     cases full : context.full <;> simp only [full, Bool.false_eq_true, ite_true, ite_false] at seen
     · subst seen
       cases CardProof.same run
-      exact ⟨rfl, rfl, rfl, rfl, none_⟩
+      exact ⟨rfl, rfl, rfl, rfl, rfl, none_⟩
     · obtain ⟨v, rfl, view⟩ := seen
       obtain ⟨w, made, run⟩ := ran run
       obtain ⟨m, wrote, run⟩ := ran run
       cases CardProof.same run
-      refine ⟨rfl, rfl, rfl, rfl, ?_⟩
+      refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
       obtain ⟨x, rfl, shows⟩ := written_spec (row := m) stands' view (by rw [made, bind_ok]; exact wrote)
       exact ⟨x, rfl, shows⟩
-  obtain ⟨rfl, rfl, rfl, line, shown⟩ := ends
-  refine ⟨stands', ⟨?_, ?_, ?_, ⟨?_, by rw [same]; exact advanced.config, ?_, ⟨rfl, rfl, rfl⟩, settled.departure⟩, shown⟩⟩
+  obtain ⟨rfl, rfl, rfl, rfl, line, shown⟩ := ends
+  refine ⟨rfl, stands', ⟨?_, ?_, ?_, ⟨?_, by rw [same]; exact advanced.config, ?_, ⟨rfl, rfl, rfl⟩, settled.departure⟩, shown⟩⟩
   · rw [same, line]; exact advanced
   · rw [after, state, show conf _ s₁ = conf r s₁ from cfg _, pace, onTick, rate, same]
   · rw [timer, state]; rfl

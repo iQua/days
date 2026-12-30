@@ -68,6 +68,8 @@ pub enum CertificateCaptureError {
     TrimmingUnsupported,
     /// Fixed routes in the ECMP manifest cannot describe per-packet labels.
     PlbManifestUnsupported,
+    /// NSCC has no traffic key in the ECMP manifest grammar.
+    NsccManifestUnsupported,
     /// The capture did not request the plane required for formatting.
     PlaneNotCaptured { plane: &'static str },
     /// An internal reconciliation check failed between Scalar events and `RunResult`.
@@ -84,6 +86,9 @@ impl fmt::Display for CertificateCaptureError {
                     formatter,
                     "certificate capture requires a from-zero image: {reason}"
                 )
+            }
+            Self::NsccManifestUnsupported => {
+                write!(formatter, "ECMP manifest witnesses do not support NSCC")
             }
             Self::PlbManifestUnsupported => {
                 write!(formatter, "ECMP manifest witnesses do not support PLB")
@@ -444,6 +449,25 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                     }
                 }
                 FlowGeneratorKind::Roce(roce) => {
+                    if let Some(c) = host
+                        .nscc()
+                        .and_then(|table| table.senders.get(&generator.flow))
+                    {
+                        if c.state
+                            != crate::nscc::NsccState::new(
+                                &c.config,
+                                roce.pacer.first_pacing_time_ns,
+                            )
+                            || c.resent
+                                .iter()
+                                .chain(&c.resent_often)
+                                .any(|&word| word != 0)
+                        {
+                            return Err(CertificateCaptureError::ResumedImageUnsupported {
+                                reason: "NSCC sender state is not pristine",
+                            });
+                        }
+                    }
                     if roce.next_psn != 0
                         || roce.snd_una != 0
                         || roce.rto_deadline_ns != 0
@@ -578,6 +602,14 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                     reason: "selective RoCE sender state is non-zero",
                 });
             }
+            if selective
+                .nscc()
+                .is_some_and(|t| t.received.values().any(|&bytes| bytes != 0))
+            {
+                return Err(CertificateCaptureError::ResumedImageUnsupported {
+                    reason: "NSCC receiver state is non-zero",
+                });
+            }
             if selective.receivers.iter().any(|rx| {
                 rx.expected_ord != 0
                     || rx.expected_psn != 0
@@ -674,6 +706,9 @@ pub fn run_scalar_with_certificate_capture(
     request: CaptureRequest,
 ) -> Result<(RunResult, ScalarCertificateCapture), CertificateCaptureError> {
     ensure_from_zero_image(image)?;
+    if request.ecmp && image.has_nscc() {
+        return Err(CertificateCaptureError::NsccManifestUnsupported);
+    }
     if (request.taildrop || request.ecmp) && image.trim_config().is_some() {
         return Err(CertificateCaptureError::TrimmingUnsupported);
     }

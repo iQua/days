@@ -706,7 +706,7 @@ def isDataPacketKind : String → Bool
   | _ => false
 
 def isFeedbackPacketKind : String → Bool
-  | "feedback" | "tcp_ack" | "tcp_sack_ack" | "roce_ack" | "roce_nack" | "roce_selective_ack"
+  | "feedback" | "tcp_ack" | "tcp_sack_ack" | "roce_ack" | "roce_nack" | "roce_selective_ack" | "roce_nscc_ack"
   | "roce_selective_nack" | "hpcc_ack" | "hpcc_nack" => true
   | _ => false
 

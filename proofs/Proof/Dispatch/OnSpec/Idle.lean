@@ -79,11 +79,18 @@ theorem path (path : Path Sourced gens gens') : NoneNew sel sel gens gens' := by
   · exact ⟨gens'[p], by rw [eq]; exact List.getElem?_eq_getElem _, waits, fun _ => rfl⟩
   · exact absurd (waits_pair waits) last.other
 
-/-- The receivers with selective recovery are not in the size of a packet. -/
-theorem received {state : roce_selective.HostSelectiveRoceState} (receivers) :
-    NoneNew (some state) (some { state with receivers := receivers }) gens gens :=
-  ⟨rfl, fun _ g at' waits => ⟨g, at', waits, fun credit => by
-    unfold needs scalar.credit.next_units scalar.credit.roce_units scalar.selective.find_sender; rfl⟩⟩
+/-- Credit counts depend on the sender's recovery row, independently of its controller. -/
+theorem rows (same : ∀ f, recordFor sel' f = recordFor sel f) : NoneNew sel sel' gens gens := by
+  refine ⟨rfl, fun _ g at' waits => ⟨g, at', waits, fun credit => ?_⟩⟩
+  obtain ⟨_, one⟩ := record_search_ends sel g.flow
+  obtain ⟨_, two⟩ := record_search_ends sel' g.flow
+  cases (recordFor_of two).symm.trans ((same _).trans (recordFor_of one))
+  unfold needs scalar.credit.next_units scalar.credit.roce_units
+  rw [one, two]
+
+theorem received {state state' : roce_selective.HostSelectiveRoceState} {flow rs counted}
+    (changed : SelectiveProof.ReceiverPut state flow rs counted state') : NoneNew (some state) (some state') gens gens :=
+  rows fun _ => recordFor_rows (by unfold roce_selective.HostSelectiveRoceState.senders; rw [changed.rows])
 
 end NoneNew
 
@@ -242,9 +249,9 @@ structure PortStarts (b : Board) (ms : List Begun) (c : Board) : Prop where
   quiet : b.port.busy = [] → c.port.wake = false → b.port.queue.2.length = b.port.queue.1.length → b.port.wake = false ∧ c.port.queue = b.port.queue
   awake : b.port.wake = true → ¬c.port.wake = false
   rings : c.port.wake = true → b.port.wake = true ∨ ∃ o ∈ ms.flatMap Begun.ops, o.kind = .TxReady
-  alike : ∀ sel, NoneNew sel sel b.senders.val c.senders.val
+  alike : NoneNew b.pairs c.pairs b.senders.val c.senders.val
 
-theorem PortStarts.refl : PortStarts b [] b := ⟨rfl, id, fun _ off _ => ⟨off, rfl⟩, fun on => by simp [on], .inl, fun _ => .refl⟩
+theorem PortStarts.refl : PortStarts b [] b := ⟨rfl, id, fun _ off _ => ⟨off, rfl⟩, fun on => by simp [on], .inl, .refl⟩
 
 theorem line_longer {time : U64} : ∀ {ps : List image.PacketDescriptor} {l : List Nat × List Seen}, l.2.length = l.1.length →
     (line time l ps).1.length = l.1.length + ps.length ∧ (line time l ps).2.length = l.1.length + ps.length
@@ -342,8 +349,9 @@ theorem started_other {flow : event.FlowId} {stage : Option image.CollectiveStag
       have start := ran_some start
       split at run
       · rename_i eq; cases eq; cases run
-        unfold scalar.stage.start_roce at start
-        cases kind : g.kind <;> rw [kind] at start <;> cases same start
+        unfold startTick scalar.stage.start_roce at start
+        cases kind : g.kind <;> simp only [kind, scalar.selective.find_sender_mut, bind_ok, uncurry] at start <;>
+          cases same start
         all_goals simp [scalar.card.waits] at waits
       · cases run
     · cases run
@@ -355,8 +363,10 @@ theorem started_other {flow : event.FlowId} {stage : Option image.CollectiveStag
     rcases waits_pair waits with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is.symm.trans is'
 
 theorem _root_.DispatchProof.HostArm.Opens.rouses {m : Begun} (one : Opens net node now b c m) : PortStarts b [m] c := by
+  have agreement := one.recovery
   obtain ⟨position, place, stage, waiting, g, cause, _, _, _, _, _, _, at', _, start, senders, _⟩ := one
-  have alike : ∀ sel, NoneNew sel sel b.senders.val c.senders.val := fun sel => by
+  have alike : NoneNew b.pairs c.pairs b.senders.val c.senders.val := by
+    refine .trans (.rows agreement.record) ?_
     rw [senders, alloc.vec.Vec.set_val_eq]
     exact .set at' fun waits => absurd waits (started_other start)
   cases start with
@@ -381,7 +391,7 @@ theorem _root_.DispatchProof.HostArm.Openings.rouses (all : Openings net node no
   | done => exact .refl
   | more one _ ih =>
     have one := one.rouses
-    refine ⟨ih.busy.trans one.busy, ih.even ∘ one.even, fun idle off even => ?_, fun on => ih.awake (by simpa using one.awake on), fun on => ?_, fun sel => (one.alike sel).trans (ih.alike sel)⟩
+    refine ⟨ih.busy.trans one.busy, ih.even ∘ one.even, fun idle off even => ?_, fun on => ih.awake (by simpa using one.awake on), fun on => ?_, one.alike.trans ih.alike⟩
     · obtain ⟨mid, same1⟩ := ih.quiet (one.busy.trans idle) off (one.even even)
       obtain ⟨first, same2⟩ := one.quiet idle mid even
       exact ⟨first, same1.trans same2⟩
@@ -398,7 +408,8 @@ theorem _root_.DispatchProof.HostArm.Ensues.rouses (all : Ensues net node now b 
 
 /-- **The starts after a plan lose no sender.** `b` is the host after the plan `first`, perhaps with other counters of its stages. -/
 theorem Attends.starts {i : stage_index.HostStageSlot} (one : Attends a input first) (all : PortStarts b ms c)
-    (port : b.port = portAfter input first) (senders : b.senders = first.rest.state.generators) : Attends a input (withStarts first i c ms) := by
+    (port : b.port = portAfter input first) (senders : b.senders = first.rest.state.generators)
+    (pairs : b.pairs = first.rest.state.roce_selective := by rfl) : Attends a input (withStarts first i c ms) := by
   refine ⟨fun idle off even => ?_, fun on => ?_⟩
   · have mid : first.wake = false → first.waiting.length = first.join.queue.length := fun off => (one.quiet idle off even).2.1
     by_cases was : first.wake = false
@@ -412,8 +423,8 @@ theorem Attends.starts {i : stage_index.HostStageSlot} (one : Attends a input fi
       · change takes _ s' c.port.queue.2 = none
         rw [queue]
         refine rest s' link (.trans ?_ alike) seats before
-        have := all.alike first.rest.state.roce_selective
-        rw [senders] at this
+        have := all.alike
+        rw [senders, pairs] at this
         exact this
     · exact absurd off (all.awake (by rw [port]; exact Bool.eq_true_of_not_eq_false was))
   · rcases all.rings on with was | ⟨o, mem, is⟩
@@ -476,14 +487,16 @@ theorem roce_readies {node : event.NodeId} {count received next sourced received
 theorem selective_readies {node : event.NodeId} {count received next sourced received' next' sourced' : U64} {key : event.EventKey}
     {r : roce_selective.RoceSelectiveReceiverState} {p : image.PacketDescriptor} {h : image.RoceDataHeader} {arr : scalar.selective.SelectiveArrival} {free pending wake ready : Bool}
     {answer : Option scalar.selective.SelectiveFeedback} {out : Option (image.PacketDescriptor × Bool)}
-    (run : scalar.selective.answer node count key p h r arr received next sourced free pending false = ok (.Ok (answer, ready, none), received', next', sourced', wake))
+    {counted counted' : Option U64}
+    (run : scalar.selective.answer node count key p h r arr counted received next sourced free pending false =
+      ok (.Ok (answer, ready, none), counted', received', next', sourced', wake))
     (carries : HostArm.Returned p ready answer out) : Readies free pending wake out := by
   obtain ⟨_, rfl, made⟩ := selective_answered run
   split at made
   · obtain ⟨rfl, rfl, _⟩ := made
     obtain rfl : out = none := carries
     simp [Readies]
-  · obtain ⟨_, _, rfl, rfl⟩ := made
+  · obtain ⟨_, _, _, rfl, rfl, _⟩ := made
     obtain ⟨_, _, rfl⟩ := carries
     cases free <;> cases pending <;> simp [Readies]
 
@@ -658,9 +671,9 @@ theorem stage_attends {slot : Nat} (now : OccursAt net slot input.privateState.r
     rw [lined]; exact even
   · change takes _ s' (line _ _ (ms.flatMap Begun.burst)).2 = none
     rw [lined]
-    have moved : NoneNew input.privateState.rest.state.roce_selective input.privateState.rest.state.roce_selective input.privateState.rest.state.generators.val c.senders.val := by
+    have moved : NoneNew input.privateState.rest.state.roce_selective c.pairs input.privateState.rest.state.generators.val c.senders.val := by
       refine .trans (.other at' constant) ?_
-      have := rouses.alike input.privateState.rest.state.roce_selective
+      have := rouses.alike
       rwa [show (input.privateState.rest.state.generators.set position g').val = _ from alloc.vec.Vec.set_val_eq ..] at this
     exact (takes_same (s := input.privateState.rest.state) link (moved.trans alike) seats).trans before
 
@@ -860,9 +873,12 @@ theorem replies_attend {HPCC : Bool} {slot : Nat} (now : OccursAt net slot input
     · exact .calm id id rfl rfl rfl rfl .refl
   | roceFeedback => exact pairs_attend does
   | selectiveData =>
-    obtain ⟨_, _, sel, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, some', _, _, busy, _, respond, carries, _, rfl, ⟨_, _, _, _, all⟩, rfl, _⟩ := does
+    obtain ⟨_, _, _, counted', _, _, r', _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, look, _, busy, _, respond, carries,
+      _, rfl, ⟨_, _, _, _, all⟩, rfl, _⟩ := does
     refine .starts (.settles (free_empty busy ▸ selective_readies respond carries) rfl ?_) all.rouses.board rfl rfl
-    rw [some']; exact .received _
+    obtain ⟨sel, _, some', _, _, put⟩ := selective_lent look
+    obtain ⟨_, wrote, changed⟩ := put r' counted' (answer_packed respond).1
+    rw [some', wrote]; exact .received changed
   | selectiveFeedback => exact pairs_attend does
   | hpccData =>
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, busy, receives, _, _, rfl, ⟨_, _, _, _, all⟩, rfl, _⟩ := does
@@ -1009,7 +1025,7 @@ theorem host_attends (now : OccursAt r.net slot input.privateState.rest) (staffe
     (old : HostStands r.net input.privateState.rest) (even : input.privateState.waiting.length = input.serviceQueue.length)
     (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) : CallAttends a input res := by
   have ready : Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
-      CallAttends a input res := fun call => wakes_attend unwritten now old (by rw [writing_none rfl]; exact call)
+      CallAttends a input res := fun call => wakes_attend unwritten now old (by rw [writing_none]; exact call)
   cases h with
   | HostTxReady | SwitchTxReady => exact ready call
   | HostTxComplete | SwitchTxComplete => exact completes_attend call

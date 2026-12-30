@@ -15,6 +15,18 @@ use crate::{
     SprayPacketChoice, SprayRunState, SwitchState,
 };
 
+// Apart from its caller: Aeneas repeats what follows a match in each of its arms.
+#[inline(always)]
+fn nscc_acks(
+    a: crate::PacketKind,
+    b: crate::PacketKind,
+) -> Option<(crate::RoceNsccAckHeader, crate::RoceNsccAckHeader)> {
+    match (a, b) {
+        (crate::PacketKind::RoceNsccAck(a), crate::PacketKind::RoceNsccAck(b)) => Some((a, b)),
+        _ => None,
+    }
+}
+
 /// Observations may arrive in LP order. A trim preserves the attempt's
 /// identity and marks. Prefer its original descriptor in either order.
 pub(crate) fn merge_observed(
@@ -29,6 +41,24 @@ pub(crate) fn merge_observed(
     let marked = existing.ecn_marked || incoming.ecn_marked;
     incoming.ecn_marked = existing.ecn_marked;
     if *existing != incoming {
+        // The ACK's host replaces its time on the wire. Both observations can reach
+        // the collector, in either LP order. All the other fields must agree.
+        if let Some((a, b)) = nscc_acks(existing.kind, incoming.kind) {
+            if existing.size_bytes != incoming.size_bytes
+                || a.departed() == b.departed()
+                || a.sack_bitmap != b.sack_bitmap
+                || a.expected_ord != b.expected_ord
+                || a.rcvd_units != b.rcvd_units
+                || a.stamp >> 42 != b.stamp >> 42
+            {
+                return Err(conflict);
+            }
+            if b.departed() {
+                existing.kind = incoming.kind;
+            }
+            existing.ecn_marked = marked;
+            return Ok(());
+        }
         let (data, header, whole, cut) = match (existing.kind, incoming.kind) {
             (RoceData(data), RoceTrimmed(header)) => (data, header, *existing, incoming.size_bytes),
             (RoceTrimmed(header), RoceData(data)) => (data, header, incoming, existing.size_bytes),

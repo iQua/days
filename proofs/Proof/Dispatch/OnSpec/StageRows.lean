@@ -27,7 +27,7 @@ variable {net : image.SimulationImage} {content : Nat → Nat → Option Content
 /-- The sending side of the host and its tables, as an event finds them. -/
 def tables (input : RoleState Rows .host) : Tables :=
   let k := input.privateState.rest
-  ⟨k.state.generators.val, k.state.stages.val, k.state.next_payload_seq, portIn input⟩
+  ⟨k.state.generators.val, k.state.stages.val, k.state.next_payload_seq, portIn input, k.state.roce_selective⟩
 
 /-- **A message of a stage arrives.** Its bytes count at each stage of the host that lists its flow (`StageSpec.arrival`). -/
 def StageNotice (net : image.SimulationImage) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (seq : Nat)
@@ -399,7 +399,7 @@ theorem end_feeds {packet : image.PacketDescriptor} {i : stage_index.HostStageSl
     (counted2 : Counted input.privateState.rest.state.roce_selective g2)
     (stages : first.rest.state.stages = input.privateState.rest.state.stages)
     (counts : PairStep net packet ended
-      ⟨input.privateState.rest.state.generators.set position g1, input.privateState.rest.state.stages, next, i.index, noCauses, portIn input⟩ b)
+      ⟨input.privateState.rest.state.generators.set position g1, input.privateState.rest.state.stages, next, i.index, noCauses, portIn input, input.privateState.rest.state.roce_selective⟩ b)
     (starts : Ensues net a.target a.key.time_ns { boardAfter input first i b.causes with stages := b.stages, index := b.index } ms c)
     (last : ended ≠ none) :
     Feeds net a.target a.key.time_ns input.privateState.rest.state.roce_selective (·.local) packet.flow .completed (tablesOf (boardAfter input first i)) ms
@@ -412,7 +412,7 @@ theorem end_feeds {packet : image.PacketDescriptor} {i : stage_index.HostStageSl
     · exact (now.occurs.counted k was).windowed
     · exact own.windowed
   have H1 : Hosted net
-      ⟨input.privateState.rest.state.generators.set position g1, input.privateState.rest.state.stages, next, i.index, noCauses, portIn input⟩ :=
+      ⟨input.privateState.rest.state.generators.set position g1, input.privateState.rest.state.stages, next, i.index, noCauses, portIn input, input.privateState.rest.state.roce_selective⟩ :=
     (now.hosted one joined has (portIn input)).moved rfl rfl rfl
       (by change (input.privateState.rest.state.generators.set position g1).val.map fixedOf = _
           rw [alloc.vec.Vec.set_val_eq]; exact set_fixed at' fixed)
@@ -459,7 +459,7 @@ theorem ack_feeds {packet : image.PacketDescriptor} {header : image.TcpAckHeader
     (joined : Joined net) (all : Controlled net) (old : HostStands net input.privateState.rest)
     (credits : Credits (Brings content) input a packet header i gs note first timer)
     (counts : PairStep input.privateState.rest.net packet (lastAck note header)
-      ⟨gs, input.privateState.rest.state.stages, input.privateState.rest.state.next_payload_seq, i.index, noCauses, portIn input⟩ b)
+      ⟨gs, input.privateState.rest.state.stages, input.privateState.rest.state.next_payload_seq, i.index, noCauses, portIn input, input.privateState.rest.state.roce_selective⟩ b)
     (starts : Ensues input.privateState.rest.net a.target a.key.time_ns
       { boardAfter input first i b.causes with stages := b.stages, index := b.index } ms c) (last : lastAck note header ≠ none) :
     Feeds net a.target a.key.time_ns input.privateState.rest.state.roce_selective (·.local) packet.flow .completed (tablesOf (boardAfter input first i)) ms

@@ -27,6 +27,7 @@ theorem Reception.sized_answer_fits {image : SimulationImage (family (Role Kept)
     (data : kindOf e.descriptor.kind = .data) {made : RustTime.image.PacketDescriptor} (kind : kindOf made.kind = .feedback)
     (flow : made.flow = e.descriptor.flow) (swift : SwitchArm.dated made.kind = true → SwitchArm.dated e.descriptor.kind = true)
     (size : (made.flow, base) ∈ Edges.replies (receiversOf s') s'.roce_selective) (enough : Edges.ReplySize base made.size_bytes)
+    (ack : nsccAck true made.kind = true → Edges.selectiveRow s'.roce_selective made.flow base)
     (ends : ∀ n, edgeOf made = some n → Edges.Separate net ∧
       ∃ r ∈ (receiversOf s').roce, r.flow = made.flow ∧ r.expected_psn.val = n) : fits (factsOf made) := by
   have still := run.still there
@@ -36,11 +37,16 @@ theorem Reception.sized_answer_fits {image : SimulationImage (family (Role Kept)
       waitingOf s.pfc, turnsOf s.generators.val.length s.pfc, scores s.tcp_receivers⟩ := by
     unfold others; rw [List.getElem?_mapIdx, host]; rfl
   have cause := (run.fits there p (factsOf e.descriptor) (identity_whole stored fun is => absurd (is.symm.trans data) (by decide))).imp_right (sized _).1
-  refine (sized _).2 (Edges.fits_forward_reply still others' cause data kind flow swift ?_ enough (fun n is => ?_) fun n is => ?_)
+  refine (sized _).2 (Edges.fits_forward_reply still others' cause data kind flow swift ?_ enough ?_ (fun n is => ?_) fun n is => ?_)
   · have same' : Edges.replies (receiversOf s') s'.roce_selective = Edges.replies (receiversOf s) s.roce_selective := by
       unfold Edges.replies
       rw [hears.replies, show recorded s'.roce_selective = recorded s.roce_selective from congrArg Prod.snd hears.selective]
     exact same' ▸ size
+  · intro is
+    have row := ack is
+    unfold Edges.selectiveRow at row
+    rw [show recorded s'.roce_selective = recorded s.roce_selective from congrArg Prod.snd hears.selective] at row
+    exact row
   · obtain ⟨_, r, mem, own, eq⟩ := ends n is
     exact eq ▸ own ▸ hears.received (at_host still.received host) r mem
   · obtain ⟨separate, r, mem, own, _⟩ := ends n is
@@ -66,9 +72,16 @@ theorem Reception.answer_fits {image : SimulationImage (family (Role Kept))} {SP
     (data : kindOf e.descriptor.kind = .data) {made : RustTime.image.PacketDescriptor} (kind : kindOf made.kind = .feedback)
     (flow : made.flow = e.descriptor.flow) (swift : SwitchArm.dated made.kind = true → SwitchArm.dated e.descriptor.kind = true)
     (size : (made.flow, made.size_bytes) ∈ Edges.replies (receiversOf s') s'.roce_selective)
+    (ack : nsccAck true made.kind = true → Edges.selectiveRow s'.roce_selective made.flow made.size_bytes)
     (ends : ∀ n, edgeOf made = some n → Edges.Separate net ∧
       ∃ r ∈ (receiversOf s').roce, r.flow = made.flow ∧ r.expected_psn.val = n) : fits (factsOf made) :=
-  hears.sized_answer_fits sized run there host stored data kind flow swift size (.base _) ends
+  hears.sized_answer_fits sized run there host stored data kind flow swift size (.base _) ack ends
+
+/-- A cumulative acknowledgment is never an NSCC ACK. -/
+theorem not_nscc {d : image.PacketDescriptor} {n : Nat} (edge : edgeOf d = some n) :
+    nsccAck true d.kind = false := by
+  unfold edgeOf at edge
+  split at edge <;> simp_all [nsccAck]
 
 /-- The row of a Go-back-N or HPCC receiver in the table of the answers. -/
 theorem roce_row {s : image.HostState} {r : image.RoceReceiverState} (mem : r ∈ (receiversOf s).roce) :

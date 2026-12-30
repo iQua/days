@@ -7,7 +7,7 @@ The image is that of `configs/tcp_sack.toml`. Its hosts and switch ports have ta
 
 namespace DispatchProof.Accept.Sack
 
-open RoundProof DispatchProof.Small
+open RustTime RoundProof DispatchProof.Small
 
 /-- **The premises of `accepted_multicore` about the image hold for an image with SACK.** The validator accepts it, and each of its tables of SACK blocks is in ascending order. The last two parts say
     that a host and a switch port have such a table. -/

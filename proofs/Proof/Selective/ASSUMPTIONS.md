@@ -24,6 +24,13 @@ Each theorem is about a call that returns `Ok`. It gives the new state,
 the packet, the tick, the timeouts that start and stop, and the row of a
 full trace. A tick sends no packet: the sender then waits at the card.
 
+The table is about a pair without NSCC: the functions get `none` for the
+controller and give it back. With the controller of NSCC they are the
+steps of `NsccSpec`, see [Nscc](../Nscc/ASSUMPTIONS.md). `settle_by` is
+the part that both kinds share. [Lookup](Lookup.lean) says which row and
+which controller the host finds for a flow, and that a change of them
+leaves every other flow alone.
+
 - **Between two steps** (`Stands`): the sets of acknowledged packets and
   of packets to send again are apart, lie between the first missing and
   the next new packet, and have the counts that the sender keeps. The
@@ -32,7 +39,7 @@ full trace. A tick sends no packet: the sender then waits at the card.
   for waiting that wait in the specification. `Stands.can_send`: each of
   them has a packet to send. Every step keeps `Stands`.
 - **First state** (`admission_refines`, `first_stands`): a sender that
-  the validator accepts stands. If its stage has not started, it is
+  the validator accepts, and that has no controller of NSCC, stands. If its stage has not started, it is
   `Fresh`, and it stands once the stage starts (`release_refines`).
 - **Repeated packets.** The first packet to send again is the smallest
   one (`nextOrdinal_min_repair`), and it passes the two windows (UE

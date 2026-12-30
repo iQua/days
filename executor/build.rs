@@ -18,11 +18,13 @@ fn main() {
     println!("cargo:rerun-if-changed=src/kernels");
 
     if env::var_os("CARGO_FEATURE_METAL").is_some() {
-        assemble_metal(false, true, "metal_sack.metal");
-        assemble_metal(true, false, "metal_plb.metal");
-        let source = assemble_metal(false, false, "metal_kernels.metal");
+        assemble_metal(false, true, false, "metal_sack.metal");
+        assemble_metal(true, false, false, "metal_plb.metal");
+        let nscc = assemble_metal(false, false, true, "metal_nscc.metal");
+        let source = assemble_metal(false, false, false, "metal_kernels.metal");
         if env::var_os("CARGO_FEATURE_VIZ").is_some() {
-            assemble_observed_metal(source);
+            assemble_observed_metal(source, "observed_metal_kernels.metal");
+            assemble_observed_metal(nscc, "observed_metal_nscc.metal");
         }
     }
 
@@ -135,7 +137,7 @@ fn require_success(nvcc: &OsString, operation: &str, output: Output) {
 
 /// Writes the Metal source with the text of `src/kernels` in place of its includes, because Metal
 /// compiles a string and finds no files. Both kernels include each of these texts.
-fn assemble_metal(plb: bool, sack: bool, output: &str) -> String {
+fn assemble_metal(plb: bool, sack: bool, nscc: bool, output: &str) -> String {
     println!("cargo:rerun-if-changed=src/metal_kernels.metal");
     let source = PathBuf::from(
         env::var_os("CARGO_MANIFEST_DIR").expect("Cargo provides CARGO_MANIFEST_DIR"),
@@ -145,8 +147,8 @@ fn assemble_metal(plb: bool, sack: bool, output: &str) -> String {
         let text = fs::read_to_string(source.join(name))
             .unwrap_or_else(|error| panic!("failed to read src/{name}: {error}"));
         // Keep the source of earlier libraries byte-identical, including the original
-        // guarded PLB arithmetic. Only the new call sites have to drop out.
-        if name == "kernels/plb.inc" {
+        // guarded PLB and NSCC arithmetic. Only the new call sites have to drop out.
+        if matches!(name, "kernels/plb.inc" | "kernels/nscc.inc") {
             return text;
         }
         let mut depth = 0;
@@ -156,6 +158,7 @@ fn assemble_metal(plb: bool, sack: bool, output: &str) -> String {
                 let directive = line.trim();
                 if depth == 0 {
                     let omit = (!plb && matches!(directive, "#if DAYS_PLB" | "#ifndef DAYS_PLB"))
+                        || (!nscc && matches!(directive, "#if DAYS_NSCC" | "#ifndef DAYS_NSCC"))
                         || (!sack && matches!(directive, "#if DAYS_SACK" | "#ifndef DAYS_SACK"));
                     if !omit {
                         return true;
@@ -187,7 +190,7 @@ fn assemble_metal(plb: bool, sack: bool, output: &str) -> String {
     assembled
 }
 
-fn assemble_observed_metal(mut source: String) {
+fn assemble_observed_metal(mut source: String, output: &str) {
     println!("cargo:rerun-if-changed=src/metal/viz.metal");
     println!("cargo:rerun-if-changed=src/metal/reduce.metal");
     let manifest_dir = PathBuf::from(
@@ -274,8 +277,7 @@ fn assemble_observed_metal(mut source: String) {
         );
     }
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
-    fs::write(out_dir.join("observed_metal_kernels.metal"), source)
-        .expect("observed Metal shader source must be written");
+    fs::write(out_dir.join(output), source).expect("observed Metal shader source must be written");
 }
 
 fn unique_site(source: &str, site: &str) -> usize {

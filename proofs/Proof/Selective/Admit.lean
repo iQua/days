@@ -239,29 +239,71 @@ theorem validate_selective_receiver_admits {r : RoceGenerator} {s : RoceSelectiv
     (by simp [selectiveConfig, senderConfig, htot_eq]) (by simp [selectiveConfig, hw_eq]) hinv,
     htot_eq, hmtu_eq, hw_eq, hack_sz, huna_le, hhi_le_s⟩
 
-/-! ## `validate.selective.packet` -/
+/-! ## `validate.selective.packet`
+
+`first_` is the first time of the image and `ack` belongs to the ACK of a pair with NSCC. For such a pair (`controlled`) the validator
+also refuses the plain ACK and each packet that has left after `first_`. The theorems hold for every pair. -/
+
+private def withNscc : RoceCongestionControl → Bool
+  | .Nscc => true
+  | _ => false
+
+private theorem controlled (x : RoceCongestionControl) :
+    RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq x .Nscc = ok (withNscc x) := by
+  cases x <;> simp [RoceCongestionControl.Insts.CoreCmpPartialEqRoceCongestionControl.eq, RoceCongestionControl.read_discriminant,
+    withNscc]
+
+section
+variable {c d a : Prop} [Decidable c] [Decidable d] [Decidable a] {e e' : validate.qp.PacketRefusal}
+  {x : Result (core.result.Result Unit validate.qp.PacketRefusal)}
+
+/-- The test of the time comes before the tests of every pair. -/
+private theorem in_time (h : (if c then (if a then ok (.Err e) else x) else x) = ok (.Ok ())) : x = ok (.Ok ()) := by
+  split at h
+  · split at h
+    · exact False.elim (ok_err_ne_ok h)
+    · exact h
+  · exact h
+
+private theorem in_time_cut (h : (if c then (if d then (if a then ok (.Err e) else x) else ok (.Err e')) else x) = ok (.Ok ())) :
+    x = ok (.Ok ()) := by
+  split at h
+  · split at h
+    · split at h
+      · exact False.elim (ok_err_ne_ok h)
+      · exact h
+    · exact False.elim (ok_err_ne_ok h)
+  · exact h
+
+private theorem plain (h : (if c then ok (.Err e) else x) = ok (.Ok ())) : x = ok (.Ok ()) := by
+  split at h
+  · exact False.elim (ok_err_ne_ok h)
+  · exact h
+
+end
 
 theorem validate_selective_packet_rejects_legacy_feedback
     (pkt : PacketDescriptor) (g : FlowGeneratorState) (r : RoceGenerator)
     (s : RoceSelectiveSenderState) (peer : RoceSelectiveReceiverState)
-    (cfg : Option trim.TrimConfig) (hkind : g.kind = .Roce r)
+    (cfg : Option trim.TrimConfig) (first_ : U64) (ack : Option (U64 × Bool)) (hkind : g.kind = .Roce r)
     (hlegacy : (∃ h, pkt.kind = .RoceAck h) ∨ (∃ h, pkt.kind = .RoceNack h)) :
-    validate.selective.packet pkt g s peer cfg = ok (.Err validate.qp.PacketRefusal.Inconsistent) := by
+    validate.selective.packet pkt g s peer cfg first_ ack = ok (.Err validate.qp.PacketRefusal.Inconsistent) := by
   unfold validate.selective.packet
   rw [hkind]
-  rcases hlegacy with ⟨h, hp⟩ | ⟨h, hp⟩ <;> simp [hp]
+  rcases hlegacy with ⟨h, hp⟩ | ⟨h, hp⟩ <;> simp [hp, controlled]
 
 theorem validate_selective_packet_admits_data
     {pkt : PacketDescriptor} {g : FlowGeneratorState} {r : RoceGenerator}
     {s : RoceSelectiveSenderState} {peer : RoceSelectiveReceiverState} {hdr : RoceDataHeader}
-    (cfg : Option trim.TrimConfig)
+    (cfg : Option trim.TrimConfig) (first_ : U64) (ack : Option (U64 × Bool))
     (hkind : g.kind = .Roce r) (hpk : pkt.kind = .RoceData hdr)
     (hmtu : 0 < r.pacer.mtu_bytes.val)
-    (hval : validate.selective.packet pkt g s peer cfg = ok (.Ok ())) :
+    (hval : validate.selective.packet pkt g s peer cfg first_ ack = ok (.Ok ())) :
     validDataPacket r.pacer.mtu_bytes.val r.pacer.total_bytes.val hdr.psn.val pkt.size_bytes.val = true ∧
     hdr.psn.val / r.pacer.mtu_bytes.val < s.high_ord.val := by
   unfold validate.selective.packet at hval
-  simp only [hkind, hpk, valid_data_packet_refines, bind_ok] at hval
+  simp only [hkind, hpk, controlled, valid_data_packet_refines, bind_ok] at hval
+  replace hval := in_time hval
   by_cases hvd : validDataPacket r.pacer.mtu_bytes.val r.pacer.total_bytes.val hdr.psn.val pkt.size_bytes.val = true
   · obtain ⟨q, hq, vq⟩ := success (U64.div_spec (x := hdr.psn) (y := r.pacer.mtu_bytes) (by omega))
     simp only [hvd, ↓reduceIte, hq, bind_ok, ge_iff_le, UScalar.le_equiv, vq] at hval
@@ -275,10 +317,10 @@ theorem validate_selective_packet_admits_data
 theorem validate_selective_packet_admits_ack
     {pkt : PacketDescriptor} {g : FlowGeneratorState} {r : RoceGenerator}
     {s : RoceSelectiveSenderState} {peer : RoceSelectiveReceiverState} {hdr : RoceSelectiveAckHeader}
-    (cfg : Option trim.TrimConfig)
+    (cfg : Option trim.TrimConfig) (first_ : U64) (ack : Option (U64 × Bool))
     (hkind : g.kind = .Roce r) (hpk : pkt.kind = .RoceSelectiveAck hdr)
     (hmtu : 0 < r.pacer.mtu_bytes.val) (hw2 : s.reorder_packets.val ≤ maxReorderPackets)
-    (hval : validate.selective.packet pkt g s peer cfg = ok (.Ok ())) :
+    (hval : validate.selective.packet pkt g s peer cfg first_ ack = ok (.Ok ())) :
     pkt.size_bytes = peer.ack_size_bytes ∧
     hdr.acknowledgment.val ≤ peer.expected_psn.val ∧
     ∃ cackU trigU sackBaseU,
@@ -287,7 +329,8 @@ theorem validate_selective_packet_admits_ack
       U64.checked_add cackU (core.convert.num.FromU64U16.from hdr.sack_offset) = some sackBaseU ∧
       legalAckAnchor cackU.val trigU.val sackBaseU.val s.high_ord.val s.reorder_packets.val = true := by
   unfold validate.selective.packet at hval
-  simp only [hkind, hpk] at hval
+  simp only [hkind, hpk, controlled, bind_ok] at hval
+  replace hval := plain hval
   have hsz : pkt.size_bytes = peer.ack_size_bytes := by
     by_contra hne
     have hne' : (pkt.size_bytes != peer.ack_size_bytes) = true := by simp [hne]
@@ -326,19 +369,21 @@ descriptor cannot claim bytes that were never sent. -/
 theorem validate_selective_packet_admits_header
     {pkt : PacketDescriptor} {g : FlowGeneratorState} {r : RoceGenerator}
     {s : RoceSelectiveSenderState} {peer : RoceSelectiveReceiverState} {hdr : RoceTrimmedHeader}
-    {cfg : Option trim.TrimConfig}
+    {cfg : Option trim.TrimConfig} {first_ : U64} {ack : Option (U64 × Bool)}
     (hkind : g.kind = .Roce r) (hpk : pkt.kind = .RoceTrimmed hdr)
     (hmtu : 0 < r.pacer.mtu_bytes.val)
-    (hval : validate.selective.packet pkt g s peer cfg = ok (.Ok ())) :
+    (hval : validate.selective.packet pkt g s peer cfg first_ ack = ok (.Ok ())) :
     ∃ c, cfg = some c ∧ hdr.psn.val < r.pacer.total_bytes.val ∧
       hdr.psn.val % r.pacer.mtu_bytes.val = 0 ∧
       hdr.psn.val / r.pacer.mtu_bytes.val < s.high_ord.val ∧
       pkt.size_bytes.val = min c.size_bytes.val (r.pacer.total_bytes.val - hdr.psn.val) := by
   unfold validate.selective.packet at hval
   cases cfg with
-  | none => simp [hkind, hpk] at hval
+  | none => simp [hkind, hpk, controlled] at hval
   | some c =>
-    simp only [hkind, hpk, ge_iff_le, UScalar.le_equiv] at hval
+    simp only [hkind, hpk, controlled, bind_ok] at hval
+    replace hval := in_time hval
+    simp only [ge_iff_le, UScalar.le_equiv] at hval
     have lt : hdr.psn.val < r.pacer.total_bytes.val := by
       by_contra h
       simp [show r.pacer.total_bytes.val ≤ hdr.psn.val by omega] at hval
@@ -363,10 +408,10 @@ private theorem fromTrim_spec (r : RoceNackReason) :
 theorem validate_selective_packet_admits_nack
     {pkt : PacketDescriptor} {g : FlowGeneratorState} {r : RoceGenerator}
     {s : RoceSelectiveSenderState} {peer : RoceSelectiveReceiverState} {hdr : RoceSelectiveNackHeader}
-    (cfg : Option trim.TrimConfig)
+    (cfg : Option trim.TrimConfig) (first_ : U64) (ack : Option (U64 × Bool))
     (hkind : g.kind = .Roce r) (hpk : pkt.kind = .RoceSelectiveNack hdr)
     (hmtu : 0 < r.pacer.mtu_bytes.val)
-    (hval : validate.selective.packet pkt g s peer cfg = ok (.Ok ())) :
+    (hval : validate.selective.packet pkt g s peer cfg first_ ack = ok (.Ok ())) :
     pkt.size_bytes = peer.ack_size_bytes ∧
     hdr.acknowledgment.val < r.pacer.total_bytes.val ∧
     hdr.acknowledgment.val % r.pacer.mtu_bytes.val = 0 ∧
@@ -376,13 +421,14 @@ theorem validate_selective_packet_admits_nack
      | _ => cfg.isSome ∧ hdr.acknowledged_bytes.val =
          min r.pacer.mtu_bytes.val (r.pacer.total_bytes.val - hdr.acknowledgment.val)) := by
   unfold validate.selective.packet at hval
-  simp only [hkind, hpk] at hval
+  simp only [hkind, hpk, controlled, bind_ok] at hval
   have hsz : pkt.size_bytes = peer.ack_size_bytes := by
     by_contra hne
     have hne' : (pkt.size_bytes != peer.ack_size_bytes) = true := by simp [hne]
     simp only [hne', ↓reduceIte] at hval; exact ok_err_ne_ok hval
-  simp only [hsz, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, ge_iff_le, UScalar.le_equiv,
-    fromTrim_spec, bind_ok] at hval
+  simp only [hsz, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, fromTrim_spec, bind_ok] at hval
+  replace hval := in_time_cut hval
+  simp only [ge_iff_le, UScalar.le_equiv] at hval
   have hlt : hdr.acknowledgment.val < r.pacer.total_bytes.val := by
     by_contra hge
     simp only [show r.pacer.total_bytes.val ≤ hdr.acknowledgment.val by omega, ↓reduceIte] at hval

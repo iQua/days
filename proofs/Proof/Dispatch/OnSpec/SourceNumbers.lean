@@ -139,7 +139,7 @@ theorem Feeds.numbered {side flow step} {t t' : Tables} {ms : List Begun} (all :
     intro t t' ms all
     induction all with
     | done => exact ⟨.still le_rfl fun _ => _root_.id, by simp⟩
-    | @more t t' m ms p g s port _ sender stage launch rest ih =>
+    | @more t t' m ms p g s port _ _ sender stage launch _ rest ih =>
       obtain ⟨grows, new, quiet⟩ := launch.numbered
       refine ⟨Advances.trans ⟨grows, ?_⟩ ih.1, fun o mem => ?_⟩
       · rintro u ⟨i, h, c, at', kind, gate, waits⟩

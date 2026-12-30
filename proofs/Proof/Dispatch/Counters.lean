@@ -32,7 +32,8 @@ def Asked (selective : Option roce_selective.HostSelectiveRoceState) (g : image.
       0 < t.mss_bytes.val ∧ (TcpProof.controlOf t.control).Valid t.mss_bytes.val t.next_sequence.val
   | .Roce r => (∀ back, scalar.selective.find_sender_mut selective g.flow = ok (none, back) →
         validate.qp.state g r = ok (.Ok ()) ∧ StatusFits g (roce.need r) r.pacer_armed) ∧
-      ∀ s back, scalar.selective.find_sender_mut selective g.flow = ok (some s, back) →
+      ∀ pair back, scalar.selective.find_sender_mut selective g.flow = ok (some pair, back) →
+        let s := pair.1
         validate.selective.state g r s = ok (.Ok ()) ∧
           ∃ (F : Type) (at_deadline : core.ops.function.FnOnce F Unit U64) (count : U64) (f : F),
             validate.selective.timeout at_deadline r s count f = ok (.Ok ())

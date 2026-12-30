@@ -336,6 +336,13 @@ impl HostState {
         self.roce_selective.is_some()
     }
 
+    pub fn nscc(&self) -> Option<&crate::roce_selective::NsccHost> {
+        match &self.roce_selective {
+            Some(rows) => rows.nscc(),
+            None => None,
+        }
+    }
+
     /// Looks up a selective-recovery RoCE sender by `flow`.
     #[inline(always)]
     pub fn selective_sender(&self, flow: FlowId) -> Option<&crate::RoceSelectiveSenderState> {
@@ -1021,6 +1028,7 @@ impl FlowDescriptor {
             PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
             | PacketKind::RoceSelectiveAck(_)
+            | PacketKind::RoceNsccAck(_)
             | PacketKind::RoceSelectiveNack(_)
             | PacketKind::SwiftAck(_)
             | PacketKind::SwiftNack(_)
@@ -1481,6 +1489,8 @@ pub enum RoceCongestionControl {
     /// the ECN echo, so no controller transition ever runs (switches still mark its data and its
     /// receiver still echoes the mark).
     None = 1,
+    /// Per-pair window control from delay, ECN and selective recovery.
+    Nscc = 2,
 }
 
 /// A RoCE queue pair: a reliable flow with Go-back-N, under DCQCN or without congestion control.
@@ -1885,22 +1895,7 @@ pub struct RoceTrimmedHeader {
     pub last_hop: bool,
 }
 
-/// The ACK of a queue pair with NSCC. Packets are named by their ordinals.
-///
-/// `meta` packs the received bytes in units of 256 (bits `0..24`), the ECN echo (bit `24`) and
-/// whether the acknowledged packet was a retransmission (bit `25`).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RoceNsccAckHeader {
-    pub sack_bitmap: u64,
-    /// The first packet that has not arrived.
-    pub expected_ord: u32,
-    /// The packet that caused this ACK.
-    pub trigger_ord: u32,
-    /// The send time of that packet plus the time between its arrival and this ACK, modulo 2^32.
-    pub sent_plus_service_ns: u32,
-    pub meta: u32,
-}
+pub use crate::nscc::RoceNsccAckHeader;
 
 /// The ACK of a TCP flow with selective acknowledgments. Its blocks do not fit in a packet
 /// descriptor and travel in a table beside it.
@@ -2086,6 +2081,7 @@ impl PacketKind {
             Self::RoceAck(_)
                 | Self::RoceNack(_)
                 | Self::RoceSelectiveAck(_)
+                | Self::RoceNsccAck(_)
                 | Self::RoceSelectiveNack(_)
                 | Self::HpccAck(_)
                 | Self::HpccNack(_)
@@ -2413,6 +2409,17 @@ impl SimulationImage {
             port.pfc = Some(Link::Sack(Box::new(state)));
         }
         Ok(())
+    }
+
+    pub fn has_nscc(&self) -> bool {
+        let mut i = 0;
+        while i < self.host_states.len() {
+            if self.host_states[i].nscc().is_some() {
+                return true;
+            }
+            i += 1;
+        }
+        false
     }
 
     pub fn has_sack(&self) -> bool {

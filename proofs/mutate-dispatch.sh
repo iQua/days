@@ -2,6 +2,23 @@
 set -euo pipefail
 # shellcheck source=compiler-mutation.sh
 source "$(dirname "$0")/compiler-mutation.sh" Time Dispatch
+# The receiver records the delay of the copy that arrived.
+# OnSpec.NsccReceiver.answers message: to be recorded
+mutate nscc-zero-delay executor/src/scalar/selective.rs OnSpec.NsccReceiver.answers \
+  'key.time_ns - header.sent_time_ns,' \
+  'key.time_ns - key.time_ns,' ''
+# Its ACK echoes the repair bit of that copy.
+# OnSpec.NsccReceiver.answers message: to be recorded
+mutate nscc-lose-repair executor/src/scalar/selective.rs OnSpec.NsccReceiver.answers \
+  'header.retransmission,
+                            ))' \
+  'false,
+                            ))' ''
+# A duplicate does not add to the receiver's byte count.
+# OnSpec.NsccReceiver.answers message: to be recorded
+mutate nscc-double-count executor/src/scalar/selective.rs OnSpec.NsccReceiver.answers \
+  'count_received(*bytes, packet.size_bytes, arrival.outcome.action)' \
+  'count_received(*bytes, packet.size_bytes, RoceSelectiveReceiverAction::Ack)' ''
 # The production loop includes events exactly at the configured stop.
 mutate exclude-stop executor/src/scalar.rs Drive.drive_guard \
   '        time_ns <= stop_time_ns' '        time_ns < stop_time_ns' ''

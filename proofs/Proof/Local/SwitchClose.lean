@@ -416,6 +416,7 @@ theorem closes_over {target plan transition row bit b} (there : Stored x.packets
     exact .after adds (.sent emit whole there'.2 rfl (by unfold Pass; rw [if_neg (by rw [kind]; nofun)]))
   | true =>
   unfold closes at run
+  simp only [kind_sort] at run
   unfold closing
   obtain ⟨⟨r, x₂⟩, note, run⟩ := bound run
   rw [note, bind_ok]

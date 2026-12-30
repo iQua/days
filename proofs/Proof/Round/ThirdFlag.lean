@@ -223,7 +223,7 @@ theorem ready_lower {children} {out} (U : Untuned l) :
     | Break => exact .refl _
     | Continue _ =>
     dsimp only
-    try simp only [bind_tc_ok, bind_ok, uncurry]
+    simp only [kind_sort, bind_ok, uncurry]
     split
     · have still : scalar.sack.TransitionState.forward_sack y n ‹_› (‹Packet›).id = ok (.Ok (), y) := by
         unfold scalar.sack.TransitionState.forward_sack

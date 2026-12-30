@@ -131,7 +131,7 @@ def checkStages (t : Trace) (stages progress : String) : Except String Trace := 
     else
       let ack := s.row.disposition == "feedback" && p.ack == some src.total &&
         (p.kind == "tcp_ack" || p.kind == "tcp_sack_ack" || p.kind == "roce_ack" ||
-          p.kind == "roce_selective_ack" || p.kind == "hpcc_ack")
+          p.kind == "roce_selective_ack" || p.kind == "roce_nscc_ack" || p.kind == "hpcc_ack")
       let timer := e.kind == "pacing_timer" && (src.kind == "compute" || src.kind == "notify")
       if !(ack || timer) || completed.contains p.flow then continue
       completed := completed.insert p.flow

@@ -1,6 +1,7 @@
 import Proof.Accept.Notes
 import Proof.Accept.Rows
 import Proof.Accept.Records
+import Proof.Accept.NsccRows
 import Proof.Accept.Receivers
 import Proof.Accept.TcpRows
 import Proof.Accept.StageRows
@@ -105,6 +106,8 @@ structure Accepted (HPCC SPRAY SWIFT TRIM : Bool) (im : Image) (last : Notes) : 
   kept : Kept im
   plain : Plain im
   replied : Replied im
+  acknowledgments : AckPackets im
+  controllers : NsccRows im
   durations : Durations im
   answered : Answered im
   -- Rows of `validate_packets_and_derive_delays`, `validate_events`, `validate_owned_service_state`, `validate_pfc` and `validate_spray_image`.
@@ -128,6 +131,14 @@ structure Accepted (HPCC SPRAY SWIFT TRIM : Bool) (im : Image) (last : Notes) : 
   labelled : Labelled im
 
 variable {HPCC SPRAY SWIFT TRIM : Bool} {im : Image} {last : Notes}
+
+/-- A saved NSCC ACK has a selective receiver, just like a new reply. -/
+theorem Accepted.ack_receiver (a : Accepted HPCC SPRAY SWIFT TRIM im last) {q : Packet}
+    (mem : q ∈ im.initial_packets.val) (ack : HostArm.nsccAck true q.kind = true) : Edges.SelectiveReply im q.flow := by
+  obtain ⟨h, mh, p, _, ⟨table, has, mp, flow⟩, _⟩ := a.acknowledgments q mem ack
+  refine ⟨h, mh, p.ack_size_bytes, ?_⟩
+  simp only [Edges.selectiveRow, has, HostArm.recorded, Option.map_some, Option.getD_some]
+  exact List.mem_map.mpr ⟨p, mp, by rw [flow]⟩
 
 /-- `flows::check` accepted the flows. -/
 theorem RoutedBy.routed (by' : RoutedBy im) : Routed im := by
@@ -240,11 +251,7 @@ theorem Noted.marks (noted : Noted im last) : ∀ d ∈ im.initial_packets.val, 
     · simp at is
   | false =>
   simp only [Bool.false_eq_true, ↓reduceIte] at here
-  obtain ⟨odd, _, here⟩ := Completion.bound here
-  cases odd with
-  | true => simp at here
-  | false =>
-  simp only [Bool.false_eq_true, ↓reduceIte, mark] at here
+  simp only [mark, ↓reduceIte] at here
   obtain ⟨timer, _, here⟩ := Completion.bound here
   have checked {E : Type} {next : Result (core.result.Result Unit (validate.packets.Rule E) × Notes)} {flow : image.FlowDescriptor}
       (run : (do let b ← validate.placement.may_mark q.kind flow.dctcp

@@ -31,15 +31,17 @@ structure Kin (r r' : image.RoceGenerator) (s s' : Record) : Prop where
 /-- **A selective pair that took such a step and settled**, on its host. `settle` may start from `g0`, which has the flow of
     `g`. `most` says that the pair sent no packet past its end. -/
 theorem selective_moved {sel : Option roce_selective.HostSelectiveRoceState} {g g0 g1 : image.FlowGeneratorState}
-    {r r1 : image.RoceGenerator} {s s1 : Record} {back} {tick due : Option U64} (counted : Counted sel g) (kind : g.kind = .Roce r)
-    (found : scalar.selective.find_sender_mut sel g.flow = ok (some s, back)) (kin : Kin r r1 s s1)
+    {r r1 : image.RoceGenerator} {s s1 : Record} {c c1 : Option nscc.NsccSender} {back} {tick due : Option U64} (counted : Counted sel g) (kind : g.kind = .Roce r)
+    (found : scalar.selective.find_sender_mut sel g.flow = ok (some (s, c), back)) (shape : c1.isSome = c.isSome)
+    (kin : Kin r r1 s s1)
     (most : ∀ total, roce_selective.total_packets r.pacer.mtu_bytes r.pacer.total_bytes = ok total →
       s.high_ord.val ≤ total.val → s1.high_ord.val ≤ total.val) (kind1 : g1.kind = .Roce r1)
     (S : Settles (Received r1 s1) True g0 g1) (flow : g0.flow = g.flow) (idle : Idle g0 → Idle g) :
-    Advanced sel g ⟨g1, back (some s1), tick, due⟩ ∧
-      (s1.high_ord = s.high_ord → ∀ other, Counted sel other → Counted (back (some s1)) other) := by
+    Advanced sel g ⟨g1, back (some (s1, c1)), tick, due⟩ ∧
+      (s1.high_ord = s.high_ord → ∀ other, Counted sel other → Counted (back (some (s1, c1))) other) := by
   have flow1 : g1.flow = g.flow := S.flow.trans flow
-  obtain ⟨records, before, back1, now⟩ := found_before found (s' := s1) kin.flow
+  have moved := found_before found kin.flow shape
+  have now := moved.record
   have counted0 := counted
   unfold Counted at counted0
   rw [kind] at counted0
@@ -51,26 +53,18 @@ theorem selective_moved {sel : Option roce_selective.HostSelectiveRoceState} {g 
   have timed1 := kin.timed timed
   have una := kin.una
   have spared {other : image.FlowGeneratorState} (free : other.flow = g.flow → s1.high_ord = s.high_ord)
-      (old : Counted sel other) : Counted (back (some s1)) other := by
+      (old : Counted sel other) : Counted (back (some (s1, c1))) other := by
+    by_cases own : other.flow = g.flow
+    swap; · exact old.of_record (moved.others _ own)
     unfold Counted at old ⊢
     split at old <;> try exact old
-    refine ⟨fun back' none' => ?_, fun t back' some' => ?_⟩
-    · obtain ⟨_, back0, was, rel⟩ := before none'
-      cases rel
-      exact old.1 back0 was
-    · obtain ⟨_, back0, was, rel⟩ := before some'
-      cases rel with
-      | some rel =>
-      obtain ⟨total', count', C', order', timed'⟩ := old.2 _ back0 was
-      rcases rel with rfl | ⟨rfl, rfl⟩
-      · exact ⟨total', count', C', order', timed'⟩
-      by_cases own : other.flow = g.flow
-      · exact ⟨total', count', ⟨by rw [free own]; exact C'.within, fun idle => (C'.all idle).trans una⟩, kin.order order',
-          timed'.1, timed1.2⟩
-      · have same' := records_kept found kin.flow own
-        rw [recordFor_some some', recordFor_some was] at same'
-        cases same'
-        exact ⟨total', count', C', order', timed'⟩
+    rw [own] at old ⊢
+    obtain ⟨total', count', C', order', timed'⟩ := old.2 _ _ found
+    refine ⟨fun _ none' => (by rw [recordFor_none none'] at now; cases now), fun t _ some' => ?_⟩
+    have eq := Option.some.inj ((recordFor_some some').symm.trans now)
+    rw [eq]
+    exact ⟨total', count', ⟨by rw [free own]; exact C'.within, fun done => (C'.all done).trans una⟩,
+      kin.order order', timed'.1, timed1.2⟩
   refine ⟨?_, fun high other => spared fun _ => high⟩
   exact
     { fixed := by
@@ -79,29 +73,29 @@ theorem selective_moved {sel : Option roce_selective.HostSelectiveRoceState} {g 
         rw [kind, kind1, flow1]
         dsimp only
         rw [kin.token, kin.mtu, kin.total]
-      records
+      records := moved.records
       others := fun other apart => spared fun own => absurd own apart
       counted := by
         unfold Counted
         dsimp only
         rw [kind1, flow1]
         dsimp only
-        refine ⟨fun _ none' => (nomatch same (now.symm.trans none')), fun t back2 some' => ?_⟩
-        have e := same (now.symm.trans some')
-        simp only [Prod.mk.injEq, Option.some.injEq] at e
-        obtain ⟨rfl, _⟩ := e
+        refine ⟨fun _ none' => (by rw [recordFor_none none'] at now; cases now), fun t _ some' => ?_⟩
+        have eq := Option.some.inj ((recordFor_some some').symm.trans now)
+        rw [eq]
         exact ⟨total, count1, ⟨most total count C.within, fun done => (S.just done).elim received.mp fun old =>
           (C.all (idle old)).trans una⟩, kin.order order, timed1⟩
       rests := fun old => S.done (received.mpr ((C.all old).trans una)) }
 
 /-- **A selective pair that sent nothing and settled**, on its host. -/
 theorem selective_kept {sel : Option roce_selective.HostSelectiveRoceState} {g g0 g1 : image.FlowGeneratorState}
-    {r r1 : image.RoceGenerator} {s s1 : Record} {back} {tick due : Option U64} (counted : Counted sel g) (kind : g.kind = .Roce r)
-    (found : scalar.selective.find_sender_mut sel g.flow = ok (some s, back)) (kin : Kin r r1 s s1)
+    {r r1 : image.RoceGenerator} {s s1 : Record} {c c1 : Option nscc.NsccSender} {back} {tick due : Option U64} (counted : Counted sel g) (kind : g.kind = .Roce r)
+    (found : scalar.selective.find_sender_mut sel g.flow = ok (some (s, c), back)) (shape : c1.isSome = c.isSome)
+    (kin : Kin r r1 s s1)
     (high : s1.high_ord = s.high_ord) (kind1 : g1.kind = .Roce r1)
     (S : Settles (Received r1 s1) True g0 g1) (flow : g0.flow = g.flow) (idle : Idle g0 → Idle g) :
-    Spares sel g ⟨g1, back (some s1), tick, due⟩ := by
-  obtain ⟨moved, others⟩ := selective_moved (tick := tick) (due := due) counted kind found kin
+    Spares sel g ⟨g1, back (some (s1, c1)), tick, due⟩ := by
+  obtain ⟨moved, others⟩ := selective_moved (tick := tick) (due := due) counted kind found shape kin
     (fun _ _ most => by rw [high]; exact most) kind1 S flow idle
   exact ⟨moved.fixed, moved.records, others high, moved.counted, moved.rests⟩
 
@@ -134,7 +128,8 @@ private theorem selective_expiry {r : image.RoceGenerator} {s : Record} {now : U
     Holds (roce_selective.apply_selective_timeout r s now) fun res =>
       ∀ u, res.1 = .Ok u → Same s res.2.2 ∧ res.2.1.pacer = r.pacer ∧
         (res.2.1.pacing_timer_payload = r.pacing_timer_payload ∧ res.2.1.rto_ns = r.rto_ns) ∧
-        (res.2.2.exhausted = false → res.2.2.active_timer_generation.val ≠ 0) := by
+        (res.2.2.exhausted = false → res.2.2.active_timer_generation.val ≠ 0) ∧
+        (res.2.2.exhausted = true ∨ u.armed_deadline_ns ≠ none) := by
   unfold roce_selective.apply_selective_timeout
   split
   · refine Holds.bind fun out ran => Holds.pair (Holds.pair ?_)
@@ -157,7 +152,7 @@ private theorem selective_expiry {r : image.RoceGenerator} {s : Record} {now : U
     | Ok v =>
       simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok]
       obtain ⟨kin, pacer, token, off⟩ := spent v ok'
-      exact Holds.pure fun _ _ => ⟨kin, pacer, token, fun on => by rw [off] at on; cases on⟩
+      exact Holds.pure fun _ _ => ⟨kin, pacer, token, (fun on => by rw [off] at on; cases on), .inl off⟩
   · refine Holds.bind fun count _ => Holds.bind fun filled _ => Holds.pair (Holds.bind fun next more => ?_)
     have more := same more
     subst more
@@ -171,23 +166,22 @@ private theorem selective_expiry {r : image.RoceGenerator} {s : Record} {now : U
       unwind
       all_goals intro v is
       all_goals first
-        | exact ⟨⟨rfl, rfl, rfl⟩, rfl, ⟨rfl, rfl⟩, fun _ => by change g.val ≠ 0; simp at positive; omega⟩
+        | (cases is
+           exact ⟨⟨rfl, rfl, rfl⟩, rfl, ⟨rfl, rfl⟩, (fun _ => by change g.val ≠ 0; simp at positive; omega), .inr nofun⟩)
         | cases is
 
-/-- **What a live timeout of a selective pair keeps** of the pair and of the host. -/
-theorem selective_spares {net : image.SimulationImage} {flow : event.FlowId}
-    {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
-    {new : Renewal} (step : selectiveQp net flow sel position g a (some new)) (own : g.flow = flow)
-    (counted : Counted sel g) : Spares sel g new := by
-  obtain ⟨r, s, back, kind, found, live, cls, res, r1, s1, _, late, stored, _, _⟩ := step
-  subst own
+/-- The timer step acts on this flow and keeps the kind of its controller.
+    These facts do not require the host invariant. -/
+theorem selective_timeout_rows {g g' : image.FlowGeneratorState} {r r1 : image.RoceGenerator} {s s1 : Record}
+    {c c1 : Option nscc.NsccSender} {a : Raw} {cls : U8} {stop : U64} {res : scalar.selective.SelectiveTimeoutResult}
+    (live : roce_selective.live_selective_timeout r s a.payload a.key.time_ns = ok true)
+    (late : scalar.selective.timeout g r s c a.target a g.flow cls stop false = ok (.Ok (some res), g', r1, s1, c1)) :
+    c1.isSome = c.isSome ∧ Kin r r1 s s1 ∧ s1.high_ord = s.high_ord ∧ g'.kind = .Roce r1 ∧
+      Settles (Received r1 s1) True g g' ∧ (s1.exhausted = true ∨ res.timer_ns ≠ none) := by
   have flight : s.una_ord.val < s.high_ord.val := by
     unfold roce_selective.live_selective_timeout at live
     split at live <;> [simp at live; skip]
     split at live <;> [scalar_tac; simp at live]
-  obtain ⟨g', sel', t', d'⟩ := new
-  dsimp only at stored late
-  subst stored
   unfold scalar.selective.timeout at late
   rw [live, bind_ok] at late
   simp only [ite_true] at late
@@ -196,40 +190,47 @@ theorem selective_spares {net : image.SimulationImage} {flow : event.FlowId}
   obtain ⟨⟨o, ctrl⟩, _, late⟩ := bound late
   dsimp only [uncurry] at late
   obtain ⟨advance, _, late⟩ := bound late
+  obtain ⟨⟨rp, waiting⟩, waited, late⟩ := bound late
+  have rp_eq : rp = r.pacer := by
+    split at waited
+    · obtain ⟨_, _, waited⟩ := bound waited
+      cases same waited; rfl
+    · cases same waited; rfl
+  subst rp
+  dsimp only [uncurry] at late
   obtain ⟨⟨res1, r2, s2⟩, expire, late⟩ := bound late
   dsimp only [uncurry] at late
   cases res1 with
   | Err e => simp at late
   | Ok u =>
-  obtain ⟨kin, pacer, token, timed⟩ := selective_expiry _ expire u rfl
-  dsimp only at kin pacer token timed late
-  obtain ⟨⟨r3, s3, advance1, froze⟩, freeze, late⟩ := bound late
+  obtain ⟨kin, pacer, token, timed, acted⟩ := selective_expiry _ expire u rfl
+  dsimp only at kin pacer token timed acted late
+  obtain ⟨⟨c2, put⟩, expired, late⟩ := bound late
+  have shape : ∀ c', (put c').isSome = c.isSome := by
+    cases c with
+    | none => cases same expired; exact fun _ => rfl
+    | some _ =>
+      unfold scalar.selective.timed_out at expired
+      obtain ⟨_, _, expired⟩ := bound expired
+      cases same expired; exact fun _ => rfl
   dsimp only [uncurry] at late
-  obtain ⟨c3, e3, e4⟩ : ∃ c, r3 = { r2 with controller := c } ∧ s2 = s3 := by
-    split at freeze
-    · obtain ⟨b1, _, freeze⟩ := bound freeze
-      obtain ⟨⟨dc, da⟩, _, freeze⟩ := bound freeze
-      cases same freeze; exact ⟨_, rfl, rfl⟩
-    · cases same freeze; exact ⟨_, rfl, rfl⟩
-  subst e3 e4
-  obtain ⟨⟨r4, row⟩, trace, late⟩ := bound late
+  obtain ⟨⟨dc, advance1, froze⟩, _, late⟩ := bound late
   dsimp only [uncurry] at late
-  obtain rfl : r4 = { r2 with controller := c3 } := by
-    cases same trace; rfl
-  obtain ⟨⟨res5, g5, r5⟩, settle, late⟩ := bound late
+  obtain ⟨row, _, late⟩ := bound late
+  obtain ⟨⟨res5, g5, r5, c5⟩, settle, late⟩ := bound late
   cases res5 with
   | Err e => simp [uncurry] at late
   | Ok t =>
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at late
-  obtain ⟨rfl, rfl, rfl⟩ : g5 = g' ∧ r5 = r1 ∧ s2 = s1 := by
+  obtain ⟨rfl, rfl, rfl, rfl, timer⟩ : g5 = g' ∧ r5 = r1 ∧ s2 = s1 ∧ put c5 = c1 ∧ res.timer_ns = u.armed_deadline_ns := by
     cases before with
-    | none => cases same late; exact ⟨rfl, rfl, rfl⟩
+    | none => cases same late; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
     | some _ =>
       obtain ⟨_, _, late⟩ := bound late
       obtain ⟨_, _, late⟩ := bound late
-      cases same late; exact ⟨rfl, rfl, rfl⟩
-  obtain ⟨armed, rfl, kind1, S⟩ := selective_settles settle
-  refine selective_kept counted kind found ?_ kin.high kind1 S rfl id
+      cases same late; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  obtain ⟨_, armed, rfl, kind1, S⟩ := selective_settles settle
+  refine ⟨shape c5, ?_, kin.high, kind1, S, by rw [timer]; exact acted⟩
   exact
     { token := token.1
       mtu := congrArg (·.mtu_bytes) pacer
@@ -239,5 +240,52 @@ theorem selective_spares {net : image.SimulationImage} {flow : event.FlowId}
       order := fun old => by rw [kin.una, kin.high]; exact old
       timed := fun old => ⟨by dsimp only; rw [token.2]; exact old.1, fun left => by
         rw [kin.una, kin.high]; exact iff_of_true (timed left) flight⟩ }
+
+/-- **What a live timeout of a selective pair keeps** of the pair and of the host. -/
+theorem selective_spares {net : image.SimulationImage} {flow : event.FlowId}
+    {sel : Option roce_selective.HostSelectiveRoceState} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
+    {new : Renewal} (step : selectiveQp net flow sel position g a (some new)) (own : g.flow = flow)
+    (counted : Counted sel g) : Spares sel g new := by
+  obtain ⟨r, ⟨s, c⟩, back, kind, found, live, cls, res, r1, s1, c1, _, late, stored, _, _⟩ := step
+  subst own
+  dsimp only at live late
+  obtain ⟨g', sel', t', d'⟩ := new
+  dsimp only at stored late
+  subst stored
+  obtain ⟨shape, kin, high, kind1, S, _⟩ := selective_timeout_rows live late
+  exact selective_kept counted kind found shape kin high kind1 S rfl id
+
+/-- A pacing tick leaves the controller and the recovery row intact. -/
+theorem selective_tick_rows {ctx : scalar.host.pair.Context} {g g2 : image.FlowGeneratorState} {r r2 : image.RoceGenerator}
+    {s : Record} {c c2 : Option nscc.NsccSender} {rows rows' : scalar.host.RoceRows} {tick : Option U64}
+    (ran : scalar.host.pair.selective_tick ctx g r s c rows = ok (.Ok tick, g2, r2, c2, rows')) :
+    c2 = c ∧ Kin r r2 s s ∧ g2.kind = .Roce r2 ∧
+      Settles (Received r2 s) True { g with next_emission := { g.next_emission with status := .Blocked } } g2 := by
+  unfold scalar.host.pair.selective_tick at ran
+  obtain ⟨before, _, ran⟩ := bound ran
+  obtain ⟨⟨se, b⟩, freed, ran⟩ := bound ran
+  dsimp only [uncurry] at ran
+  obtain ⟨b1, _, ran⟩ := bound ran
+  obtain ⟨⟨s1, frozen⟩, choose, ran⟩ := bound ran
+  dsimp only [uncurry] at ran
+  obtain ⟨⟨o, ctrl⟩, _, ran⟩ := bound ran
+  dsimp only [uncurry] at ran
+  obtain ⟨⟨res, g3, r3, c3⟩, settle, ran⟩ := bound ran
+  cases res with
+  | Err e => simp [uncurry] at ran
+  | Ok t =>
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at ran
+  obtain rfl : s = s1 := by
+    split at choose <;> (cases same choose; rfl)
+  obtain ⟨rfl, rfl, rfl, rfl⟩ : t = tick ∧ g3 = g2 ∧ r3 = r2 ∧ c3 = c2 := by
+    cases before with
+    | none => cases same ran; exact ⟨rfl, rfl, rfl, rfl⟩
+    | some _ =>
+      obtain ⟨_, _, ran⟩ := bound ran
+      obtain ⟨_, _, ran⟩ := bound ran
+      cases same ran; exact ⟨rfl, rfl, rfl, rfl⟩
+  cases same freed
+  obtain ⟨control, armed, rfl, kind1, S⟩ := selective_settles settle
+  exact ⟨control, ⟨rfl, rfl, rfl, rfl, le_refl _, id, id⟩, kind1, S⟩
 
 end DispatchProof.HostArm

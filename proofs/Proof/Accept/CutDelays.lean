@@ -276,7 +276,7 @@ private theorem hosts_noted (notes : n.Notes note) {links : Slice image.LinkDesc
       cases has : s.roce_selective with
       | none => rw [has] at one; cases same one; exact ⟨.refl n _, fun own no => by simp at no⟩
       | some own =>
-        rw [has] at one
+        simp only [has, SelectiveProof.deref_refines, bind_ok] at one
         obtain ⟨later, each⟩ := senders_noted notes rates _ rfl one
         refine ⟨later, fun own' is r mem => ?_⟩
         cases Option.some.inj is

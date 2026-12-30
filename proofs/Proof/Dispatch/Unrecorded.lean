@@ -68,8 +68,8 @@ theorem record_search_ends (sel : Option roce_selective.HostSelectiveRoceState) 
   | none => exact ⟨_, rfl⟩
   | some state =>
     obtain ⟨o, search⟩ := search_ends state flow
-    unfold scalar.selective.find_sender
-    dsimp only
+    simp only [scalar.selective.find_sender, SelectiveProof.deref_refines, bind_ok]
+    unfold roce_selective.HostSelectiveRoceState.senders at search
     rw [search, bind_ok]
     cases o with
     | none => exact ⟨_, rfl⟩
@@ -86,9 +86,10 @@ theorem unrecorded_bare {sel : Option roce_selective.HostSelectiveRoceState} {fl
   cases sel with
   | none => exact ⟨_, rfl⟩
   | some state =>
-    unfold Bare scalar.selective.find_sender_mut
-    dsimp only
+    obtain ⟨put, parts, _⟩ := SelectiveProof.sender_parts_refines state flow
+    simp only [Bare, scalar.selective.find_sender_mut, parts, bind_ok, uncurry]
     obtain ⟨o, search⟩ := search_ends state flow
+    unfold roce_selective.HostSelectiveRoceState.senders at search
     rw [search, bind_ok]
     cases o with
     | none => exact ⟨_, rfl⟩

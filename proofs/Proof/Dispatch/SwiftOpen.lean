@@ -81,7 +81,7 @@ theorem SwiftOpen.ready {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen 
       filled := fun there => o.accepted.filled (run.still there) }
   intro x shown before n h a old children slot
   exact wake_handles (HPCC := r.HPCC) m.owned m.ids m.oracle m.distinct stamped_writes
-    (fun _ => first) (by rw [o.hpcc]; exact swift_ready_routes o.enters) (o.wired m) o.listed o.accepted.count o.accepted.small
+    first (by rw [o.hpcc]; exact swift_ready_routes o.enters) (o.wired m) o.listed o.accepted.count o.accepted.small
     o.accepted.steady o.accepted.one o.packetArrival.sprayer o.packetArrival.sized (fun there => o.accepted.filled (run.still there)) run
     m.buffer rfl rfl
 

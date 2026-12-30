@@ -387,9 +387,10 @@ theorem tcp_answers {node nodes packet sent dctcp receiver cursor received sourc
   · rintro _ ⟨⟩; exact ⟨⟨rfl, rfl⟩, number⟩
   all_goals exact fun _ is => (Moved.failed run is).elim
 
-theorem selective_answers {packet feedback} : Yields (RustTime.scalar.selective.reply packet feedback) fun reply =>
+theorem selective_answers {packet} {feedback : RustTime.scalar.selective.SelectiveFeedback}
+    (back : HostArm.forward feedback.kind = false) : Yields (RustTime.scalar.selective.reply packet feedback) fun reply =>
     ReplyTo packet reply ∧ reply.id = feedback.payload :=
-  .ret ⟨⟨rfl, rfl⟩, rfl⟩
+  .ret ⟨⟨rfl, back⟩, rfl⟩
 
 /-- A Swift receiver answers with the next number of its host. -/
 theorem swift_answers {node nodes key packet header stop full receiver received cursor sourced idle pending} :
@@ -426,10 +427,10 @@ theorem swift_answers {node nodes key packet header stop full receiver received 
   refine .skip fun _ => .skip fun _ => .skip fun _ => .branch (.skip fun _ => .ret ?_) (.ret ?_) <;>
   · rintro _ _ ⟨⟩ is; cases is; exact ⟨answers, number⟩
 
-theorem selective_feedback {node nodes key packet header receiver arrival received cursor sourced idle pending full} :
-    Yields (RustTime.scalar.selective.answer node nodes key packet header receiver arrival received cursor sourced idle pending full)
+theorem selective_feedback {node nodes key packet header receiver arrival counted received cursor sourced idle pending full} :
+    Yields (RustTime.scalar.selective.answer node nodes key packet header receiver arrival counted received cursor sourced idle pending full)
       fun a => ∀ feedback ready record, a.1 = .Ok (some feedback, ready, record) →
-        RustTime.scalar.allocate_payload_id node nodes cursor = ok (some feedback.payload) := by
+        RustTime.scalar.allocate_payload_id node nodes cursor = ok (some feedback.payload) ∧ HostArm.forward feedback.kind = false := by
   unfold RustTime.scalar.selective.answer
   refine .skip fun _ => .skip fun _ => .skip fun cf => ?_
   cases cf with
@@ -448,11 +449,21 @@ theorem selective_feedback {node nodes key packet header receiver arrival receiv
   | Continue v =>
   have number := number v (Moved.passed went)
   refine .skip fun _ => .skip fun _ => ?_
-  exact .branch (.skip fun _ => .ret fun _ _ _ is => by cases is; exact number) (.ret fun _ _ _ is => by cases is; exact number)
+  refine .skipEq fun _ ok' => ?_
+  cases counted <;> dsimp only at ok'
+  case' none => cases Completion.same ok'
+  case' some =>
+    obtain ⟨_, _, ok'⟩ := Completion.bound ok'
+    obtain ⟨_, _, ok'⟩ := Completion.bound ok'
+    obtain ⟨_, _, ok'⟩ := Completion.bound ok'
+    cases Completion.same ok'
+  all_goals
+    exact .branch (.skip fun _ => .ret fun _ _ _ is => by cases is; exact ⟨number, rfl⟩)
+      (.ret fun _ _ _ is => by cases is; exact ⟨number, rfl⟩)
 
 /-- The receiver replies whenever its step of the protocol asks for a reply. -/
-theorem selective_silent {node nodes key packet header receiver arrival received cursor sourced idle pending full} :
-    Yields (RustTime.scalar.selective.answer node nodes key packet header receiver arrival received cursor sourced idle pending full)
+theorem selective_silent {node nodes key packet header receiver arrival counted received cursor sourced idle pending full} :
+    Yields (RustTime.scalar.selective.answer node nodes key packet header receiver arrival counted received cursor sourced idle pending full)
       fun a => ∀ ready record, a.1 = .Ok (none, ready, record) → arrival.outcome.reply = none := by
   unfold RustTime.scalar.selective.answer
   refine .skip fun _ => .skip fun _ => .skip fun cf => ?_
@@ -471,6 +482,8 @@ theorem selective_silent {node nodes key packet header receiver arrival received
   | Break => exact .skipEq fun _ failed => .ret fun _ _ is => (Moved.failed failed is).elim
   | Continue v =>
   refine .skip fun _ => .skip fun _ => ?_
+  refine .skip ?_
+  rintro ⟨_, _, _, _, _⟩
   exact .branch (.skip fun _ => .ret fun _ _ is => by cases is) (.ret fun _ _ is => by cases is)
 
 set_option maxHeartbeats 4000000 in
@@ -582,12 +595,14 @@ theorem trimmed_answers {state : image.HostState} {node count packet header} :
     Yields (RustTime.scalar.selective.trimmed_reply state node count packet header) fun a => ∀ reply ready, a.1 = .Ok (some (reply, ready)) →
       ReplyTo packet reply ∧ RustTime.scalar.allocate_payload_id node count state.next_payload_seq = ok (some reply.id) := by
   unfold RustTime.scalar.selective.trimmed_reply
-  refine .skip ?_
-  rintro ⟨o, _⟩
+  cases state.roce_selective with
+  | none => exact .ret fun _ _ is => by cases is
+  | some rows =>
+  refine .skip fun _ => .skip fun o => ?_
   cases o with
   | none => exact .ret fun _ _ is => by cases is
-  | some receiver =>
-  refine .skip fun answer => ?_
+  | some position =>
+  refine .skip fun _ => .skip fun answer => ?_
   cases answer with
   | Invalid => exact .ret fun _ _ is => by cases is
   | Silent => exact .ret fun _ _ is => by cases is
@@ -643,8 +658,8 @@ theorem host_roce_selective_data_arrival (packet : image.PacketDescriptor) (head
   case _ =>
     rename_i spray v is
     subst spray is
-    obtain ⟨answers, is⟩ := selective_answers _ ‹RustTime.scalar.selective.reply _ _ = _›
-    have number := selective_feedback _ ‹RustTime.scalar.selective.answer _ _ _ _ _ _ _ _ _ _ _ _ _ = _› _ _ _ (Moved.passed ‹_›)
+    obtain ⟨number, back⟩ := selective_feedback _ ‹RustTime.scalar.selective.answer _ _ _ _ _ _ _ _ _ _ _ _ _ _ = _› _ _ _ (Moved.passed ‹_›)
+    obtain ⟨answers, is⟩ := selective_answers back _ ‹RustTime.scalar.selective.reply _ _ = _›
     exact asked rfl _ _ (show RustTime.scalar.host.TransitionState.echoed_choice true _ _ = _ from ‹_›) answers
       (.parts ‹self.host_parts_mut _ = _› ‹_› ‹_› (is ▸ number))
 
@@ -709,6 +724,7 @@ def Trims (x : RustTime.scalar.TransitionState) : Prop := ∃ config, x.image.tr
     data judges a NACK by the shipped `trim_blame` instead: `TrimProof.blames_refines` proves that this is the rule of the specification. -/
 def Congested (x : RustTime.scalar.TransitionState) (node : image.NodeDescriptor) (packet : image.PacketDescriptor) : Prop := match packet.kind with
   | .RoceSelectiveAck header => header.ce_echo = true
+  | .RoceNsccAck header => header.ce_echo = ok true
   | .RoceSelectiveNack header => Trims x ∧ (∃ y, RustTime.scalar.host.TransitionState.trim_blame x node packet.flow header = ok (.Ok true, y)) ∨
       ¬ Trims x ∧ header.ce_echo = true
   | .TcpAck _ => packet.ecn_marked = true
@@ -917,6 +933,11 @@ theorem host_remote_arrival_maybe_selective (packet : image.PacketDescriptor) (c
     rintro ⟨_, found'⟩
     cases Completion.same (found.symm.trans found')
     exact none' rfl
+  · refine heard ‹_› ?_ _ ‹_›
+    unfold Congested; rw [is]
+    rename_i echo _ yes _ _
+    subst yes
+    exact echo
 
 /-- To count a packet that no transport reads does not change the sprayer. -/
 theorem note_plain_same (flow : image.FlowDescriptor) (packet : image.PacketDescriptor) :

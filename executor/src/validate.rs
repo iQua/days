@@ -902,6 +902,24 @@ fn validate_backend_capabilities(
     if !matches!(backend, Backend::Metal | Backend::Cuda) {
         return Ok(());
     }
+    if image.has_nscc() {
+        let neighbor = if image.has_sack() {
+            Some("TCP SACK")
+        } else if image.has_plb() {
+            Some("PLB")
+        } else if crate::scalar::image_has_swift(image) {
+            Some("Swift")
+        } else if crate::scalar::image_has_hpcc(image) {
+            Some("HPCC")
+        } else {
+            None
+        };
+        if let Some(name) = neighbor {
+            return Err(ValidationError::new(format!(
+                "{backend} cannot combine NSCC with {name}"
+            )));
+        }
+    }
     if image.has_sack() {
         let neighbor = if image.has_plb() {
             Some("PLB")
@@ -1456,6 +1474,9 @@ fn validate_credit<'image>(
     flow_index: &FlowIndex,
     resident_packets: &[&crate::PacketDescriptor],
 ) -> Result<(BTreeSet<usize>, CreditValidation<'image>), ValidationError> {
+    if image.has_nscc() {
+        return Err(ValidationError::new("NSCC does not support link credits"));
+    }
     // Credit flow control and PFC are mutually exclusive mechanisms on an image.
     if image
         .initial_packets
@@ -1912,7 +1933,30 @@ fn validate_roce_generator(
     let owner_state = node(image, owner)
         .filter(|d| d.kind == NodeKind::Host)
         .and_then(|d| image.host_states.get(d.state_slot as usize));
-    if let Some(sel) = owner_state.and_then(|s| s.selective_sender(flow.id)) {
+    if let Some((source, sel)) =
+        owner_state.and_then(|s| s.selective_sender(flow.id).map(|sel| (s, sel)))
+    {
+        let target = node(image, flow.target)
+            .filter(|d| d.kind == NodeKind::Host)
+            .and_then(|d| image.host_states.get(d.state_slot as usize))
+            .ok_or_else(|| invalid("has no target host"))?;
+        let tx = source.nscc().and_then(|t| t.senders.get(&flow.id));
+        let rx = target.nscc().and_then(|t| t.received.get(&flow.id));
+        let control = match (roce.congestion_control, tx, rx) {
+            (crate::RoceCongestionControl::Nscc, Some(c), Some(bytes)) => {
+                let rate = |host: &crate::HostState| {
+                    link(image, host.egress_link)
+                        .map(|l| l.rate_bps)
+                        .ok_or_else(|| invalid("has no NSCC host link"))
+                };
+                Some((c, *bytes, rate(source)?.min(rate(target)?)))
+            }
+            (crate::RoceCongestionControl::Nscc, ..) => {
+                return Err(invalid("lacks NSCC endpoint state"));
+            }
+            (_, None, None) => None,
+            _ => return Err(invalid("has unexpected NSCC state")),
+        };
         return selective::validate_sender(
             generator.generator,
             &roce,
@@ -1930,9 +1974,13 @@ fn validate_roce_generator(
                 None => flow_index.retransmission_timeout_events_with_payload(owner, token),
             },
             !flow.reverse_route.is_empty(),
-            || roce_selective_receiver(image, flow),
+            target.selective_receiver(flow.id),
+            control,
         )
         .map_err(|error| ValidationError::new(error.message(&generator, &roce)));
+    }
+    if roce.congestion_control == crate::RoceCongestionControl::Nscc {
+        return Err(invalid("NSCC requires selective recovery"));
     }
     qp::validate_sender(
         generator.generator,
@@ -1956,7 +2004,13 @@ fn validate_roce_generator(
 }
 
 /// Every resident RoCE or Swift packet belongs to a queue pair and matches its PSN arithmetic.
-fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError> {
+fn validate_roce_packets(
+    image: &SimulationImage,
+    index: &FlowIndex,
+) -> Result<(), ValidationError> {
+    let first = index
+        .first_admissible_event_time_ns
+        .unwrap_or(image.stop_time_ns);
     let mut swift_remote_arrival_times: Option<BTreeMap<PayloadId, u64>> = None;
     for packet in &image.initial_packets {
         match packet.kind {
@@ -1965,6 +2019,7 @@ fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError>
             | PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
             | PacketKind::RoceSelectiveAck(_)
+            | PacketKind::RoceNsccAck(_)
             | PacketKind::RoceSelectiveNack(_)
             | PacketKind::RocePacingTimer => {
                 let invalid = || {
@@ -1979,10 +2034,43 @@ fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError>
                     .host_states
                     .get(source.state_slot as usize)
                     .ok_or_else(invalid)?;
+                if matches!(packet.kind, PacketKind::RoceNsccAck(_))
+                    && source_state
+                        .nscc()
+                        .and_then(|t| t.senders.get(&flow.id))
+                        .is_none()
+                {
+                    return Err(ValidationError::new(format!(
+                        "roce_nscc_ack packet {:?} requires a selective NSCC sender",
+                        packet.id
+                    )));
+                }
                 let generator = ascending_generator(source_state, flow.id).ok_or_else(invalid)?;
                 if let Some(sel) = source_state.selective_sender(flow.id) {
                     let peer = roce_selective_receiver(image, flow).ok_or_else(invalid)?;
-                    selective::packet(packet, generator, sel, peer,image.trim_config()).map_err(|error| match error {
+                    let ack = if matches!(packet.kind, PacketKind::RoceNsccAck(_)) {
+                        let target = node(image, flow.target).ok_or_else(invalid)?;
+                        let table = image.host_states[target.state_slot as usize]
+                            .nscc()
+                            .ok_or_else(invalid)?;
+                        let received = *table.received.get(&flow.id).ok_or_else(invalid)?;
+                        Some((
+                            received,
+                            index.position(image, packet.id).first_selection == 0,
+                        ))
+                    } else {
+                        None
+                    };
+                    let check = selective::packet(
+                        packet,
+                        generator,
+                        sel,
+                        peer,
+                        image.trim_config(),
+                        first,
+                        ack,
+                    );
+                    check.map_err(|error| match error {
                         qp::PacketRefusal::Inconsistent => invalid(),
                         qp::PacketRefusal::ReplySize(size) => ValidationError::new(format!(
                             "RoCE selective reply {:?} of flow {:?} has size {}, expected receiver ack_size_bytes {}",
@@ -2536,6 +2624,23 @@ fn validate_generators(
                     ),
                 })
             })?;
+            if let Some(table) = selective.nscc() {
+                if (table.senders.is_empty() && table.received.is_empty())
+                    || table
+                        .senders
+                        .iter()
+                        .any(|(&id, c)| id != c.flow || state.selective_sender(id).is_none())
+                    || table
+                        .received
+                        .keys()
+                        .any(|&id| state.selective_receiver(id).is_none())
+                {
+                    return Err(ValidationError::new(format!(
+                        "host node {:?} has empty or inconsistent NSCC state",
+                        owner.id
+                    )));
+                }
+            }
             for sender in selective.senders.iter() {
                 roce_selective_sender_owners.insert(sender.flow, owner.id);
             }
@@ -3045,7 +3150,7 @@ fn validate_generators(
             "PacingTimer has no matching generator",
         ));
     }
-    validate_roce_packets(image)?;
+    validate_roce_packets(image, flow_index)?;
     for packet in &image.initial_packets {
         // No rule below is about a timer token.
         if packet.kind.is_timer_token() {
@@ -6068,6 +6173,16 @@ fn validate_events(
                     }
                 }
                 EventKind::RemoteArrival => {
+                    if event.key.time_ns > crate::nscc::MAX_TIME_NS
+                        && matches!(packet.kind, PacketKind::RoceData(_) | PacketKind::RoceTrimmed(_))
+                        && node(image, flow.source)
+                            .and_then(|n| image.host_states.get(n.state_slot as usize))
+                            .and_then(|h| h.nscc())
+                            .and_then(|t| t.senders.get(&flow.id))
+                            .is_some()
+                    {
+                        return Err(ValidationError::new("NSCC data arrival exceeds the 41-bit time limit"));
+                    }
                     if !trim::arrives(packet, origin.kind, event.target, flow.target) {
                         return Err(ValidationError::new("switch.trim header has an invalid hop"));
                     }

@@ -69,12 +69,13 @@ theorem image_accepted : ∃ last, Accepted false false false false compiled las
 theorem sleeping_does_not_stand : ∃ g, hosts[0].generators.val[1]? = some g ∧ OnSpec.Dormant hosts[0].stages.val 1 ∧
     ¬OnSpec.PairStands hosts[0].roce_selective g := by
   refine ⟨_, rfl, ⟨_, rfl, rfl⟩, fun stands => ?_⟩
-  rcases stands with ⟨record, _⟩ | ⟨record, stands⟩ | stands | stands
-  · exact absurd (record.symm.trans (HostArm.recordFor_some (by compute; exact ⟨rfl, rfl⟩))) (by simp)
-  · cases record.symm.trans (HostArm.recordFor_some (by compute; exact ⟨rfl, rfl⟩))
+  rcases stands with ⟨record, _⟩ | ⟨record, _, stands⟩ | ⟨_, _, ctrl⟩ | stands | stands
+  · exact absurd (record.symm.trans (HostArm.recordFor_some (by compute; exact ⟨rfl, rfl, rfl⟩))) (by simp)
+  · cases record.symm.trans (HostArm.recordFor_some (by compute; exact ⟨rfl, rfl, rfl⟩))
     have kind := stands.kind
     cases kind
     exact absurd (by decide) (show _ ≠ LeanGuard.Days.Turn.Need.send from stands.kept.fits)
+  · cases ctrl
   · cases stands.kind
   · cases stands.kind
 

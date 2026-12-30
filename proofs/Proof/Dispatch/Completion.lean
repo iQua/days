@@ -202,31 +202,38 @@ theorem enqueued {x y : Rust} {node : event.NodeId} {key : event.EventKey}
     | DeficitRoundRobin state => cases same run; exact .refl x
     | WeightedRoundRobin state => cases same run; exact .refl x
 
-theorem observed {x y : Rust} {packet : image.PacketDescriptor}
+theorem observed_packets {x y : Rust} {packet : image.PacketDescriptor}
     {status : core.result.Result Unit scalar.ExecutionError}
-    (run : scalar.record.observe sink x packet = ok (status, y)) : Recorded x y := by
+    (run : scalar.record.observe sink x packet = ok (status, y)) : ∃ m, y = { x with observed_packets := m } := by
   unfold scalar.record.observe at run
   obtain ⟨⟨o, back⟩, read, run⟩ := bound run
-  have lens : ∀ v, Recorded x (back v) := by
+  have lens : ∀ v, ∃ m, back v = { x with observed_packets := m } := by
     intro v
     simp only [
       scalar.TransitionState.Insts.Days_executorScalarRecordSink.retained] at read
     obtain ⟨⟨_, _⟩, _, read⟩ := bound read
     cases same read
-    exact ⟨_, _, _, _, rfl⟩
+    exact ⟨_, rfl⟩
   cases o with
   | none =>
-    refine (lens none).trans ?_
+    obtain ⟨m, eq⟩ := lens none
     obtain ⟨_, add, run⟩ := bound run
     cases same run
     simp only [
       scalar.TransitionState.Insts.Days_executorScalarRecordSink.retain] at add
     obtain ⟨⟨_, _⟩, _, add⟩ := bound add
     cases same add
-    exact ⟨_, _, _, _, rfl⟩
+    rw [eq]
+    exact ⟨_, rfl⟩
   | some old =>
     obtain ⟨⟨_, _⟩, _, run⟩ := bound run
     cases same run; exact lens _
+
+theorem observed {x y : Rust} {packet : image.PacketDescriptor}
+    {status : core.result.Result Unit scalar.ExecutionError}
+    (run : scalar.record.observe sink x packet = ok (status, y)) : Recorded x y := by
+  obtain ⟨_, rfl⟩ := observed_packets run
+  exact ⟨_, _, _, _, rfl⟩
 
 theorem departure {x y : Rust} {node : event.NodeId} {packet : image.PacketDescriptor}
     {key : event.EventKey} {status : core.result.Result Unit scalar.ExecutionError}

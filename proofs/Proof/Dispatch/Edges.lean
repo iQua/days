@@ -730,8 +730,9 @@ theorem roce_new {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState
 theorem selective_new {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState} {r r' : image.RoceGenerator}
     {s s' : roce_selective.RoceSelectiveSenderState} {next sourced next' sourced' : U64} {link : image.LinkDescriptor}
     {rows rows' : scalar.host.RoceRows} {f : scalar.host.pair.Frame}
-    (run : scalar.host.pair.selective_frame c g r s next sourced link rows =
-      ok (.Ok f, g', r', s', next', sourced', rows'))
+    {ctrl ctrl' : Option nscc.NsccSender}
+    (run : scalar.host.pair.selective_frame c g r s ctrl next sourced link rows =
+      ok (.Ok f, g', r', s', ctrl', next', sourced', rows'))
     (inside : ∀ ord, roce_selective.next_ordinal r s = ok (some ord) →
       ord.val * r.pacer.mtu_bytes.val < r.pacer.total_bytes.val) : Made (roce r).fixed f.data := by
   obtain ⟨e, ord, built, chosen, start, size⟩ := Sizes.selective_frame run
@@ -818,6 +819,13 @@ def replies (receivers : Receivers) (selective : Option roce_selective.HostSelec
     List (event.FlowId × U64) :=
   receivers.fixed.1.flatten ++ ((recorded selective).map (·.2)).getD []
 
+/-- The receiver table used when a host makes an NSCC acknowledgment. -/
+def selectiveRow (s : Option roce_selective.HostSelectiveRoceState) (flow : event.FlowId) (base : U64) : Prop :=
+  (flow, base) ∈ ((recorded s).map (·.2)).getD []
+
+def SelectiveReply (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
+  ∃ s ∈ net.host_states.val, ∃ base, selectiveRow s.roce_selective flow base
+
 /-- The flow is that of a stage of a collective. -/
 def Noticed (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
   ∃ h ∈ net.host_states.val, ∃ (k : Nat) (g : image.FlowGeneratorState) (r : image.CollectiveStage) (w : image.CollectiveStageIdentity),
@@ -845,7 +853,7 @@ theorem ReplySize.le {base size : U64} (sizeOf : ReplySize base size) : base.val
     size of its least packet. A packet of a constant source has the size of the source.
     The timer of a compute stage is a source of 0 bytes. A reply has its receiver's base size plus any SACK options, and answers data
     of such a sender or data of the image. A reply with an edge is one of Go-back-N or
-    HPCC, and its flow has no selective records. A stage message is for a stage of a
+    HPCC, and its flow has no selective records. An NSCC ACK has a selective receiver. A stage message is for a stage of a
     collective. No handler makes a timer token. -/
 def Fits (net : image.SimulationImage) (t : SwitchArm.Facts) : Prop :=
   (∀ n, t.edge = some n → Edged net t.flow n) ∧ (t.dated = true → Swifted net t.flow) ∧
@@ -856,7 +864,7 @@ def Fits (net : image.SimulationImage) (t : SwitchArm.Facts) : Prop :=
       ∀ n, t.edge = some n → (fixedOf g).2.Attempt t.size.val n
   | .feedback => (sends (fun _ => True) ∨ ∃ q ∈ net.initial_packets.val, q.flow = t.flow ∧ forward q.kind = true) ∧
       (∃ s ∈ net.host_states.val, ∃ base : U64, (t.flow, base) ∈ replies (receiversOf s) s.roce_selective ∧ ReplySize base t.size) ∧
-      ∀ n, t.edge = some n → Cumulative net t.flow
+      (∀ n, t.edge = some n → Cumulative net t.flow) ∧ (t.nscc = true → SelectiveReply net t.flow)
   | .stageNotify => Noticed net t.flow
   | .rocePacingTimer | .roceTrimmed => False
   | .pfc _ => True
@@ -1068,6 +1076,7 @@ theorem fits_forward_reply {net : image.SimulationImage} {x : Completion.Rust} (
     (kind : data.kind = .data) (reply : kindOf made.kind = .feedback) (flow : made.flow = data.flow)
     (swift : SwitchArm.dated made.kind = true → data.dated = true)
     (size : (made.flow, base) ∈ replies o.receivers o.selective) (enough : ReplySize base made.size_bytes)
+    (ack : nsccAck true made.kind = true → selectiveRow o.selective made.flow base)
     (ends : ∀ n, edgeOf made = some n → Edged net made.flow n)
     (plain : ∀ n, edgeOf made = some n → Cumulative net made.flow) : Fits net (factsOf made) := by
   refine ⟨ends, fun is => ?_, ?_⟩
@@ -1078,7 +1087,15 @@ theorem fits_forward_reply {net : image.SimulationImage} {x : Completion.Rust} (
     · exact flow ▸ fits.2.1 (swift is)
   simp only [factsOf, reply]
   obtain ⟨s, mem, row⟩ := receiver still host size
-  refine ⟨?_, ⟨s, mem, base, row, enough⟩, plain⟩
+  refine ⟨?_, ⟨s, mem, base, row, enough⟩, plain, fun is => ?_⟩
+  case refine_2 =>
+    have rows := congrArg (·[slot]?) still.records
+    simp only [List.getElem?_map, host, Option.map_some] at rows
+    obtain ⟨initial, at', fixed⟩ := Option.map_eq_some_iff.mp rows.symm
+    refine ⟨_, List.mem_of_getElem? at', base, ?_⟩
+    unfold selectiveRow
+    rw [fixed]
+    exact ack is
   rcases cause with ⟨⟨q, own, rfl⟩, _⟩ | fits
   · rw [SwitchArm.Facts.original_flow] at flow
     exact .inr ⟨q, own, flow.symm, (original_data net q).mp kind⟩
@@ -1094,9 +1111,10 @@ theorem fits_reply {net : image.SimulationImage} {x : Completion.Rust} (still : 
     (kind : kindOf data.kind = .data) (reply : kindOf made.kind = .feedback) (flow : made.flow = data.flow)
     (swift : SwitchArm.dated made.kind = true → SwitchArm.dated data.kind = true)
     (size : (made.flow, made.size_bytes) ∈ replies o.receivers o.selective)
+    (ack : nsccAck true made.kind = true → selectiveRow o.selective made.flow made.size_bytes)
     (ends : ∀ n, edgeOf made = some n → Edged net made.flow n)
     (plain : ∀ n, edgeOf made = some n → Cumulative net made.flow) : Fits net (factsOf made) :=
-  fits_forward_reply still host cause kind reply flow swift size (.base _) ends plain
+  fits_forward_reply still host cause kind reply flow swift size (.base _) ack ends plain
 
 /-! ## Feedback with a cumulative acknowledgment -/
 
@@ -1129,7 +1147,7 @@ theorem cumulative_feedback {net : image.SimulationImage} (separate : Separate n
     exact separate.sent q mem kind n ends
   · have := fits.2.2
     simp only [kind] at this
-    exact this.2.2 n ends
+    exact this.2.2.1 n ends
 
 /-- **Feedback with an edge reaches no selective pair**, in any reached state. -/
 theorem Cumulative.unrecorded {net : image.SimulationImage} {flow : event.FlowId} (plain : Cumulative net flow)

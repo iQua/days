@@ -32,11 +32,11 @@ noncomputable abbrev gated (HPCC TRIM : Bool) (values : Values) (host : Port (Ro
 
 /-- **The transmit port of a run**, at its hosts and its switches. -/
 noncomputable def Setting.port (r : Setting HeapT M A Y) : Port (Role HostArm.Kept) :=
-  HostArm.portOf r.HPCC r.values (gated r.HPCC r.TRIM r.values closed)
+  HostArm.portOf r.net r.HPCC r.values (gated r.HPCC r.TRIM r.values closed)
 
 /-- The same port, with its two parts in the other order. -/
 theorem Setting.port_eq (r : Setting HeapT M A Y) :
-    r.port = gated r.HPCC r.TRIM r.values (HostArm.portOf r.HPCC r.values closed) := by
+    r.port = gated r.HPCC r.TRIM r.values (HostArm.portOf r.net r.HPCC r.values closed) := by
   unfold Setting.port gated switchPort HostArm.portOf HostArm.hostPort
   congr 1 <;> (funext k; cases k <;> rfl)
 
@@ -49,7 +49,7 @@ structure Switching (r : Setting HeapT M A Y) : Prop where
   /-- The image of the model marks at departure and cuts as the ports say. -/
   tuned : Tuned r.image r.net r.TRIM
   /-- A control frame of a switch is an admitted packet. -/
-  frames : ∀ flow h, r.fits ⟨64#u64, flow, .pfc h, none, false⟩
+  frames : ∀ flow h, r.fits ⟨64#u64, flow, .pfc h, none, false, false⟩
 
 /-- **The facts about control frames** follow from the accepted tables. -/
 theorem Switching.controls (o : Switching r) (given : Accepted r) {t : Tables r.d r.image} (mapped : Mapped r t) :
@@ -144,7 +144,7 @@ theorem switch_ready (m : Machine r) (s : MachineState Rows) (given : Accepted r
   obtain ⟨c, d, image, net, HPCC, SPRAY, TRIM, fits, good, course, x₀, events, log⟩ := r
   change good = Ported HPCC TRIM image net at ported
   subst ported
-  exact ported_arm (HostArm.portOf HPCC _ closed) m.owned m.ids m.oracle m.distinct calls wired listed
+  exact ported_arm (HostArm.portOf net HPCC _ closed) m.owned m.ids m.oracle m.distinct calls wired listed
     controls run tuned filled moded w.buffer w.held w.rest
 
 /-- **`switch_remote_arrival` is an arm of every run**: the five disciplines,

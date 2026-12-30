@@ -63,28 +63,22 @@ pub(crate) const fn roce_trimmed_of_words(words: &[u64]) -> Option<RoceTrimmedHe
     })
 }
 
-/// Word 1 holds the expected ordinal (low half) and the trigger (high half), word 2 the time (low
-/// half) and `meta` (high half).
 pub(crate) const fn roce_nscc_ack_words(header: RoceNsccAckHeader) -> [u64; 3] {
     [
         header.sack_bitmap,
-        header.expected_ord as u64 | (header.trigger_ord as u64) << 32,
-        header.sent_plus_service_ns as u64 | (header.meta as u64) << 32,
+        header.expected_ord as u64 | (header.rcvd_units as u64) << 32,
+        header.stamp,
     ]
 }
 
 pub(crate) const fn roce_nscc_ack_of_words(words: &[u64]) -> Option<RoceNsccAckHeader> {
-    // `meta` has 26 bits.
-    if words[2] >> 58 != 0 {
-        return None;
-    }
-    Some(RoceNsccAckHeader {
+    let header = RoceNsccAckHeader {
         sack_bitmap: words[0],
         expected_ord: words[1] as u32,
-        trigger_ord: (words[1] >> 32) as u32,
-        sent_plus_service_ns: words[2] as u32,
-        meta: (words[2] >> 32) as u32,
-    })
+        rcvd_units: (words[1] >> 32) as u32,
+        stamp: words[2],
+    };
+    if header.valid() { Some(header) } else { None }
 }
 
 pub(crate) const fn tcp_sack_ack_words(header: TcpSackAckHeader) -> [u64; 3] {
@@ -135,7 +129,7 @@ mod tests {
         assert_eq!(roce_selective_nack_of_words(&[0, 0, 3 << 33]), None);
         assert_eq!(roce_selective_nack_of_words(&[0, 0, 1 << 36]), None);
         assert_eq!(roce_trimmed_of_words(&[0, 0, 4]), None);
-        assert_eq!(roce_nscc_ack_of_words(&[0, 0, 1 << 58]), None);
+        assert_eq!(roce_nscc_ack_of_words(&[0, 0, 1 << 44]), None);
         assert_eq!(tcp_sack_ack_of_words(&[0, 0, 5]), None);
     }
 }

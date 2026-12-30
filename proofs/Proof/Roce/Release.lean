@@ -43,14 +43,25 @@ theorem unreleased_refines (g : FlowGeneratorState) (r : RoceGenerator) :
     exact ⟨h.packets, h.bytes, h.arrivals, h.next, h.una, h.deadline, h.armed, h.status, h.departure, h.last,
       h.controller⟩
 
-/-- **A stage that starts makes its sender the sender of the specification that starts now.** -/
+/-- **A stage that starts makes its sender the sender of the specification that starts now.** The tables of selective recovery
+(`pairs`) play no part here. A pair with NSCC also gets a new controller in them. -/
 theorem release_refines {g g' : FlowGeneratorState} {r : RoceGenerator} {host : event.NodeId} {now : U64}
-    {child : Option scalar.ChildEmission} (kind : g.kind = .Roce r) (checked : StateOk g r) (ready : Ready r) (fresh : Fresh g r)
-    (run : scalar.stage.start_roce g host now = ok (child, g')) :
+    {pairs pairs' : Option roce_selective.HostSelectiveRoceState} {child : Option scalar.ChildEmission} (kind : g.kind = .Roce r) (checked : StateOk g r) (ready : Ready r) (fresh : Fresh g r)
+    (run : scalar.stage.start_roce g pairs host now = ok (child, g', pairs')) :
     ∃ r', g'.kind = .Roce r' ∧ Stands g' r' ∧ senderState g' r' = initialSender now.val ∧
       senderConfig r' = senderConfig r ∧ rate r' = rate r ∧
       child = some ⟨host, .PacingTimer, r.pacing_timer_payload, now⟩ := by
-  simp only [scalar.stage.start_roce, kind, ok.injEq, Prod.mk.injEq] at run
+  simp only [scalar.stage.start_roce, kind] at run
+  obtain ⟨⟨found, back⟩, -, run⟩ := CardProof.ran run
+  have run : child = some ⟨host, .PacingTimer, r.pacing_timer_payload, now⟩ ∧ g' = { g with
+      next_emission := ⟨.Scheduled, now, r.pacing_timer_payload⟩
+      kind := .Roce { r with pacer := { r.pacer with first_pacing_time_ns := now }, pacer_armed := true } } := by
+    simp only [uncurry_apply_pair] at run
+    rcases found with _ | ⟨_, _ | _⟩ <;> simp only [uncurry_apply_pair] at run
+    · cases CardProof.same run; exact ⟨rfl, rfl⟩
+    · cases CardProof.same run; exact ⟨rfl, rfl⟩
+    · obtain ⟨_, -, run⟩ := CardProof.ran run
+      cases CardProof.same run; exact ⟨rfl, rfl⟩
   obtain ⟨rfl, rfl⟩ := run
   have view : senderState { g with
       next_emission := ⟨.Scheduled, now, r.pacing_timer_payload⟩

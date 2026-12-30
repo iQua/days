@@ -1,3 +1,4 @@
+import Proof.Dispatch.NsccStamp
 import Proof.Dispatch.HostPick
 import Proof.Dispatch.Serve
 import Proof.Dispatch.SwitchArm
@@ -300,34 +301,6 @@ theorem target_via {SPRAY : Bool} {x : Rust} {packet : image.PacketDescriptor} {
   rw [ite_eq_left inside, next]; rfl
 
 /-! ## The packet store -/
-
-/-- A start adds one transmission to the packet's entry and changes nothing else. -/
-theorem begun {x y : Rust} {node : event.NodeId} {payload : event.PayloadId}
-    {packet : image.PacketDescriptor} (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (run : scalar.TransitionState.start_transmission x node payload = ok (.Ok packet, y)) :
-    ∃ e, packets x payload.val = some e ∧ packet = e.descriptor ∧ packet.id = payload ∧
-      (∃ ps, y = { x with packets := ps }) ∧ StoreProof.StoreInv StoreProof.payloadOf y.packets ∧
-      packets y = fun p => if p = payload.val then
-        some { e with resident := { e.resident with transmitters := e.resident.transmitters + 1 } }
-        else packets x p := by
-  unfold scalar.TransitionState.start_transmission at run
-  obtain ⟨⟨r, ps⟩, step, run⟩ := bound run
-  cases same run
-  obtain ⟨inv, spec, named⟩ := DispatchProof.Host.start store step
-  unfold StoreSpec.start at spec
-  cases entry : packets x payload.val with
-  | none => simp only [packets] at entry; rw [entry] at spec; simp at spec
-  | some e =>
-    have entry' := entry
-    simp only [packets] at entry'
-    rw [entry'] at spec
-    dsimp only at spec
-    split at spec
-    · cases spec
-    · obtain ⟨rfl, view⟩ := Prod.mk.inj (Except.ok.inj spec)
-      refine ⟨e, rfl, rfl, named, ⟨_, rfl⟩, inv, ?_⟩
-      funext p
-      simp only [packets, ← view, StoreSpec.Map.put, QueueSpec.Resident.start]
 
 /-- The decoding does not see a transmission count. -/
 theorem table_kept {x y : Rust} {payload : Nat} {e : StoreSpec.Entry image.PacketDescriptor}
@@ -667,8 +640,7 @@ def serve (HPCC SPRAY : Bool) (x : Rust) (node : image.NodeDescriptor) (parent :
           node.id val3.source), self3, children, hpcc_outbound)
       else
         let (r5, self4) ←
-          scalar.TransitionState.start_transmission self3 node.id
-            payload1
+          scalar.host.TransitionState.start_host_transmission self3 node.id payload1 parent.key.time_ns
         let cf5 ← core.result.Result.Insts.CoreOpsTry.branch r5
         match cf5 with
         | core.ops.control_flow.ControlFlow.Continue val4 =>
@@ -777,9 +749,10 @@ theorem served {HPCC SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescriptor}
       (link : image.LinkDescriptor) (target : event.NodeId) (arrival departure last : U64) (via : Option spray.DecodedPath),
       let R := row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s
       (hosts sentBits x)[node.state_slot.val]? = some R ∧ seq.val = R.cursor ∧ s.queue.contents[position.val]? = some payload ∧
-        Shifted sentBits x y node.state_slot.val N ∧
-        Served sentBits HPCC SPRAY x y node parent before out seq R N (unrecorded (billed (some (resident e).seen) port))
-          position.val payload e link target arrival departure last via := by
+        ∃ z, Shifted sentBits x z node.state_slot.val N ∧
+        Served sentBits HPCC SPRAY x z node parent before out seq R N (unrecorded (billed (some (resident e).seen) port))
+          position.val payload e link target arrival departure last via ∧
+        AfterStamp x.has_selective_roce parent.key.time_ns (some payload.val) z y := by
   unfold serve at run
   obtain ⟨⟨r, x1⟩, select, run⟩ := bound run
   cases r with
@@ -832,8 +805,19 @@ theorem served {HPCC SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescriptor}
   | Ok packet =>
   obtain ⟨cf, again, run⟩ := bound run
   cases same again
-  have lengths := begun_saved (by rw [kept]; exact store) start
-  obtain ⟨e, stored, rfl, named, ⟨ps, rfl⟩, inv, table⟩ := begun (by rw [kept]; exact store) start
+  obtain ⟨z0, d, started, rfl, stamp⟩ := host_start (by rw [kept]; exact store) start
+  have lengths := begun_saved (by rw [kept]; exact store) started
+  obtain ⟨e, stored, rfl, named, ⟨ps, rfl⟩, inv, table⟩ := begun (by rw [kept]; exact store) started
+  obtain ⟨outPS, observed, rfl⟩ := stamp.alone
+  let post : Rust := { x1 with packets := outPS, observed_packets := observed }
+  let wire := nsccWrite x1.has_selective_roce parent.key.time_ns e.descriptor
+  have alike : Alike wire e.descriptor := nscc_alike ..
+  have tags : reply wire.kind = reply e.descriptor.kind ∧
+      SackTable.carries wire.kind = SackTable.carries e.descriptor.kind := by
+    simp only [wire, nsccWrite]
+    cases e.descriptor.kind <;> try exact ⟨rfl, rfl⟩
+    simp only [nsccKind]
+    split <;> first | exact ⟨rfl, rfl⟩ | (split <;> exact ⟨rfl, rfl⟩)
   have before1 : packets x1 = packets x := by simp only [packets, kept]
   rw [before1] at stored table
   dsimp only at run
@@ -871,14 +855,14 @@ theorem served {HPCC SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescriptor}
   obtain ⟨⟨r, last, sent⟩, send, run⟩ := bound run
   cases same run
   obtain ⟨t, rfl⟩ := targeted send
-  have net : ({ x1 with packets := ps } : Rust).image = x.image := F.net
+  have net : (post : Rust).image = x.image := F.net
   -- The decoded path reads the image and the run's path choices only.
-  have decoded : ∀ d, decodes SPRAY { x1 with packets := ps } d = decodes SPRAY x d := by
+  have decoded : ∀ d, decodes SPRAY post d = decodes SPRAY x d := by
     intro d
     unfold decodes scalar.TransitionState.spray_decoded_path
-    rw [show ({ x1 with packets := ps } : Rust).image = x.image from F.net,
-      show ({ x1 with packets := ps } : Rust).spray = x.spray from F.choices]
-  obtain ⟨via, choice⟩ : ∃ via, decodes SPRAY { x1 with packets := ps } e.descriptor = ok via := by
+    rw [show (post : Rust).image = x.image from F.net,
+      show (post : Rust).spray = x.spray from F.choices]
+  obtain ⟨via, choice⟩ : ∃ via, decodes SPRAY post wire = ok via := by
     cases SPRAY with
     | false => exact ⟨none, rfl⟩
     | true =>
@@ -889,6 +873,9 @@ theorem served {HPCC SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescriptor}
   have path := target_via (egress := s.egress_link) (by rw [net]; exact link') choice aim
   rw [net] at path
   rw [decoded] at choice
+  rw [show decodes SPRAY x wire = decodes SPRAY x e.descriptor by unfold decodes; rw [alike.path]] at choice
+  rw [show pathVia x.image via s.egress_link wire = pathVia x.image via s.egress_link e.descriptor by
+    cases via <;> simp only [pathVia, pathOf, onward, alike.flow, alike.forward]] at path
   -- The packet left this queue, and it does not wait at the next LP.
   have waits : R.queue[position.val]? = some payload.val := by simp [R, row, at']
   have distinct : R.queue.Nodup := distinct
@@ -904,16 +891,20 @@ theorem served {HPCC SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescriptor}
   rw [slotted] at read1
   have fits := (List.getElem?_eq_some_iff.mp F.read).1
   rw [slotted] at fits
-  have absent : reply e.descriptor.kind = true ∨ SackTable.carries e.descriptor.kind = true → ∀ n ∈ ({ x1 with packets := ps } : Rust).image.nodes.val, n.id = t →
-      Absent sentBits { x1 with packets := ps } (descriptor n) e.descriptor.id.val := by
+  have absent : reply wire.kind = true ∨ SackTable.carries wire.kind = true → ∀ n ∈ (post : Rust).image.nodes.val, n.id = t →
+      Absent sentBits post (descriptor n) e.descriptor.id.val := by
     intro back n mem eq
+    rw [tags.1, tags.2] at back
     rw [net] at mem
     rw [here] at gone ⊢
-    exact ((clear back).2 n mem eq).set (y := { x1 with packets := ps }) own others gone
-  obtain ⟨⟨hs, ss, rfl, form⟩, rows, switches, single', handed, sacked, moved, calmed⟩ := sent_side (x := { x1 with packets := ps })
+    exact ((clear back).2 n mem eq).set (y := post) own others gone
+  obtain ⟨⟨hs, ss, rfl, form⟩, rows, switches, single', handed, sacked, moved, calmed⟩ := sent_side (packet := wire) (x := post)
     (by exact F.whole.trans whole) (by change ∀ s ∈ x1.switch_states.val, _; rw [F.switches]; exact single)
     (by change (states x1.hosts)[_]? = _; rw [read1, List.getElem?_set_self fits]) gone
-    (fun sack => (clear (.inr sack)).1 sack) absent pass int
+    (fun sack => by rw [tags.2] at sack; exact (clear (.inr sack)).1 sack) absent pass int
+  rw [tags.1] at handed
+  rw [tags.2] at sacked
+  rw [tags.1, tags.2] at calmed
   -- The last write stamps the cursor.
   have E := entered enter
   have at4 := row_at (sentBits := sentBits) (x := { x1 with packets := ps, hosts := hs, switch_states := ss }) E.state
@@ -933,11 +924,15 @@ theorem served {HPCC SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescriptor}
                     hosts := back (some ({ s4 with next_origin_seq := last }, i4)) })
     (by have := E.state; rwa [slotted] at this)
     (by have := E.stored { s4 with next_origin_seq := last } i4; rwa [slotted] at this) (by rfl)
-  refine ⟨s4.next_origin_seq, _, payload, e, link, t, arrival, departure, last, via, old, (congrArg Row.cursor at4).symm, at',
+  let virtual : Rust := { x1 with
+    packets := ps, switch_states := ss,
+    hosts := back (some ({ s4 with next_origin_seq := last }, i4)) }
+  refine ⟨s4.next_origin_seq, _, payload, e, link, t, arrival, departure, last, via, old, (congrArg Row.cursor at4).symm, at', virtual,
     ⟨written, switches.trans others, single', F.timers, F.whole, F.net, F.choices,
       ⟨F.calm.1, F.calm.2, (E.formed _ _).trans (form.trans F.calm.3)⟩⟩,
     ⟨free, waits, ?_, stored, named, inv, table, lengths.trans (congrArg saved kept),
-      source, choice, path, arrives, departs, send, ?_, ?_, ?_, F.silent, fun off noSack => ?_⟩⟩
+      source, choice, path, arrives, departs, send, ?_, ?_, ?_, F.silent, fun off noSack => ?_⟩,
+    by rw [← F.calm.flag]; exact stamp.frame rfl rfl rfl rfl rfl⟩
   · have stamped : row sentBits (indices hs) x1.tcp_sent_segments x1.image node.state_slot.val
         { s4 with next_origin_seq := last } =
         { row sentBits (indices hs) x1.tcp_sent_segments x1.image node.state_slot.val s4 with
@@ -965,16 +960,16 @@ theorem served {HPCC SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescriptor}
       rw [billed_records, carry, here] at mine
       change (if payload.val ∈ R.queue then _ else none) = _
       rw [ite_eq_left (List.mem_of_getElem? waits)]; exact mine
-    · rw [here] at theirs
+    · rw [alike.id, here] at theirs
       exact (congrArg Prod.fst (stamped' _ _)).trans theirs
   · intro sack
     obtain ⟨n, mem, eq, v, mine, theirs⟩ := sacked sack
     rw [net] at mem
     refine ⟨n, mem, eq, v, ?_, ?_⟩
-    · rw [here] at mine
+    · rw [alike.id, here] at mine
       change (if payload.val ∈ R.queue then _ else none) = _
       rw [ite_eq_left (List.mem_of_getElem? waits)]; exact mine
-    · rw [here] at theirs
+    · rw [alike.id, here] at theirs
       exact (congrArg Prod.snd (stamped' _ _)).trans theirs
   · intro m p
     rw [stamped' m p]
@@ -988,7 +983,8 @@ theorem served {HPCC SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescriptor}
       rintro ⟨n, mem, aim⟩
       exact ⟨n, net ▸ mem, aim⟩
   · funext m p
-    rw [stamped' m p, calmed off noSack]
+    rw [stamped' m p]
+    refine (congrFun (congrFun (calmed off noSack) m) p).trans ?_
     exact held_host (y := { x1 with packets := ps }) F.read F.states F.switches (fun _ _ => by
       change recordIn (recordsOf (billed _ _)) p = _
       rw [billed_records, carry]) (fun _ _ => rfl)
@@ -1011,7 +1007,8 @@ theorem took {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {par
     (run : step HPCC SPRAY x node parent before = ok (.Ok (), y, out)) :
     ∃ s, let R := row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s
       (hosts sentBits x)[node.state_slot.val]? = some R ∧ R.busy = none ∧
-      ((∃ seq N, seq.val = R.cursor ∧ Shifted sentBits x y node.state_slot.val N ∧ Took sentBits HPCC SPRAY x y node parent before out seq R N) ∨
+      ((∃ seq N z, seq.val = R.cursor ∧ Shifted sentBits x z node.state_slot.val N ∧
+        Took sentBits HPCC SPRAY x z node parent before out seq R N ∧ AfterStamp x.has_selective_roce parent.key.time_ns N.busy z y) ∨
         ∃ (place class' : Usize) (link : image.HostPfcState) (x1 x2 : Rust) (mid : alloc.vec.Vec event.Event)
             (outbound : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)),
           takes R.rest.net R.rest.state (Row.seen x R) = some (.sender place.val) ∧ s.pfc = some link ∧
@@ -1054,10 +1051,11 @@ theorem took {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {par
     cases same run
     have own := hosts_set (sentBits := sentBits) F.states F.indices F.segments F.net
     rw [slotted] at own
-    refine .inl ⟨s.next_origin_seq, _, rfl, ⟨own, ?_, by rw [F.switches]; exact single, F.timers, F.whole, F.net, F.choices, F.calm⟩,
+    refine .inl ⟨s.next_origin_seq, _, y, rfl, ⟨own, ?_, by rw [F.switches]; exact single, F.timers, F.whole, F.net, F.choices, F.calm⟩,
       .idle free asks (by simp only [row]; rfl) kept rfl
         (funext fun m => funext fun p => held_host (slot := node.state_slot.val) (t := s) (t' := { s with tx_ready_pending := false })
-          (by simpa [slotted] using F.read) (by simpa [slotted] using F.states) F.switches (fun _ _ => rfl) (fun _ _ => rfl)) F.silent⟩
+          (by simpa [slotted] using F.read) (by simpa [slotted] using F.states) F.switches (fun _ _ => rfl) (fun _ _ => rfl)) F.silent,
+      by change AfterStamp _ _ (s.in_service.map _) _ _; rw [idle]; exact .empty _ _ (by rw [kept]; exact store)⟩
     change y.switch_states.val.mapIdx (SwitchArm.row sentBits y.switch_queue_bytes y.switch_pfc_orders y.image) = _
     rw [F.switches, F.bytes, F.orders, F.net]; rfl
   | some c =>
@@ -1079,7 +1077,7 @@ theorem took {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {par
     have seen1 : seenAt x1 id = seenAt x id := by simp only [seenAt, packets, kept]
     rw [seen1] at F2
     obtain ⟨first, at'⟩ := queue i id rfl
-    obtain ⟨seq, N, payload, e, link, target, arrival, departure, last, via, _, cursor, at2, shifted, sent⟩ :=
+    obtain ⟨seq, N, payload, e, link, target, arrival, departure, last, via, _, cursor, at2, z, shifted, sent, stamp⟩ :=
       served (sentBits := sentBits) slotted whole single store idle (F.trans F2) (kept2.trans kept) (rounded_records _ _)
         (unique R old) (fun {payload e link via t} at' stored named choice path source _ =>
           ⟨fun _ => host, apart (i := i.val) old asks (by simp [R, row, at']) stored named choice path source⟩) run
@@ -1091,7 +1089,7 @@ theorem took {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {par
       rcases s.pfc with _ | ⟨_, _, _ | (_ | _ | _), _⟩ <;> rfl
     have seen : seenAt x id = some (resident e).seen := by simp only [seenAt, sent.stored, Option.map_some]
     rw [seen, ← billed_unrecorded, ← rounded_unrecorded] at sent
-    exact .inl ⟨seq, N, cursor, shifted, .serve pick sent⟩
+    exact .inl ⟨seq, N, z, cursor, shifted, .serve pick sent, by rw [sent.after]; exact stamp⟩
   | Sender place class' =>
     obtain ⟨⟨r, x2, mid⟩, frame, run⟩ := bound run
     cases r with

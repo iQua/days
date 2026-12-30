@@ -165,6 +165,10 @@ theorem Screened.shared (p : Screened HPCC SPRAY im)
   have woven := fun (on : SPRAY = true) => Option.isSome_iff_exists.mp (show im.spray.isSome = true from p.moded ▸ on)
   { declared := Launch.declared
     mapped := Decoding.mapped (l := first HPCC SPRAY TRIM c d sides im x log) inner p.toPassed.placed
+    first := fun declared host next => by
+      have mapped := Decoding.mapped (l := first HPCC SPRAY TRIM c d sides im x log) inner p.toPassed.placed
+      rw [mapped.course] at next ⊢
+      exact (p.toPassed.routed.relayed p.toPassed.nodeIds rfl).first p.steers declared host next
     covered := Launch.covered (l := first HPCC SPRAY TRIM c d sides im x log) p.moded p.spraying p.toPassed start rfl o.tabled ledger walks short m.ids options.cutting p.once
       (p.loaded options start o)
     listed := Launch.listed

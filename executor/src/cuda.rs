@@ -67,6 +67,15 @@ pub use partitioned::hooks::{
 };
 pub use partitioned::{CudaDevicePlan, cuda_device_plans};
 
+pub(crate) fn validate_partitioned_nscc(image: &SimulationImage) -> Result<(), CudaError> {
+    if image.has_nscc() {
+        return Err(CudaError::Validation(
+            "partitioned CUDA execution does not support NSCC with selective RoCE recovery".into(),
+        ));
+    }
+    Ok(())
+}
+
 const LANES: usize = 1_024;
 // On a successful attempt LP error-arena storage is unused and carries this cumulative metric.
 const LP_SAME_TIME_CONTINUATIONS: usize = 3;
@@ -1964,9 +1973,12 @@ pub fn mechanism_plane_words_cuda_for_testing(
         roce_region_words: if plan.params[PARAM_ROCE_OFFSET] == NONE {
             0
         } else {
-            plan.swift_region
-                .map_or(plan.tcp_state.len(), |region| region.offset)
-                - plan.params[PARAM_ROCE_OFFSET] as usize
+            // Spray can follow RoCE directly when there are no Swift rows.
+            let spray = plan.params.get(PARAM_SPRAY_OFFSET).copied().unwrap_or(NONE);
+            let end = plan
+                .swift_region
+                .map_or(plan.tcp_state.len(), |region| region.offset);
+            end.min(spray as usize) - plan.params[PARAM_ROCE_OFFSET] as usize
         },
         roce_receiver_rows: (0..image.flows.len())
             .filter(|flow| {
@@ -2865,6 +2877,7 @@ impl CudaPlan {
         tcp_capacity_floors: &mut crate::device_capacity::TcpCapacityFloors,
         ownership: PlanOwnership<'_>,
     ) -> Result<Self, CudaError> {
+        validate_partitioned_nscc(image)?;
         // Exchange sizing excludes exactly one local partition from the peer set.
         if ownership.partition >= ownership.map.partitions()
             || ownership.map.lp_count() != image.nodes.len()
@@ -3452,7 +3465,7 @@ impl CudaPlan {
         let dimensions = crate::device_sizing::PlanDimensions {
             control: CONTROL_WORDS,
             params: partition.map_or(
-                if image.trim_config().is_some() || image.marks_at_departure() {
+                if image.trim_config().is_some() || image.marks_at_departure() || image.has_nscc() {
                     PARAM_SPRAY_OFFSET + 4
                 } else if image.has_sack() {
                     PARAM_SPRAY_OFFSET + 2
@@ -3893,7 +3906,7 @@ impl CudaPlan {
                 trim.trimmed_capacity_bytes,
                 trim.control_capacity_bytes,
             ]);
-        } else if image.marks_at_departure() {
+        } else if image.marks_at_departure() || image.has_nscc() {
             params.resize(PARAM_SPRAY_OFFSET + 1, NONE);
             params.extend([0; 3]);
         }

@@ -585,15 +585,113 @@ pub struct RoceSelectiveSenderState {
     pub first_send_time_ns: Option<u64>,
 }
 
-/// Owner-local selective RoCE state attached to a host that owns at least one
-/// selective sender or selective receiver. Kept behind one `Option<Box<_>>` on `HostState`,
-/// so non-selective hosts make zero allocations and keep `HostState` at 208 B.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HostSelectiveRoceState {
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct SelectiveRows {
     /// Selective senders in ascending `FlowId` order.
     pub senders: Box<[RoceSelectiveSenderState]>,
     /// Selective receivers in ascending `FlowId` order.
     pub receivers: Box<[RoceSelectiveReceiverState]>,
+}
+
+/// Only the endpoints using NSCC own these records. Keys follow the selective rows' flow order.
+#[derive(Clone, Default, Debug, Eq, PartialEq)]
+pub struct NsccHost {
+    pub senders: std::collections::BTreeMap<FlowId, crate::nscc::NsccSender>,
+    pub received: std::collections::BTreeMap<FlowId, u64>,
+}
+
+/// Like TcpReceivers, the optional box uses a slice's spare null representation.
+/// Plain selective hosts keep exactly two boxed slices and their original Debug text.
+#[derive(Clone, Eq, PartialEq)]
+pub enum HostSelectiveRoceState {
+    Plain(SelectiveRows),
+    WithNscc(Box<(SelectiveRows, NsccHost)>),
+}
+
+impl HostSelectiveRoceState {
+    pub fn new(rows: SelectiveRows, control: Option<NsccHost>) -> Self {
+        match control {
+            Some(table) => Self::WithNscc(Box::new((rows, table))),
+            None => Self::Plain(rows),
+        }
+    }
+
+    pub fn into_parts(self) -> (SelectiveRows, Option<NsccHost>) {
+        match self {
+            Self::Plain(rows) => (rows, None),
+            Self::WithNscc(both) => (both.0, Some(both.1)),
+        }
+    }
+
+    pub fn nscc(&self) -> Option<&NsccHost> {
+        match self {
+            Self::Plain(_) => None,
+            Self::WithNscc(both) => Some(&both.1),
+        }
+    }
+
+    #[inline(always)]
+    pub fn parts_mut(&mut self) -> (&mut SelectiveRows, Option<&mut NsccHost>) {
+        match self {
+            Self::Plain(rows) => (rows, None),
+            Self::WithNscc(both) => (&mut both.0, Some(&mut both.1)),
+        }
+    }
+
+    /// All the pairs of the host, and the controller of the sender `flow` if it has one.
+    #[inline(always)]
+    pub(crate) fn sender_parts(
+        &mut self,
+        flow: FlowId,
+    ) -> (&mut SelectiveRows, Option<&mut crate::nscc::NsccSender>) {
+        match self {
+            Self::Plain(rows) => (rows, None),
+            Self::WithNscc(both) => (&mut both.0, both.1.senders.get_mut(&flow)),
+        }
+    }
+
+    /// All the pairs of the host, and what the NSCC receiver `flow` has received.
+    #[inline(always)]
+    pub(crate) fn receiver_parts(
+        &mut self,
+        flow: FlowId,
+    ) -> (&mut SelectiveRows, Option<&mut u64>) {
+        match self {
+            Self::Plain(rows) => (rows, None),
+            Self::WithNscc(both) => (&mut both.0, both.1.received.get_mut(&flow)),
+        }
+    }
+}
+
+impl std::ops::Deref for HostSelectiveRoceState {
+    type Target = SelectiveRows;
+
+    #[inline(always)]
+    fn deref(&self) -> &SelectiveRows {
+        match self {
+            Self::Plain(rows) => rows,
+            Self::WithNscc(both) => &both.0,
+        }
+    }
+}
+
+impl std::ops::DerefMut for HostSelectiveRoceState {
+    fn deref_mut(&mut self) -> &mut SelectiveRows {
+        self.parts_mut().0
+    }
+}
+
+impl std::fmt::Debug for HostSelectiveRoceState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut fields = f.debug_struct("HostSelectiveRoceState");
+        fields
+            .field("senders", &self.senders)
+            .field("receivers", &self.receivers);
+        if let Some(table) = self.nscc() {
+            fields.field("nscc", table);
+        }
+        fields.finish()
+    }
 }
 
 impl RoceSelectiveReceiverState {

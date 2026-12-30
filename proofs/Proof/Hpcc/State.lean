@@ -181,13 +181,14 @@ theorem unreleased_spec (run : hpcc.unreleased g q = ok true) : Fresh g q := by
   · cases same run
 
 /-- **A stage that starts makes its sender a sender that starts now** (`Sender.start`), and from then on it stands. -/
-theorem release_refines {host : event.NodeId} {now : U64} {child : Option scalar.ChildEmission} (kind : g.kind = .Hpcc q)
+theorem release_refines {host : event.NodeId} {now : U64} {pairs pairs' : Option roce_selective.HostSelectiveRoceState}
+    {child : Option scalar.ChildEmission} (kind : g.kind = .Hpcc q)
     (h : Checked hops g q history) (fresh : Fresh g q)
-    (run : scalar.stage.start_roce g host now = ok (child, g')) :
+    (run : scalar.stage.start_roce g pairs host now = ok (child, g', pairs')) :
     ∃ q', g'.kind = .Hpcc q' ∧ Stands hops g' q' history ∧ senderOf g' q' history = (senderOf g q history).start now.val ∧
       flowOf q' = flowOf q ∧ child = some ⟨host, .PacingTimer, q.pacing_timer_payload, now⟩ := by
   simp only [scalar.stage.start_roce, kind, ok.injEq, Prod.mk.injEq] at run
-  obtain ⟨rfl, rfl⟩ := run
+  obtain ⟨rfl, rfl, -⟩ := run
   have valid := h.valid
   have una : q.snd_una.val = 0 := by have := h.counted.una; have := fresh.bytes; omega
   refine ⟨_, rfl, ⟨rfl, h.flow, ?_, ?_, h.counted.outstanding, h.counted.unacknowledged⟩, rfl, rfl, rfl⟩

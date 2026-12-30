@@ -325,8 +325,8 @@ theorem opened_kept {net : image.SimulationImage} {node : event.NodeId} {flow : 
           (∃ token time, child = ⟨node, .PacingTimer, token, time⟩ ∧ tokenIn (fixedOf g) = some token) ∧
           ((∃ r, g.kind = .Roce r ∧ ∃ t, g1.kind = .Roce { r with pacer := { r.pacer with first_pacing_time_ns := t }, pacer_armed := true }) ∨
             ∃ q, g.kind = .Hpcc q ∧ ∃ t, g1.kind = .Hpcc { q with pacer := { q.pacer with first_pacing_time_ns := t }, pacer_armed := true }) := by
-        unfold scalar.stage.start_roce at start
-        cases kind : g.kind <;> rw [kind] at start
+        unfold startTick scalar.stage.start_roce at start
+        cases kind : g.kind <;> simp only [kind, scalar.selective.find_sender_mut, bind_ok, uncurry] at start
         case Roce r =>
           cases same start
           exact ⟨rfl, rfl, by simp [Idle], ⟨_, _, rfl, by simp [tokenIn, fixedOf, kind]⟩, .inl ⟨r, rfl, _, rfl⟩⟩
@@ -365,8 +365,8 @@ theorem opened_stands {net : image.SimulationImage} {node : event.NodeId} {flow 
     · rename_i child g2 eq
       cases eq
       cases run
-      unfold scalar.stage.start_roce at start
-      cases kind : g.kind <;> rw [kind] at start <;> cases same start <;>
+      unfold startTick scalar.stage.start_roce at start
+      cases kind : g.kind <;> simp only [kind, scalar.selective.find_sender_mut, bind_ok, uncurry] at start <;> cases same start <;>
         simp [standing, scalar.card.waits, kind, rests, CardProof.status_eq, CardProof.statusOf]
     · cases run
   · cases run
@@ -450,7 +450,7 @@ theorem Opens.kept {net : image.SimulationImage} {node : event.NodeId} {now : U6
     Keeps' sel b c ∧ Sound c ∧ (armedIn sel c.senders.val).Perm (armedIn sel b.senders.val ++ m.armed) ∧
       ∃ g ∈ b.senders.val, ¬Idle g ∧ Begins net node g.flow now g b.next m := by
   have viewed := fun joins => one.indexed (joins := joins)
-  obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next⟩ := one
+  obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next, _⟩ := one
   obtain ⟨own, keyed⟩ := cause_taken sound.keyed take
   have table := refresh_table refresh
   have flow : g.flow = cause.flow := by
@@ -612,7 +612,7 @@ theorem Openings.kept {net : image.SimulationImage} {node : event.NodeId} {now :
     obtain ⟨K, sound1, timers, g, mem, busy, made⟩ := one.kept sound low counted unreleased
     obtain ⟨K', sound2, rest, timers'⟩ := ih sound1 (K.counted counted) (K.unreleased unreleased)
     refine ⟨K.trans K', sound2, .cons (g := g) ⟨g, mem, rfl⟩ (fun t own => ⟨g, mem, own⟩) ⟨g, mem, rfl, busy⟩ made ?_, ?_⟩
-    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, next⟩ := one
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, next, _⟩ := one
       rw [← next]
       exact rest.earlier K
     · rw [List.flatMap_cons, ← List.append_assoc]
@@ -636,9 +636,9 @@ theorem Opens.issued {net : image.SimulationImage} {node : event.NodeId} {now : 
     (old : b.Ids net.nodes.val.length) : c.Ids net.nodes.val.length := by
   have grows : b.next.val ≤ c.next.val := by
     obtain ⟨_, _, _, _, _, _, begins⟩ := one.kept sound low counted unreleased
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, next⟩ := one
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, next, _⟩ := one
     rw [next]; exact begins.grows
-  obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next⟩ := one
+  obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next, _⟩ := one
   have flow : g.flow = cause.flow := by
     have := first_position_of first
     rw [refresh_table refresh] at this
@@ -692,7 +692,7 @@ theorem Opens.agreed {net : image.SimulationImage} {node : event.NodeId} {now : 
     (one : Opens net node now b c m) (sound : Sound b)
     (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val)
     (old : b.Agrees) : c.Agrees := by
-  obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next⟩ := one
+  obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next, _⟩ := one
   have flow : g.flow = cause.flow := by
     have := first_position_of first
     rw [refresh_table refresh] at this
@@ -1234,14 +1234,15 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
         owner (by rw [net1]; exact supplied.low) host1 slot1 found there kind flow (supplied.counted g (List.mem_of_getElem? there)) on
         (by rw [same1.2]; exact supplied.sorted) sole (by rw [net1]; exact supplied.older) prepare T publish
     rw [port0, net1] at B
-    refine ⟨⟨s0.generators.set place m.sender, s0.stages.set position (some (started stage)), m.next, index1, causes1, port⟩, m, q, cursor,
-      ⟨position, place, stage, waiting, g, cause, first', at', wait, refresh, take, found, there, rfl, .window kind B made, rfl, rfl⟩,
+    refine ⟨⟨s0.generators.set place m.sender, s0.stages.set position (some (started stage)), m.next, index1, causes1, port, s0.roce_selective⟩, m, q, cursor,
+      ⟨position, place, stage, waiting, g, cause, first', at', wait, refresh, take, found, there, rfl, .window kind B made, rfl, rfl,
+        .plain _ _ _ (fun _ h => by rw [kind] at h; cases h)⟩,
       work5, R1.trans R2, ends, ?_, ?_, by rw [← same1.2]; exact N⟩
     · have eq : packets x1 = packets x := by rw [packets, packets, same1.1]
       rw [Begun.made, show m.packet = none by rw [made]; rfl]
       exact ⟨H.store, fun p mem => by rw [← eq]; exact H.fresh p mem, fun id other => by rw [← eq]; exact H.kept id other, H.distinct, by rw [← same1.1]; exact H.lengths⟩
     · rw [Begun.ops, show m.op = none by rw [made]; rfl]; exact W
-  · obtain ⟨s2, i2, place, g, m, host2, slot2, found, sender, start, is, rfl, same2, R2⟩ :=
+  · obtain ⟨s2, i2, place, g, m, pairs, host2, slot2, found, sender, start, is, rfl, same2, table, R2⟩ :=
       prepare_took (work := { work with causes := causes1 }) whole1 (by
         intro s2 i2 place g t h2 j2 found there is
         obtain rfl := Option.some.inj (h2.symm.trans host1)
@@ -1277,8 +1278,8 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
         have := DispatchProof.made id
         rwa [nodes_total nodes] at this
     refine ⟨⟨s0.generators.set place m.sender, s0.stages.set position (some (started stage)), m.next, index1, causes1,
-      TcpBurst.portOf (TcpTimeout.sends s0) x s0⟩, m, s0.queue, last1,
-      ⟨position, place, stage, waiting, g, cause, first', at', wait, refresh, take, found, sender, rfl, .plain start rfl, rfl, rfl⟩,
+      TcpBurst.portOf (TcpTimeout.sends s0) x s0, pairs⟩, m, s0.queue, last1,
+      ⟨position, place, stage, waiting, g, cause, first', at', wait, refresh, take, found, sender, rfl, .plain start rfl, rfl, rfl, table⟩,
       rfl, by rw [bare1, drawing_nil, Board.host_same rfl]; exact R, ?_, by rw [Begun.made, bare1, List.append_nil]; exact H0, by rw [Begun.ops, bare2, List.append_nil]; exact W1,
       by rw [ledger, S.2]; exact .refl _ _ _⟩
     rw [Board.host_same rfl]
@@ -1306,12 +1307,13 @@ theorem Supplied.next {x y : Rust} {node : event.NodeId} {a : Raw} {s : image.Ho
     Supplied y node (c.host s q cursor) { i with index := c.index } c.causes := by
   obtain ⟨K, sound1, _⟩ := one.kept supplied.sound supplied.low supplied.counted supplied.unreleased
   have net := R.image
-  refine ⟨R.whole supplied.whole, H.store, by rw [net]; exact supplied.low, N.order supplied.sorted, ?_, K.counted supplied.counted,
+  refine ⟨R.whole supplied.whole, H.store, by rw [net]; exact supplied.low, N.order supplied.sorted, ?_,
+    fun g mem => (K.counted supplied.counted g mem).of_record (one.recovery.record _),
     K.unreleased supplied.unreleased, ⟨sound1.keyed, sound1.finds, sound1.sole⟩⟩
   intro o waits home
   rw [net] at home ⊢
   have there : o.val ∈ c.port.queue.1 := by rw [port]; exact List.mem_map_of_mem waits
-  obtain ⟨_, _, _, _, g, _, _, _, _, _, _, _, there0, _, start, _, next⟩ := one
+  obtain ⟨_, _, _, _, g, _, _, _, _, _, _, _, there0, _, start, _, next, _⟩ := one
   change o.val / _ < c.next.val
   rw [next]
   cases start with
