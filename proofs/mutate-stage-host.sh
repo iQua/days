@@ -20,14 +20,12 @@ case "$#:$1" in
   1:ordinal)
     mutate ordinal executor/src/scalar/stage.rs Loop.activation_loop \
       'let mut ordinal = 0_u64;' 'let mut ordinal = 1_u64;' 'Application type mismatch' ;;
-  # The Go-back-N sender. The one of HPCC has the same line.
+  # Match the full emission assignment to distinguish RoCE from HPCC.
   1:disarm)
     mutate disarm executor/src/scalar/stage.rs Release.release_refines \
-      'FlowGeneratorKind::Roce(mut sender) => {
-            sender.pacer.first_pacing_time_ns = now;
-            sender.pacer_armed = true;' \
-      'FlowGeneratorKind::Roce(mut sender) => {
-            sender.pacer.first_pacing_time_ns = now;
-            sender.pacer_armed = false;' 'Application type mismatch' ;;
+      'sender.pacer_armed = true;
+            generator.next_emission = ScheduledEmission {' \
+      'sender.pacer_armed = false;
+            generator.next_emission = ScheduledEmission {' 'Application type mismatch' ;;
   *) echo "usage: $0 [short-join|ordinal|disarm]" >&2; exit 2 ;;
 esac

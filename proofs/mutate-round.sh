@@ -31,7 +31,7 @@ mutate ledger-sack executor/src/tcp_ledger.rs Ledgers.image_put \
 # The result of the run counts the packets of each switch port, not only those of the hosts.
 mutate end-summary executor/src/cpu/end.rs End.Code.gather_lp_adds \
   '    add_summary_checked(&mut all.summary, local.summary, local.node.id)?;' \
-  '    if local.node.kind == crate::NodeKind::Host { add_summary_checked(&mut all.summary, local.summary, local.node.id)?; }' ''
+  '    if local.node.kind == crate::NodeKind::Host { add_summary_checked(&mut all.summary, local.summary, local.node.id)?; }' 'overloaded, errors'
 # Append one row to a batch that already has options.
 mutate sack-twice executor/src/cpu/rounds.rs Code.Records.pushed_sack \
   'Self::WithSack(pair) => pair.1.push(reply),' \

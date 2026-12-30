@@ -387,11 +387,13 @@ In `configs/roce/nscc.toml`, three senders each send 128,000 bytes to the same h
 | NSCC | Off | 192,408 | 0 | 50 |
 | DCQCN | Off | 130,761 | 0 | 58 |
 
-The first two runs isolate trimming. Both set `target_qdelay_ns = 4000` and `qa_threshold_ns = 21600` explicitly. The last two isolate the controller. **Selective DCQCN cannot use trimming.** Comparing the first and third rows changes both settings. These times describe this incast only.
+The first two runs isolate trimming. Both set `target_qdelay_ns = 4000` and `qa_threshold_ns = 21600` explicitly. The 4,000 ns delay target exceeds the 1,920 ns it takes to drain the full 24 KB queue, so NSCC does not cut its window in response to ECN marks in either run.
+
+The last two runs isolate the controller. **Selective DCQCN cannot use trimming.** Comparing the first and third rows changes both settings. These times describe this incast only.
 
 Run the example as written, then remove the `[switch.trim]` table for the second row. For the third, keep trimming off, change each `congestion_control` to `"dcqcn"` and replace each `[flow.traffic.nscc]` table with `[flow.traffic.dcqcn]` containing only `max_rate_gbps = 100.0`. The remaining [DCQCN settings](#dcqcn) take their defaults. The test `documented_incast_changes_only_trimming_and_controller` checks all three results.
 
-#### Differences from Ultra Ethernet 1.0.2
+#### Differences from Ultra Ethernet 1.1
 
 - **Controller scope.** Days gives each pair a fresh controller, even when pairs share endpoints and a traffic class. Both adjustment clocks start at flow or stage release. The model omits receiver credits, receiver window penalties, TFC, CSIG, base-RTT probes, idle updates and eager-size estimates. Quick adaptation is enabled. Selective recovery already answers every in-window packet.
 - **Timing and units.** The packet size includes all bytes on the link. Days adds no extra 40 bytes. It uses the slower endpoint rate for both the bandwidth-delay product and the maximum window. It measures arrival at the last bit and subtracts the receiver's wait before sending its ACK in exact nanoseconds. An ACK supplies no round-trip sample if the packet is already acknowledged or the sender cannot identify which copy arrived. The receiver counts each fresh packet once and reports cumulative bytes rounded up to 256-byte units without wrapping. It omits the out-of-order count.
@@ -560,14 +562,14 @@ TOML parse error at line 32, column 22
    |
 32 | congestion_control = "timely"
    |                      ^^^^^^^^
-unknown variant `timely`, expected one of `dcqcn`, `none`, `swift`, `hpcc`
+unknown variant `timely`, expected one of `dcqcn`, `none`, `swift`, `hpcc`, `nscc`
 (in `[flow.traffic.roce]`)
 ```
 
 Under `"dcqcn"`, written or defaulted, the DCQCN table stays required:
 
 ```text
-RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` for its controller, or set `congestion_control = "none"`, `"swift"` or `"hpcc"` in `[flow.traffic.roce]`
+RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` for its controller, or set `congestion_control = "none"`, `"swift"`, `"hpcc"` or `"nscc"` in `[flow.traffic.roce]`
 ```
 
 What does the option model? A RoCE NIC whose rate control is off. With PFC and no ECN ramp, nothing is dropped and nothing is marked (`roce_fixed_rate_unmarked.toml`); without PFC, Go-back-N repairs the losses (`roce_fixed_rate_gbn_lossy.toml`). Meta's SIGCOMM 2024 paper on its training clusters ("RDMA over Ethernet for Distributed AI Training at Meta Scale", §5.2.1) reports that at 400 Gbps it "proceeded without DCQCN". The option also gives a same-model comparison with htsim, whose RoCE has Go-back-N and PFC and no congestion control.
