@@ -1,5 +1,116 @@
 ---
 title: Topologies
-description: "Fat tree, torus, dragonfly, or any graph of your own: which to use, and how to describe it."
+description: Build a fat tree, a torus or a dragonfly from a few numbers, or describe any graph of switches yourself.
 ---
 
+A topology says which switches exist, how they are connected, and which switch each host hangs on. Days builds common datacenter networks from two or three numbers. For everything else, you list the connections.
+
+| Topology | Use it for | Hosts | Switches | Switches on the longest path |
+| --- | --- | --- | --- | --- |
+| Fat tree | A datacenter with three tiers of equal switches | up to k³ / 4 | 5k² / 4 | 5 |
+| Torus | Hosts that mostly talk to their neighbours | nᵈ | nᵈ | d × ⌊n / 2⌋ + 1 |
+| Dragonfly | Many groups with few long cables between them | g × a × p | g × a | 4 |
+| [Rail fabric](/docs/network/rail-fabrics) | Servers with several GPUs each | the number of GPUs | leaves and spines | 3 |
+| Graph of your own | A small test, a real network, a wide-area network | at most one per switch | as you like | as you like |
+
+A host has one network link, to one switch. Every cable carries traffic in both directions at once, and Days counts the two directions as two links. A fat tree with 128 hosts has 384 cables, so `days` reports:
+
+```text
+Lowered 128 hosts, 80 switches, 768 directed links, 4 flows (RoCE)
+```
+
+## Fat tree
+
+A fat tree is built from switches with `k` ports each. It has `k` pods. Each pod has `k / 2` edge switches, to which the hosts are attached, and `k / 2` aggregation switches. Above them are `k² / 4` core switches.
+
+```toml
+[topology]
+category = "FatTree"
+
+[topology.fat_tree]
+k = 8
+hosts_per_edge = 4
+```
+
+This is the network with 128 hosts from above: 32 edge, 32 aggregation and 16 core switches, with 4 hosts on each edge switch.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `k` | required | Ports of a switch; even and positive |
+| `hosts_per_edge` | 1 | Hosts on each edge switch, from 1 to `k / 2` |
+
+Set `hosts_per_edge` to `k / 2` for a full fat tree. With the default of 1, most of the capacity above the edge stays unused: with `k = 8`, each edge switch has four links up and one host.
+
+## Torus
+
+In a torus, the switches form a ring, a grid or a cube, and each row closes to a ring. Every switch has one host.
+
+```toml
+[topology]
+category = "Torus"
+
+[topology.torus]
+dim = 2
+n = 4
+```
+
+These are 4 × 4 = 16 switches with 16 hosts, and 32 cables between the switches.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `dim` | required | 1, 2 or 3 dimensions |
+| `n` | required | Switches in each dimension; positive |
+
+With `n = 2`, the two neighbours of a switch in one dimension are the same switch, and two cables lead to it. Days keeps both.
+
+## Dragonfly
+
+In a dragonfly, the switches are divided into groups. Within a group, each switch is connected to every other one. Between any two groups there is exactly one cable.
+
+```toml
+[topology]
+category = "Dragonfly"
+
+[topology.dragonfly]
+routers_per_group = 4
+global_ports_per_router = 2
+hosts_per_router = 2
+```
+
+The number of groups follows from the ports: 4 switches with 2 long cables each reach 8 other groups, so there are 9 groups. That gives 36 switches and 72 hosts.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `routers_per_group` | required | Switches in a group (`a`), at least 2 |
+| `global_ports_per_router` | required | Long cables of each switch (`h`), at least 1 |
+| `hosts_per_router` | 1 | Hosts on each switch (`p`), at least 1 |
+
+There are always `a × h + 1` groups (`g`). A smaller number of groups is not possible.
+
+## A graph of your own
+
+Leave out `[topology]`, and give a list of cables and a list of hosts at the beginning of the file:
+
+```toml
+edges = [[0, 1], [0, 2]]
+hosts = [1, 2]
+```
+
+The numbers in `edges` are switches. Here, switch 0 is connected to switches 1 and 2. A number in `hosts` attaches one host to the switch with the same number, so host 1 is on switch 1, and host 2 is on switch 2. Switch 0 has no host. To bring several hosts to one switch, give each of them a switch of its own and connect that to the common one. The path then has one more hop.
+
+Only a graph of your own can have a [different rate and delay on each cable](/docs/network/links).
+
+Days refuses
+
+- a cable from a switch to itself, and two cables between the same two switches,
+- a host whose number is larger than every number in `edges`, and a host that is listed twice,
+- `edges` or `hosts` together with `[topology]`,
+- a flow between two hosts that no path connects.
+
+## Which number has a host
+
+In a fat tree and a dragonfly, the first host of every switch comes first, then the second host of every switch, and so on. With 32 edge switches and 4 hosts on each, edge switch 5 has the hosts 5, 37, 69 and 101. Hosts 5 and 6 are on neighbouring switches, not on the same one.
+
+In a torus, host `i` is on switch `i`, and the position in the first dimension changes fastest. With `n = 4`, the neighbours of host 5 are 4, 6, 1 and 9.
+
+You need these numbers to place a [flow](/docs/transport/flows) or the ranks of a [collective](/docs/workloads/collectives). If you only want traffic between different parts of the network, a set of flows with `pairing = "SwitchOffsetHalf"` finds the partners for you.
