@@ -1,5 +1,70 @@
 ---
 title: What each engine supports
-description: Every mechanism and every engine in one table, and what a refusal looks like.
+description: One table of every mechanism and every engine, and what happens if an engine cannot run a scenario.
 ---
 
+The serial and the multicore engine support everything that a scenario can contain. The two GPU engines have one gap, and a run on several GPUs has some more. If an engine lacks something that a scenario uses, Days refuses the scenario before the run. It never leaves a part out.
+
+## The table
+
+The last column is for one run on [several GPUs](/docs/run/several-gpus). With one GPU, `cuda` has the column before it.
+
+| Mechanism | `serial`, `multicore` | `metal`, `cuda` | Several GPUs |
+| --- | --- | --- | --- |
+| **Queues** | | | |
+| [FIFO, SP, DRR, WRR](/docs/network/queues) | Yes | Yes | Yes |
+| [WFQ](/docs/network/queues) | Yes | **No** | **No** |
+| [ECN marks](/docs/network/ecn) on arrival | Yes | Yes | Yes |
+| [ECN marks](/docs/network/ecn) at departure | Yes | Yes | **No** |
+| [Trimming](/docs/network/trimming) | Yes | Yes | **No** |
+| **Links** | | | |
+| [Priority flow control](/docs/network/pfc) | Yes | Yes | Yes |
+| [Link credits](/docs/network/credits) | Yes | Yes | **No** |
+| **Paths** | | | |
+| [Shortest path, ECMP](/docs/network/routing) | Yes | Yes | Yes |
+| [Packet spraying](/docs/network/spraying) | Yes | Yes | **No** |
+| [PLB](/docs/network/plb) | Yes | Yes | **No** |
+| **Transport** | | | |
+| [Flows without a transport](/docs/transport/flows) | Yes | Yes | Yes |
+| [TCP](/docs/transport/tcp) with Reno, CUBIC or DCTCP | Yes | Yes | Yes |
+| [TCP](/docs/transport/tcp) with selective acknowledgments | Yes | Yes | **No** |
+| [BBR](/docs/transport/bbr) | Yes | Yes | **No** |
+| [RoCE](/docs/transport/roce) with Go-back-N | Yes | Yes | Yes |
+| [RoCE](/docs/transport/roce) with selective recovery | Yes | Yes | **No** |
+| [DCQCN](/docs/transport/dcqcn) | Yes | Yes | With Go-back-N |
+| [HPCC](/docs/transport/hpcc), [Swift](/docs/transport/swift), [NSCC](/docs/transport/nscc), [Falcon](/docs/transport/falcon) | Yes | Yes | **No** |
+| **Workloads** | | | |
+| [Collectives and compute stages](/docs/workloads/collectives) | Yes | Yes | Yes |
+| [Delays within a server](/docs/network/rail-fabrics#within-a-server) | Yes | Yes | Yes |
+
+## What only the GPU engines refuse
+
+- **WFQ.** It needs fractions that no fixed number of bits can hold.
+- **Some pairs of transports in one scenario.** Falcon cannot stand beside NSCC, selective recovery or TCP with selective acknowledgments. NSCC cannot stand beside TCP with selective acknowledgments, PLB or Swift. TCP with selective acknowledgments cannot stand beside PLB, selective recovery, Swift or HPCC. The serial and the multicore engine run all these pairs.
+- **Queues for more than 4,294,967,295 packets.**
+- **Collectives where one step waits for more than 65,535 others** on the same host.
+
+The Metal engine also refuses the GPUs of the M1 family, because the Metal compiler makes a mistake on them.
+
+Some mechanisms exclude each other on every engine, such as priority flow control and link credits. Their own pages name these cases.
+
+## What a refusal looks like
+
+The message begins with `error:`, names the file and says what the engine cannot do:
+
+```text
+error: failed to lower scenario.toml: Metal rejected this image. WFQ requires exact unbounded arithmetic. Run it on the serial or the multicore engine.
+```
+
+If a scenario contains an unknown word, the message shows its line and all permitted words:
+
+```text
+error: failed to lower scenario.toml: invalid scenario: TOML parse error at line 9, column 1
+  |
+9 | capcity = 20
+  | ^^^^^^^
+unknown field `capcity`, expected one of `trim`, `ecn_mark`, `port_rate`, `capacity`, `discipline`, `drop`, `ecn`, `ecn_by_rate`, `ecn_capacity_bytes`, `weights`, `priorities`
+(in `[switch]`)
+```
+
+In both cases, the exit status is 1, and no result is written.
