@@ -32,10 +32,11 @@ noncomputable abbrev expiryOf (r : Setting HeapT M A Y) : Body Rows :=
     (FalconRings r.image) (SwiftTimeout r.image r.values.loaded)
 
 noncomputable abbrev pacingOf (r : Setting HeapT M A Y) : Body Rows :=
-  Split (fun _ a _ => FalconTimed r.image r.values.loaded a)
-    (Split (fun _ a _ => TimedBy r.image r.values.loaded .FalconPacingTimer a)
-      (FalconRings r.image) (FalconAcks r.image))
-    (SwiftPacing r.image r.values.loaded r.values.timed)
+  Split (fun _ a _ => TimedBy r.image r.values.loaded .TcpPacingTimer a) (Retimes r.image (SenderTicks r.image))
+    (Split (fun _ a _ => FalconTimed r.image r.values.loaded a)
+      (Split (fun _ a _ => TimedBy r.image r.values.loaded .FalconPacingTimer a)
+        (FalconRings r.image) (FalconAcks r.image))
+      (SwiftPacing r.image r.values.loaded r.values.timed))
 
 /-- The bodies of the nine arms in a run with Swift. Five are those of a run without it. -/
 noncomputable def swiftBodies (r : Setting HeapT M A Y) : model.TransitionHandler → Body Rows

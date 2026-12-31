@@ -58,7 +58,8 @@ structure Source (im : Image) (n : image.NodeDescriptor) (s : image.HostState)
   host : n.kind = .Host
   slot : im.host_states.val[n.state_slot.val]? = some s
   member : g ∈ s.generators.val
-  tcp : ∃ t, g.kind = .Tcp t
+  /-- It waits for the answer to this attempt. -/
+  tcp : ∃ t e, g.kind = .Tcp t ∧ g.next_emission.status = .Blocked ∧ t.active_timer = some e ∧ (e.attempt = p ∨ t.last_attempt = p)
   owner : n.id.val = p.val % im.nodes.val.length
   issued : p.val / im.nodes.val.length < s.next_payload_seq.val
 
@@ -80,7 +81,11 @@ theorem reservations (checked : Checked im) (attempted : Attempted im) (u : Unst
     have awake := released u ms at' kind holds
     obtain ⟨n, mn, host, slot⟩ := host_of hosts ms
     obtain ⟨nodes, eq⟩ : ∃ v : U64, v.val = im.nodes.val.length := ⟨UScalar.cast .U64 im.nodes.len, by simp⟩
-    obtain ⟨e, ok'⟩ := (attempted n mn host s slot i g t at' kind nodes eq).2 status awake
+    rcases (attempted n mn host s slot i g t at' kind nodes eq).2 status awake with paced | ⟨e, ok'⟩
+    · obtain ⟨zero, none'⟩ := paced.idle
+      rcases holds with ⟨some', _⟩ | ⟨_, active, _⟩
+      · exact absurd (congrArg UScalar.val zero) some'
+      · cases none'.symm.trans active
     obtain ⟨active, one, two⟩ := attempts_read ok'
     have which : e.attempt = p ∨ t.last_attempt = p := by
       rcases holds with ⟨_, id⟩ | ⟨e', found, id⟩
@@ -94,12 +99,12 @@ theorem reservations (checked : Checked im) (attempted : Attempted im) (u : Unst
         core.cmp.impls.PartialEqU64.eq] using packets q mq id
     · have low : n.id.val < nodes.val := by rw [eq]; exact (List.getElem?_eq_some_iff.mp (placing.at' mn)).1
       have alloc : validate.senders.allocated p n.id nodes s.next_payload_seq = ok true := by
-        rcases which with rfl | rfl
+        rcases id which with rfl | rfl
         · exact one
         · exact two
       obtain ⟨owner, below⟩ := Check.allocated alloc low
       rw [eq] at owner below
-      exact ⟨mn, host, slot, mg, ⟨t, kind⟩, owner.symm, below⟩
+      exact ⟨mn, host, slot, mg, ⟨t, e, kind, status, active, which⟩, owner.symm, below⟩
   refine ⟨fun a b => calls.unique (read a).1 (read b).1, ?_, ?_⟩
   · intro f p claim q mq id
     subst p

@@ -158,4 +158,18 @@ theorem installs_line {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} 
   change states'.val[_]? = _
   rw [set', List.getElem?_set_self (List.getElem?_eq_some_iff.mp at1).1]
 
+/-- New packets without a record change nothing of what the queue shows. -/
+theorem shown_joined {α : Type} {old new : List Nat} {ps : List RustTime.image.PacketDescriptor} (f : Nat → Option α)
+    (perm : new.Perm (old ++ ps.map (·.id.val))) (blank : ∀ p ∈ ps, f p.id.val = none) :
+    (fun p => if p ∈ new then f p else none) = fun p => if p ∈ old then f p else none := by
+  funext p
+  by_cases was : p ∈ old
+  · rw [ite_eq_left was, ite_eq_left (perm.mem_iff.mpr (List.mem_append_left _ was))]
+  · rw [ite_eq_right was]
+    split
+    · rename_i now
+      obtain ⟨r, is, rfl⟩ := List.mem_map.mp ((List.mem_append.mp (perm.mem_iff.mp now)).resolve_left was)
+      exact blank r is
+    · rfl
+
 end DispatchProof.HostArm

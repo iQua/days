@@ -66,23 +66,37 @@ def sacked (table : image.TcpReceivers) (flow : event.FlowId) (sender : Bool) : 
 @[simp] theorem sacked_withoutOptions (table : image.TcpReceivers) (flow : event.FlowId) (sender : Bool) :
     sacked (withoutOptions table) flow sender = sacked table flow sender := by cases table <;> rfl
 
-/-- The scoreboards of the senders of a host. -/
-abbrev Scores := Option (alloc.collections.btree.map.BTreeMap event.FlowId sack.SackSender alloc.alloc.Global)
+/-- What a host keeps of its TCP senders beside their generators: the scoreboards, and the rows of those with BBR. -/
+structure SenderTables where
+  senders : alloc.collections.btree.map.BTreeMap event.FlowId sack.SackSender alloc.alloc.Global
+  bbr : Option image.BbrHost
 
-/-- The scoreboards in the side tables of a host. -/
+/-- The tables of a host without SACK are absent. -/
+abbrev Scores := Option SenderTables
+
+/-- The rows of the senders in the side tables of a host. -/
 def scores : image.TcpReceivers → Scores
   | .Plain _ => none
-  | .WithSack table => some table.senders
+  | .WithSack table => some ⟨table.senders, table.bbr⟩
 
-/-- Side tables that hold these scoreboards and nothing else. -/
+/-- Side tables that hold these rows and nothing else. -/
 def scored : Scores → image.TcpReceivers
   | none => .Plain (Slice.from [] (by scalar_tac))
-  | some senders => .WithSack { rows := Slice.from [] (by scalar_tac), senders := senders, receivers := ⟨[]⟩, live := ⟨[]⟩ }
+  | some t => .WithSack { rows := Slice.from [] (by scalar_tac), senders := t.senders, receivers := ⟨[]⟩, live := ⟨[]⟩, bbr := t.bbr }
 
-/-- The side tables of a host with other scoreboards. -/
+/-- The side tables of a host with other rows of the senders. -/
 def rescored (o : Scores) : image.TcpReceivers → image.TcpReceivers
   | .Plain rows => .Plain rows
-  | .WithSack table => .WithSack { table with senders := o.getD table.senders }
+  | .WithSack table => .WithSack { table with
+      senders := (o.map (·.senders)).getD table.senders
+      bbr := (o.map (·.bbr)).getD table.bbr }
+
+/-- The senders with BBR and the packets of their departure events. No call changes them. -/
+def tickersOf (o : Scores) : List (event.FlowId × event.PayloadId) :=
+  (((o.bind (·.bbr)).map fun host => host.senders.entries.map fun e => (e.1, e.2.token))).getD []
+
+/-- The flow is a sender with BBR. -/
+def WithBbr (o : Scores) (flow : event.FlowId) : Prop := ∃ e ∈ tickersOf o, e.1 = flow
 
 @[simp] theorem scores_scored (o : Scores) : scores (scored o) = o := by cases o <;> rfl
 

@@ -37,6 +37,15 @@ def Tokens (im : Image) : Prop :=
     ∃ d ∈ im.initial_packets.val, d.id = p ∧ d.flow = g.flow ∧ kindOf d.kind = .rocePacingTimer ∧
       ∀ h, g.kind = .Falcon h → d.kind = .FalconPacingTimer
 
+/-- **The packets of the departure events.** -/
+structure Ticking (im : Image) : Prop where
+  /-- The image has the packet of each sender with BBR (`validate::bbr::sender`). -/
+  named : ∀ s ∈ im.host_states.val, ∀ e ∈ HostArm.tickersOf (HostArm.scores s.tcp_receivers),
+    ∃ d ∈ im.initial_packets.val, d.id = e.2 ∧ d.flow = e.1 ∧ d.kind = .TcpPacingTimer
+  /-- Each such packet belongs to a sender (`owned` in `validate_packets_and_derive_delays`). -/
+  owners : ∀ d ∈ im.initial_packets.val, d.kind = .TcpPacingTimer →
+    ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, g.flow = d.flow → (d.flow, d.id) ∈ HostArm.tickersOf (HostArm.scores s.tcp_receivers)
+
 /-- **The validator found the flow of each sender**, at the host with the sender. -/
 def Sends (im : Image) : Prop :=
   ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s, im.host_states.val[d.state_slot.val]? = some s →

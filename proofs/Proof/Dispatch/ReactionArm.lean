@@ -209,6 +209,7 @@ private theorem Preserved.renewed {indices : List stage_index.HostStageSlot} {le
     (fun old => by
       simp only [row, erase, scores_withoutOptions, list, table] at old ⊢
       exact Boarded.write old at' P.fixed fun t kind => absurd kind (P.pair t)) (.of stages) (.still (congrArg (·.val) stages) rfl)
+    (by simp only [row, erase, scores_withoutOptions, table])
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : RustTime.image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
     rw [list]
@@ -358,10 +359,18 @@ theorem reactions {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
       exact card.2 _ ((R.linked.turns _).trans turns)
   have renewed := P.toPreserved.renewed (sentBits := sentBits) R.generator gens sel (by rw [← same]; exact P.receivers) (by rw [← same]; rfl) (by rw [← same]; rfl) carded
   have counted1 : ∀ g ∈ s'.generators.val, Counted s'.roce_selective g := renewed.counted counted0
+  have unreleased1 : Unreleased (scores s'.tcp_receivers) s'.generators.val s'.stages.val := by
+    have := renewed.unreleased
+    simp only [row, erase, scores_withoutOptions] at this
+    exact this (at_host still.unreleased R.host)
+  have agrees1 : Boarded s'.generators.val (scores s'.tcp_receivers) := by
+    have := renewed.boarded
+    simp only [row, erase, scores_withoutOptions] at this
+    exact this (at_host still.boarded R.host)
   -- The stages that start after the reaction.
   obtain ⟨c, ms, q, last', step, T⟩ := followed
     (Q.call.supplied (supplied_start mem kindN begin'.nodes begin'.small begin'.lone sync still R.host R.index) index1 senders rfl
-      counted1 (renewed.unreleased (show Unreleased s.generators.val s.stages.val from at_host still.unreleased R.host)) keyed_none
+      counted1 unreleased1 agrees1 keyed_none
       (by simp)) own host1 index1 follow
   replace T := T.released how still R.host senders (Q.call.paths.choosing still.choosing) Q.call.net
   have rest : (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s').rest =

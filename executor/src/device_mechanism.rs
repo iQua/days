@@ -9,7 +9,7 @@
 //! pair's receiver state. Words `4..=6` stay zero for the TCP receive-range compaction pass.
 
 pub(crate) use crate::kernel_modules::{
-    MECHANISM_CREDIT, MECHANISM_FALCON, MECHANISM_HPCC, MECHANISM_MARK_AT_DEPARTURE,
+    MECHANISM_BBR, MECHANISM_CREDIT, MECHANISM_FALCON, MECHANISM_HPCC, MECHANISM_MARK_AT_DEPARTURE,
     MECHANISM_NSCC, MECHANISM_PLB, MECHANISM_ROCE_SELECTIVE, MECHANISM_SPRAY, MECHANISM_SWIFT,
     MECHANISM_TCP_SACK, MECHANISM_TRIM,
 };
@@ -61,8 +61,11 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
     // Separate presence checks would scan the whole image again on plain runs.
     let mut flags = 0;
     for state in &image.host_states {
-        if state.tcp_receivers.sack().is_some() {
+        if let Some(table) = state.tcp_receivers.sack() {
             flags |= MECHANISM_TCP_SACK;
+            if table.bbr.is_some() {
+                flags |= MECHANISM_BBR;
+            }
         }
         if let Some(control) = state.pfc.as_deref() {
             if control.has_credit() {
@@ -143,6 +146,7 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
             | PacketKind::FalconNack(_)
             | PacketKind::FalconPacingTimer
             | PacketKind::FalconAckTimer => MECHANISM_FALCON,
+            PacketKind::TcpPacingTimer => MECHANISM_BBR,
             // The host's stage table already sets `MECHANISM_STAGES` for a stage notification.
             PacketKind::StageNotify => 0,
             PacketKind::Data
@@ -1441,6 +1445,12 @@ pub(crate) fn queue_pair_tokens(
         })
         .filter_map(|payload| initial_by_payload.get(&payload).copied())
         .collect();
+    let bbr = image
+        .host_states
+        .iter()
+        .filter_map(|state| state.tcp_receivers.sack()?.bbr.as_deref())
+        .flat_map(|host| host.senders.values());
+    tokens.extend(bbr.filter_map(|sender| initial_by_payload.get(&sender.token).copied()));
     tokens.extend(
         image
             .host_states

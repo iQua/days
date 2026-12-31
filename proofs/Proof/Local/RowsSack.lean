@@ -64,9 +64,4 @@ set_option maxHeartbeats 1600000 in
   unfold attach_sack
   walk
 
-@[agree] theorem host_activate_wrapped_stage {node : image.NodeDescriptor} {parent : event.Event} {flow : event.FlowId} (O : Owing R g k) :
-    Follow (Steps fun a b x y => a = b ∧ Owing R x y) (scalar.host.TransitionState.activate_wrapped_stage g node parent flow) (scalar.host.TransitionState.activate_wrapped_stage k node parent flow) := by
-  unfold scalar.host.TransitionState.activate_wrapped_stage
-  walk
-
 end LocalProof.Rows

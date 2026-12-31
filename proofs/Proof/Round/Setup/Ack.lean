@@ -1,10 +1,11 @@
 import Proof.Round.Setup.Lists
 import Proof.Falcon.Ends
 
-/-! # Finding the receiver of a Falcon timer in the loader
+/-! # Finding the receiver of a Falcon timer and the sender of a BBR token in the loader
 
 The first test looks for any Falcon table. The scan over flows then reads the
-receiver in the host state of each target. Neither test reads the sender. -/
+receiver in the host state of each target. Neither test reads the sender.
+For BBR the test looks for any table of BBR, and the scan reads the row of each flow. -/
 
 namespace SetupProof
 
@@ -94,5 +95,49 @@ theorem ack_read {k : Usize} {f : event.FlowId} {q : event.PayloadId} :
   | some e =>
     simp only [FalconProof.read, bind_ok, Option.bind_some]
     cases entry f e.receivers.entries <;> simp
+
+/-! ## The token of departure events -/
+
+/-- The row of a flow is in a table of BBR, so the loader scans the flows. -/
+theorem scans_departures (host : s ∈ im.host_states.val) {table : image.SackHost} (mode : s.tcp_receivers = .WithSack table)
+    (has : table.bbr ≠ none) : im.has_bbr = ok true := by
+  obtain ⟨k, at'⟩ := List.getElem?_of_mem host
+  obtain ⟨low, slot⟩ := List.getElem?_eq_some_iff.mp at'
+  have loop (n : Nat) : ∀ (i : Usize), i.val ≤ k → k - i.val = n → im.has_bbr_loop i = ok true := by
+    induction n using Nat.strongRecOn with
+    | _ n ih =>
+      intro i before left
+      have inside : i.val < im.host_states.val.length := by omega
+      have more : i.val ≠ k → (do let j ← i + 1#usize; im.has_bbr_loop j) = ok true := fun ne => by
+        have max : im.host_states.val.length ≤ Usize.max := by simp
+        obtain ⟨j, step, val⟩ := succ_usize i (by omega)
+        rw [step, bind_ok]
+        exact ih _ (by omega) j (by omega) rfl
+      rw [image.SimulationImage.has_bbr_loop, ite_eq_left (by simpa using inside), vindex _ _ inside, bind_ok]
+      by_cases eq : i.val = k
+      · have here : im.host_states.val[i.val] = s := by simpa [eq] using slot
+        obtain ⟨b, is⟩ := Option.ne_none_iff_exists'.mp has
+        simp [here, image.TcpReceivers.sack, mode, is]
+      · cases seen : im.host_states.val[i.val].tcp_receivers with
+        | Plain _ => simp only [image.TcpReceivers.sack, seen, bind_ok]; exact more eq
+        | WithSack t =>
+          simp only [image.TcpReceivers.sack, seen, bind_ok]
+          split
+          · rfl
+          · exact more eq
+  exact loop _ 0#usize (by simp) rfl
+
+/-- The scan reads the row of the flow. -/
+theorem departure_read {f : event.FlowId} {q : event.PayloadId} :
+    cpu.start.departure_token im f = ok (some q) ↔ ∃ row, im.bbr_sender f = ok (some row) ∧ row.token = q := by
+  unfold cpu.start.departure_token
+  constructor
+  · intro run
+    obtain ⟨o, read, run⟩ := DispatchProof.Start.bound run
+    cases o with
+    | none => cases same run
+    | some row => exact ⟨row, read, Option.some.inj (same run)⟩
+  · rintro ⟨row, read, rfl⟩
+    rw [read]; simp only [bind_ok]
 
 end SetupProof

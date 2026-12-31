@@ -36,11 +36,13 @@ variable {F : Moving} {W : Way} {g k : State} {l : Option image.HostPfcState}
   unfold scalar.host.TransitionState.host_preloaded_packet_arrival
   walk
 
+set_option maxHeartbeats 1600000 in
 @[agree] theorem host_host_tcp_initial_send_follow {node : image.NodeDescriptor} {parent : event.Event} {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {generator_index : Std.Usize} {children : alloc.vec.Vec event.Event} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.host_tcp_initial_send false g node parent packet header generator_index children) (scalar.host.TransitionState.host_tcp_initial_send false k node parent packet header generator_index children) := by
   unfold scalar.host.TransitionState.host_tcp_initial_send
   walk
 
+set_option maxHeartbeats 1600000 in
 @[agree] theorem host_host_packet_arrival_follow {node : image.NodeDescriptor} {parent : event.Event} {children : alloc.vec.Vec event.Event} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.host_packet_arrival false g node parent children) (scalar.host.TransitionState.host_packet_arrival false k node parent children) := by
   unfold scalar.host.TransitionState.host_packet_arrival

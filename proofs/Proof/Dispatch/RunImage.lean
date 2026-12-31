@@ -20,7 +20,8 @@ only the nodes of a model image (`values_of_nodes`).
 * `runImage_tokens`: each timer token of the model is loaded at the start.
 
 A host pins its timer tokens and the packets that go nowhere (`Loose`): the store has them for the whole
-run. `tcpAttempt` stays empty. So the model lists each stored packet that a timer has, as the engine does. -/
+run. `tcpAttempt` has the first octet of each data packet of a sender with BBR: the rule for a departure compares it with SND.UNA. No
+departure event carries such a packet. So the model lists each stored packet that a timer has, as the engine does. -/
 
 namespace DispatchProof.Start
 
@@ -77,6 +78,13 @@ noncomputable def pinsOf (im : Image) (id : Nat) : List Nat :=
   | some ⟨_, .host, slot⟩ => ((im.host_states.val[slot]?).elim [] fun s => (s.generators.val.filterMap tokenOf).map (·.val)) ++
       ((imported im).filter fun d => Loose im d).map (·.id.val)
   | _ => []
+
+/-- **The first octet of a data packet of a sender with BBR**, from the packet as the run stores it first. -/
+noncomputable def attemptOf (im : Image) (identity : Nat → Option SwitchArm.Facts) (p : Nat) : Option Nat :=
+  open Classical in
+  (identity p).bind fun t =>
+    if t.kind = .data ∧ ∃ s ∈ im.host_states.val, HostArm.WithBbr (HostArm.scores s.tcp_receivers) t.flow then
+      t.edge.map (· - t.size.val) else none
 
 /-- **The sent TCP segments of a host**, from the last flow and the last sequence down. At a cut the engine
     lists them in this order and keeps the first one of an id. -/
@@ -141,6 +149,7 @@ noncomputable def wholeImage (sides : Sides) (values : Values) (im : Image) (x�
       armedTimers := HostArm.armedTimers
       tickSenders := HostArm.tickSenders im
       tcpSegments := fun _ => sentAt
+      tcpAttempt := attemptOf im values.identity
       markAtDeparture := departs im }
 
 /-- **The model image of the run** that starts in `x₀` with the image `im`. A packet is cut where the log of
@@ -167,6 +176,26 @@ theorem runImage_listed : HostArm.Listed (runImage sides values im x₀) values.
 theorem runImage_armed : (runImage sides values im x₀).armedTimers = HostArm.armedTimers := rfl
 
 theorem runImage_ticks : (runImage sides values im x₀).tickSenders = HostArm.tickSenders im := rfl
+
+/-- A packet of BBR has the first octet that its header had. -/
+theorem runImage_attempt {p : Nat} {t : SwitchArm.Facts} (known : values.identity p = some t) (kind : t.kind = .data)
+    {s : image.HostState} (host : s ∈ im.host_states.val) (paced : HostArm.WithBbr (HostArm.scores s.tcp_receivers) t.flow) :
+    (runImage sides values im x₀).tcpAttempt p = t.edge.map (· - t.size.val) := by
+  change attemptOf im values.identity p = _
+  unfold attemptOf
+  rw [known, Option.bind_some]
+  exact ite_eq_left ⟨kind, s, host, paced⟩
+
+/-- An attempt of the model is a data packet of the run. -/
+theorem runImage_attempted {p n : Nat} (some' : (runImage sides values im x₀).tcpAttempt p = some n) :
+    ∃ t, values.identity p = some t ∧ t.kind = .data ∧ t.edge ≠ none := by
+  change attemptOf im values.identity p = _ at some'
+  unfold attemptOf at some'
+  obtain ⟨t, known, is⟩ := Option.bind_eq_some_iff.mp some'
+  split at is
+  · rename_i has
+    exact ⟨t, known, has.1, fun none' => by rw [none'] at is; cases is⟩
+  · cases is
 
 theorem runImage_id (p : Nat) : ((runImage sides values im x₀).packetIdentity p).id = p := by
   change (packetOf values.identity p (savedData im p)).id = p

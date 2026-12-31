@@ -80,6 +80,11 @@ empty for simulate-and-check`, exit code 2), so files from an earlier run can ne
 in place of this run's nor be overwritten. `--mode check-only` re-checks an existing log
 directory without rerunning the simulator; see [`leanguard-run`](/docs/reference/cli/leanguard-run).
 
+The runner certifies nothing in a run with TCP selective acknowledgements or BBR once such a
+sender has received an ACK or has started its retransmission timer a second time. It stops with
+`LeanGuard's TCP certificate does not support SACK recovery` or `LeanGuard's TCP certificate does
+not support BBR` and writes no certificate CSV, not even for the queues or for other flows.
+
 ## Run checkers directly
 
 After the build above, run these commands from `lean/`:
@@ -613,6 +618,9 @@ Limits of witness replay:
   the routing policy. The trace files of a Falcon run have no rows of the Falcon transport, and
   `collective_events.csv` is left out if a collective stage uses Falcon. The queue certificates still
   check its packets.
+- **No SACK or BBR transport.** `leanguard-run --witness-checker` accepts no run with TCP
+  selective acknowledgements or BBR flows. It stops when it compiles the run, with `ECMP manifest
+  export does not support SACK` or `ECMP manifest export does not support BBR`.
 - **History.** A suffix without its prefix cannot establish earlier sends or credits; keep the
   prefix from time zero.
 

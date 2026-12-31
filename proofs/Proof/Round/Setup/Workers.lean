@@ -79,8 +79,8 @@ section
 variable {HeapT A Y D : Type} [Ord D] {c : Containers HeapT D A} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT D Start.State)} {mode : scalar.ObservationMode}
 
 /-- **The multicore engine from its loader to its end gives the state of the serial engine**, for an image that the validator accepted. The coordinator calls `share_all`
-    and deals the slots to `n` workers. Worker `w` gets the shares of the slots `mine w` and opens the LPs `parts w`. `y` reads the state of each LP. The rounds start from these states, and the LPs pin the packets that the loader pinned. The other premises are those of `accepted_multicore`. `ordered` is a fact about the type of a table of SACK blocks (`SackOrdered`). -/
-theorem loaded_multicore (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : SackOrdered im)
+    and deals the slots to `n` workers. Worker `w` gets the shares of the slots `mine w` and opens the LPs `parts w`. `y` reads the state of each LP. The rounds start from these states, and the LPs pin the packets that the loader pinned. The other premises are those of `accepted_multicore`. -/
+theorem loaded_multicore (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last')
     -- the serial engine
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
     (o : Start.Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t) (tables : Accept.Tables' last' t)
@@ -109,7 +109,7 @@ theorem loaded_multicore (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last') (o
     V.spare_iff (l := Start.first HPCC SPRAY TRIM c d sides im x log) start Start.first_whole mem
   obtain ⟨_, L⟩ := built (node_ids a) every share all deals starts gives opens
   obtain ⟨⟨it, resident, segments, locals, handed⟩, _⟩ := started a stays L reads
-  exact accepted_multicore a ordered new o tables ops startup calls memory locals handed full least ends rounds
+  exact accepted_multicore a new o tables ops startup calls memory locals handed full least ends rounds
 
 end
 

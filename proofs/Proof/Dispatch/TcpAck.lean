@@ -326,7 +326,7 @@ macro "ack_tail" run:ident mid:ident x:ident store:ident whole:ident node:ident 
       rw [slots, List.set_set] at slots1
       obtain ⟨l, cs, rs, cleared, cancels, after⟩ := ends $run
       refine ⟨w, _, s, i, { b with port := b0.port }, position, g, g', note,
-        done { b with port := b0.port } state1 slots1 (Eq.trans R.form form) ?_ (keys keyed_none) (K.port _ _) cleared cancels, after⟩
+        done { b with port := b0.port } state1 slots1 (Eq.trans R.form form) ?_ (keys keyed_none) (K.port _ _ rfl K.tickers.symm) cleared cancels, after⟩
       have ended := PairEnds.port step' b0.port
       simp only [lastAck, completed, some', if_true, Option.map_some, PairStep]
       rw [← net]

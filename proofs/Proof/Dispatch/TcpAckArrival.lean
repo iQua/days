@@ -99,20 +99,6 @@ theorem tcp_sender {DCTCP : Bool} {node : event.NodeId} {key : event.EventKey} {
   | Tcp t => exact ⟨t, rfl⟩
   | _ => simp [kind] at run
 
-/-- New packets without a record change nothing of what the queue shows. -/
-theorem shown_joined {α : Type} {old new : List Nat} {ps : List RustTime.image.PacketDescriptor} (f : Nat → Option α)
-    (perm : new.Perm (old ++ ps.map (·.id.val))) (blank : ∀ p ∈ ps, f p.id.val = none) :
-    (fun p => if p ∈ new then f p else none) = fun p => if p ∈ old then f p else none := by
-  funext p
-  by_cases was : p ∈ old
-  · rw [ite_eq_left was, ite_eq_left (perm.mem_iff.mpr (List.mem_append_left _ was))]
-  · rw [ite_eq_right was]
-    split
-    · rename_i now
-      obtain ⟨r, is, rfl⟩ := List.mem_map.mp ((List.mem_append.mp (perm.mem_iff.mp now)).resolve_left was)
-      exact blank r is
-    · rfl
-
 /-- The private state of a host after a call that rewrote one sender and the ledger of its flow. -/
 theorem rest_after {indices : List stage_index.HostStageSlot} {ledger ledger' : Ledger} {net : RustTime.image.SimulationImage}
     {slot : Nat} {s s' : RustTime.image.HostState} (queue : SwitchArm.shown (s'.queue.contents.map (·.val)) (recordsOf s'.pfc) =
@@ -307,11 +293,16 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
       · obtain rfl : u = t0 := by simpa using is.symm.trans kind0
         have := unsent.2 _ kind1
         rwa [H.step.frame.next] at this
+  have bare : Unboarded (scores s.tcp_receivers) g.flow := mine ▸ unsacked_sender (unlisted s hostX)
+  have free := (at_host still.boarded hostX).free sender kind0 bare
+  have agreed : Boarded s.generators.val (scores s.tcp_receivers) → Boarded s'.generators.val (scores s'.tcp_receivers) := fun old => by
+    rw [tables, writes]
+    exact Boarded.write old C.generator (fixed2.trans fixed1) fun _ _ => .inr bare
   have K1 := Keeps'.sender (sel := s.roce_selective) (b := boardOf x s i noCauses) C.generator fixed1
-    (fun idle => (H.idle counts idle).1) (fun _ => counted1) (fun _ _ unsent => (H.unsent counts unsent).1) (standing_plain fixed1 (by rw [grid, kind0]))
+    (fun idle => (H.idle counts idle).1) (fun _ => counted1) (fun _ _ => .plain free kept fun unsent => (H.unsent counts unsent).1) (standing_plain fixed1 (by rw [grid, kind0]))
   have senders1 : b.senders = s.generators.set position g' := C.ended.senders
   have K2 := Keeps'.sender (sel := s.roce_selective) (b := b) (position := position) (g := g') (g' := g2) (by rw [senders1]; exact there1) fixed2
-    (fun idle => idle2 (asks_not.1 idle) ▸ idle) (fun _ => counted2) (fun t is unsent => idle2 (asks_not.2 ⟨t, is⟩ unsent) ▸ unsent) (standing_plain fixed2 (by rw [grid, kind1]))
+    (fun idle => idle2 (asks_not.1 idle) ▸ idle) (fun _ => counted2) (fun t is => .plain (by unfold WithBbr; rw [C.keeps.tickers, kept]; exact free) flow2 fun unsent => idle2 (asks_not.2 ⟨t, is⟩ unsent) ▸ unsent) (standing_plain fixed2 (by rw [grid, kind1]))
   -- The acknowledgment keeps the ids of the sender issued, and so does its plan.
   have issued2 : IdsIssued x.image.nodes.val.length s.next_payload_seq.val g → IdsIssued x.image.nodes.val.length s'.next_payload_seq.val g2 := by
     intro old
@@ -327,14 +318,15 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
     exact alloc.vec.Vec.ext _ _ (by simp only [alloc.vec.Vec.set_val_eq, List.set_set])
   have stages2 : s'.stages = b.stages := by rw [shape]
   have K : Keeps' s.roce_selective (boardOf x s i noCauses) (boardOf y1 s' i' b.causes) :=
-    (K1.trans (C.keeps.trans K2)).alike ⟨rfl, rfl, rfl⟩ ⟨senders2, stages2, rfl⟩
+    (K1.trans (C.keeps.trans K2)).alike ⟨rfl, rfl, rfl, rfl⟩
+      ⟨senders2, stages2, rfl, (show tickersOf (scores s'.tcp_receivers) = _ by rw [tables]; exact C.keeps.tickers.symm)⟩
   have fixed : s'.generators.val.map fixedOf = s.generators.val.map fixedOf := K.fixed
   have host1 : (states y1.hosts)[n.state_slot.val]? = some s' := by
     rw [O.moved.hosts, List.getElem?_set_self (List.getElem?_eq_some_iff.mp hostX).1]
   have index1 : (indices y1.hosts)[n.state_slot.val]? = some i' := by
     rw [O.moved.slots, List.getElem?_set_self (List.getElem?_eq_some_iff.mp C.slot).1]
   have supplied := (supplied_start mem hostKind begin'.nodes begin'.small begin'.lone sync still hostX C.slot).moved O.moved O.holds.store sel K
-    C.keyed O.sorted fun o waits home => by
+    (agreed (at_host still.boarded hostX)) C.keyed O.sorted fun o waits home => by
       rcases List.mem_append.mp (perm.mem_iff.mp (List.mem_map_of_mem (f := fun o : event.PayloadId => o.val) waits)) with was | new
       · obtain ⟨o', waits', eq⟩ := List.mem_map.mp was
         rw [← eq] at home ⊢
@@ -447,7 +439,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
     O.writes (fun o is => ?_) ?_ ?_ O.timers
     (fun news {_ _ _ _} _ => feedback_starts once armed hostKind owner call (flow := g.flow.val) feedback (by rw [flowOf, mine])
       (host_state mem hostKind sync hostX) does (own ▸ T.begins) T.recovery T.timers (by rw [T.port]; exact news) (T.sole distinct1)
-      (fun entry inside => flow3 ▸ T.begun distinct1 own2 kind2 over entry inside) ?_ (fun seq => HostExchange.ordinary
+      (fun entry inside => flow3 ▸ T.begun distinct1 own2 kind2 over (by rw [tables, flow3]; exact free) entry inside) ?_ (fun seq => HostExchange.ordinary
         (begin'.ordinary.here still inside sender (by simp [fixedOf, kind0, Transport.isFalcon])) ?_) fun some' => now.trans (by rw [(over some').2]; rfl))
     minted (fun p is => sized _ (Segments.fits still single hostX logs p is)) (by simp) (by simp) (fun m _ p => .inl ?_) ?_
     (ends := some .Feedback) (logged := ⟨e, stored, O.books⟩) (now := issues_due)
@@ -458,10 +450,8 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
       exact ⟨own.symm, .inr (.inr rfl)⟩
     · obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp is)
       exact ⟨own.symm, .inl rfl⟩
-  · refine Keeps'.renewed (x := x) (port := (boardOf x s i noCauses).port) K C.slot index1 rfl rfl (by rw [sel]; exact .refl _) (by rw [shape]; rfl) ⟨by rw [shape], fun _ => by rw [shape]⟩ (ids := fun old k inside => ?_)
-      (agreed := fun old => by
-        rw [tables, writes]
-        exact Boarded.write old C.generator (fixed2.trans fixed1) fun _ _ => .inr (mine ▸ unsacked_sender (unlisted s hostX)))
+  · refine Keeps'.renewed (x := x) K rfl C.slot index1 rfl rfl (by rw [sel]; exact .refl _) (by rw [shape]; rfl) ⟨by rw [shape], fun _ => by rw [shape]⟩ (ids := fun old k inside => ?_)
+      (agreed := agreed)
     rw [show s'.generators.val = _ from writes] at inside
     rcases List.mem_or_eq_of_mem_set inside with there | rfl
     · exact (old k there).later O.grows

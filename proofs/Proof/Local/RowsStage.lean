@@ -1,4 +1,4 @@
-import Proof.Local.RowsSack
+import Proof.Local.RowsBbr
 
 /-! # Installing TCP attempts and starting stages -/
 
@@ -22,6 +22,18 @@ local notation "batch" => scalar.TransitionState.Insts.Days_executorScalarStageB
     Follow (Steps fun a b x y => a = b ∧ Side R x y)
       (scalar.host.TransitionState.install_tcp_attempts S g node parent plan children) (scalar.host.TransitionState.install_tcp_attempts S k node parent plan children) := by
   unfold scalar.host.TransitionState.install_tcp_attempts scalar.tcp.publish
+  walk
+
+@[agree] theorem install_bbr {step} (O : Owing R g k) :
+    Follow (Steps fun a b x y => a = b ∧ Side R x y)
+      (scalar.host.bbr.TransitionState.install_bbr S g node parent step children) (scalar.host.bbr.TransitionState.install_bbr S k node parent step children) := by
+  unfold scalar.host.bbr.TransitionState.install_bbr
+  walk
+
+@[agree] theorem host_bbr {flow input} (O : Owing R g k) (visible : Heard (R.host (home node).val false) input) :
+    Follow (Steps fun a b x y => a = b ∧ Side R x y)
+      (scalar.host.bbr.TransitionState.host_bbr S g node parent flow input children) (scalar.host.bbr.TransitionState.host_bbr S k node parent flow input children) := by
+  unfold scalar.host.bbr.TransitionState.host_bbr
   walk
 
 @[agree] theorem ready {w} (O : Owing R g k) :

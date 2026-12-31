@@ -1,6 +1,7 @@
 import Proof.Dispatch.OnSpec.HostStands
 import Proof.Dispatch.StageIndexed
 import Proof.Dispatch.StageStarts
+import Proof.Dispatch.BbrFirst
 import Proof.Dispatch.SackBoards
 import Proof.Dispatch.TcpPrepared
 import Proof.Dispatch.TcpAckSpec
@@ -70,15 +71,15 @@ inductive Launches (net : image.SimulationImage) (node : event.NodeId) (now : U6
       (queue : port'.queue = line now port.queue ps.val) (busy : port'.busy = port.busy)
       (wakes : ready.map (·.val) = TcpTimeout.wakes port.busy port.wake port'.queue.1) (wake : port'.wake = (port.wake || ready.isSome))
       (sourced : port'.sourced.val = port.sourced.val + TcpProof.Host.attempts q none true)
-      (records : scalar.tcp.record_attempts TcpSend.ledger port.sent ps.deref = ok (.Ok (), port'.sent))
+      (records : scalar.tcp.record_attempts TcpSend.ledger port.sent ps.deref = ok (.Ok (), port'.sent)) (free : ¬WithBbr port.boards g.flow)
       (off : sacked (scored port.boards) g.flow true = false) (keeps : port'.boards = port.boards) :
       Launches net node now sel g s next port
-        (windowOf node g.flow now (TcpProof.Host.planned g (TcpProof.Host.armed u timer) emitted false) next' ps.val timer ready) port'
+        (windowOf node g.flow now (TcpProof.Host.planned g (TcpProof.Host.armed u timer) emitted false) next' ps.val timer ready none) port'
   /-- A sender with a scoreboard fills its first window without writing the plain ledger. The step gives
       every segment and the clock. Agreement and the idle clock at an unreleased stage give the full SACK rule. -/
   | sack {nodes next' : U64} {g' : image.FlowGeneratorState} {q mid u : image.TcpGenerator} {zs : List RustTime.sack.Segment}
       {step : scalar.sack.Step} {ready : Option event.PayloadId} {port' : TcpBurst.Port}
-      (on : sacked (scored port.boards) g.flow true = true) (count : nodes.val = net.nodes.val.length)
+      (on : sacked (scored port.boards) g.flow true = true) (free : ¬WithBbr port.boards g.flow) (count : nodes.val = net.nodes.val.length)
       (began : TcpTimeout.Begun ⟨node, nodes, g.flow, now⟩ (TcpTimeout.lone g next port.sourced port.boards)
         (TcpTimeout.lone g' next' port'.sourced port'.boards) 0#usize step g g' q mid u zs)
       (queue : port'.queue = line now port.queue step.plan.packets.val) (busy : port'.busy = port.busy)
@@ -90,7 +91,20 @@ inductive Launches (net : image.SimulationImage) (node : event.NodeId) (now : U6
           Sack.StepInputs ⟨node, nodes, g.flow, now⟩ (TcpTimeout.lone g next port.sourced port.boards) 0#usize .Start rows none ∧
           Sack.Written ⟨node, nodes, g.flow, now⟩ (TcpTimeout.lone g next port.sourced port.boards) 0#usize .Start rows none step
             (TcpTimeout.lone g' next' port'.sourced port'.boards) o kept) :
-      Launches net node now sel g s next port (windowOf node g.flow now g' next' step.plan.packets.val step.plan.timer ready) port'
+      Launches net node now sel g s next port (windowOf node g.flow now g' next' step.plan.packets.val step.plan.timer ready none) port'
+  /-- A sender with BBR makes its first step, which `BbrProof.Host.start_spec` relates to its specification. It hands over at most one packet,
+      its timer and the event of its next departure. -/
+  | paced {q u : TcpProof.Host.Sender} {nodes next' : U64} {g' : image.FlowGeneratorState} {step : scalar.host.bbr.Step}
+      {ready : Option event.PayloadId} {tick : Option (event.PayloadId × U64)} {port' : TcpBurst.Port} (kind : g.kind = .Tcp q)
+      (kind' : g'.kind = .Tcp u) (flow : g'.flow = g.flow) (on : WithBbr port.boards g.flow) (count : nodes.val = net.nodes.val.length)
+      (steps : scalar.host.bbr.step { node := node, nodes := nodes, flow := g.flow, now := now }
+        (TcpTimeout.lone g next port.sourced port.boards) 0#usize .Start =
+          ok (.Ok step, TcpTimeout.lone g' next' port'.sourced port'.boards))
+      (departs : step.departure = tick.map (TcpBurst.ticking node))
+      (queue : port'.queue = line now port.queue step.plan.packets.val) (busy : port'.busy = port.busy)
+      (wakes : ready.map (·.val) = TcpTimeout.wakes port.busy port.wake port'.queue.1) (wake : port'.wake = (port.wake || ready.isSome))
+      (keeps : port'.sent = port.sent) (flight : q.highest_ack.val + q.bytes_in_flight.val = q.next_sequence.val) :
+      Launches net node now sel g s next port (windowOf node g.flow now g' next' step.plan.packets.val step.plan.timer ready tick) port'
 
 /-- A start leaves the senders of the host in order. -/
 theorem Launches.stands {net : image.SimulationImage} {node : event.NodeId} {now next : U64} {sel : Option roce_selective.HostSelectiveRoceState}
@@ -117,7 +131,8 @@ theorem Launches.stands {net : image.SimulationImage} {node : event.NodeId} {now
     | pair _ stands => exact fun _ => stands
     | falcon => exact fun pair => by rcases pair with ⟨_, k⟩ | ⟨_, k⟩ | ⟨_, k⟩ <;> cases k
     | window => exact fun pair => absurd pair (Sourced.tcp (g := g) rfl).other
-    | sack _ _ began => exact fun pair => absurd pair (Sourced.tcp (g := g) began.kind').other
+    | sack _ _ _ began => exact fun pair => absurd pair (Sourced.tcp (g := g) began.kind').other
+    | paced _ kind' => exact fun pair => absurd pair (Sourced.tcp (g := g) kind').other
   refine ⟨fun there pair d => ?_, fun there pair d => ?_, fun there kind free => ?_⟩
   · rcases at_place at' there with ⟨rfl, _⟩ | ⟨_, there⟩
     · exact absurd rfl (dormant.mp d).1
@@ -207,10 +222,47 @@ theorem _root_.DispatchProof.HostArm.Counted.windowed {sel} {g : image.FlowGener
   rw [kind] at counted ⊢
   exact counted
 
+/-- The bytes in flight are those between SND.UNA and SND.NXT. All counters are in order if the sender has no BBR. A start of a sender with BBR
+    reads its own row instead. -/
+def Readied (o : Scores) (g : image.FlowGeneratorState) : Prop := ∀ t, g.kind = .Tcp t →
+  t.highest_ack.val + t.bytes_in_flight.val = t.next_sequence.val ∧ (¬WithBbr o g.flow → Counted none g)
+
+theorem Windowed.readied {o : Scores} {g : image.FlowGeneratorState} (known : Windowed g) : Readied o g := fun t kind =>
+  ⟨((TcpCounts.counted_tcp kind).mp (known t kind)).1.flight, fun _ => known t kind⟩
+
+/-- Two tables with the same flows have the same senders with BBR. -/
+theorem withBbr_iff {o o' : Scores} (same' : (tickersOf o').map (·.1) = (tickersOf o).map (·.1)) (f : event.FlowId) : WithBbr o' f ↔ WithBbr o f := by
+  have way (o : Scores) : WithBbr o f ↔ f ∈ (tickersOf o).map (·.1) := by simp [WithBbr]
+  rw [way, way, same']
+
+/-- **A first window keeps** the flow of its sender and the senders with BBR, and counters that are in order stay so. -/
+theorem _root_.DispatchProof.TcpBurst.Bursts.opens {node : event.NodeId} {count : Nat} {flow : event.FlowId} {now : U64} {g g' : image.FlowGeneratorState}
+    {next next' : U64} {p p' : TcpBurst.Port} {ps timer ready tick} (B : TcpBurst.Bursts node count flow now g g' next next' p p' ps timer ready tick)
+    (own : g.flow = flow) (known : Readied p.boards g) {t : image.TcpGenerator} (kind : g.kind = .Tcp t) :
+    g'.flow = g.flow ∧ (∃ u, g'.kind = .Tcp u) ∧ (tickersOf p'.boards).map (·.1) = (tickersOf p.boards).map (·.1) ∧ Readied p'.boards g' := by
+  subst own
+  cases B.plans with
+  | plain _ free _ _ prepares _ _ _ keeps =>
+    obtain ⟨counted, fixed⟩ := TcpCounts.prepared ((known t kind).2 free) prepares
+    exact ⟨congrArg Prod.fst fixed, tcp_fixed fixed kind, by rw [keeps], counted.windowed.readied⟩
+  | sack _ free _ _ steps =>
+    have counted := (known t kind).2 free
+    obtain ⟨_, _, _, _, S⟩ := TcpBurst.first_begun counted steps
+    obtain ⟨counted', fixed⟩ := S.counted counted
+    obtain ⟨table, senders, _, _, _, mode, _, frame⟩ := S.frame
+    have before : scores (TcpTimeout.lone g next p.sourced p.boards).tcp_receivers = some ⟨table.senders, table.bbr⟩ := by rw [mode]; rfl
+    have after : scores (TcpTimeout.lone g' next' p'.sourced p'.boards).tcp_receivers = some ⟨senders, table.bbr⟩ := by rw [frame]; rfl
+    simp only [TcpTimeout.lone, scores_scored] at before after
+    exact ⟨congrArg Prod.fst fixed, tcp_fixed fixed kind, by rw [before, after]; rfl, counted'.windowed.readied⟩
+  | paced on _ steps =>
+    obtain ⟨flow, kind', same', _⟩ := BbrCall.start_tables rfl steps
+    obtain ⟨_, is, flight, _⟩ := BbrCall.start_claims rfl kind (known t kind).1 steps
+    exact ⟨flow, kind', same', fun _ is' => ⟨by cases is.symm.trans is'; exact flight, fun free => absurd ((withBbr_iff same' _).mpr (flow ▸ on)) free⟩⟩
+
 /-- **One start of the shipped code.** -/
 theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
     {g : image.FlowGeneratorState} {s : image.CollectiveStage} {b : Board} {m : Begun} {port : TcpBurst.Port}
-    (S : HostArm.Starts net node flow now g (some (started s)) b m port) (own : g.flow = flow) (counted : Windowed g)
+    (S : HostArm.Starts net node flow now g (some (started s)) b m port) (own : g.flow = flow) (counted : Readied b.port.boards g)
     (fresh : QueuePair g → PairFresh sel g) : Launches net node now sel g s b.next b.port m port := by
   subst own
   cases S with
@@ -255,26 +307,34 @@ theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImag
         obtain ⟨starts, stands, flow, _, owned, is⟩ := (fresh pair).starts start (by simp)
         cases Option.some.inj is
         exact .pair starts stands flow owned start
-  | @window q timer ready kind B made =>
-    have T := ((TcpCounts.counted_tcp kind).mp (counted _ kind)).1
+  | @window q timer ready tick kind B made =>
+    have opened := TcpBurst.Bursts.opens B rfl counted kind
     cases B.plans with
-    | plain off count prepares packets armed records keeps =>
+    | plain off free still count prepares packets armed records keeps =>
+      subst still
+      have T := ((TcpCounts.counted_tcp kind).mp ((counted _ kind).2 free)).1
       obtain ⟨u, emitted, batch, clocks, sender, _, sourced⟩ := TcpPrepared.planned_spec kind T.sent T.valid (by simp) prepares
       rw [made, sender, ← packets, ← armed]
-      exact .window kind count batch clocks (by rw [packets]; exact B.queue) B.busy B.wakes B.wake sourced records off keeps
-    | @sack nodes step on count steps packets armed keeps =>
-      obtain ⟨t, mid, u, zs, began⟩ := TcpBurst.first_begun (counted _ kind) steps
+      exact .window kind count batch clocks (by rw [packets]; exact B.queue) B.busy B.wakes B.wake sourced records free off keeps
+    | @sack nodes step on free still count steps packets armed keeps =>
+      subst still
+      have T := ((TcpCounts.counted_tcp kind).mp ((counted _ kind).2 free)).1
+      obtain ⟨t, mid, u, zs, began⟩ := TcpBurst.first_begun ((counted _ kind).2 free) steps
       obtain rfl := image.FlowGeneratorKind.Tcp.inj (kind.symm.trans began.kind)
       rw [made, ← packets, ← armed]
-      refine .sack on count began (by rw [packets]; exact B.queue) B.busy B.wakes B.wake keeps T.flight fun boards quiet => ?_
+      refine .sack on free count began (by rw [packets]; exact B.queue) B.busy B.wakes B.wake keeps T.flight fun boards quiet => ?_
       have alone : TcpTimeout.Boards (TcpTimeout.lone g b.next b.port.sourced b.port.boards) :=
-        TcpTimeout.Boards.boarded.mpr (by simpa [TcpTimeout.lone] using boards)
+        TcpTimeout.Boards.boarded (by simpa [TcpTimeout.lone] using boards)
       have idle : Sack.deadline q = none := by rw [Sack.deadline, quiet]; rfl
       obtain ⟨rows, gen, tcp, pre⟩ := alone.takes (input := .Start) (position := 0#usize)
         (src := ⟨node, nodes, g.flow, now⟩) on rfl rfl kind T.valid idle
       rw [idle] at pre
       obtain ⟨o, kept, spec⟩ := Sack.start_spec pre steps
       exact ⟨rows, o, kept, gen, tcp, pre, spec⟩
+    | @paced nodes step on count steps packets armed departs keeps =>
+      obtain ⟨flow, ⟨u, kind'⟩, -, -⟩ := opened
+      rw [made, ← packets, ← armed]
+      exact .paced kind kind' flow on count steps departs (by rw [packets]; exact B.queue) B.busy B.wakes B.wake keeps (counted _ kind).1
 
 /-- A sender of the table that is blocked, as the search reads it. -/
 theorem blocked_iff {b : Board} {p : Nat} : StageProof.blocked b.senders.slice p = true ↔
@@ -304,7 +364,7 @@ theorem first_off {t : Tables} {p : Nat} {s : image.CollectiveStage} (first : St
 /-- **One release of the shipped code** is one start of the specification: the first eligible stage of the table, and its own
     sender. -/
 theorem _root_.DispatchProof.HostArm.Opens.launches {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
-    {sel} {b c : Board} {m : Begun} (one : Opens net node now b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Windowed g)
+    {sel} {b c : Board} {m : Begun} (one : Opens net node now b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Readied b.port.boards g)
     {stop : U64} (stands : SendersStand stop sel b.senders.val b.stages.val) (old : StageIndexed joins b.senders.val.length b.stages.val b.index) :
     ∃ (p : Nat) (g : image.FlowGeneratorState) (s : image.CollectiveStage), StageSpec.First (Eligible (tablesOf b)) (some p) ∧
       b.senders.val[p]? = some g ∧ b.stages.val[p]? = some (some s) ∧ Launches net node now sel g s b.next b.port m c.port ∧
@@ -329,21 +389,25 @@ theorem _root_.DispatchProof.HostArm.Opens.launches {joins : Slice event.FlowId}
 
 /-- What the search and the starts need of the tables stays after one start. -/
 theorem _root_.DispatchProof.HostArm.Opens.tabled {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c : Board} {m : Begun}
-    (one : Opens net node now b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Windowed g) :
-    HostArm.Sound c ∧ (∀ g ∈ c.senders.val, Windowed g) ∧ c.senders.val.map fixedOf = b.senders.val.map fixedOf := by
-  obtain ⟨position, place, stage, waiting, g, cause, _, _, _, refresh, take, _, at2, _, start, senders, _⟩ := one
+    (one : Opens net node now b c m) (sound : HostArm.Sound b) (counted : ∀ g ∈ b.senders.val, Readied b.port.boards g) :
+    HostArm.Sound c ∧ ∀ g ∈ c.senders.val, Readied c.port.boards g := by
+  obtain ⟨position, place, stage, waiting, g, cause, _, _, _, refresh, take, found, at2, _, start, senders, _⟩ := one
   have known := counted g (List.mem_of_getElem? at2)
-  have kept : fixedOf m.sender = fixedOf g ∧ Windowed m.sender := by
+  have kept : m.sender.flow = g.flow ∧ (tickersOf c.port.boards).map (·.1) = (tickersOf b.port.boards).map (·.1) ∧ Readied c.port.boards m.sender := by
     cases start with
-    | plain run _ =>
-      have K := opened_kept (sel := none) run
-      refine ⟨K.1, fun t kind => ?_⟩
+    | plain run stays =>
+      have K := opened_kept (T := []) (sel := none) run
+      refine ⟨congrArg Prod.fst K.1, by rw [stays], fun t kind => ?_⟩
       have same' := congrArg Prod.snd K.1
       simp only [fixedOf, kind] at same'
       cases is : g.kind <;> rw [is] at same' <;> try cases same'
       rw [opened_tcp is] at run; cases run
-    | window kind sends _ => have K := sends.kept (known _ kind); exact ⟨K.2, K.1.windowed⟩
-  have fixed : c.senders.val.map fixedOf = b.senders.val.map fixedOf := by
+    | window kind sends _ =>
+      have := first_position_of found
+      rw [refresh_table refresh] at this
+      have K := TcpBurst.Bursts.opens sends (sound.finds rfl this at2) known kind
+      exact ⟨K.1, K.2.2⟩
+  have flows' : c.senders.val.map (·.flow) = b.senders.val.map (·.flow) := by
     rw [senders, alloc.vec.Vec.set_val_eq, List.map_set, kept.1]
     refine List.ext_getElem? fun i => ?_
     by_cases eq : place.val = i
@@ -351,11 +415,10 @@ theorem _root_.DispatchProof.HostArm.Opens.tabled {net : image.SimulationImage} 
     · rw [List.getElem?_set_ne eq]
   have flows : ∀ {i : Nat} {h : image.FlowGeneratorState}, c.senders.val[i]? = some h → ∃ h0, b.senders.val[i]? = some h0 ∧ h0.flow = h.flow := by
     intro i h at'
-    have here := congrArg (·[i]?) fixed
+    have here := congrArg (·[i]?) flows'
     simp only [List.getElem?_map, at', Option.map_some] at here
-    obtain ⟨h0, there, eq⟩ := Option.map_eq_some_iff.mp here.symm
-    exact ⟨h0, there, congrArg Prod.fst eq⟩
-  refine ⟨⟨(cause_taken sound.keyed take).2, fun is first at' => ?_, fun one two eq => ?_⟩, fun h mem => ?_, fixed⟩
+    exact Option.map_eq_some_iff.mp here.symm
+  refine ⟨⟨(cause_taken sound.keyed take).2, fun is first at' => ?_, fun one two eq => ?_⟩, fun h mem => ?_⟩
   · obtain ⟨h0, there, flow⟩ := flows at'
     rw [← flow]
     exact sound.finds (by rw [← is, refresh_table refresh]) first there
@@ -364,13 +427,13 @@ theorem _root_.DispatchProof.HostArm.Opens.tabled {net : image.SimulationImage} 
     exact sound.sole there there' (flow.trans (eq.trans flow'.symm))
   · rw [senders, alloc.vec.Vec.set_val_eq] at mem
     rcases List.mem_or_eq_of_mem_set mem with old | rfl
-    · exact counted h old
-    · exact kept.2
+    · exact fun t kind => ⟨(counted h old t kind).1, fun free => (counted h old t kind).2 fun has => free ((withBbr_iff kept.2.1 _).mpr has)⟩
+    · exact kept.2.2
 
 /-- **The shipped loop starts exactly the stages of the specification**, in its order, until no stage is eligible. -/
 theorem _root_.DispatchProof.HostArm.Openings.launched {joins : Slice event.FlowId} {net : image.SimulationImage} {node : event.NodeId} {now : U64}
     {sel} {b c : Board} {ms : List Begun} (all : Openings net node now b ms c) (sound : HostArm.Sound b)
-    (counted : ∀ g ∈ b.senders.val, Windowed g) {stop : U64} (stands : SendersStand stop sel b.senders.val b.stages.val)
+    (counted : ∀ g ∈ b.senders.val, Readied b.port.boards g) {stop : U64} (stands : SendersStand stop sel b.senders.val b.stages.val)
     (old : StageIndexed joins b.senders.val.length b.stages.val b.index) : Launched net node now sel (tablesOf b) ms (tablesOf c) := by
   induction all with
   | done none' =>
@@ -378,7 +441,7 @@ theorem _root_.DispatchProof.HostArm.Openings.launched {joins : Slice event.Flow
     simp only [eligible_iff] at found
     exact .done found
   | more one _ ih =>
-    obtain ⟨sound1, counted1, _⟩ := one.tabled sound counted
+    obtain ⟨sound1, counted1⟩ := one.tabled sound counted
     obtain ⟨p, g, s, first, sender, stage, launch, update, tables⟩ := one.launches sound counted stands old
     have rest := ih sound1 counted1 (by
       have := launch.stands stands sender stage
@@ -397,6 +460,6 @@ theorem _root_.DispatchProof.HostArm.Ensues.launching {joins : Slice event.FlowI
     (quiet : b.causes.causes.val = [] → ¬moved) : Launching net node now sel moved (tablesOf b) ms (tablesOf c) := by
   rcases all with ⟨none', rfl, rfl⟩ | ⟨_, all⟩
   · exact .inl ⟨quiet none', rfl, rfl⟩
-  · exact .inr (all.launched sound counted stands old)
+  · exact .inr (all.launched sound (fun g mem => (counted g mem).readied) stands old)
 
 end DispatchProof.OnSpec

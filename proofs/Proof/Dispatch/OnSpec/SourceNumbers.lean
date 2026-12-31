@@ -117,10 +117,13 @@ theorem Launches.numbered {g : image.FlowGeneratorState} {s : image.CollectiveSt
   | @window q u nodes next' emitted timer ps ready port'' kind _ batch =>
     refine ⟨batch.used ▸ Nat.le_add_right _ _, fun c is => (by cases is), ?_⟩
     cases timer <;> cases ready <;> simp [Begun.ops, Begun.op, windowOf, ringing]
-  | @sack nodes next' g' q mid u zs step ready port'' _ _ began =>
+  | @sack nodes next' g' q mid u zs step ready port'' _ _ _ began =>
     have used : next'.val = next.val + zs.length := began.used
     refine ⟨used ▸ Nat.le_add_right _ _, fun _ is => (by cases began.kind'.symm.trans is), ?_⟩
     cases step.plan.timer <;> cases ready <;> simp [Begun.ops, Begun.op, windowOf, ringing]
+  | @paced q u nodes next' g' step ready tick port'' _ kind' _ _ _ steps =>
+    refine ⟨(BbrCall.start_tables rfl steps).2.2.2.1, fun _ is => (by cases kind'.symm.trans is), ?_⟩
+    cases step.plan.timer <;> cases ready <;> cases tick <;> simp [Begun.ops, Begun.op, windowOf, ringing, TcpBurst.ticking]
 
 /-- **The counts and the starts of one event.** No start sends a packet to the host itself. -/
 theorem Feeds.numbered {side flow step} {t t' : Tables} {ms : List Begun} (all : Feeds net id now sel side flow step t ms t') :

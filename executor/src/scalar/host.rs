@@ -7,6 +7,7 @@
 
 use super::*;
 
+pub(in crate::scalar) mod bbr;
 mod falcon;
 mod pair;
 mod timeout;
@@ -66,6 +67,9 @@ impl stage::Batch for TransitionState<'_> {
         match plan {
             stage::Publication::Tcp(plan) => {
                 self.install_tcp_attempts::<SPRAY>(work.node, work.parent, plan, &mut work.children)
+            }
+            stage::Publication::Bbr(step) => {
+                self.install_bbr::<SPRAY>(work.node, work.parent, step, &mut work.children)
             }
             stage::Publication::Timer(None) => Ok(()),
             stage::Publication::Timer(Some((packet, child))) => {
@@ -431,6 +435,10 @@ impl TransitionState<'_> {
             Some(stage::Opening::Roce) => self.start_roce_stage(node, parent, flow),
             Some(stage::Opening::Tcp) => {
                 let now = parent.key.time_ns;
+                if self.bbr_endpoint(node, flow)? {
+                    let step = self.bbr_step(node, flow, now, bbr::Input::Start)?;
+                    return Ok(stage::Publication::Bbr(step));
+                }
                 match self.start_tcp(node, flow, now) {
                     Ok(plan) => Ok(stage::Publication::Tcp(plan)),
                     Err(error) => Err(error),
@@ -713,6 +721,9 @@ impl TransitionState<'_> {
         }
         self.enqueue_source_packet(node, &packet, parent.key.time_ns)?;
         record::sourced(self, node.id, packet)?;
+        if self.bbr_endpoint(node, packet.flow)? {
+            return self.host_bbr::<SPRAY>(node, parent, packet.flow, bbr::Input::Start, children);
+        }
         let plan = self.start_tcp(node, packet.flow, parent.key.time_ns)?;
         self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)
     }
@@ -1364,7 +1375,11 @@ impl TransitionState<'_> {
                     self.note_marked_choice::<SPRAY>(&packet, parent)?;
                 }
                 self.deliver::<SPRAY>(node.id, parent, &packet, ArrivalDisposition::Feedback)?;
-                self.host_sack_ack::<SPRAY>(node, parent, packet, children)?;
+                if self.bbr_endpoint(node, packet.flow)? {
+                    self.host_bbr_ack::<SPRAY>(node, parent, packet, children)?;
+                } else {
+                    self.host_sack_ack::<SPRAY>(node, parent, packet, children)?;
+                }
             }
             _ => return Ok(false),
         }
@@ -1485,6 +1500,9 @@ impl TransitionState<'_> {
         // A stage notify's token names its sender's timer.
         if matches!(packet.kind, PacketKind::StageNotify) {
             return self.host_notify_timer::<SPRAY>(node, parent, packet.flow, children);
+        }
+        if matches!(packet.kind, PacketKind::TcpPacingTimer) {
+            return self.host_bbr::<SPRAY>(node, parent, packet.flow, bbr::Input::Tick, children);
         }
         self.host_compute_timer::<SPRAY>(node, parent, packet.flow, children)
     }

@@ -21,7 +21,7 @@ def isTimer (p : Packet) : Bool := match p.kind with
   | .RocePacingTimer => true
   | .SwiftPacingTimer => true
   | .SwiftDrainTimer => true
-  | .FalconPacingTimer | .FalconAckTimer => true
+  | .FalconPacingTimer | .FalconAckTimer | .TcpPacingTimer => true
   | .HpccPacingTimer => true
   | _ => false
 

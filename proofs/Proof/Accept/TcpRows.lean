@@ -23,21 +23,43 @@ theorem pristine_of {g : image.FlowGeneratorState} {t : image.TcpGenerator} {ack
   obtain ⟨_, again, yes, _⟩ := TcpProof.Admit.unreleased g t acks
   exact (yes.mp (same (again.symm.trans run))).1
 
-theorem Unstarted.unreleased (u : Unstarted im) : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val := by
+theorem Unstarted.unreleased (u : Unstarted im) : ∀ s ∈ im.host_states.val, HostArm.Unreleased (HostArm.scores s.tcp_receivers) s.generators.val s.stages.val := by
   intro s mem i g stage t at' there off kind
   obtain ⟨_, run⟩ := u s mem i g t stage at' there off kind
   have clean := pristine_of run
-  exact ⟨clean.1, by rw [clean.2.2.2.1]; rfl⟩
+  refine ⟨fun _ => ⟨clean.1, fun t' same => ?_⟩, fun _ t' same _ => ?_⟩ <;> obtain rfl := image.FlowGeneratorKind.Tcp.inj (kind.symm.trans same)
+  · rw [clean.2.2.2.1]; rfl
+  · rw [clean.2.2.2.2.2.1]; rfl
+
+/-- **A sender with BBR waits for the time of its next packet** (`bbr::waits`). Its scoreboard and its row are those of the host. -/
+def Waiting (s : image.HostState) (g : image.FlowGeneratorState) (t : image.TcpGenerator) : Prop :=
+  ∃ rows host board row, HostArm.scores s.tcp_receivers = some rows ∧ rows.bbr = some host ∧ (g.flow, board) ∈ rows.senders.entries ∧
+    (g.flow, row) ∈ host.senders.entries ∧ validate.bbr.waits t board row = ok true
+
+/-- Such a sender has nothing in flight and no timer. -/
+theorem Waiting.idle {s : image.HostState} {g : image.FlowGeneratorState} {t : image.TcpGenerator} (w : Waiting s g t) :
+    t.bytes_in_flight = 0#u64 ∧ t.active_timer = none := by
+  obtain ⟨_, _, _, _, _, _, _, _, run⟩ := w
+  unfold validate.bbr.waits at run
+  split at run
+  · rename_i empty
+    dsimp only at run
+    split at run
+    · rename_i off
+      exact ⟨empty, by simpa using off⟩
+    · simp at run
+  · simp at run
 
 /-- **The checks of the packet ids of a TCP sender**: `senders::scheduled` if its next packet waits for its event, and `tcp::attempts` if it
-    waits for an answer. A sender whose stage has not started passed `tcp::unreleased` in place of the second. -/
+    waits for an answer. A sender whose stage has not started passed `tcp::unreleased` in place of the second, and a sender with BBR that waits
+    for the time of its next packet passed `bbr::waits`. -/
 def Attempted (im : Image) : Prop :=
   ∀ d ∈ im.nodes.val, d.kind = .Host → ∀ s, im.host_states.val[d.state_slot.val]? = some s → ∀ (i : Nat) g t, s.generators.val[i]? = some g →
     g.kind = .Tcp t → ∀ nodes : U64, nodes.val = im.nodes.val.length →
       (g.next_emission.status = .Scheduled →
         validate.senders.scheduled g.next_emission.payload d.id nodes s.next_payload_seq g.packets_emitted = ok (.Ok ())) ∧
       (g.next_emission.status = .Blocked → (∀ stage, s.stages.val[i]? = some (some stage) → stage.activated = true) →
-        ∃ timer, validate.tcp.attempts t d.id nodes s.next_payload_seq = ok (.Ok timer))
+        Waiting s g t ∨ ∃ timer, validate.tcp.attempts t d.id nodes s.next_payload_seq = ok (.Ok timer))
 
 /-- **A scheduled id is one that its owner made.** -/
 theorem scheduled_below {p : event.PayloadId} {owner : event.NodeId} {nodes next emitted : U64}
@@ -150,10 +172,12 @@ theorem Attempted.issued (a : Attempted im) (u : Unstarted im) (hosts : Slots.Ex
       obtain ⟨_, run⟩ := u s mem i g t stage at' there off kind
       obtain ⟨_, _, _, _, _, empty, _, _, _, _, none', _⟩ := pristine_of run
       exact ⟨fun _ some' => absurd (congrArg UScalar.val empty) some', fun e on => by simp [none'] at on⟩
-    · obtain ⟨timer, run⟩ := waits is fun stage there => by
+    · rcases waits is fun stage there => by
         cases on : stage.activated with
         | true => rfl
-        | false => exact absurd ⟨stage, there, on⟩ asleep
+        | false => exact absurd ⟨stage, there, on⟩ asleep with paced | ⟨timer, run⟩
+      · obtain ⟨empty, none'⟩ := paced.idle
+        exact ⟨fun _ some' => absurd (congrArg UScalar.val empty) some', fun e on => by simp [none'] at on⟩
       obtain ⟨own, one, two⟩ := attempts_below run low
       exact ⟨fun _ _ => two, fun e on => ⟨nofun, by obtain rfl := Option.some.inj (own.symm.trans on); exact one⟩⟩
 

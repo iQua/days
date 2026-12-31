@@ -1,3 +1,4 @@
+import Proof.Dispatch.BbrBoards
 import Proof.Dispatch.HostAlarm
 import Proof.Dispatch.HostJoin
 import Proof.Dispatch.Line
@@ -71,7 +72,7 @@ inductive Sources (st : Source) (a : Raw) (d : image.PacketDescriptor) : Born �
       {nodes cursor v1 v2 : U64} {seeded sent : TcpLedger.Table} {plan : scalar.TcpSendPlan}
       {generators : alloc.vec.Vec image.FlowGeneratorState} {ready : Option event.PayloadId}
       (found : st.privateState.rest.finds d.flow (some position)) (kind : d.kind = .TcpData header)
-      (bare : sacked st.privateState.rest.state.tcp_receivers d.flow true = false)
+      (bare : sacked st.privateState.rest.state.tcp_receivers d.flow true = false) (free : ¬WithBbr (scores st.privateState.rest.state.tcp_receivers) d.flow)
       (generator : st.privateState.rest.state.generators.val[position.val]? = some g)
       (first : scalar.tcp.initial a.target a.key.time_ns d header g st.privateState.rest.state.sourced_packets =
         ok (.Ok (), g1, v1))
@@ -89,7 +90,7 @@ inductive Sources (st : Source) (a : Raw) (d : image.PacketDescriptor) : Born �
   | sack {header : image.TcpDataHeader} {position : Usize} {g g1 : image.FlowGeneratorState} {nodes v1 : U64}
       {charged : alloc.vec.Vec image.FlowGeneratorState} {step : scalar.sack.Step} {host : image.HostState} {ready : Option event.PayloadId}
       (found : st.privateState.rest.finds d.flow (some position)) (kind : d.kind = .TcpData header)
-      (board : sacked st.privateState.rest.state.tcp_receivers d.flow true = true)
+      (board : sacked st.privateState.rest.state.tcp_receivers d.flow true = true) (free : ¬WithBbr (scores st.privateState.rest.state.tcp_receivers) d.flow)
       (generator : st.privateState.rest.state.generators.val[position.val]? = some g)
       (first : scalar.tcp.initial a.target a.key.time_ns d header g st.privateState.rest.state.sourced_packets =
         ok (.Ok (), g1, v1))
@@ -100,6 +101,22 @@ inductive Sources (st : Source) (a : Raw) (d : image.PacketDescriptor) : Born �
       (head : ready.map (·.val) = if idle st then
         (line a.key.time_ns (st.serviceQueue, st.privateState.waiting) (d :: step.plan.packets.val)).1.head? else none) :
       Sources st a d ⟨host, st.privateState.rest.segments, step.plan.packets.val, [], TcpSend.issues a step.plan.timer ready⟩
+  | paced {header : image.TcpDataHeader} {position : Usize} {g g1 : image.FlowGeneratorState} {nodes v1 : U64}
+      {charged : alloc.vec.Vec image.FlowGeneratorState} {step : scalar.host.bbr.Step} {host : image.HostState} {ready : Option event.PayloadId}
+      (found : st.privateState.rest.finds d.flow (some position)) (kind : d.kind = .TcpData header)
+      (on : WithBbr (scores st.privateState.rest.state.tcp_receivers) d.flow)
+      (generator : st.privateState.rest.state.generators.val[position.val]? = some g)
+      (first : scalar.tcp.initial a.target a.key.time_ns d header g st.privateState.rest.state.sourced_packets =
+        ok (.Ok (), g1, v1))
+      (size : nodes.val = st.privateState.rest.net.nodes.val.length)
+      (mine : g1.flow = d.flow) (charges : charged.val = st.privateState.rest.state.generators.val.set position.val g1)
+      (steps : scalar.host.bbr.step { node := a.target, nodes := nodes, flow := d.flow, now := a.key.time_ns }
+        { st.privateState.rest.state with generators := charged, sourced_packets := v1 } position .Start = ok (.Ok step, host))
+      (leaves : ∀ c ∈ step.departure, c.target = a.target ∧ c.kind = .PacingTimer)
+      (head : ready.map (·.val) = if idle st then
+        (line a.key.time_ns (st.serviceQueue, st.privateState.waiting) (d :: step.plan.packets.val)).1.head? else none) :
+      Sources st a d ⟨host, st.privateState.rest.segments, step.plan.packets.val, [],
+        TcpSend.issues a step.plan.timer ready ++ step.departure.toList⟩
 
 /-- The wake of a source is due at once. -/
 theorem Sources.due {st : Source} {a : Raw} {d : image.PacketDescriptor} {b : Born} (S : Sources st a d b) :
@@ -120,6 +137,11 @@ theorem Sources.due {st : Source} {a : Raw} {d : image.PacketDescriptor} {b : Bo
     · exact wake o inside is
   | tcp => exact TcpSend.issues_due
   | sack => exact TcpSend.issues_due
+  | paced _ _ _ _ _ _ _ _ _ leaves =>
+    intro o inside is
+    rcases List.mem_append.mp inside with inside | inside
+    · exact TcpSend.issues_due o inside is
+    · rw [(leaves o (Option.mem_toList.mp inside)).2] at is; cases is
 
 /-- The wake names a packet that waits here after the call. -/
 theorem Sources.names {st : Source} {a : Raw} {d : image.PacketDescriptor} {b : Born} (S : Sources st a d b) :
@@ -152,8 +174,13 @@ theorem Sources.names {st : Source} {a : Raw} {d : image.PacketDescriptor} {b : 
     · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp inside)
       cases is
     · exact .inl (wake o inside)
-  | tcp _ _ _ _ _ _ _ _ _ _ head => exact fun o inside is => .inr (issued head o inside is)
-  | sack _ _ _ _ _ _ _ _ head => exact fun o inside is => .inr (issued head o inside is)
+  | tcp _ _ _ _ _ _ _ _ _ _ _ head => exact fun o inside is => .inr (issued head o inside is)
+  | sack _ _ _ _ _ _ _ _ _ head => exact fun o inside is => .inr (issued head o inside is)
+  | paced _ _ _ _ _ _ _ _ _ leaves head =>
+    intro o inside is
+    rcases List.mem_append.mp inside with inside | inside
+    · exact .inr (issued head o inside is)
+    · rw [(leaves o (Option.mem_toList.mp inside)).2] at is; cases is
 
 /-- One result per input. -/
 theorem Sources.once {st : Source} {a : Raw} {d : image.PacketDescriptor} {b b' : Born}
@@ -169,11 +196,13 @@ theorem Sources.once {st : Source} {a : Raw} {d : image.PacketDescriptor} {b b' 
     | constant found => cases look alone found
     | tcp found => cases look alone found
     | sack found => cases look alone found
+    | paced found => cases look alone found
   | constant found plain generator size step count stored =>
     cases two with
     | preloaded alone => cases look alone found
     | tcp _ kind => exact absurd kind (plain _)
     | sack _ kind => exact absurd kind (plain _)
+    | paced _ kind => exact absurd kind (plain _)
     | constant found' _ generator' size' step' count' stored' =>
       obtain rfl := Option.some.inj (look found found')
       obtain rfl := Option.some.inj (generator.symm.trans generator')
@@ -184,12 +213,13 @@ theorem Sources.once {st : Source} {a : Raw} {d : image.PacketDescriptor} {b b' 
       obtain ⟨rfl, rfl, rfl⟩ := eq
       obtain rfl : _ = _ := alloc.vec.Vec.ext _ _ (stored.trans stored'.symm)
       rfl
-  | tcp found kind bare generator first seeds size prepares records stored head =>
+  | tcp found kind bare free generator first seeds size prepares records stored head =>
     cases two with
     | preloaded alone => cases look alone found
     | constant _ plain => exact absurd kind (plain _)
     | sack _ _ board => cases bare.symm.trans board
-    | tcp found' kind' _ generator' first' seeds' size' prepares' records' stored' head' =>
+    | paced _ _ on => exact absurd on free
+    | tcp found' kind' _ _ generator' first' seeds' size' prepares' records' stored' head' =>
       obtain rfl := Option.some.inj (look found found')
       obtain rfl := Option.some.inj (generator.symm.trans generator')
       obtain rfl := UScalar.eq_of_val_eq (size.trans size'.symm)
@@ -209,12 +239,33 @@ theorem Sources.once {st : Source} {a : Raw} {d : image.PacketDescriptor} {b b' 
       obtain rfl : _ = _ := alloc.vec.Vec.ext _ _ (stored.trans stored'.symm)
       obtain rfl := Option.map_injective (fun _ _ => UScalar.eq_of_val_eq) (head.trans head'.symm)
       rfl
-  | sack found kind board generator first size charges steps head =>
+  | sack found kind board free generator first size charges steps head =>
     cases two with
     | preloaded alone => cases look alone found
     | constant _ plain => exact absurd kind (plain _)
     | tcp _ _ bare => cases bare.symm.trans board
-    | sack found' kind' _ generator' first' size' charges' steps' head' =>
+    | paced _ _ on => exact absurd on free
+    | sack found' kind' _ _ generator' first' size' charges' steps' head' =>
+      obtain rfl := Option.some.inj (look found found')
+      obtain rfl := Option.some.inj (generator.symm.trans generator')
+      obtain rfl := UScalar.eq_of_val_eq (size.trans size'.symm)
+      obtain rfl := image.PacketKind.TcpData.inj (kind.symm.trans kind')
+      have eq := same (first.symm.trans first')
+      simp only [Prod.mk.injEq, true_and] at eq
+      obtain ⟨rfl, rfl⟩ := eq
+      obtain rfl : _ = _ := alloc.vec.Vec.ext _ _ (charges.trans charges'.symm)
+      have eq := same (steps.symm.trans steps')
+      simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at eq
+      obtain ⟨rfl, rfl⟩ := eq
+      obtain rfl := Option.map_injective (fun _ _ => UScalar.eq_of_val_eq) (head.trans head'.symm)
+      rfl
+  | paced found kind on generator first size _ charges steps _ head =>
+    cases two with
+    | preloaded alone => cases look alone found
+    | constant _ plain => exact absurd kind (plain _)
+    | tcp _ _ _ free => exact absurd on free
+    | sack _ _ _ free => exact absurd on free
+    | paced found' kind' _ generator' first' size' _ charges' steps' _ head' =>
       obtain rfl := Option.some.inj (look found found')
       obtain rfl := Option.some.inj (generator.symm.trans generator')
       obtain rfl := UScalar.eq_of_val_eq (size.trans size'.symm)
@@ -250,9 +301,13 @@ theorem Sources.rests {st : Source} {a : Raw} {d : image.PacketDescriptor} {b : 
   cases step with
   | preloaded => exact here
   | constant _ _ generator _ step _ stored => exact others generator (Arrival.minted step).2.2 stored
-  | tcp _ _ _ generator first _ _ _ _ stored => exact others generator (TcpMade.started first).1 stored
-  | sack _ _ _ generator first _ charges steps _ =>
+  | tcp _ _ _ _ generator first _ _ _ _ stored => exact others generator (TcpMade.started first).1 stored
+  | sack _ _ _ _ generator first _ charges steps _ =>
     obtain ⟨_, _, _, stored, _⟩ := TcpTimeout.first_sender steps
+    exact others generator (TcpMade.started first).1 (stored.trans (by rw [charges, List.set_set]))
+  | paced _ _ _ generator first _ mine charges steps _ _ =>
+    have here := (List.getElem?_eq_some_iff.mp generator).1
+    obtain ⟨_, stored⟩ := BbrCall.start_stores (by change _ = some _; rw [charges]; exact List.getElem?_set_self here) mine steps
     exact others generator (TcpMade.started first).1 (stored.trans (by rw [charges, List.set_set]))
 
 /-- The plan for the packet `d`: it waits here from now on, with its record

@@ -18,7 +18,7 @@ def path (f : FlowDescriptor) (k : PacketKind) : List LinkId :=
   | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ | .RoceTrimmed _
   | .FalconData _ => f.route.val
   | .RocePacingTimer | .HpccPacingTimer | .StageNotify | .SwiftPacingTimer | .SwiftDrainTimer
-  | .FalconPacingTimer | .FalconAckTimer => []
+  | .FalconPacingTimer | .FalconAckTimer | .TcpPacingTimer => []
   | _ => f.reverse_route.val
 
 private theorem route_path (f : FlowDescriptor) (k : PacketKind) :

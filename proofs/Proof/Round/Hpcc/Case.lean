@@ -24,10 +24,6 @@ namespace DispatchProof.Accept.Hpcc.Whole
 
 /-! ## The workers at the start -/
 
-/-- No table of SACK blocks has a reply at the start. -/
-theorem ordered_is : SackOrdered compiled := by
-  look [SackOrdered, LocalProof.hostRows, LocalProof.portRows, HostArm.optionsOf, SwitchArm.optionsOf]
-
 /-- The packets of an LP: the timer packet of the queue pair is at its sender. -/
 def given (n : image.NodeDescriptor) : List image.PacketDescriptor := if n.id.val = 0 then packets else []
 
@@ -242,7 +238,7 @@ theorem hpcc_multicore :
   have stays : Left r 0 := (V.spare_iff (l := Start.first true false false r.c r.d (sides compiled) compiled start.state log) started Start.first_whole (d := timer) (by change timer ∈ imported compiled; rw [stored]; exact List.mem_singleton.mpr rfl)).mpr timer_loose
   obtain ⟨w, rounds, one', two'⟩ := threads_run r.c.marks
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log (HPCC := true))
-  obtain ⟨after, point, whole⟩ := accepted_multicore accepts ordered_is new (checks.driven accepts) (checks.agree accepts) rfl
+  obtain ⟨after, point, whole⟩ := accepted_multicore accepts new (checks.driven accepts) (checks.agree accepts) rfl
     (started_up (HPCC := true) (SPRAY := false) (SWIFT := false) (horizon := 1500#u64) (log := log) started start.out_eq)
     calls memory starts (handed stays) (fun t cut => by cases cut; decide) (delay := some 80#u64) (stop := 1500#u128) (by rw [channels_is]; rfl) rfl rounds
   exact ⟨w, after, rounds, one', two', point, whole⟩

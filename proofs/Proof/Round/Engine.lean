@@ -102,8 +102,8 @@ theorem dealt_placed (pushes : Pushes c) {pending : List Event} (valid : Canonic
 section
 variable [Ord M] {HPCC SPRAY SWIFT TRIM : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
 
-/-- `accepted_threads`, with the list of the calls of the serial engine. `ordered` is a fact about the type of a table of SACK blocks (`SackOrdered`). -/
-theorem threads_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : SackOrdered im)
+/-- `accepted_threads`, with the list of the calls of the serial engine. -/
+theorem threads_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last')
     -- the serial engine
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t) (tables : Tables' last' t)
@@ -151,7 +151,7 @@ theorem threads_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered 
   obtain ⟨⟨_, _, _, _, _, rep⟩, _, sync, _⟩ := id P
   have S := E.settled sync rep.machine
   refine ⟨y, reads, ?_⟩
-  refine E.threads (accepted_clear a start ordered) full pinned (least.trans least_delay.symm) ends P (E.initial_prior P init) W form pushes hears leads fits
+  refine E.threads (accepted_clear a start) full pinned (least.trans least_delay.symm) ends P (E.initial_prior P init) W form pushes hears leads fits
     (fun w => dealt_placed pushes S.order (by rw [same]; simpa [canonicalizeEvents] using insertEvents_perm_append (im.initial_events.val.map (project c.marks)) []) once reads futures owner w) ?_ runs leading delivered fun _ => swift_pairs a start
   rw [List.map_flatMap] at order
   exact order.symm
@@ -161,8 +161,8 @@ theorem threads_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered 
     The serial engine starts with the state `x` that `new` returns and the queue `q` that `load` returns, and `drive` returns with the queue `last` and the state `final`. The coordinator of the
     multicore engine calls `share_all`, `deal` gives the slots of the LPs to `n` workers, and `locate` makes the placement. Worker `w` gets the slots `mine w` with their shares and opens the LPs `parts w`.
     Each worker runs a thread with its LPs, the coordinator runs another, and each of them returns `Ok`. Then the LPs of
-    all workers together have the last state of the serial engine, and the coordinator has these LPs, one for each node of the image. `log` is the list of the calls of `drive`. `ordered` is a fact about the type of a table of SACK blocks (`SackOrdered`). -/
-theorem accepted_threads (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : SackOrdered im)
+    all workers together have the last state of the serial engine, and the coordinator has these LPs, one for each node of the image. `log` is the list of the calls of `drive`. -/
+theorem accepted_threads (a : Accepted HPCC SPRAY SWIFT TRIM im last')
     -- the serial engine
     {hot : Bool} {copy : core.marker.Copy A} {callback : core.ops.function.FnMut Y (ObservationArgs Start.State) Unit} {horizon : Option U64} {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
     (new : scalar.TransitionState.new im mode = ok (.Ok x))
@@ -199,7 +199,7 @@ theorem accepted_threads (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered 
           coordinator.lps.val.Perm ((List.finRange n.val).flatMap fun w => (workers w).lps.val) ∧ (coordinator.lps.val.map (·.node)).Perm im.nodes.val := by
   obtain ⟨log, t', o, tables', ⟨startup⟩, calls, memory'⟩ := looped (sides := sides) a (new_starts new) load loop memory tables tabled
   obtain ⟨⟨_, made⟩, owner⟩ := begun a every share all deals locates starts gives opens
-  exact ⟨log, calls, threads_of_calls a ordered new o tables' rfl startup calls memory' made owner full least ends fits pushes hears leads runs leading delivered⟩
+  exact ⟨log, calls, threads_of_calls a new o tables' rfl startup calls memory' made owner full least ends fits pushes hears leads runs leading delivered⟩
 
 end
 

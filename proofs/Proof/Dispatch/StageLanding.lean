@@ -1,5 +1,6 @@
 import Proof.Dispatch.Releases
 import Proof.Dispatch.Landing
+import Proof.Dispatch.TokenKind
 
 /-! # The starts of stages at the end of a remote arrival
 
@@ -124,7 +125,7 @@ theorem landed {x x1 y : Rust} {m : StoreSpec.Map (StoreSpec.Entry image.PacketD
     (aside1 : ∀ keep : event.FlowId → Bool, (∀ g ∈ s.generators.val, keep g.flow = false) →
       x1.tcp_sent_segments.entries.filter (keep ·.1) = x.tcp_sent_segments.entries.filter (keep ·.1))
     (senders : b.senders = s1.generators) (port : b.port = TcpBurst.portOf (sends s1) x1 s1)
-    (all : c.port.queue = line a.key.time_ns b.port.queue (ms.flatMap Begun.burst)) (begins : AllBegin x.image node a.key.time_ns b.senders.val s1.next_payload_seq ms c.next)
+    (all : c.port.queue = line a.key.time_ns b.port.queue (ms.flatMap Begun.burst)) {T : List (event.FlowId × event.PayloadId)} (begins : AllBegin T x.image node a.key.time_ns b.senders.val s1.next_payload_seq ms c.next)
     (R2 : Rewritten x1 y slot (c.host s1 q last) { i1 with index := c.index } lot joins)
     (port2 : c.port = TcpBurst.portOf (sends s1) y (c.host s1 q last))
     (H2 : Holds' x1 y a (ms.flatMap Begun.made)) (N : TcpBurst.Notes s1.generators.val x1.tcp_sent_segments y.tcp_sent_segments (ms.flatMap Begun.burst)) :
@@ -179,10 +180,18 @@ theorem landed {x x1 y : Rust} {m : StoreSpec.Map (StoreSpec.Entry image.PacketD
       exact .inr (by rw [kind]; rfl)
   · exact grows.trans begins.minted.1
 
+/-- **A token of a queue pair or of a sender with BBR** has the kind of a pacing timer. -/
+theorem Tokens.ticks {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage} {x : Rust}
+    (tokens : Tokens image net) (still : Still net x) {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {t : event.PayloadId}
+    (is : TimerToken h.generators.val (tickersOf (scores h.tcp_receivers)) t) : (image.packetIdentity t.val).kind = .rocePacingTimer := by
+  rcases is with ⟨g, inside, is⟩ | ⟨flow, is⟩
+  · exact tokens.here still host inside is
+  · exact tokens.departing still host is
+
 /-- **The events of the starts**, for the run. `tokens` says that the token of a sender's pacer is no packet. -/
 theorem starts_ring {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage} {node : event.NodeId} {now : U64}
-    {l : List RustTime.image.FlowGeneratorState} {seq last : U64} {ms : List Begun} (begins : AllBegin net node now l seq ms last)
-    (tokens : ∀ t, TokenIn l t → (image.packetIdentity t.val).kind = .rocePacingTimer)
+    {l : List RustTime.image.FlowGeneratorState} {seq last : U64} {ms : List Begun} {T : List (event.FlowId × event.PayloadId)} (begins : AllBegin T net node now l seq ms last)
+    (tokens : ∀ t, TimerToken l T t → (image.packetIdentity t.val).kind = .rocePacingTimer)
     (timed : ∀ p ∈ ms.filterMap Begun.packet, Deferred (image.packetIdentity p.id.val).kind) :
     (∀ o ∈ ms.flatMap Begun.ops, OpAt image node ((ms.filterMap Begun.packet).map (·.id.val)) o) ∧
       landedRung ((ms.filterMap Begun.packet).map (·.id.val)) (ms.flatMap Begun.ops) = (ms.filterMap Begun.packet).map (·.id.val) := by
@@ -246,7 +255,7 @@ theorem supplied_start {image : SimulationImage (family (Role Kept))} {net : Rus
   have size : x.image.nodes.val.length = image.nodes.length :=
     (congrArg (fun m : RustTime.image.SimulationImage => m.nodes.val.length) still.image).trans nodes
   refine ⟨real.whole, real.store, by rw [size]; exact small _ declared, still.sent.order, fun o waits home => ?_,
-    at_host still.counted host, at_host still.unreleased host,
+    at_host still.counted host, at_host still.unreleased host, at_host still.boarded host,
     ⟨keyed_none, fun is => at_host still.finds host (by rw [index]; exact is), fun one two flow => (lone.still still host host one two flow).2⟩⟩
   rw [size] at home ⊢
   by_contra not
@@ -256,7 +265,7 @@ theorem supplied_start {image : SimulationImage (family (Role Kept))} {net : Rus
 theorem Supplied.moved {x x1 : Rust} {node : event.NodeId} {slot : Nat} {s s1 : image.HostState} {i i1 : stage_index.HostStageSlot}
     {causes causes1 : scalar.PendingCauses} (supplied : Supplied x node s i causes) (R : HostMoved x x1 slot s1 i1)
     (store : StoreProof.StoreInv StoreProof.payloadOf x1.packets) (sel : s1.roce_selective = s.roce_selective)
-    (K : Keeps' s.roce_selective (boardOf x s i causes) (boardOf x1 s1 i1 causes1)) (keyed : Keyed causes1)
+    (K : Keeps' s.roce_selective (boardOf x s i causes) (boardOf x1 s1 i1 causes1)) (agrees : Boarded s1.generators.val (scores s1.tcp_receivers)) (keyed : Keyed causes1)
     (sorted : TcpLedger.Ordered x1.tcp_sent_segments.entries)
     (older : ∀ o ∈ s1.queue.contents, o.val % x.image.nodes.val.length = node.val → o.val / x.image.nodes.val.length < s1.next_payload_seq.val) :
     Supplied x1 node s1 i1 causes1 where
@@ -267,6 +276,7 @@ theorem Supplied.moved {x x1 : Rust} {node : event.NodeId} {slot : Nat} {s s1 : 
   older := by rw [R.others.2.1]; exact older
   counted := by rw [sel]; exact K.counted supplied.counted
   unreleased := K.unreleased supplied.unreleased
+  agrees := agrees
   sound := supplied.sound.kept K keyed
 
 /-! ## The protocol's side -/

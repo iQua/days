@@ -152,7 +152,12 @@ theorem at_switch {n : NodeDescriptor} (switch : n.kind = .switch) {input : Role
   | SwitchRemoteArrival => exact .inr (.inr call)
   | HostPacketArrival => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; cases switch.symm.trans call.host
   | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; cases switch.symm.trans call.host
-  | HostRetransmissionTimeout | HostPacingTimer =>
+  | HostPacingTimer =>
+    rcases call with ⟨_, _, _, ⟨_, _, _, _, _, _, _, call⟩, _⟩ | ⟨_, ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩⟩
+    · cases switch.symm.trans call.host
+    · cases switch.symm.trans call.2.2.2.2.1
+    · cases switch.symm.trans call.host
+  | HostRetransmissionTimeout =>
     rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
     · cases switch.symm.trans call.2.2.2.2.1
     · cases switch.symm.trans call.host

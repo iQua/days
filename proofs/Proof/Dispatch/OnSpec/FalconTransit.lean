@@ -57,7 +57,7 @@ structure Copy where
   packet : image.PacketDescriptor
   bitmap : Option image.SackReply
 
-def withRows : WireView := ⟨Copy, Copy.mk⟩
+def withRows : WireView := { Item := Copy, read := Copy.mk }
 
 def Watched : image.PacketKind → Prop
   | .FalconData _ | .FalconAck _ | .FalconExtendedAck _ | .FalconNack _ => True

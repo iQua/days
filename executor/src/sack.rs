@@ -22,6 +22,7 @@
 // The proof extraction has no model of `?` on an `Option`.
 #![allow(clippy::question_mark)]
 
+pub mod bbr;
 mod ring;
 #[cfg(test)]
 mod tests;

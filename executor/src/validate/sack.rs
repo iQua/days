@@ -169,13 +169,14 @@ fn take(rows: &SackReplies, node: NodeId, live: &mut Rows, bitmaps: bool) -> boo
     let mut rows = rows.range(PayloadId(0)..);
     let mut previous = None;
     while let Some((id, row)) = rows.next() {
-        if bitmaps {
-            // Make the BTreeMap order explicit for the extracted bitmap list.
-            if !row.is_bitmap() || matches!(previous, Some(last) if last >= id.0) {
-                return false;
-            }
-            previous = Some(id.0);
+        if bitmaps && !row.is_bitmap() {
+            return false;
         }
+        // The proofs read the order of the map from this comparison.
+        if matches!(previous, Some(last) if last >= id.0) {
+            return false;
+        }
+        previous = Some(id.0);
         if live.insert(*id, (node, *row)).is_some() {
             return false;
         }
@@ -268,6 +269,13 @@ fn settle(
             PacketKind::TcpSackAck(header) => {
                 let row = live.remove(&packet.id);
                 ack(packet, header, row)?;
+                // `ack` refuses such a row too, but the proofs do not see inside of it.
+                match row {
+                    Some((_, row)) if row.is_bitmap() => {
+                        return Err("invalid SACK option or owner");
+                    }
+                    _ => {}
+                }
             }
             PacketKind::FalconExtendedAck(_) => {
                 let row = live.remove(&packet.id);
@@ -326,6 +334,13 @@ pub(super) fn validate(image: &SimulationImage, index: &FlowIndex) -> Result<(),
                 || !receiver(held, rx.next_expected_sequence, tcp.total_bytes)
             {
                 return error("invalid SACK receiver ranges");
+            }
+            if tcp.next_sequence == 0 && table.bbr_sender(g.flow).is_some() {
+                let mut ack = false;
+                for p in index.packets_for_flow(image, g.flow) {
+                    ack |= bbr::answers(p.kind);
+                }
+                bbr::unsent(rx.next_expected_sequence, held, ack).map_err(ValidationError::new)?;
             }
             for &link in image.link_union(f, true).as_ref() {
                 let id = image.links[link.0 as usize].source;

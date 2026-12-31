@@ -364,6 +364,11 @@ pub fn run_partitioned(
         .into());
     }
     let partitions = config.kinds.len();
+    if image.has_bbr() {
+        return Err(PartitionError::Execution(ExecutionError::InvalidPartition(
+            "partitioned execution does not support BBR",
+        )));
+    }
     if image.has_sack() {
         return Err(PartitionError::Execution(ExecutionError::InvalidPartition(
             "partitioned execution does not support TCP SACK",

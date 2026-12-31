@@ -90,6 +90,7 @@ pub(crate) fn append(
         state[row + 4] = replies.len() as u64;
     }
     let dir = state[start + 3] as usize;
+    let bbr = image.has_bbr();
     for i in 0..image.flows.len() {
         let id = FlowId(i as u64);
         let Some((tx, rx)) = endpoints(image, id) else {
@@ -113,6 +114,9 @@ pub(crate) fn append(
                 state.extend([r.start, r.end]);
             }
             state.resize(state.len() + 2 * (cap - ring.len()), 0);
+        }
+        if bbr {
+            crate::device_bbr::append(image.bbr_sender(id), floors.planned_ledger(id), state);
         }
     }
 }
@@ -148,6 +152,11 @@ pub(crate) fn decode(
                             tx.by_timer,
                             tx.marked,
                         ] = p[1..7].try_into().map_err(|_| BAD)?;
+                    }
+                    for (&id, tx) in host.bbr.iter_mut().flat_map(|bbr| &mut bbr.senders) {
+                        let p = at(*dir.get(id.0 as usize).ok_or(BAD)?).ok_or(BAD)?;
+                        let row = words(p[0] as usize).and_then(|n| p.get(n..)).ok_or(BAD)?;
+                        crate::device_bbr::decode(tx, row).ok_or("invalid device BBR row")?;
                     }
                     for (&id, rx) in &mut host.receivers {
                         let p = at(*dir.get(id.0 as usize).ok_or(BAD)?).ok_or(BAD)?;

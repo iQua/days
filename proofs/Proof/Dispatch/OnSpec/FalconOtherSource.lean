@@ -65,7 +65,7 @@ theorem injects {brings : Raw → Seen} {marks : Mark} (there : Occurs net input
     obtain ⟨_, kind⟩ := constant_made step
     exact .set at' (fun _ is => nomatch is.symm.trans kind)
       (.no (fun _ is => nomatch is.symm.trans kind)) stored rfl rfl (.refl _)
-  | @tcp header position g g1 g2 nodes cursor v1 v2 seeded' sent plan gens ready found kind _ at' first _ _ prepares _ stored =>
+  | @tcp header position g g1 g2 nodes cursor v1 v2 seeded' sent plan gens ready found kind _ _ at' first _ _ prepares _ stored =>
     have owns := there.named found.choose_spec.1 found.choose_spec.2 at'
     obtain ⟨flow, free, seed⟩ := initial there (List.mem_of_getElem? at') first
     have eq : g1.flow = firstPacket.flow := flow.trans owns
@@ -74,7 +74,19 @@ theorem injects {brings : Raw → Seen} {marks : Mark} (there : Occurs net input
       (seeded (ps := plan.packets.val) (l := l) eq entry seed ?_) stored rfl rfl ?_
     · exact Attempts.from_plan (first_tcp first).choose_spec eq.symm (fun is => absurd is free) prepares
     · exact Preserved.made (l := enter a.key.time_ns l firstPacket) (TcpMade.prepared prepares).1
-  | @sack _ position g g1 _ _ charged step host ready found kind _ at' first _ charges steps =>
+  | @paced _ position g g1 nodes _ charged step host ready found kind _ at' first _ mine charges steps =>
+    obtain ⟨_, free, seed⟩ := initial there (List.mem_of_getElem? at') first
+    have entry : kindOf firstPacket.kind = .data := by rw [show firstPacket.kind = _ from kind]; rfl
+    obtain ⟨_, r, o, out, _, rfl, _, _, one', _, _, W, _, _, gens⟩ :=
+      paced_went at' first mine charges steps (there.counted _ (List.mem_of_getElem? at')) there.agreed
+    refine Apart.set at' (tcp_other W.kind)
+      (seeded (ps := step.plan.packets.val) (l := l) mine entry seed
+        (Attempts.went_bbr W ((TcpCounts.counted_tcp W.rows.kind).mp one').1 fun _ => free))
+      gens (by change host.stages = _; rw [W.left.frame]; rfl) (by change endsOf host.swift_receivers = _; rw [W.left.frame]; rfl)
+      (Preserved.line (l := enter a.key.time_ns l firstPacket) (ps := step.plan.packets.val) fun d mem => ?_)
+    obtain ⟨_, ⟨_, data⟩, _⟩ := W.each mem
+    rw [data]; rfl
+  | @sack _ position g g1 _ _ charged step host ready found kind _ _ at' first _ charges steps =>
     have owns := there.named found.choose_spec.1 found.choose_spec.2 at'
     obtain ⟨flow, _, seed⟩ := initial there (List.mem_of_getElem? at') first
     have eq : g1.flow = firstPacket.flow := flow.trans owns

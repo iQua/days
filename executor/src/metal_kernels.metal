@@ -18,6 +18,9 @@ using namespace metal;
 #ifndef DAYS_FALCON
 #define DAYS_FALCON 0
 #endif
+#ifndef DAYS_BBR
+#define DAYS_BBR 0
+#endif
 #ifndef DAYS_PLB
 #define DAYS_PLB 0
 #endif
@@ -2843,6 +2846,9 @@ inline ulong cubic_window_scaled(ulong w_max_scaled, ulong k_ns, ulong elapsed_n
 #endif
 #include "kernels/nscc.inc"
 #include "kernels/sack.inc"
+#if DAYS_BBR
+#include "kernels/bbr_base.inc"
+#endif
 #include "kernels/bbr.inc"
 inline ulong controller_cwnd_bytes(const thread ulong *control) {
     return control[CTL_KIND] == 0
@@ -4733,6 +4739,9 @@ inline bool prepare_tcp_attempts(
 
 #if DAYS_SACK
 #include "kernels/sack_send.inc"
+#if DAYS_BBR
+#include "kernels/bbr_send.inc"
+#endif
 #endif
 // The queue-pair controller follows `DcqcnController` and the Scalar handlers.
 // The controller schedules no timer events. Apply rate changes strictly before the supplied
@@ -8751,6 +8760,9 @@ inline bool stage_release(
     ulong now = event[E_TIME];
     ulong kind = row[G_KIND];
     if (kind == 1) {
+#if DAYS_BBR
+        if (BBR_FLOW(flow)) return BBR_STEP(B_START);
+#endif
         return prepare_tcp_attempts(
             node, flow, event, false, 0, true, false, error, params, node_state, generators,
             fel_meta, fel_records, queue_meta, queue_records, remote_meta, remote_staging,
@@ -9141,6 +9153,9 @@ inline bool dispatch_pacing_timer(
             stream_state, stream_records, tcp_state);
     }
 #endif
+#if DAYS_BBR
+    if ((event[PK_KIND] & PK_KIND_MASK) == TCP_PACING_TIMER_PACKET) return BBR_STEP(B_TICK);
+#endif
     // The notification token identifies the sending stage's timer.
     if (DAYS_MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == STAGE_NOTIFY_PACKET) {
         return notify_timer(
@@ -9274,6 +9289,10 @@ inline bool dispatch_packet_arrival(
             ) {
                 return false;
             }
+#if DAYS_BBR
+            ulong flow = event[PK_FLOW];
+            if (BBR_FLOW(flow)) return BBR_STEP(B_START);
+#endif
             return prepare_tcp_attempts(
                 node,
                 event[PK_FLOW],
@@ -10573,6 +10592,9 @@ inline bool dispatch_host_tcp_remote(
             control[word] = generators[generator + G_CONTROL + word];
         }
 #if DAYS_SACK
+#if DAYS_BBR
+        if (BBR_FLOW(flow)) return BBR_STEP(B_FEEDBACK);
+#endif
         if (SACK_FLOW != NONE) {
             return sack_step(node, flow, event, false, control, error, params, node_state,
                 generators, fel_meta, fel_records, queue_meta, queue_records, remote_meta,
@@ -10833,6 +10855,9 @@ inline bool dispatch_host_timeout(
             control[word] = generators[generator + G_CONTROL + word];
         }
 #if DAYS_SACK
+#if DAYS_BBR
+        if (BBR_FLOW(flow)) return BBR_STEP(B_EXPIRY);
+#endif
         if (SACK_FLOW != NONE) {
             return sack_step(node, flow, event, true, control, error, params, node_state,
                 generators, fel_meta, fel_records, queue_meta, queue_records, remote_meta,

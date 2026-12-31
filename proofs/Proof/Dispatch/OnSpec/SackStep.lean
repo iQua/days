@@ -441,7 +441,7 @@ def sourceRows (flow : event.FlowId) (g : Tcp) (b : sack.SackSender) (packets n 
   { gen := ⟨flow, packets, g.next_sequence, ⟨.Blocked, 0#u64, flow⟩, 0#u64,
       ⟨n, g.bytes_in_flight, g.bytes_in_flight⟩, .Tcp g⟩
     tcp := g, board := b, before := [], after := []
-    table := ⟨Slice.from [] (by simp), ⟨[(flow, b)]⟩, ⟨[]⟩, live⟩ }
+    table := ⟨Slice.from [] (by simp), ⟨[(flow, b)]⟩, ⟨[]⟩, live, none⟩ }
 
 def sourceHost (frame : HostState) (a : StepRows) (cursor : U64) : HostState :=
   { frame with

@@ -85,6 +85,8 @@ theorem sack_probe {SPRAY sender hit : Bool} {x y : Rust} {node : image.NodeDesc
         | exact run.1
         | obtain ⟨⟨r, w⟩, _, run⟩ := bound run
           cases r <;> simp [uncurry] at run
+        | obtain ⟨r, _, run⟩ := bound run
+          rcases r with (_ | _) | _ <;> simp [uncurry] at run
 
 /-- The host and per-flow tests together choose ordinary TCP precisely on a miss. -/
 theorem ordinary_tcp {SPRAY sender enabled : Bool} {x w : Rust} {node : image.NodeDescriptor}
@@ -211,7 +213,18 @@ theorem tcp_sack_ack_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeD
     cases same last
     exact ⟨rfl, how, w, count, ends⟩
 
-/-- The ECN path update, delivery and sender step are the same for both encodings. -/
+/-- The host asks whether the sender has BBR, and one of the two handlers completes. -/
+local macro "bbr_choice " run:ident : tactic => `(tactic| (
+  obtain ⟨r, asked, $run:ident⟩ := bound $run
+  cases r with
+  | Err _ => simp at $run:ident
+  | Ok hit =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at $run:ident
+    cases hit with
+    | false => simp only [Bool.false_eq_true, ite_false] at $run:ident; exact .inl ⟨asked, (handled $run).2⟩
+    | true => simp only [ite_true] at $run:ident; exact .inr ⟨asked, (handled $run).2⟩))
+
+/-- The ECN path update, delivery and sender step are the same for both encodings. The host asks for a row of BBR first. -/
 theorem sack_ack {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
     {p : image.PacketDescriptor} {blank out : Children}
     (kind : sackRole p.kind = some true)
@@ -219,7 +232,10 @@ theorem sack_ack {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : 
     ∃ w z, (if p.ecn_marked then scalar.host.TransitionState.note_marked_choice SPRAY x p a
             else ok (.Ok (), x)) = ok (.Ok (), w) ∧
       scalar.host.TransitionState.deliver SPRAY w node.id a p .Feedback = ok (.Ok (), z) ∧
-      scalar.host.TransitionState.host_sack_ack SPRAY z node a p blank = ok (.Ok (), y, out) := by
+      ((scalar.host.bbr.TransitionState.bbr_endpoint z node p.flow = ok (.Ok false) ∧
+          scalar.host.TransitionState.host_sack_ack SPRAY z node a p blank = ok (.Ok (), y, out)) ∨
+        scalar.host.bbr.TransitionState.bbr_endpoint z node p.flow = ok (.Ok true) ∧
+          scalar.host.bbr.TransitionState.host_bbr_ack SPRAY z node a p blank = ok (.Ok (), y, out)) := by
   have found := (sack_probe kind run).1
   unfold scalar.host.TransitionState.try_sack_arrival at run
   cases tag : p.kind <;> rw [tag] at kind run <;> try (cases kind; done)
@@ -237,13 +253,13 @@ theorem sack_ack {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : 
       | Err _ => simp at run
       | Ok _ =>
         simp only [uncurry, bind_ok] at run
-        exact ⟨w, z, by rw [ite_eq_left marked]; exact note, ends, (handled run).2⟩
+        exact ⟨w, z, by rw [ite_eq_left marked]; exact note, ends, by bbr_choice run⟩
     · rename_i unmarked
       obtain ⟨⟨r, z⟩, ends, run⟩ := bound run
       cases r with
       | Err _ => simp at run
       | Ok _ =>
         simp only [uncurry, bind_ok] at run
-        exact ⟨x, z, by rw [ite_eq_right unmarked], ends, (handled run).2⟩
+        exact ⟨x, z, by rw [ite_eq_right unmarked], ends, by bbr_choice run⟩
 
 end DispatchProof.HostArm

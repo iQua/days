@@ -36,17 +36,6 @@ def Merged (table after : image.TcpReceivers) (position : Usize) (r r' : image.T
 private theorem compared (k t : event.FlowId) : event.FlowId.Insts.CoreCmpOrd.cmp k t = ok (compare k.val t.val) := by
   simp [event.FlowId.Insts.CoreCmpOrd.cmp, core.cmp.impls.OrdU64.cmp]
 
-private theorem find_flow {V : Type} (k : event.FlowId) (es : List (event.FlowId × V)) :
-    Entries.find ok event.FlowId.Insts.CoreCmpOrd.cmp k es = ok ((es.find? fun e => e.1 = k).map (·.2)) := by
-  induction es with
-  | nil => rfl
-  | cons e es ih =>
-    obtain ⟨t, w⟩ := e
-    by_cases eq : k = t
-    · subst eq; simp [Entries.find, compared]
-    · have other : compare k.val t.val ≠ .eq := fun h => eq (UScalar.eq_of_val_eq (Nat.compare_eq_eq.mp h))
-      simp only [Entries.find, bind_ok, compared, ih, List.find?_cons, show decide (t = k) = false by simp [Ne.symm eq]]
-
 private theorem split_flow {V : Type} (k : event.FlowId) (es : List (event.FlowId × V)) :
     Entries.split ok event.FlowId.Insts.CoreCmpOrd.cmp k es = ok none ∨
     ∃ before w later, Entries.split ok event.FlowId.Insts.CoreCmpOrd.cmp k es = ok (some (before, k, w, later)) ∧

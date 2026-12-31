@@ -60,31 +60,62 @@ theorem ack (does : tcpAckReplies run.values.content .host input a plan timer)
 theorem sackAck (does : sackAckReplies run.values.content run.values.carried .host input a plan timer)
     (loc : Located p ⟨id, .host, slot⟩ plan.rest.state.generators.val) :
     MovedTo run p u h id slot a plan.rest plan.waiting := by
-  obtain ⟨packet, step, first, ⟨position, nodes, rows, next, o, kept, ready, _, _, _, pre, W, _, made, _⟩, how⟩ :=
-    sack_heard c.now c.position.one c.joined c.stands does
+  rcases sack_heard c.now c.position.one c.joined c.stands does with
+    ⟨packet, step, first, ⟨position, nodes, rows, next, o, kept, ready, _, _, _, _, pre, W, _, made, _⟩, how⟩ |
+    ⟨packet, step, first, ⟨position, nodes, rows0, next, ready, _, _, _, _, R, call, _, made, _⟩, how⟩
+  · have mid : Located p ⟨id, .host, slot⟩ first.rest.state.generators.val → MovedTo run p u h id slot a first.rest first.waiting := by
+      subst first
+      intro was
+      refine c.others was ?_ rfl rfl (c.waiting.line ?_)
+      · change Path Sourced _ next.generators.val
+        rw [W.frame]
+        exact Path.at pre.position (.tcp (t := o.tcp) (by rw [W.generator]; rfl))
+      · intro d mem
+        obtain ⟨j, inside, rfl⟩ := List.getElem_of_mem mem
+        obtain ⟨s, at'⟩ : ∃ s, o.ss[j]? = some s := ⟨_, List.getElem?_eq_getElem (W.length ▸ inside)⟩
+        obtain ⟨d, here, carries⟩ := W.packet j s at'
+        obtain rfl := Option.some.inj ((List.getElem?_eq_getElem inside).symm.trans here)
+        obtain ⟨_, kind, _⟩ := carries.2.2.2.2
+        exact .tcp kind
+    rcases how with ⟨_, rfl⟩ | ⟨_, i, b, ms, _, feeds, rfl⟩
+    · exact mid loc
+    · exact c.fed loc feeds mid
+  obtain ⟨_, _, _, _, _, W, at', gens⟩ := bbr_fed c.now (fun g there => by
+    obtain rfl := Option.some.inj (there.symm.trans R.position); exact R.flow) call
   have mid : Located p ⟨id, .host, slot⟩ first.rest.state.generators.val → MovedTo run p u h id slot a first.rest first.waiting := by
     subst first
     intro was
     refine c.others was ?_ rfl rfl (c.waiting.line ?_)
     · change Path Sourced _ next.generators.val
-      rw [W.frame]
-      exact Path.at pre.position (.tcp (t := o.tcp) (by rw [W.generator]; rfl))
-    · intro d mem
-      obtain ⟨j, inside, rfl⟩ := List.getElem_of_mem mem
-      obtain ⟨s, at'⟩ : ∃ s, o.ss[j]? = some s := ⟨_, List.getElem?_eq_getElem (W.length ▸ inside)⟩
-      obtain ⟨d, here, carries⟩ := W.packet j s at'
-      obtain rfl := Option.some.inj ((List.getElem?_eq_getElem inside).symm.trans here)
-      obtain ⟨_, kind, _⟩ := carries.2.2.2.2
-      exact .tcp kind
+      rw [gens]
+      exact Path.at at' (.tcp W.kind)
+    · exact fun d mem => .tcp (W.each mem).2.1.choose_spec
   rcases how with ⟨_, rfl⟩ | ⟨_, i, b, ms, _, feeds, rfl⟩
   · exact mid loc
   · exact c.fed loc feeds mid
+
+/-- A departure event of a sender with BBR. -/
+theorem departs {flow : event.FlowId} (does : TcpTimeout.Turns flow .Tick input a plan req)
+    (loc : Located p ⟨id, .host, slot⟩ plan.rest.state.generators.val) :
+    MovedTo run p u h id slot a plan.rest plan.waiting := by
+  obtain ⟨_, _, _, _, _, _, T, _, _, _, rfl⟩ := does
+  obtain ⟨_, _, _, W, at', gens⟩ := T.went c.now.occurs
+  refine c.others loc ?_ (by rw [W.left.frame]; rfl) (by rw [W.left.frame]; rfl) (c.waiting.line fun d mem => .tcp (W.each mem).2.1.choose_spec)
+  change Path Sourced _ (image.HostState.generators _).val
+  rw [gens]
+  exact Path.at at' (.tcp W.kind)
 
 theorem tcpTimeout (does : TcpTimeout.Timeouts input a plan)
     (loc : Located p ⟨id, .host, slot⟩ plan.rest.state.generators.val) :
     MovedTo run p u h id slot a plan.rest plan.waiting := by
   cases does with
   | stale => exact c.quiet
+  | paced R =>
+    obtain ⟨_, _, _, W, at', gens⟩ := R.went c.now.occurs
+    refine c.others loc ?_ (by rw [W.left.frame]; rfl) (by rw [W.left.frame]; rfl) (c.waiting.line fun d mem => .tcp (W.each mem).2.1.choose_spec)
+    change Path Sourced _ (image.HostState.generators _).val
+    rw [gens]
+    exact Path.at at' (.tcp W.kind)
   | due _ R =>
     refine c.others loc ?_ rfl rfl ?_
     · have path := Path.set (R := Sourced) R.sender (.tcp (tcp_prepared R.prepares).choose_spec)
@@ -96,7 +127,7 @@ theorem tcpTimeout (does : TcpTimeout.Timeouts input a plan)
         obtain ⟨_, kind⟩ := ((TcpMade.prepared R.prepares).1.each 0 _ (by rw [R.one]; rfl)).2.2.1
         exact .tcp kind
       · exact c.waiting t d was
-  | repairs R =>
+  | repairs _ R =>
     obtain ⟨_, _, _, _, _, _, _, L⟩ := TcpTimeout.lapsed
       (fun g s at' kind => ((TcpCounts.counted_tcp kind).mp (c.now.occurs.counted g (List.mem_of_getElem? at'))).1.valid.control) R.steps
     obtain ⟨_, _, _, _, _, _, gens, rfl⟩ := L.frame

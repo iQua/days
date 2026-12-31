@@ -86,6 +86,6 @@ mutate falcon-bitmap-mail executor/src/cpu/rounds.rs Code.Process.sent \
   'let bitmap = matches!(packet.kind, crate::PacketKind::FalconExtendedAck(_));' \
   'let bitmap = matches!(packet.kind, crate::PacketKind::TcpSackAck(_));' 'Application type mismatch'
 # The ACK timer belongs to the target of the flow.
-mutate falcon-ack-owner executor/src/cpu/start.rs Setup.Lists.ack_run \
+mutate falcon-ack-owner executor/src/cpu/start.rs Setup.Lists.tokens_run \
   'let slot = input.flows[i].target.0 as usize;' \
-  'let slot = input.flows[i].source.0 as usize;' 'unsolved goals'
+  'let slot = input.flows[i].source.0 as usize;' 'Tactic `rfl` failed'

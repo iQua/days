@@ -159,8 +159,12 @@ def AckAt (im : image.SimulationImage) (i k : Nat) (q : PacketId) : Prop :=
   ∃ f, im.flows.val[i]? = some f ∧ (UScalar.cast .Usize f.target).val = k ∧
     cpu.start.ack_token im (UScalar.cast .Usize f.target) f.id = ok (some q)
 
+/-- The third scan asks for the token of the departure events at the source of the flow at index `i`. -/
+def DepartAt (im : image.SimulationImage) (i k : Nat) (q : PacketId) : Prop :=
+  ∃ f, im.flows.val[i]? = some f ∧ (UScalar.cast .Usize f.source).val = k ∧ cpu.start.departure_token im f.id = ok (some q)
+
 def TokenAt (im : image.SimulationImage) (k : Nat) (q : PacketId) : Prop :=
-  HostTokenAt im k q ∨ im.has_falcon = ok true ∧ ∃ i, AckAt im i k q
+  HostTokenAt im k q ∨ (im.has_falcon = ok true ∧ ∃ i, AckAt im i k q) ∨ im.has_bbr = ok true ∧ ∃ i, DepartAt im i k q
 
 /-- The map got the names `N` for place `k`. A name that was there may have moved. -/
 private structure Adds (k : Usize) (N : PacketId → Prop) (a b : Tokens) : Prop where
@@ -240,25 +244,41 @@ private theorem drain_run {rs : Slice image.SwiftReceiverState} {k : Usize} {b :
     have one := adds_one keyed put
     exact (one.trans (ih _ (by omega) rfl one.keyed run)).congr fun q => by rw [rest]; simp [eq_comm]
 
-private theorem ack_run (on : im.has_falcon = ok true) (n : Nat) : ∀ {a : Tokens} {i : Usize},
-    im.flows.val.length - i.val = n → Keyed a.entries →
-    (∀ q (j : Usize), (q, j) ∈ a.entries → TokenAt im j.val q) →
-    (∀ k q, HostTokenAt im k q → ∃ j, (q, j) ∈ a.entries) →
-    (∀ m k q, m < i.val → AckAt im m k q → ∃ j, (q, j) ∈ a.entries) →
-    cpu.start.ack_tokens_loop im a i = ok toks →
-    Keyed toks.entries ∧ (∀ q (j : Usize), (q, j) ∈ toks.entries → TokenAt im j.val q) ∧
-      ∀ k q, TokenAt im k q → ∃ j, (q, j) ∈ toks.entries := by
+/-- **A scan over the flows** adds the token that `ask` finds for a flow, with the place `side` of the flow. `B` are the tokens from before. -/
+private theorem flow_run {scan : Tokens → Usize → Result Tokens} {side : image.FlowDescriptor → event.NodeId}
+    {ask : Usize → event.FlowId → Result (Option PacketId)} {B : Nat → PacketId → Prop}
+    (steps : ∀ a i, scan a i = if i < alloc.vec.Vec.len im.flows then do
+        let f ← alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice image.FlowDescriptor) im.flows i
+        let slot ← lift (UScalar.cast .Usize (side f))
+        let o ← ask slot f.id
+        let b ← match o with
+          | none => ok a
+          | some token => do
+            let (_, b) ← alloc.collections.btree.map.BTreeMap.insert alloc.alloc.Global.Insts.CoreAllocAllocatorClone event.PayloadId.Insts.CoreCmpOrd a token slot
+            ok b
+        let j ← i + 1#usize
+        scan b j
+      else ok a) (n : Nat) :
+    let At := fun (m k : Nat) (q : PacketId) => ∃ f, im.flows.val[m]? = some f ∧ (UScalar.cast .Usize (side f)).val = k ∧ ask (UScalar.cast .Usize (side f)) f.id = ok (some q)
+    ∀ {a : Tokens} {i : Usize}, im.flows.val.length - i.val = n → Keyed a.entries →
+    (∀ q (j : Usize), (q, j) ∈ a.entries → B j.val q ∨ ∃ m, At m j.val q) →
+    (∀ k q, B k q → ∃ j, (q, j) ∈ a.entries) →
+    (∀ m k q, m < i.val → At m k q → ∃ j, (q, j) ∈ a.entries) →
+    scan a i = ok toks →
+    Keyed toks.entries ∧ (∀ q (j : Usize), (q, j) ∈ toks.entries → B j.val q ∨ ∃ m, At m j.val q) ∧
+      ∀ k q, (B k q ∨ ∃ m, At m k q) → ∃ j, (q, j) ∈ toks.entries := by
+  intro At
   induction n using Nat.strongRecOn with
   | _ n ih =>
     intro a i left keyed sound base there run
-    rw [cpu.start.ack_tokens_loop] at run
+    rw [steps] at run
     split at run
     swap
     · rename_i done
       cases same run
       have gone : im.flows.val.length ≤ i.val := by simpa using done
       refine ⟨keyed, sound, fun k q T => ?_⟩
-      rcases T with h | ⟨_, m, h⟩
+      rcases T with h | ⟨m, h⟩
       · exact base k q h
       refine there m k q ?_ h
       obtain ⟨f, at', _⟩ := h
@@ -273,7 +293,7 @@ private theorem ack_run (on : im.has_falcon = ok true) (n : Nat) : ∀ {a : Toke
     have step := next step
     have here := vec_at read
     have low := (List.getElem?_eq_some_iff.mp here).1
-    have one : Adds (UScalar.cast .Usize f.target) (fun q => o = some q) a b := by
+    have one : Adds (UScalar.cast .Usize (side f)) (fun q => o = some q) a b := by
       cases o with
       | none => cases same put; exact (Adds.refl keyed).congr fun q => by simp
       | some x =>
@@ -284,14 +304,14 @@ private theorem ack_run (on : im.has_falcon = ok true) (n : Nat) : ∀ {a : Toke
     · rcases one.sound q x mem with old | ⟨rfl, eq⟩
       · exact sound q x old
       subst o
-      exact .inr ⟨on, i.val, f, here, rfl, token⟩
+      exact .inr ⟨i.val, f, here, rfl, token⟩
     · obtain ⟨x, mem⟩ := base k q h
       exact one.still q x mem
     · by_cases eq : m = i.val
       · subst m
-        obtain ⟨g, get, _, ack⟩ := h
+        obtain ⟨g, get, _, asked⟩ := h
         cases here.symm.trans get
-        exact one.there q (same (token.symm.trans ack))
+        exact one.there q (same (token.symm.trans asked))
       obtain ⟨x, mem⟩ := there m k q (by omega) h
       exact one.still q x mem
 
@@ -371,16 +391,44 @@ theorem tokens_run (run : cpu.start.queue_pair_tokens im = ok toks) :
   obtain ⟨t, rfl, keyed, names, there⟩ := loop _ rfl (by simp [Keyed]) (by simp) (by simp) scan
   obtain ⟨has, test, run⟩ := bound run
   change im.has_falcon = ok has at test
+  obtain ⟨t', acks, run⟩ := bound run
+  have second : Keyed t'.entries ∧ (∀ q (j : Usize), (q, j) ∈ t'.entries → HostTokenAt im j.val q ∨ im.has_falcon = ok true ∧ ∃ i, AckAt im i j.val q) ∧
+      ∀ k q, (HostTokenAt im k q ∨ im.has_falcon = ok true ∧ ∃ i, AckAt im i k q) → ∃ j, (q, j) ∈ t'.entries := by
+    cases has with
+    | false =>
+      cases same acks
+      refine ⟨keyed, fun q j mem => .inl (names q j mem), fun k q T => ?_⟩
+      rcases T with host | ⟨on, _⟩
+      · exact there k q host
+      · cases same (test.symm.trans on)
+    | true =>
+      obtain ⟨keyed, names, there⟩ := flow_run (im := im) (toks := t') (scan := cpu.start.ack_tokens_loop im) (side := (·.target)) (ask := cpu.start.ack_token im)
+        (B := HostTokenAt im) (fun a i => by rw [cpu.start.ack_tokens_loop]; rfl) _ rfl keyed (fun q j mem => .inl (names q j mem)) there (by simp) acks
+      exact ⟨keyed, fun q j mem => (names q j mem).imp_right fun h => ⟨test, h⟩, fun k q T => there k q (T.imp_right And.right)⟩
+  obtain ⟨keyed, names, there⟩ := second
+  obtain ⟨has, test, run⟩ := bound run
+  change im.has_bbr = ok has at test
   cases has with
   | false =>
     cases same run
-    refine ⟨keyed, fun q j mem => .inl (names q j mem), fun k q T => ?_⟩
-    rcases T with host | ⟨on, _⟩
-    · exact there k q host
+    refine ⟨keyed, fun q j mem => (names q j mem).imp_right .inl, fun k q T => ?_⟩
+    rcases T with host | acks | ⟨on, _⟩
+    · exact there k q (.inl host)
+    · exact there k q (.inr acks)
     · cases same (test.symm.trans on)
   | true =>
-    exact ack_run (toks := toks) (a := t) (i := 0#usize) test _ rfl keyed
-      (fun q j mem => .inl (names q j mem)) there (by simp) run
+    obtain ⟨keyed, names, there⟩ := flow_run (im := im) (toks := toks) (scan := cpu.start.departure_tokens_loop im) (side := (·.source))
+      (ask := fun _ => cpu.start.departure_token im) (B := fun k q => HostTokenAt im k q ∨ im.has_falcon = ok true ∧ ∃ i, AckAt im i k q)
+      (fun a i => by rw [cpu.start.departure_tokens_loop]; rfl) _ rfl keyed (fun q j mem => .inl (names q j mem)) there (by simp) run
+    refine ⟨keyed, fun q j mem => ?_, fun k q T => there k q ?_⟩
+    · rcases names q j mem with (h | h) | h
+      · exact .inl h
+      · exact .inr (.inl h)
+      · exact .inr (.inr ⟨test, h⟩)
+    · rcases T with h | h | h
+      · exact .inl (.inl h)
+      · exact .inl (.inr h)
+      · exact .inr h.2
 
 /-! ## All packets -/
 

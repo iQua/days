@@ -42,6 +42,12 @@ set_option maxHeartbeats 800000 in
   unfold scalar.host.TransitionState.host_sack_ack
   walk
 
+@[agree] theorem bbr_ack {packet : Packet} (O : Owing R g k) (own : R.host (home n).val false packet.id.val = none) :
+    Follow (Steps fun a b x y => a = b ∧ Side R x y) (scalar.host.bbr.TransitionState.host_bbr_ack S g n parent packet children)
+      (scalar.host.bbr.TransitionState.host_bbr_ack S k n parent packet children) := by
+  unfold scalar.host.bbr.TransitionState.host_bbr_ack
+  walk
+
 @[agree] theorem tcp_data {DCTCP SACK : Bool} {packet : Packet} {header} (O : Owing R g k) :
     Follow (Steps fun a b x y => a = b ∧ Side R x y) (scalar.host.TransitionState.tcp_data_with S DCTCP SACK g n parent packet header children)
       (scalar.host.TransitionState.tcp_data_with S DCTCP SACK k n parent packet header children) := by

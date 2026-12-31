@@ -1,5 +1,6 @@
 mod admission;
 mod all_to_all;
+mod bbr;
 mod broadcast;
 mod credit;
 mod declare;
@@ -734,6 +735,7 @@ struct SourceTcp {
     sack: Option<bool>,
     ecn: Option<bool>,
     cubic: Option<Box<SourceCubic>>,
+    initial_rtt_ns: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -963,6 +965,8 @@ enum TcpAlgorithm {
     Reno,
     Cubic,
     Dctcp,
+    /// `TrafficKey::interval_ns` is `initial_rtt_ns`, or 0 without the key.
+    Bbr,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2633,7 +2637,7 @@ fn validate_flow_type(flow_type: &str) -> Result<SourceFlowKind, CompileError> {
         "DCQCN" => Err(dcqcn_flow_error()),
         "RoCE" => Ok(SourceFlowKind::Roce),
         _ => Err(CompileError::Unsupported(format!(
-            "unsupported flow type `{flow_type}`; Days executor supports PacketDistribution, exact TCP Reno/CUBIC/DCTCP, and RoCE queue-pair traffic"
+            "unsupported flow type `{flow_type}`; Days executor supports PacketDistribution, exact TCP Reno/CUBIC/DCTCP/BBR, and RoCE queue-pair traffic"
         ))),
     }
 }
@@ -4082,7 +4086,18 @@ fn validate_traffic(
                         .to_owned(),
                 )
             })?;
+            let size = traffic.size.unwrap_or(0);
+            let settings = bbr::TcpSettings {
+                parent,
+                controller: &tcp.cc_algorithm,
+                sack: tcp.sack.unwrap_or(false),
+                ecn: tcp.ecn,
+                cubic: tcp.cubic.is_some(),
+                initial_rtt_ns: tcp.initial_rtt_ns,
+            };
+            let uses_bbr = bbr::uses_bbr(settings, packet_size_bytes, size)?;
             let algorithm = match tcp.cc_algorithm.as_str() {
+                _ if uses_bbr => TcpAlgorithm::Bbr,
                 "TCPReno" | "RENO" | "Reno" | "reno" => {
                     if tcp.cubic.is_some() {
                         return Err(CompileError::Unsupported(
@@ -4106,7 +4121,7 @@ fn validate_traffic(
                 unsupported => {
                     // `legacy/tests/scenario_lowering.rs` pins this text and the ECN refusal's.
                     return Err(CompileError::Unsupported(format!(
-                        "unsupported TCP congestion control `{unsupported}`; Days supports Reno, CUBIC and DCTCP"
+                        "unsupported TCP congestion control `{unsupported}`; Days supports Reno, CUBIC, DCTCP and BBR"
                     )));
                 }
             };
@@ -4137,7 +4152,7 @@ fn validate_traffic(
             // accepted for source-file compatibility but has no executor semantic effect.
             (
                 TrafficKind::Tcp(algorithm, KeyFlag(tcp.sack.unwrap_or(false))),
-                0,
+                tcp.initial_rtt_ns.unwrap_or(0),
                 Termination::Bytes(size),
             )
         }
@@ -5715,6 +5730,16 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             .iter()
             .any(|flow| matches!(flow.traffic.kind, TrafficKind::Tcp(_, KeyFlag(true))))
     {
+        if flows.iter().any(|flow| bbr::is_bbr_flow(&flow.traffic)) {
+            return Err(CompileError::Unsupported(
+                if ROUTES {
+                    "ECMP manifest export does not support BBR"
+                } else {
+                    "BBR does not support link credits"
+                }
+                .into(),
+            ));
+        }
         return Err(CompileError::Unsupported(
             if ROUTES {
                 "ECMP manifest export does not support SACK"
@@ -5953,6 +5978,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         }
     }
     let mut falcon_pairs = Vec::new();
+    let mut bbr_senders = Vec::new();
     let mut payload_sequences = BTreeMap::<LpKey, u64>::new();
     let mut initial_packets = Vec::with_capacity(flows.len());
     let mut initial_event_inputs = Vec::<(LpKey, u64, FlowId, PayloadId, EventKind)>::new();
@@ -6684,6 +6710,29 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 payload,
             }
         };
+        if bbr::is_bbr_flow(&flow.traffic) {
+            let sequence = payload_sequences.entry(source).or_default();
+            let node = ids.node(source);
+            let token = allocate_payload_id(node, node_count, *sequence, "BBR token sequence")?;
+            *sequence = sequence.checked_add(1).ok_or_else(|| {
+                CompileError::Invalid(format!("BBR token sequence overflow at {source:?}"))
+            })?;
+            initial_packets.push(PacketDescriptor {
+                id: token,
+                flow: descriptor.id,
+                size_bytes: 0,
+                ecn_marked: false,
+                kind: PacketKind::TcpPacingTimer,
+            });
+            let seed = generator_seed(
+                model.seed,
+                &flow.key,
+                &collective_table,
+                compute_table.as_slice(),
+                &roce_keys,
+            );
+            bbr_senders.push((descriptor.id, bbr::sender(model.seed, seed, flow, token)));
+        }
         let collective_stage = flow
             .collective
             .as_deref()
@@ -6751,6 +6800,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                                     TcpAlgorithm::Dctcp => {
                                         TcpCongestionControl::dctcp(flow.traffic.packet_size_bytes)
                                     }
+                                    TcpAlgorithm::Bbr => days_executor::sack::bbr::initial_control(
+                                        flow.traffic.packet_size_bytes,
+                                    ),
                                 };
                                 FlowGeneratorKind::Tcp(TcpGenerator::new(
                                     total_bytes,
@@ -7662,6 +7714,11 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             .enable_sack(id)
             .map_err(|e| CompileError::Invalid(e.into()))?;
     }
+    for (id, sender) in bbr_senders {
+        image
+            .enable_bbr(id, sender)
+            .map_err(|e| CompileError::Invalid(e.into()))?;
+    }
     for (id, sender, receiver) in falcon_pairs {
         image
             .enable_falcon(id, sender, receiver)
@@ -7836,6 +7893,9 @@ fn build_routing_inputs(
             TrafficKind::Tcp(TcpAlgorithm::Reno, _) => EcmpTrafficKindInputs::TcpReno,
             TrafficKind::Tcp(TcpAlgorithm::Cubic, _) => EcmpTrafficKindInputs::TcpCubic,
             TrafficKind::Tcp(TcpAlgorithm::Dctcp, _) => EcmpTrafficKindInputs::TcpDctcp,
+            TrafficKind::Tcp(TcpAlgorithm::Bbr, _) => {
+                unreachable!("the manifest export refuses BBR")
+            }
             TrafficKind::Roce(ordinal) => {
                 let roce = roce_key(roce_keys, ordinal);
                 match roce.control {
@@ -9202,6 +9262,7 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
         TrafficKind::Tcp(TcpAlgorithm::Reno, _) => mix_seed(state ^ 0x5450_435f_5245_4e4f),
         TrafficKind::Tcp(TcpAlgorithm::Cubic, _) => mix_seed(state ^ 0x5450_435f_4355_4249),
         TrafficKind::Tcp(TcpAlgorithm::Dctcp, _) => mix_seed(state ^ 0x5450_435f_4443_5443),
+        TrafficKind::Tcp(TcpAlgorithm::Bbr, _) => mix_seed(state ^ 0x5450_435f_4242_5233), // BBR3
         // The key's content, not its ordinal, so a queue pair's seed and ECMP route do not
         // depend on the other RoCE keys of the scenario.
         TrafficKind::Roce(ordinal) => {

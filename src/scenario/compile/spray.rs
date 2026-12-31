@@ -214,6 +214,9 @@ pub(super) fn build_spray_image(
             });
             continue;
         }
+        if super::bbr::is_bbr_flow(&flow.traffic) {
+            return Err(super::bbr::sprayed());
+        }
         if let Some(key) = roce.filter(|_| plb.is_none()) {
             if matches!(key.control, RoceControlKey::Swift(_)) {
                 return Err(CompileError::Unsupported(format!(

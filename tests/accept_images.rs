@@ -2,9 +2,10 @@
 //! `ACCEPT_IMAGES=write` writes the Lean terms again.
 use days::scenario::compile_config;
 use days_executor::{
-    ArrivalDisposition, Backend, CollectiveStage, FlowId, HostPfcState, HostState, ObservationMode,
-    PacketKind, RendezvousTask, RoceNackReason, RunResult, SimulationImage, SprayImage, StageRole,
-    SwitchQueueState, SwitchState, TcpReceivers, run_scalar_with_observations,
+    ArrivalDisposition, Backend, BbrHost, CollectiveStage, FlowId, HostPfcState, HostState,
+    ObservationMode, PacketKind, RendezvousTask, RoceNackReason, RunResult, SimulationImage,
+    SprayImage, StageRole, SwitchQueueState, SwitchState, TcpReceivers,
+    run_scalar_with_observations,
     sack::{SackReceiver, SackSender},
     validate,
 };
@@ -129,6 +130,25 @@ fn fresh_rows<T: PartialEq + std::fmt::Debug>(
     format!("list![{}]", rows.join(", "))
 }
 
+// The records of a flow that has not started are in an empty store.
+fn paced(host: Option<&BbrHost>) -> String {
+    let Some(host) = host else {
+        return "#none".into();
+    };
+    let rows: Vec<_> = host
+        .senders
+        .iter()
+        .map(|(id, row)| {
+            assert!(row.records().is_empty());
+            // `end` is a keyword of Lean.
+            let row = fields!(row; seed, key, initial_rtt_ns, token, armed_ns, state, first, end, packets = "freshPackets".into())
+                .replace(", end :=", ", «end» :=");
+            format!("(#{}, {row})", id.0)
+        })
+        .collect();
+    format!("some {{ senders := list![{}] }}", rows.join(", "))
+}
+
 fn receivers(table: &TcpReceivers) -> String {
     match table {
         TcpReceivers::Plain(rows) => lean(rows),
@@ -136,7 +156,9 @@ fn receivers(table: &TcpReceivers) -> String {
             assert!(host.live.is_empty());
             let senders = fresh_rows(&host.senders, SackSender::new(), "freshSender");
             let receivers = fresh_rows(&host.receivers, SackReceiver::new(), "freshReceiver");
-            let state = fields!(host; rows, senders = senders, receivers = receivers, live);
+            let bbr = paced(host.bbr.as_deref());
+            let state =
+                fields!(host; rows, senders = senders, receivers = receivers, live, bbr = bbr);
             format!(".WithSack ({state})")
         }
     }
@@ -376,6 +398,59 @@ fn falcon_hears_an_ack_and_an_extended_ack_across_a_loss() {
     println!(
         "Falcon ACK {heard}, PSN {missing} dropped {dropped}, gap {out_of_order}, EACK {second}, repair {delivered}, ACK {confirmed} ns"
     );
+}
+
+#[test]
+fn bbr_paces_hears_blocks_and_repairs_a_loss() {
+    let image = compile_config("tests/accept/Bbr.toml").unwrap();
+    validate(&image, Backend::Scalar).unwrap();
+    let result = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    let mut sent = Vec::new();
+    let mut lost = None;
+    let mut blocks = None;
+    let mut repaired = None;
+    let mut done = None;
+    for packet in result
+        .observed_packets
+        .iter()
+        .filter(|p| p.flow == FlowId(1))
+    {
+        for a in result.arrivals.iter().filter(|a| a.payload == packet.id) {
+            match (&packet.kind, a.disposition) {
+                (PacketKind::TcpData(h), ArrivalDisposition::Dropped) => {
+                    lost = Some((h.sequence, a.time_ns));
+                }
+                (PacketKind::TcpData(h), ArrivalDisposition::Delivered) if h.retransmission => {
+                    repaired = Some((h.sequence, h.sent_time_ns, a.time_ns));
+                }
+                (PacketKind::TcpSackAck(h), ArrivalDisposition::Feedback) if h.block_count > 0 => {
+                    blocks = Some((h.acknowledgment, a.time_ns));
+                }
+                (PacketKind::TcpAck(h), ArrivalDisposition::Feedback)
+                    if h.acknowledgment == 4000 =>
+                {
+                    done = Some(a.time_ns);
+                }
+                _ => {}
+            }
+        }
+        if let PacketKind::TcpData(h) = &packet.kind {
+            sent.push(h.sent_time_ns);
+        }
+    }
+    sent.sort_unstable();
+    println!(
+        "BBR sends at {sent:?}, lost {lost:?}, blocks {blocks:?}, repaired {repaired:?}, done {done:?}"
+    );
+    let (missing, dropped) = lost.expect("a dropped segment");
+    let (edge, heard) = blocks.expect("an ACK with SACK blocks");
+    let (sequence, again, delivered) = repaired.expect("the segment, sent again");
+    assert_eq!((missing, edge, sequence), (0, 0, 0));
+    // The path takes 1 us for a segment, so a gap of more is the pace.
+    assert!(sent.windows(2).any(|pair| pair[1] - pair[0] > 1000));
+    assert!(dropped < heard && heard <= again && again < delivered);
+    assert!(delivered < done.expect("the last ACK"));
+    assert!(result.pending_events.is_empty());
 }
 
 #[test]

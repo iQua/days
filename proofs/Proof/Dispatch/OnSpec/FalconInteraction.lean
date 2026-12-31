@@ -130,6 +130,16 @@ theorem interaction (p : Premises run) (c : Input run slot a input)
         (tcp_timeout c.now.occurs p.one call.does)
   | HostPacingTimer =>
     have time : a.kind = .PacingTimer := kind_injective kind.symm
+    rcases call with ⟨⟨_, w, held, due⟩, call⟩ | ⟨_, call⟩
+    · have outside : ¬FalconTimed run.image run.values.loaded a := by
+        rintro (⟨_, w', held', other⟩ | ⟨_, w', held', other⟩) <;>
+        · obtain rfl := Option.some.inj (held.symm.trans held')
+          cases due.symm.trans other
+      obtain ⟨_, _, _, _, turn, follows⟩ := bbr_departs call
+      obtain ⟨_, r0, ⟨_, _, _, _, _, _, _, call⟩, rfl, _, _⟩ := call
+      exact .of_plan (by simp [OtherTimer, time, outside]) (.joins call.joins (by
+        change r0.children = _
+        rw [call.result, call.wires]; rfl)) follows (departure c.now.occurs turn)
     rcases call with ⟨timed, call⟩ | ⟨outside, call⟩
     · rcases call with ⟨sender, call⟩ | ⟨off, _, _, _, _, _, _, _, call⟩
       · exact .endpoint (.alarm call) (.alarm (.inl time) sender call)

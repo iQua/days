@@ -3,9 +3,9 @@ import Proof.Accept.SenderKinds
 
 /-! # The timer packets of an accepted image
 
-Pacing tokens are named at their source. A Swift drain timer or a
-Falcon ACK timer belongs to its receiver. The two loader scans
-agree on the unique host for every token of the image. -/
+Pacing tokens are named at their source, and so are the tokens of departure
+events. A Swift drain timer or a Falcon ACK timer belongs to its receiver. The
+three loader scans agree on the unique host for every token of the image. -/
 
 namespace SetupProof
 
@@ -112,9 +112,15 @@ theorem named (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (mem : p ∈ i
     obtain ⟨g, look, rfl⟩ := Option.map_eq_some_iff.mp found
     obtain ⟨h, mh, _, mg, rfl, _⟩ := Accept.sender_found look
     exact host h mh (.inl ⟨_, mg, token _ rfl⟩)
+  by_cases departs : p.kind = .TcpPacingTimer
+  · obtain ⟨row, read, token⟩ := Accept.ownToken_bbr departs owns
+    obtain ⟨h, mh, rows, table, scored, on, _⟩ := Accept.bbr_sender_spec read
+    obtain ⟨_, mode, rfl⟩ := HostArm.scores_table.mp scored
+    obtain ⟨i, here⟩ := List.getElem?_of_mem mf
+    exact ⟨_, .inr (.inr ⟨scans_departures mh mode (fun no => nomatch no.symm.trans on), i, f, here, rfl, departure_read.mpr ⟨row, read, token⟩⟩)⟩
   unfold Accept.ownToken at owns
   unfold isTimer at is
-  cases kind : p.kind <;> rw [kind] at is <;> simp only [kind] at owns <;> cases is
+  cases kind : p.kind <;> rw [kind] at is departs <;> first | (cases is; done) | (exact absurd rfl departs) | simp only [kind] at owns
   case FalconAckTimer =>
     obtain ⟨r, found, eq⟩ := Option.any_eq_true _ _ |>.mp owns
     obtain ⟨d, s, at', slot, read⟩ := Accept.FalconEnds.read found
@@ -122,8 +128,8 @@ theorem named (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (mem : p ∈ i
     obtain ⟨index, n, there, _, host⟩ := target_slot a mf
     have same := Option.some.inj (there.symm.trans at')
     subst d
-    exact ⟨_, .inr ⟨scans_acks (List.mem_of_getElem? slot) read, i, f, here, rfl,
-      ack_read.mpr ⟨n, by rw [index]; exact there, host, s, slot, r, read, of_decide_eq_true eq⟩⟩⟩
+    exact ⟨_, .inr (.inl ⟨scans_acks (List.mem_of_getElem? slot) read, i, f, here, rfl,
+      ack_read.mpr ⟨n, by rw [index]; exact there, host, s, slot, r, read, of_decide_eq_true eq⟩⟩)⟩
   case SwiftDrainTimer =>
     obtain ⟨r, mr, eq⟩ := List.any_eq_true.mp owns
     obtain ⟨h, mh, mr⟩ := List.mem_flatMap.mp mr
@@ -138,13 +144,42 @@ theorem named (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (mem : p ∈ i
       cases k <;> simp [found] at owns
       exact sender found fun g is => by simp [tokenOf, is, owns]
 
+/-- **The source of a flow with BBR** names the packet of its departure events. -/
+theorem departs_at (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) {i k : Nat} {q : PacketId} (at' : DepartAt im i k q) :
+    ∃ n f d, im.nodes.val[k]? = some n ∧ n.kind = .Host ∧ f ∈ im.flows.val ∧ d ∈ im.initial_packets.val ∧ d.id = q ∧ d.flow = f.id ∧
+      d.kind = .TcpPacingTimer ∧ n.id = f.source := by
+  obtain ⟨_, P⟩ := a.passed
+  obtain ⟨f, pos, rfl, called⟩ := at'
+  have mf := List.mem_of_getElem? pos
+  obtain ⟨row, read, token⟩ := departure_read.mp called
+  obtain ⟨s, ms, g, mg, own, _, _, _, _, checked⟩ := a.bbrs.owner P.exact.1 read
+  obtain ⟨d, md, id, run⟩ := checked.token
+  obtain ⟨flow, kind, _⟩ := Accept.token_spec run
+  obtain ⟨j, seat⟩ := List.getElem?_of_mem ms
+  obtain ⟨n, mn, host, slot⟩ := host_node a seat
+  obtain ⟨m, at''⟩ := List.getElem?_of_mem mg
+  obtain ⟨f', source, label, place, _⟩ := Senders.placed_at P.sends mn host (slot ▸ seat) at''
+  obtain rfl := flow_once a (List.mem_of_getElem? place) mf (label.trans own)
+  obtain ⟨k, here⟩ := List.getElem?_of_mem mn
+  have index : (UScalar.cast .Usize f'.source).val = k := by
+    rw [UScalar.cast_val_eq, source, a.dense _ _ here]
+    apply Nat.mod_eq_of_lt
+    have lt := (List.getElem?_eq_some_iff.mp here).1
+    have size := im.nodes.len.hBounds
+    simpa using lt.trans (show im.nodes.val.length < 2 ^ UScalarTy.Usize.numBits by simpa using size)
+  exact ⟨n, f', d, by rw [index]; exact here, host, mf, md, id.trans token, flow.trans own, kind, source.symm⟩
+
 /-- **The host that names a timer packet** is the one where the packet fires. -/
 theorem home_of (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (mem : p ∈ im.initial_packets.val) {k : Nat} (at' : TokenAt im k p.id) :
     ∃ n f, im.nodes.val[k]? = some n ∧ f ∈ im.flows.val ∧ f.id = p.flow ∧ n.id = ownerOf p f := by
   obtain ⟨_, P⟩ := a.passed
   have same_one : ∀ d ∈ im.initial_packets.val, d.id = p.id → d = p := fun d md id => List.inj_on_of_nodup_map P.packets md mem (congrArg UScalar.val id)
-  rcases at' with ordinary | ⟨_, i, f, pos, rfl, called⟩
-  case inr =>
+  rcases at' with ordinary | ⟨_, i, f, pos, rfl, called⟩ | ⟨_, i, f, pos, rfl, called⟩
+  case inr.inr =>
+    obtain ⟨n, f, d, here, _, mf, md, id, flow, kind, source⟩ := departs_at a ⟨f, pos, rfl, called⟩
+    obtain rfl := same_one d md id
+    exact ⟨n, f, here, mf, flow.symm, by rw [ownerOf, kind]; exact source⟩
+  case inr.inl =>
     have mf := List.mem_of_getElem? pos
     obtain ⟨n, here, _, s, slot, r, found, key⟩ := ack_read.mp called
     obtain ⟨index, m, there, target, _⟩ := target_slot a mf

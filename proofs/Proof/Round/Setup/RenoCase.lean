@@ -50,7 +50,7 @@ theorem reno_loaded :
   let _ : Ord FelProof.Live.Lists.L := ⟨fun _ _ => .eq⟩
   rw [← loaded_pins] at rounds
   rw [← together_one lps] at rounds ⊢
-  obtain ⟨after, point, whole⟩ := SetupProof.loaded_multicore accepts ordered_is new (checks.driven accepts) (checks.agree accepts) rfl
+  obtain ⟨after, point, whole⟩ := SetupProof.loaded_multicore accepts new (checks.driven accepts) (checks.agree accepts) rfl
     (started_up (HPCC := false) (SPRAY := false) (SWIFT := false) (horizon := 500#u64) (log := log) (new_starts new) start.out_eq)
     calls memory (fun _ => rfl) (okay_is shares_eq) slots_are
     (dealt_one six) (starts_one six) (fun _ => gives) (fun _ => okay_is lps_eq) (y := locals) (by rw [together_one]; exact loaded_states) (fun t cut => by cases cut; decide) (delay := some 1#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl

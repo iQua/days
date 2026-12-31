@@ -21,12 +21,14 @@ def Carries (r : Setting H M A Y) (e : DaysExecutor.Event) (p : image.PacketDesc
 
 /-- A protocol may keep a bound on the time in a packet, or the reply
     row beside it. At a port the bound holds for all remaining events.
-    On a link it holds at the pending arrival. -/
+    On a link it holds at the pending arrival. A host reads the reply of TCP
+    and that of Falcon in different fields, and `row` is the one of the protocol. -/
 structure WireView where
   Item : Type
   read : (Nat → Prop) → image.PacketDescriptor → Option image.SackReply → Item
+  row : SideRecords → Option image.SackReply := (·.bitmap)
 
-def packetOnly : WireView := ⟨image.PacketDescriptor, fun _ p _ => p⟩
+def packetOnly : WireView := { Item := image.PacketDescriptor, read := fun _ p _ => p }
 
 /-- `onWire` applies to arrivals and to packets waiting at a switch.
     `atHost` also sees the host queue, before any stamp at service. -/
@@ -53,7 +55,7 @@ def localAt (C : History (r := r) X view) (s : MachineState Rows) (h : X) :
 structure At (C : History (r := r) X view) (s : MachineState Rows) (h : X) : Prop where
   nodes : ∀ n ∈ r.image.nodes, C.localAt s h n (s.localState n)
   links : ∀ e ∈ s.pending, e.kind = .remoteArrival → ∀ p, Carries r e p →
-    C.onWire h (view.read (· ≤ e.key.timeNs) p (r.values.carried e.payload e.target).bitmap)
+    C.onWire h (view.read (· ≤ e.key.timeNs) p (view.row (r.values.carried e.payload e.target)))
 
 /-- The three obligations of one call. The protocol supplies the row of
     this flow or a step beside it, the state it writes, and any new packets. -/
@@ -61,14 +63,14 @@ structure Advances (C : History (r := r) X view) (t : MachineState Rows) (h : X)
   record : C.record h f h'
   here : C.localAt t h' f.node f.result.nextState
   sends : ∀ e ∈ f.result.children, e.kind = .remoteArrival → ∀ p, Carries r e p →
-    C.onWire h' (view.read (· ≤ e.key.timeNs) p (r.values.carried e.payload e.target).bitmap)
+    C.onWire h' (view.read (· ≤ e.key.timeNs) p (view.row (r.values.carried e.payload e.target)))
 
 theorem At.input (a : C.At s h) (step : Crossing r s f t) : C.localAt s h f.node f.input :=
   step.input.symm ▸ a.nodes _ step.member
 
 theorem At.arrives {a : Raw} {mark : Bool} {p : image.PacketDescriptor} (old : C.At s h)
     (live : wire a mark ∈ s.pending) (remote : a.kind = .RemoteArrival) (came : Brings r.values.content a p) :
-    C.onWire h (view.read (· ≤ a.key.time_ns.val) p (r.values.carried a.payload.val a.target.val).bitmap) :=
+    C.onWire h (view.read (· ≤ a.key.time_ns.val) p (view.row (r.values.carried a.payload.val a.target.val))) :=
   old.links _ live (by change kind a.kind = _; rw [remote]; rfl) _ came
 
 theorem Advances.keeps (step : Crossing r s f t) (a : C.At s h) (move : C.Advances t h f h') : C.At t h' := by

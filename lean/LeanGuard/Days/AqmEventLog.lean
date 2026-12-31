@@ -66,7 +66,7 @@ def dataKind : String → Except String Bool
   | "stage_notify" | "swift_ack" | "swift_nack"
   | "swift_resource_nack" | "swift_pacing_timer" | "swift_drain_timer"
   | "roce_nscc_ack" | "tcp_sack_ack" | "falcon_ack" | "falcon_eack" | "falcon_nack"
-  | "falcon_pacing_timer" | "falcon_ack_timer" => pure false
+  | "falcon_pacing_timer" | "falcon_ack_timer" | "tcp_pacing_timer" => pure false
   | other => throw s!"invalid packet kind: '{other}'"
 
 def parsePacketKind (value : String) : Except String String := do

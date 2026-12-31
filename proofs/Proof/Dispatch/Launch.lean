@@ -50,7 +50,7 @@ structure Passed (im : Image) (via : Wiring.Choices) : Prop where
   sequenced : Sequenced im
   asked : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Asked s.roce_selective g
   heard : Heard im
-  unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val
+  unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased (HostArm.scores s.tcp_receivers) s.generators.val s.stages.val
   /-- The card of a host names exactly the senders that wait for it, and its round goes on at a sender of the host, or behind the
       last one. -/
   attended : ∀ s ∈ im.host_states.val, HostArm.Attended im s.generators.val (HostArm.waitingOf s.pfc) ∧
@@ -65,6 +65,7 @@ structure Passed (im : Image) (via : Wiring.Choices) : Prop where
   few : ∀ plan, im.spray = some plan → plan.packet_choices.val.length ≤ 2 ^ 30
   slots : validate.structure.state_slots im.nodes.deref im.host_states.len im.switch_states.len = ok (.Ok ())
   tokens : Tokens im
+  ticking : Ticking im
   reserved : ∃ next : event.NodeId → U64,
     Nonempty (Reserved im.nodes.deref im.initial_events.deref im.initial_packets.deref next) ∧
       ∀ d ∈ im.nodes.val, (next d.id).val = originAt im d
@@ -102,6 +103,13 @@ theorem Passed.nodes (p : Passed im via) : ∀ (i : Nat) (d : image.NodeDescript
   rw [← slice_val] at at'
   obtain ⟨low, rfl⟩ := List.getElem?_eq_some_iff.mp at'
   exact node_ids_dense p.nodeIds i low
+
+theorem Passed.ids (p : Passed im via) : (im.nodes.val.map (·.id.val)).Nodup := by
+  have : im.nodes.val.map (·.id.val) = List.range im.nodes.val.length := by
+    refine List.ext_getElem (by simp) fun i h _ => ?_
+    simp only [List.getElem_map, List.getElem_range]
+    exact p.nodes i _ (List.getElem?_eq_getElem (by simpa using h))
+  rw [this]; exact List.nodup_range
 
 theorem Passed.links (p : Passed im via) : ∀ j (h : j < im.links.val.length), (im.links.val[j]).id.val = j := by
   simpa only [slice_val] using link_ids_dense p.linkIds
@@ -220,7 +228,16 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
     (fun b mem is => ?_) (fun p' has => ?_) (fun _ has => identity_travels (start.steered p.few choices p.stands.raised has)) (start.unspent p.few)
     (start.residing h owned p.one positions claims outside single siblings' p.packets declared p.stands.raised) cuts ?_
     (.initial cuts (fun _ => Iff.rfl) state rfl loaded) (start.unlisted p.packets fun q => (loaded q).mp)
-    (by rintro _ ⟨_, mem, rfl⟩; exact h.below owned p.one positions mem)
+    (by
+      rintro p' (⟨_, mem, rfl⟩ | ⟨d, md, home, low⟩)
+      · exact h.below owned p.one positions mem
+      · intro n mem eq
+        obtain ⟨d', md', id, _, _, _, count⟩ := h.toProjects.opening (fallback := fallback) owned p.one mem
+        have size : net.nodes.length = im.nodes.val.length := by rw [← h.nodes, List.length_map]
+        rw [size] at eq ⊢
+        obtain rfl : d' = d := List.inj_on_of_nodup_map p.ids md' md (id.trans (eq.trans home.symm))
+        change _ < counters HostArm.payloads ((prepared net fallback).localState n)
+        rw [count]; exact low)
   · rw [h.events]
     exact List.map_congr_left fun e me => by simp [project, bit e me]
   · intro p' held
@@ -261,13 +278,6 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
 section Run
 
 variable {sides : Sides} {facts : SwitchArm.Facts → Prop} {via : Wiring.Choices}
-
-theorem Passed.ids (p : Passed im via) : (im.nodes.val.map (·.id.val)).Nodup := by
-  have : im.nodes.val.map (·.id.val) = List.range im.nodes.val.length := by
-    refine List.ext_getElem (by simp) fun i h _ => ?_
-    simp only [List.getElem_map, List.getElem_range]
-    exact p.nodes i _ (List.getElem?_eq_getElem (by simpa using h))
-  rw [this]; exact List.nodup_range
 
 /-- The model image of the run is the Rust image. -/
 theorem Passed.imports (p : Passed im via) (start : Starts im mode x) (whole : ∀ t : SwitchArm.Facts, facts t → t.kind ≠ .roceTrimmed)

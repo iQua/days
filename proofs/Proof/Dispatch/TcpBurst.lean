@@ -2,13 +2,14 @@ import Proof.Dispatch.Attempts
 import Proof.Dispatch.TcpIssued
 import Proof.Dispatch.TcpInside
 import Proof.Dispatch.SackBegin
+import Proof.Dispatch.BbrBoards
 
 /-! # The first window of a TCP sender
 
 A TCP sender whose stage starts sends its first window at once. `Bursts` is this step on the
 sending side of its host: the window is planned, its segments join the queue, and an
 idle transmitter wakes. A flow with a SACK scoreboard at the host plans with `sack::step`, and every other flow with `tcp::prepare`, which
-records the segments. `Attempted.bursts` says that the shipped calls take this step.
+records the segments. A flow with BBR plans with `bbr::step`, which may also ask for the event of its next departure. `Attempted.bursts` says that the shipped calls take this step.
 `Bursts.kept` and `Bursts.recorded` say what the run may rely on after it. -/
 
 namespace DispatchProof.TcpBurst
@@ -37,25 +38,39 @@ def portOf (keep : event.FlowId → Bool) (x : Rust) (h : image.HostState) : Por
   sent := TcpLedger.slice keep x.tcp_sent_segments
   boards := scores h.tcp_receivers
 
+/-- The event of the next departure of a sender with BBR: the packet of its row, and the time. -/
+def ticking (node : event.NodeId) (t : event.PayloadId × U64) : scalar.ChildEmission := ⟨node, .PacingTimer, t.1, t.2⟩
+
+theorem ticking_same {node : event.NodeId} {o o' : Option (event.PayloadId × U64)} (eq : o.map (ticking node) = o'.map (ticking node)) : o = o' := by
+  cases o <;> cases o' <;> simp [ticking] at eq ⊢
+  exact Prod.ext eq.1 eq.2
+
 /-- **The plan of the first window**, on the shipped code. `count` is the number of LPs. The scoreboards of the host select the rule. -/
 inductive Plans (node : event.NodeId) (count : Nat) (flow : event.FlowId) (now : U64)
     (g g' : image.FlowGeneratorState) (next next' : U64) (p p' : Port) (ps : List image.PacketDescriptor)
-    (timer : Option image.TcpTimerState) : Prop
-  | plain {nodes : U64} {plan : scalar.TcpSendPlan} (off : sacked (scored p.boards) flow true = false) (many : nodes.val = count)
+    (timer : Option image.TcpTimerState) (tick : Option (event.PayloadId × U64)) : Prop
+  | plain {nodes : U64} {plan : scalar.TcpSendPlan} (off : sacked (scored p.boards) flow true = false) (free : ¬ WithBbr p.boards flow)
+    (still : tick = none) (many : nodes.val = count)
     (prepares : scalar.tcp.prepare { node := node, nodes := nodes, flow := flow, now := now } g next p.sourced none true false =
       ok (.Ok plan, g', next', p'.sourced))
     (made : plan.packets.val = ps) (armed : plan.timer = timer)
     (records : scalar.tcp.record_attempts ledger p.sent plan.packets.deref = ok (.Ok (), p'.sent)) (keeps : p'.boards = p.boards)
-  | sack {nodes : U64} {step : scalar.sack.Step} (on : sacked (scored p.boards) flow true = true) (many : nodes.val = count)
+  | sack {nodes : U64} {step : scalar.sack.Step} (on : sacked (scored p.boards) flow true = true) (free : ¬ WithBbr p.boards flow)
+    (still : tick = none) (many : nodes.val = count)
     (steps : scalar.sack.step { node := node, nodes := nodes, flow := flow, now := now } (TcpTimeout.lone g next p.sourced p.boards)
       0#usize .Start = ok (.Ok step, TcpTimeout.lone g' next' p'.sourced p'.boards))
     (made : step.plan.packets.val = ps) (armed : step.plan.timer = timer) (keeps : p'.sent = p.sent)
+  | paced {nodes : U64} {step : scalar.host.bbr.Step} (on : WithBbr p.boards flow) (many : nodes.val = count)
+    (steps : scalar.host.bbr.step { node := node, nodes := nodes, flow := flow, now := now } (TcpTimeout.lone g next p.sourced p.boards)
+      0#usize .Start = ok (.Ok step, TcpTimeout.lone g' next' p'.sourced p'.boards))
+    (made : step.plan.packets.val = ps) (armed : step.plan.timer = timer) (departs : step.departure = tick.map (ticking node)) (keeps : p'.sent = p.sent)
 
-/-- **The first window of a sender.** `count` is the number of LPs. The segments `ps` leave, `timer` is armed, and `ready` wakes the transmitter. -/
+/-- **The first window of a sender.** `count` is the number of LPs. The segments `ps` leave, `timer` is armed, `ready` wakes the transmitter, and
+    `tick` is the next departure of a sender with BBR. -/
 structure Bursts (node : event.NodeId) (count : Nat) (flow : event.FlowId) (now : U64)
     (g g' : image.FlowGeneratorState) (next next' : U64) (p p' : Port) (ps : List image.PacketDescriptor)
-    (timer : Option image.TcpTimerState) (ready : Option event.PayloadId) : Prop where
-  plans : Plans node count flow now g g' next next' p p' ps timer
+    (timer : Option image.TcpTimerState) (ready : Option event.PayloadId) (tick : Option (event.PayloadId × U64)) : Prop where
+  plans : Plans node count flow now g g' next next' p p' ps timer tick
   queue : p'.queue = line now p.queue ps
   busy : p'.busy = p.busy
   wakes : ready.map (·.val) = TcpTimeout.wakes p.busy p.wake p'.queue.1
@@ -64,39 +79,52 @@ structure Bursts (node : event.NodeId) (count : Nat) (flow : event.FlowId) (now 
 /-- State and time fix the plan. -/
 theorem Plans.once {node : event.NodeId} {count : Nat} {flow : event.FlowId} {now : U64}
     {g g1 g2 : image.FlowGeneratorState} {next next1 next2 : U64} {p p1 p2 : Port} {ps1 ps2 : List image.PacketDescriptor}
-    {timer1 timer2 : Option image.TcpTimerState}
-    (one : Plans node count flow now g g1 next next1 p p1 ps1 timer1) (two : Plans node count flow now g g2 next next2 p p2 ps2 timer2) :
-    g2 = g1 ∧ next2 = next1 ∧ p2.sourced = p1.sourced ∧ p2.sent = p1.sent ∧ p2.boards = p1.boards ∧ ps2 = ps1 ∧ timer2 = timer1 := by
+    {timer1 timer2 : Option image.TcpTimerState} {tick1 tick2 : Option (event.PayloadId × U64)}
+    (one : Plans node count flow now g g1 next next1 p p1 ps1 timer1 tick1) (two : Plans node count flow now g g2 next next2 p p2 ps2 timer2 tick2) :
+    g2 = g1 ∧ next2 = next1 ∧ p2.sourced = p1.sourced ∧ p2.sent = p1.sent ∧ p2.boards = p1.boards ∧ ps2 = ps1 ∧ timer2 = timer1 ∧ tick2 = tick1 := by
   cases one with
-  | @plain n plan off many prepares made armed records keeps =>
+  | @plain n plan off free still many prepares made armed records keeps =>
     cases two with
     | sack on => rw [off] at on; cases on
-    | @plain n' plan' _ many' prepares' made' armed' records' keeps' =>
+    | paced on => exact absurd on free
+    | @plain n' plan' _ _ still' many' prepares' made' armed' records' keeps' =>
       obtain rfl : n' = n := UScalar.eq_of_val_eq (many'.trans many.symm)
       have eq := same (prepares.symm.trans prepares')
       simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at eq
       obtain ⟨rfl, rfl, rfl, sourced⟩ := eq
       have eq := same (records.symm.trans records')
       simp only [Prod.mk.injEq, true_and] at eq
-      exact ⟨rfl, rfl, sourced.symm, eq.symm, keeps'.trans keeps.symm, made'.symm.trans made, armed'.symm.trans armed⟩
-  | @sack n step on many steps made armed keeps =>
+      exact ⟨rfl, rfl, sourced.symm, eq.symm, keeps'.trans keeps.symm, made'.symm.trans made, armed'.symm.trans armed, still'.trans still.symm⟩
+  | @sack n step on free still many steps made armed keeps =>
     cases two with
     | plain off => rw [on] at off; cases off
-    | @sack n' step' _ many' steps' made' armed' keeps' =>
+    | paced on => exact absurd on free
+    | @sack n' step' _ _ still' many' steps' made' armed' keeps' =>
       obtain rfl : n' = n := UScalar.eq_of_val_eq (many'.trans many.symm)
       obtain ⟨step_eq, host⟩ := Prod.mk.inj (same (steps.symm.trans steps'))
       obtain rfl := core.result.Result.Ok.inj step_eq
       obtain ⟨g, next, sourced, boards⟩ := TcpTimeout.lone_same host
-      exact ⟨g.symm, next.symm, sourced.symm, keeps'.trans keeps.symm, boards.symm, made'.symm.trans made, armed'.symm.trans armed⟩
+      exact ⟨g.symm, next.symm, sourced.symm, keeps'.trans keeps.symm, boards.symm, made'.symm.trans made, armed'.symm.trans armed, still'.trans still.symm⟩
+  | @paced n step on many steps made armed departs keeps =>
+    cases two with
+    | plain _ free => exact absurd on free
+    | sack _ free => exact absurd on free
+    | @paced n' step' _ many' steps' made' armed' departs' keeps' =>
+      obtain rfl : n' = n := UScalar.eq_of_val_eq (many'.trans many.symm)
+      obtain ⟨step_eq, host⟩ := Prod.mk.inj (same (steps.symm.trans steps'))
+      obtain rfl := core.result.Result.Ok.inj step_eq
+      obtain ⟨g, next, sourced, boards⟩ := TcpTimeout.lone_same host
+      exact ⟨g.symm, next.symm, sourced.symm, keeps'.trans keeps.symm, boards.symm, made'.symm.trans made, armed'.symm.trans armed,
+        ticking_same (departs'.symm.trans departs)⟩
 
 /-- **State and time fix the first window.** -/
 theorem Bursts.once {node : event.NodeId} {count : Nat} {flow : event.FlowId} {now : U64}
     {g g1 g2 : image.FlowGeneratorState} {next next1 next2 : U64} {p p1 p2 : Port} {ps1 ps2 : List image.PacketDescriptor}
-    {timer1 timer2 : Option image.TcpTimerState} {ready1 ready2 : Option event.PayloadId}
-    (one : Bursts node count flow now g g1 next next1 p p1 ps1 timer1 ready1)
-    (two : Bursts node count flow now g g2 next next2 p p2 ps2 timer2 ready2) :
-    g2 = g1 ∧ next2 = next1 ∧ p2 = p1 ∧ ps2 = ps1 ∧ timer2 = timer1 ∧ ready2 = ready1 := by
-  obtain ⟨rfl, rfl, sourced, sent, boards, rfl, rfl⟩ := one.plans.once two.plans
+    {timer1 timer2 : Option image.TcpTimerState} {ready1 ready2 : Option event.PayloadId} {tick1 tick2 : Option (event.PayloadId × U64)}
+    (one : Bursts node count flow now g g1 next next1 p p1 ps1 timer1 ready1 tick1)
+    (two : Bursts node count flow now g g2 next next2 p p2 ps2 timer2 ready2 tick2) :
+    g2 = g1 ∧ next2 = next1 ∧ p2 = p1 ∧ ps2 = ps1 ∧ timer2 = timer1 ∧ ready2 = ready1 ∧ tick2 = tick1 := by
+  obtain ⟨rfl, rfl, sourced, sent, boards, rfl, rfl, rfl⟩ := one.plans.once two.plans
   have queue := two.queue.trans one.queue.symm
   have ready : ready2 = ready1 := by
     have wakes := two.wakes
@@ -104,7 +132,7 @@ theorem Bursts.once {node : event.NodeId} {count : Nat} {flow : event.FlowId} {n
     cases ready1 <;> cases ready2 <;> simp at wakes ⊢
     exact UScalar.eq_of_val_eq wakes
   subst ready
-  refine ⟨rfl, rfl, ?_, rfl, rfl, rfl⟩
+  refine ⟨rfl, rfl, ?_, rfl, rfl, rfl, rfl⟩
   have wake := two.wake.trans one.wake.symm
   have busy := two.busy.trans one.busy.symm
   cases p1; cases p2
@@ -119,9 +147,9 @@ theorem _root_.DispatchProof.HostArm.Attempted.bursts {SPRAY : Bool} {x y : Rust
     (A : Attempted SPRAY x y node a flow scalar.tcp.Request.START h h' i position g g' choice nodes cursor sourced plan sent ready
       blank out) {keep : event.FlowId → Bool} (on : keep flow = true)
     (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries) (plain : sacked h.tcp_receivers flow true = false)
-    (apart : ∀ o ∈ h.queue.contents, ∀ p ∈ plan.packets.val, o.val ≠ p.id.val) :
+    (free : ¬ WithBbr (scores h.tcp_receivers) flow) (apart : ∀ o ∈ h.queue.contents, ∀ p ∈ plan.packets.val, o.val ≠ p.id.val) :
     Bursts node.id x.image.nodes.val.length flow a.key.time_ns g g' h.next_payload_seq
-      h'.next_payload_seq (portOf keep x h) (portOf keep y h') plan.packets.val plan.timer ready := by
+      h'.next_payload_seq (portOf keep x h) (portOf keep y h') plan.packets.val plan.timer ready none := by
   obtain rfl : choice = none := by
     have := A.chooses
     simp only [scalar.tcp.Request.START, scalar.tcp.select] at this
@@ -132,7 +160,7 @@ theorem _root_.DispatchProof.HostArm.Attempted.bursts {SPRAY : Bool} {x y : Rust
     exact ((TcpMade.prepared prepares).1.each i _ (List.getElem?_eq_getElem inside)).2.1
   have line := A.line apart
   obtain ⟨q, pending, seq, shape⟩ := A.row
-  refine ⟨.plain (nodes := nodes) (plan := plan) ((sacked_scored _ _).trans plain) A.size ?_ rfl rfl ?_ (by rw [shape]; rfl), line, by rw [shape]; rfl, ?_, A.wake.2⟩
+  refine ⟨.plain (nodes := nodes) (plan := plan) ((sacked_scored _ _).trans plain) free rfl A.size ?_ rfl rfl ?_ (by rw [shape]; rfl), line, by rw [shape]; rfl, ?_, A.wake.2⟩
   · simp only [scalar.tcp.Request.START] at prepares
     rw [shape]; exact prepares
   · change _ = ok (_, TcpLedger.slice keep y.tcp_sent_segments)
@@ -144,10 +172,11 @@ theorem _root_.DispatchProof.HostArm.Attempted.bursts {SPRAY : Bool} {x y : Rust
     segments stays, because the sender has its own scoreboard. -/
 structure Filled (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (flow : event.FlowId) (h h1 h' : image.HostState)
     (i : stage_index.HostStageSlot) (position : Usize) (nodes : U64) (step : scalar.sack.Step) (ready : Option event.PayloadId)
-    (blank out : Children) : Prop extends Installed SPRAY x y node a h h1 h' step.plan x.tcp_sent_segments ready blank out where
+    (blank out : Children) : Prop extends Installed SPRAY x y node a h h1 h' step.plan x.tcp_sent_segments ready (TcpSend.issues a step.plan.timer ready) blank out where
   index : (indices x.hosts)[node.state_slot.val]? = some i
   first : stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index)
   board : sacked h.tcp_receivers flow true = true
+  free : ¬ WithBbr (scores h.tcp_receivers) flow
   size : nodes.val = x.image.nodes.val.length
   steps : scalar.sack.step { node := node.id, nodes := nodes, flow := flow, now := a.key.time_ns } h position .Start = ok (.Ok step, h1)
 
@@ -159,15 +188,65 @@ theorem Filled.bursts {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} 
     (B : TcpTimeout.Begun { node := node.id, nodes := nodes, flow := flow, now := a.key.time_ns } h h1 position step g g' s m s' zs)
     {keep : event.FlowId → Bool} (apart : ∀ o ∈ h.queue.contents, ∀ p ∈ step.plan.packets.val, o.val ≠ p.id.val) :
     Bursts node.id x.image.nodes.val.length flow a.key.time_ns g g' h.next_payload_seq
-      h'.next_payload_seq (portOf keep x h) (portOf keep y h') step.plan.packets.val step.plan.timer ready := by
+      h'.next_payload_seq (portOf keep x h) (portOf keep y h') step.plan.packets.val step.plan.timer ready none := by
   obtain ⟨q, pending, seq, shape⟩ := A.port
   obtain ⟨table, senders, gens, cursor, sourced, _, _, frame⟩ := B.frame
-  refine ⟨.sack (nodes := nodes) (step := step) ((sacked_scored _ _).trans A.board) A.size ?_ rfl rfl ?_, A.line apart, ?_, A.wake.1, A.wake.2⟩
+  refine ⟨.sack (nodes := nodes) (step := step) ((sacked_scored _ _).trans A.board) A.free rfl A.size ?_ rfl rfl ?_, A.line apart, ?_, A.wake.1, A.wake.2⟩
   · rw [shape]; exact B.alone
   · exact congrArg (TcpLedger.slice keep) A.segments
   · rw [shape, frame]; rfl
 
+/-- **What the release of a sender with BBR did.** The step ran on the host `h`. Its packet left the host, and `tick` is its next departure. -/
+structure Poured (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (flow : event.FlowId) (h h1 h' : image.HostState)
+    (i : stage_index.HostStageSlot) (position : Usize) (nodes : U64) (step : scalar.host.bbr.Step) (ready : Option event.PayloadId)
+    (blank out : Children) : Prop extends
+    Installed SPRAY x y node a h h1 h' step.plan x.tcp_sent_segments ready (TcpSend.issues a step.plan.timer ready ++ step.departure.toList) blank out where
+  index : (indices x.hosts)[node.state_slot.val]? = some i
+  first : stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index)
+  board : WithBbr (scores h.tcp_receivers) flow
+  size : nodes.val = x.image.nodes.val.length
+  steps : scalar.host.bbr.step { node := node.id, nodes := nodes, flow := flow, now := a.key.time_ns } h position .Start = ok (.Ok step, h1)
+
+open BbrProof.Host BbrCall in
+/-- The step of a sender with BBR is this step. -/
+theorem Poured.bursts {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {flow : event.FlowId}
+    {h h1 h' : image.HostState} {i : stage_index.HostStageSlot} {position : Usize} {nodes : U64} {step : scalar.host.bbr.Step}
+    {ready : Option event.PayloadId} {blank out : Children} (A : Poured SPRAY x y node a flow h h1 h' i position nodes step ready blank out)
+    {b o : Rows} {segments : List sack.Segment}
+    (W : Went { node := node.id, nodes := nodes, flow := flow, now := a.key.time_ns } h position b b.tcp.active_timer b.table.live 0 none step h1 o segments)
+    {keep : event.FlowId → Bool} (apart : ∀ o ∈ h.queue.contents, ∀ p ∈ step.plan.packets.val, o.val ≠ p.id.val) :
+    ∃ tick, step.departure = tick.map (ticking node.id) ∧
+    Bursts node.id x.image.nodes.val.length flow a.key.time_ns b.gen o.gen h.next_payload_seq
+      h'.next_payload_seq (portOf keep x h) (portOf keep y h') step.plan.packets.val step.plan.timer ready tick := by
+  obtain ⟨q, pending, seq, shape⟩ := A.port
+  have departs : step.departure = (step.departure.map fun c => (c.payload, c.time_ns)).map (ticking node.id) := by
+    cases is : step.departure with
+    | none => rfl
+    | some c =>
+      have e := (W.departs is).1
+      have p : c.payload = b.row.token := congrArg scalar.ChildEmission.payload e
+      exact congrArg some (e.trans (by unfold ticking; dsimp only; rw [p]))
+  refine ⟨_, departs, .paced (nodes := nodes) (step := step) A.board A.size ?_ rfl rfl departs ?_, A.line apart, ?_, A.wake.1, A.wake.2⟩
+  · rw [shape]; exact start_alone W.rows A.steps W.place
+  · exact congrArg (TcpLedger.slice keep) A.segments
+  · rw [shape, W.left.frame]; rfl
+
 /-! ## What the step keeps -/
+
+open BbrProof.Host BbrCall in
+/-- The step of a sender with BBR, read on the host with this sender alone. -/
+theorem first_went {sel} {src : scalar.tcp.Source} {g g' : image.FlowGeneratorState} {t : image.TcpGenerator} {next next' sourced sourced' : U64} {o o' : Scores}
+    {step : scalar.host.bbr.Step} (kind : g.kind = .Tcp t) (own : g.flow = src.flow) (counted : Counted sel g) (boards : Boarded [g] o)
+    (run : scalar.host.bbr.step src (TcpTimeout.lone g next sourced o) 0#usize .Start = ok (.Ok step, TcpTimeout.lone g' next' sourced' o')) :
+    ∃ a b out, a.gen = g ∧ a.tcp = t ∧ b.gen = g' ∧ Steady a.gen a.tcp a.board ∧
+      Went src (TcpTimeout.lone g next sourced o) 0#usize a a.tcp.active_timer a.table.live 0 none step (TcpTimeout.lone g' next' sourced' o') b out ∧
+      step.superseded = none := by
+  have T := ((TcpCounts.counted_tcp kind).mp counted).1
+  obtain ⟨a, b, out, rfl, rfl, steady, W, _, kept⟩ := start_went (host := TcpTimeout.lone g next sourced o) (pos := 0#usize) (gen := g) (g := t)
+    (by simp [TcpTimeout.lone]) own kind T.valid (fun e is => (T.timer e is).1) (by simpa [TcpTimeout.lone] using boards) run
+  have now := W.place.position
+  simp [TcpTimeout.lone] at now
+  exact ⟨a, b, out, rfl, rfl, now.symm, steady, W, kept⟩
 
 /-- The step of a sender with SACK, read on the host with this sender alone. -/
 theorem first_begun {sel} {src : scalar.tcp.Source} {g g' : image.FlowGeneratorState} {next next' sourced sourced' : U64} {o o' : Scores}
@@ -188,30 +267,42 @@ theorem first_begun {sel} {src : scalar.tcp.Source} {g g' : image.FlowGeneratorS
 section
 variable {node : event.NodeId} {count : Nat} {flow : event.FlowId} {now : U64}
   {g g' : image.FlowGeneratorState} {next next' : U64} {p p' : Port} {ps : List image.PacketDescriptor}
-  {timer : Option image.TcpTimerState} {ready : Option event.PayloadId}
+  {timer : Option image.TcpTimerState} {ready : Option event.PayloadId} {tick : Option (event.PayloadId × U64)}
 
 /-- **The sender keeps its counters and its fixed part.** -/
-theorem Bursts.kept {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready) (counted : Counted sel g) :
+theorem Bursts.kept {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready tick) (own : g.flow = flow) (counted : Counted sel g) (boards : Boarded [g] p.boards)
+    {t : image.TcpGenerator} (kind : g.kind = .Tcp t) :
     Counted sel g' ∧ fixedOf g' = fixedOf g := by
   cases B.plans with
-  | plain _ _ prepares => exact TcpCounts.prepared counted prepares
-  | sack _ _ steps =>
+  | plain _ _ _ _ prepares => exact TcpCounts.prepared counted prepares
+  | sack _ _ _ _ steps =>
     obtain ⟨_, _, _, _, S⟩ := first_begun counted steps
     exact S.counted counted
+  | paced _ _ steps =>
+    obtain ⟨_, _, _, rfl, rfl, rfl, _, W, _⟩ := first_went kind own counted boards steps
+    exact W.counted counted
 
 /-- **Each new segment has its own number**, belongs to the flow and is data without a mark. -/
-theorem Bursts.minted {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready) (counted : Counted sel g) (low : node.val < count) :
+theorem Bursts.minted {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready tick) (own : g.flow = flow) (counted : Counted sel g) (boards : Boarded [g] p.boards)
+    {t : image.TcpGenerator} (kind : g.kind = .Tcp t) (low : node.val < count) :
     next'.val = next.val + ps.length ∧ ∀ q ∈ ps, q.id.val % count = node.val ∧ next.val ≤ q.id.val / count ∧
       q.id.val / count < next'.val ∧ q.flow = flow ∧ (∃ h, q.kind = .TcpData h) ∧ q.ecn_marked = false := by
   cases B.plans with
-  | sack _ many steps made =>
+  | paced _ many steps made =>
+    subst many made
+    obtain ⟨_, _, _, rfl, rfl, rfl, _, W, _⟩ := first_went kind own counted boards steps
+    refine ⟨W.used, fun q mem => ?_⟩
+    obtain ⟨home, least, below⟩ := W.numbered low mem
+    obtain ⟨own, kind, plain, _⟩ := W.each mem
+    exact ⟨home, least, below, own, kind, plain⟩
+  | sack _ _ _ many steps made =>
     subst many made
     obtain ⟨_, _, _, zs, S⟩ := first_begun counted steps
     refine ⟨S.used.trans (by rw [S.length]; rfl), fun q mem => ?_⟩
     obtain ⟨home, least, below⟩ := S.numbered low mem
     obtain ⟨own, kind, plain, _⟩ := S.each mem
     exact ⟨home, least, below, own, kind, plain⟩
-  | @plain n plan _ many prepares made =>
+  | @plain n plan _ _ _ many prepares made =>
   subst many made
   obtain ⟨made, _⟩ := TcpMade.prepared prepares
   have used : next'.val = next.val + plan.packets.val.length := made.used
@@ -225,27 +316,44 @@ theorem Bursts.minted {sel} (B : Bursts node count flow now g g' next next' p p'
   exact ⟨rfl, by omega, by omega, rest⟩
 
 /-- **Each new segment lies within the flow.** -/
-theorem Bursts.inside {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready) (counted : Counted sel g)
+theorem Bursts.inside {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready tick) (own : g.flow = flow) (counted : Counted sel g) (boards : Boarded [g] p.boards)
     {t : image.TcpGenerator} (kind : g.kind = .Tcp t) : ∀ q ∈ ps, TcpLedger.Inside t.total_bytes q := by
   cases B.plans with
-  | plain _ _ prepares made =>
+  | paced _ _ steps made =>
+    subst made
+    obtain ⟨_, _, _, rfl, rfl, rfl, _, W, _⟩ := first_went kind own counted boards steps
+    exact fun q mem => (W.each mem).2.2.2
+  | plain _ _ _ _ prepares made =>
     subst made
     exact TcpCounts.planned kind ((TcpCounts.counted_tcp kind).mp counted).1.within (fun _ _ is => by cases is) prepares
-  | sack _ _ steps made =>
+  | sack _ _ _ _ steps made =>
     subst made
     obtain ⟨s, _, _, _, S⟩ := first_begun counted steps
     obtain rfl := image.FlowGeneratorKind.Tcp.inj (S.kind.symm.trans kind)
     exact fun q mem => (S.each mem).2.2.2
 
 /-- **The sender's timer**: it stays, or a sender without a timer arms one in the future. -/
-theorem Bursts.timed {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready) (counted : Counted sel g)
+theorem Bursts.timed {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready tick) (own : g.flow = flow) (counted : Counted sel g) (boards : Boarded [g] p.boards)
     {t : image.TcpGenerator} (kind : g.kind = .Tcp t) :
     ∃ t', g'.kind = .Tcp t' ∧ ((timer = none ∧ t'.active_timer = t.active_timer) ∨
       ∃ e, timer = some e ∧ t.active_timer = none ∧ t'.active_timer = some e ∧ now.val < e.deadline_ns.val) := by
   have rto := ((TcpCounts.counted_tcp kind).mp counted).1.rto
   cases B.plans with
-  | plain _ _ prepares _ armed => subst armed; exact TcpCounts.timed kind rto prepares
-  | sack _ _ steps _ armed =>
+  | plain _ _ _ _ prepares _ armed => subst armed; exact TcpCounts.timed kind rto prepares
+  | @paced n step _ _ steps _ armed _ _ =>
+    subst armed
+    obtain ⟨a, b, _, rfl, rfl, rfl, _, W, kept⟩ := first_went kind own counted boards steps
+    refine ⟨b.tcp, W.kind, ?_⟩
+    rcases W.left.timer with ⟨same', none', _⟩ | ⟨same', _⟩
+    · exact .inl ⟨none', same'⟩
+    · cases is : step.plan.timer with
+      | some e => exact .inr ⟨e, rfl, W.fresh kept is, same'.symm.trans is, W.due rto is⟩
+      | none =>
+        rcases W.left.timer with ⟨same', _⟩ | ⟨_, sup⟩
+        · exact .inl ⟨rfl, same'⟩
+        · rw [kept] at sup
+          exact .inl ⟨rfl, (same'.symm.trans is).trans (Option.map_eq_none_iff.mp sup.symm).symm⟩
+  | sack _ _ _ _ steps _ armed =>
     subst armed
     obtain ⟨s, m, s', _, S⟩ := first_begun counted steps
     obtain rfl := image.FlowGeneratorKind.Tcp.inj (S.kind.symm.trans kind)
@@ -256,22 +364,56 @@ theorem Bursts.timed {sel} (B : Bursts node count flow now g g' next next' p p' 
     · obtain ⟨off, due⟩ := S.clock e some'
       exact .inr ⟨e, some', off, by rw [eq], by have : e.deadline_ns.val = now.val + s.rto_ns.val := due; omega⟩
 
-/-- **The host issued the attempts of the sender.** The timer of a sender that had nothing in flight carries
-    the id of a new segment. -/
-theorem Bursts.names {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready) (counted : Counted sel g) (low : node.val < count)
-    {t : image.TcpGenerator} (kind : g.kind = .Tcp t) (old : TcpIssued.Drawn count next.val t) :
+/-- **The host issued the attempts of the sender.** The timer of a sender that had nothing in flight carries the id of a new segment. -/
+theorem Bursts.names {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready tick) (own : g.flow = flow) (counted : Counted sel g)
+    (boards : Boarded [g] p.boards) (low : node.val < count) {t : image.TcpGenerator} (kind : g.kind = .Tcp t) (old : TcpIssued.Drawn count next.val t) :
     ∃ t', g'.kind = .Tcp t' ∧ TcpIssued.Drawn count next'.val t' ∧
       (t.bytes_in_flight.val = 0 → ∀ e, timer = some e → ∃ q ∈ ps, q.id = e.attempt) := by
   cases B.plans with
-  | plain _ many prepares made armed => subst many made armed; exact TcpIssued.prepared low kind old prepares
-  | sack _ many steps made armed =>
+  | plain _ _ _ many prepares made armed => subst many made armed; exact TcpIssued.prepared low kind old prepares
+  | sack _ _ _ many steps made armed =>
     subst many made armed
     obtain ⟨s, _, s', _, S⟩ := first_begun counted steps
     obtain rfl := image.FlowGeneratorKind.Tcp.inj (S.kind.symm.trans kind)
     exact ⟨s', S.kind', S.drawn low ((TcpCounts.counted_tcp kind).mp counted).1.flight old⟩
+  | paced _ many steps made armed =>
+    subst many made armed
+    obtain ⟨a, b, _, rfl, rfl, rfl, _, W, _⟩ := first_went kind own counted boards steps
+    have flight := ((TcpCounts.counted_tcp kind).mp counted).1.flight
+    exact ⟨b.tcp, W.kind, W.drawn low (by omega) old⟩
+
+/-- **The next departure** is for the packet of the row of the flow. -/
+theorem Bursts.ticks {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready tick) (own : g.flow = flow) (counted : Counted sel g) (boards : Boarded [g] p.boards)
+    {t : image.TcpGenerator} (kind : g.kind = .Tcp t) : ∀ k ∈ tick, (flow, k.1) ∈ tickersOf p.boards := by
+  intro k is
+  cases B.plans with
+  | plain _ _ none' => rw [none'] at is; cases is
+  | sack _ _ none' => rw [none'] at is; cases is
+  | paced _ _ steps _ _ departs =>
+    obtain ⟨a, b, _, rfl, rfl, rfl, _, W, _⟩ := first_went kind own counted boards steps
+    obtain rfl : tick = some k := is
+    obtain ⟨eq, mem⟩ := W.departs departs
+    have : k.1 = a.row.token := congrArg scalar.ChildEmission.payload eq
+    rw [this]; simpa [TcpTimeout.lone] using mem
+
+/-- The senders with BBR stay. -/
+theorem Bursts.tickers {sel} (B : Bursts node count flow now g g' next next' p p' ps timer ready tick) (own : g.flow = flow) (counted : Counted sel g) (boards : Boarded [g] p.boards)
+    {t : image.TcpGenerator} (kind : g.kind = .Tcp t) : tickersOf p'.boards = tickersOf p.boards := by
+  cases B.plans with
+  | plain _ _ _ _ _ _ _ _ keeps => rw [keeps]
+  | sack _ _ _ _ steps =>
+    obtain ⟨_, _, _, _, S⟩ := first_begun counted steps
+    obtain ⟨table, senders, _, _, _, mode, _, frame⟩ := S.frame
+    have before : scores (TcpTimeout.lone g next p.sourced p.boards).tcp_receivers = some ⟨table.senders, table.bbr⟩ := by rw [mode]; rfl
+    have after : scores (TcpTimeout.lone g' next' p'.sourced p'.boards).tcp_receivers = some ⟨senders, table.bbr⟩ := by rw [frame]; rfl
+    simp only [TcpTimeout.lone, scores_scored] at before after
+    rw [before, after]; rfl
+  | paced _ _ steps =>
+    obtain ⟨a, b, _, rfl, rfl, rfl, _, W, _⟩ := first_went kind own counted boards steps
+    simpa [TcpTimeout.lone] using W.tickers
 
 /-- The new segments join the queue. -/
-theorem Bursts.joins (B : Bursts node count flow now g g' next next' p p' ps timer ready)
+theorem Bursts.joins (B : Bursts node count flow now g g' next next' p p' ps timer ready tick)
     (even : p.queue.1.length = p.queue.2.length) : p'.queue.1.Perm (p.queue.1 ++ ps.map (·.id.val)) := by
   rw [B.queue]; exact line_perm even
 

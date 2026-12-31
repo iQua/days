@@ -19,10 +19,6 @@ namespace DispatchProof.Accept.Swift.Whole
 
 /-! ## The workers at the start -/
 
-/-- Neither host nor any switch queue starts with SACK replies. -/
-theorem ordered_is : SackOrdered compiled := by
-  look [SackOrdered, LocalProof.hostRows, LocalProof.portRows, HostArm.optionsOf, SwitchArm.optionsOf]
-
 /-- The packets of an LP: the host with the sender has the one of its pacing timer, and the host with the receiver the one of its drain timer. -/
 def given (n : image.NodeDescriptor) : List image.PacketDescriptor := if n.id.val = 0 then [packets[0]] else if n.id.val = 1 then [packets[1]] else []
 
@@ -278,7 +274,7 @@ theorem swift_multicore :
   obtain ⟨_, V⟩ := accepts.passed
   have stays : ∀ p ∈ imported compiled, (Left r p.id.val ↔ Loose compiled p) := fun p mem =>
     V.spare_iff (l := launch true compiled 500#u64 start.state log) started Start.first_whole mem
-  obtain ⟨after, point, whole⟩ := accepted_multicore accepts ordered_is start.new_eq (checks.driven accepts) (checks.agree accepts) rfl
+  obtain ⟨after, point, whole⟩ := accepted_multicore accepts start.new_eq (checks.driven accepts) (checks.agree accepts) rfl
     (started_up (HPCC := false) (SPRAY := false) (SWIFT := true) (horizon := 500#u64) (log := log) started start.out_eq)
     calls memory starts (handed stays) (fun t cut => by cases cut; decide) (delay := some 64#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl rounds
   exact ⟨w, after, rounds, point, whole⟩

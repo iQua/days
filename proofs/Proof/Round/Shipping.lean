@@ -44,7 +44,7 @@ structure Shipped (r : Setting HeapT M A Y) (t : Tables r.d r.image) (SWIFT : Bo
   ops : r.d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch r.HPCC r.SPRAY SWIFT r.TRIM
   /-- The packet of a timer that carries no packet for later is there from the start, and it goes nowhere. -/
   tokens : ∀ p, (r.image.packetIdentity p).kind = .rocePacingTimer → Spare r.image r.facts r.x₀ p ∧ r.course p = [] ∧
-    ∃ u, SwitchArm.content r.x₀ p = some u ∧ if SWIFT then HostArm.SwiftToken u.2.kind else HostArm.Token r.HPCC u.2.kind
+    ∃ u, SwitchArm.content r.x₀ p = some u ∧ if SWIFT then HostArm.SwiftToken u.2.kind else HostArm.Token r.HPCC u.2.kind ∨ u.2.kind = .TcpPacingTimer
   /-- In a run with Swift a host is the first LP of the packets that it sends. -/
   ends : SWIFT = true → First r
   acknowledgments : AckEnds r.net

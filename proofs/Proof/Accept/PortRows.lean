@@ -139,7 +139,8 @@ theorem config {im : image.SimulationImage} {o : Option trim.TrimConfig} (run : 
 /-- A host with SACK receivers. -/
 def Sacks (h : image.HostState) : Prop := ∃ t, h.tcp_receivers = .WithSack t
 
-private theorem hosts_sack {im : image.SimulationImage} {b : Bool} (run : image.SimulationImage.has_sack im = ok b) :
+/-- What the flag of SACK says of the hosts. -/
+theorem hosts_sack {im : image.SimulationImage} {b : Bool} (run : image.SimulationImage.has_sack im = ok b) :
     b = true ↔ ∃ h ∈ im.host_states.val, Sacks h := by
   have all := answer (scan (l := im.host_states.val) (F := image.SimulationImage.has_sack_loop im) (n := alloc.vec.Vec.len im.host_states)
     (p := fun h => do let o ← image.TcpReceivers.sack h.tcp_receivers; ok (core.option.Option.is_some o)) (by simp)

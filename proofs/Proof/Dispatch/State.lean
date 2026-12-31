@@ -60,7 +60,7 @@ theorem TimerAction.not_expiry {image : SimulationImage S} {n : NodeDescriptor} 
   unfold TickTimerEffect at tick
   split at tick
   · exact tick
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, sender⟩ := tick
+  obtain ⟨_, _, _, _, _, _, _, _, sender⟩ := tick
   split at sender <;> simp [timer] at sender
 
 /-- A non-arrival with an empty request leaves nothing to retire. -/

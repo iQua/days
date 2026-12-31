@@ -33,7 +33,7 @@ theorem Passed.initial_data (d : Packet) (mem : d ∈ l.im.initial_packets.val) 
       obtain ⟨inside, eq, _⟩ := start.entry stored
       have same := List.inj_on_of_nodup_map p.packets (image_packet inside) mem eq
       exact on (same ▸ inside)
-    · exact fresh.1 ⟨d, mem, rfl⟩
+    · exact fresh.1 (.inl ⟨d, mem, rfl⟩)
   have tcp : isTcpData d = true := by
     cases is : isTcpData d with
     | true => rfl
@@ -61,7 +61,7 @@ theorem Passed.initial_pin {id slot : Nat}
     (Senders.token_imported md kind)
   rw [originalOf_intact (by rw [kind]; decide), eq] at known
   refine ⟨?_, (congrArg PacketIdentity.flow known).trans (congrArg UScalar.val flow),
-    (congrArg PacketIdentity.kind known).trans kind, p.pinned s mem g gen token is⟩
+    (congrArg PacketIdentity.kind known).trans kind, p.pinned.pairs s mem g gen token is⟩
   change token.val ∈ pinsOf l.im id
   unfold pinsOf
   rw [nodeOf_mem p.ids declared]
@@ -116,7 +116,16 @@ theorem Passed.attempts (checked : Reservations l.im) : Basis l.setting where
   ticks := rfl
   pins := p.initial_pin start made
   segments := rfl
-  attempts _ := rfl
+  attempts := by
+    intro k n found missing
+    obtain ⟨t, known, _⟩ := runImage_attempted found
+    rcases (identified_iff.mp known).2 with loaded | fresh
+    · obtain ⟨e, stored, _⟩ := Option.map_eq_some_iff.mp loaded
+      obtain ⟨inside, eq, _⟩ := start.entry stored
+      exact missing.2 _ (image_packet inside) (UScalar.eq_of_val_eq eq)
+    · obtain ⟨f, reserved⟩ := missing.1
+      obtain ⟨owner, declared, host, number, s, row, low⟩ := checked.allocated reserved
+      exact fresh.1 (.inr ⟨owner, declared, number, by simpa [nextId, host, row] using low⟩)
   listed := l.listed
   original := p.initial_data start
   absent := p.missing start o made checked

@@ -15,6 +15,7 @@ import Proof.Accept.NoticeRows
 import Proof.Accept.CardRows
 import Proof.Accept.SprayRows
 import Proof.Accept.OptionRows
+import Proof.Accept.BbrRows
 import Proof.Accept.CutDelays
 import Proof.Dispatch.WholeRun
 import Proof.Dispatch.MonitorLanes
@@ -31,7 +32,8 @@ A field is one of two kinds.
 * *Rows*: the extracted check of one row returned `Ok` for each row. The loop and the lookup around it are in
   `validate.rs`, and are not extracted.
 
-No field states a comparison that stands only in the text of `validate.rs`. -/
+No field states a comparison that stands only in the text of `validate.rs`, but for three facts about flows with BBR: `BbrRow.apart`,
+`BbrRows.silent` and `BbrRows.entering`. -/
 
 namespace DispatchProof.Accept
 
@@ -151,6 +153,7 @@ structure Accepted (HPCC SPRAY SWIFT TRIM : Bool) (im : Image) (last : Notes) : 
   sprayed : Sprayed im
   trimmed : ∃ config, Trimmed im config
   sacked : Sacked im
+  bbrs : BbrRows im
   labelled : Labelled im
 
 variable {HPCC SPRAY SWIFT TRIM : Bool} {im : Image} {last : Notes}
@@ -409,9 +412,10 @@ theorem Accepted.unmixed (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Unmixed 
 theorem Accepted.fits (a : Accepted HPCC SPRAY SWIFT TRIM im last) {plan : spray.SprayImage} (is : im.spray = some plan) :
     validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true := (plan_checked (a.planned plan is)).2.2.2.1
 
-/-- **The timer packets of an accepted image are those of its run**: of RoCE, or of HPCC in a run with HPCC, and in a run with Swift none of HPCC. -/
+/-- **The timer packets of an accepted image are those of its run**: of RoCE, of a sender with BBR, or of HPCC in a run with HPCC, and in a run
+    with Swift none of HPCC. -/
 theorem Accepted.timers (a : Accepted HPCC SPRAY SWIFT TRIM im last) :
-    (SWIFT = false → ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind) ∧
+    (SWIFT = false → ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind ∨ d.kind = .TcpPacingTimer) ∧
       (SWIFT = true → ∀ d ∈ im.initial_packets.val, d.kind ≠ .HpccPacingTimer) := by
   have driven := flags_of a.driven a.unmixed
   have flag := driven.hpcc
@@ -421,14 +425,15 @@ theorem Accepted.timers (a : Accepted HPCC SPRAY SWIFT TRIM im last) :
     have ⟨tick, drain⟩ := swift_none used d mem
     have off := a.falcons.no_packets a.lone used d mem
     cases kind : d.kind <;> rw [kind] at timer tick drain off <;> cases timer
-    · exact .inl rfl
+    · exact .inl (.inl rfl)
     · exact absurd rfl tick
     · exact absurd rfl drain
     · cases HPCC with
       | false => exact absurd kind ((hpcc_none flag).2 d mem).1
-      | true => exact .inr ⟨rfl, rfl⟩
+      | true => exact .inl (.inr ⟨rfl, rfl⟩)
     · cases off
     · cases off
+    · exact .inr rfl
   · rintro rfl
     obtain rfl : HPCC = false := by cases HPCC with | false => rfl | true => exact nomatch (driven.alone rfl).2
     exact fun d mem => ((hpcc_none flag).2 d mem).1
@@ -497,13 +502,43 @@ theorem Accepted.spraying (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Sprayab
       (a.labelled plan is h mh g mg f at' row has).imp (fun ⟨sender, kind, _⟩ => ⟨sender, kind⟩)
         (fun ⟨handle, _, kind, _⟩ => ⟨handle, kind⟩)
 
-/-- **Each scoreboard agrees with its sender.** -/
-theorem Accepted.boards (a : Accepted HPCC SPRAY SWIFT TRIM im last) : ∀ h ∈ im.host_states.val, TcpTimeout.Boards h :=
-  a.sacked.boards fun h mh g mg t kind => by
+/-- **A sender with BBR that has sent data and has no timer has nothing in flight.** It has all its ACKs, or it waits for the time of its next
+    packet (`bbr::waits`). -/
+theorem Accepted.settled (a : Accepted HPCC SPRAY SWIFT TRIM im last) {s : image.HostState} (ms : s ∈ im.host_states.val)
+    {g : image.FlowGeneratorState} (mg : g ∈ s.generators.val) {t : image.TcpGenerator} (kind : g.kind = .Tcp t)
+    (later : g.next_emission.status = .Scheduled → t.next_sequence = 0#u64)
+    (off : t.active_timer = none) (sent : t.next_sequence.val ≠ 0) : t.bytes_in_flight.val = 0 := by
+  have asks := a.asks s ms g mg
+  simp only [Asked, kind] at asks
+  obtain ⟨left, _, _, _, status, _⟩ := asks
+  obtain ⟨d, md, host, at'⟩ := host_of a.hosts ms
+  obtain ⟨i, there⟩ := List.getElem?_of_mem mg
+  cases now : g.next_emission.status with
+  | Finished =>
+    by_contra some'
+    have : ¬t.bytes_in_flight = 0#u64 := fun is => some' (congrArg UScalar.val is)
+    unfold validate.tcp.status at status
+    simp [now, this] at status
+  | Stopped => simp [validate.tcp.status, now] at status
+  | Scheduled => exact absurd (congrArg UScalar.val (later now)) sent
+  | Blocked =>
+    by_cases awake : ∀ stage, s.stages.val[i]? = some (some stage) → stage.activated = true
+    · rcases (a.attempted d md host s at' i g t there kind (UScalar.cast .U64 im.nodes.len) (by simp)).2 now awake with paced | ⟨e, run⟩
+      · exact congrArg UScalar.val paced.idle.1
+      · cases off.symm.trans (attempts_read run).1
+    · push_neg at awake
+      obtain ⟨stage, own, asleep⟩ := awake
+      obtain ⟨_, run⟩ := a.unstarted s ms i g t stage there own (by simpa using asleep) kind
+      exact congrArg UScalar.val (pristine_of run).2.2.2.2.2.1
+
+/-- **The row and the scoreboard of each sender agree with it.** -/
+theorem Accepted.boards (a : Accepted HPCC SPRAY SWIFT TRIM im last) :
+    ∀ h ∈ im.host_states.val, HostArm.Boarded h.generators.val (HostArm.scores h.tcp_receivers) :=
+  a.bbrs.boards a.hosts a.sacked (fun h mh g mg t kind => by
     have counted := (a.asks h mh g mg).counted
     unfold HostArm.Counted at counted
     rw [kind] at counted
-    exact counted.2.2.2.2.2
+    exact counted.2.2.2.2.2) a.lone fun s ms g mg t kind later => a.settled ms mg kind later
 
 /-- **Each timer packet of the image has an owner**, or it is of the kind of a compute stage. -/
 theorem Noted.timer (noted : Noted im last) : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer →
@@ -558,5 +593,11 @@ theorem Noted.owned (noted : Noted im last) : ∀ d ∈ im.initial_packets.val, 
   intro d mem timer
   obtain ⟨f, found, owns⟩ := noted.timer d mem timer
   exact ⟨f, (Wiring.flow_known found).2, owns⟩
+
+/-- **Each departure event has its token, and each token its sender.** -/
+theorem Accepted.ticking (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Start.Ticking im :=
+  a.bbrs.ticking a.hosts a.lone fun d mem kind => by
+    obtain ⟨f, id, owns⟩ := a.packets.owned d mem (by rw [kind]; rfl)
+    exact id ▸ ownToken_bbr kind owns
 
 end DispatchProof.Accept

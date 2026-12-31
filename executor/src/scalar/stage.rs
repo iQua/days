@@ -278,6 +278,7 @@ pub(super) fn receive(
 /// progress row, including on the TCP path where there may be many packets.
 pub(super) enum Publication {
     Tcp(TcpSendPlan),
+    Bbr(super::host::bbr::Step),
     Timer(Option<(PacketDescriptor, ChildEmission)>),
     Pace(ChildEmission),
 }

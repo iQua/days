@@ -1,3 +1,4 @@
+import Proof.Dispatch.OnSpec.BbrDeparture
 import Proof.Dispatch.OnSpec.SourceNumbers
 import Proof.Dispatch.OnSpec.HostTurn
 import Proof.Dispatch.OnSpec.HostControl
@@ -129,6 +130,14 @@ theorem wakes_away {out : Option (image.PacketDescriptor × Bool)} : ∀ o ∈ H
 theorem issues_away {timer : Option image.TcpTimerState} : ∀ o ∈ TcpSend.issues a timer ready, o.kind ≠ .PacketArrival := by
   cases timer <;> cases ready <;> simp [TcpSend.issues]
 
+/-- The event of the next departure of a sender with BBR is a timer. -/
+theorem departure_away {timer : Option image.TcpTimerState} {tick : Option scalar.ChildEmission} (leaves : ∀ c ∈ tick, c.kind = .PacingTimer) :
+    ∀ o ∈ TcpSend.issues a timer ready ++ tick.toList, o.kind ≠ .PacketArrival := by
+  intro o mem
+  rcases List.mem_append.mp mem with mem | mem
+  · exact issues_away o mem
+  · rw [leaves o (Option.mem_toList.mp mem)]; simp
+
 theorem token_away : ∀ o ∈ ready.toList.map fun p => (⟨a.target, .TxReady, p, a.key.time_ns⟩ : scalar.ChildEmission), o.kind ≠ .PacketArrival := by
   cases ready <;> simp
 
@@ -219,7 +228,20 @@ theorem replies_steps {HPCC : Bool} (now : OccursAt net slot input.privateState.
       rw [quiet]; exact mid
     · exact .starts mid (records ▸ ack_feeds now one joined all old credits counts starts last)
   | sackAck =>
-    obtain ⟨packet, step, first, ⟨position, nodes, rows, next, o, kept, ready, _, _, _, pre, W, _, made, _⟩, how⟩ := sack_heard now one joined old does
+    rcases sack_heard now one joined old does with ⟨packet, step, first, ⟨position, nodes, rows, next, o, kept, ready, _, _, _, _, pre, W, _, made, _⟩, how⟩ |
+      ⟨packet, step, first, ⟨position, nodes, rows, next, ready, _, _, _, _, place, run, _, made, _⟩, how⟩
+    swap
+    · obtain ⟨r, o, _, _, _, W, at', gens⟩ := bbr_fed now (fun g is => by
+        obtain rfl : rows.gen = g := Option.some.inj (place.position.symm.trans is); exact place.flow) run
+      have mid : PlanSteps net a.target input.privateState.rest first := by
+        subst made
+        refine ⟨.others old ?_ rfl rfl (W.used ▸ Nat.le_add_right _ _), departure_away fun c is => (congrArg (·.kind) (W.departs is).1)⟩
+        change Path Sourced _ next.generators.val
+        rw [gens]
+        exact Path.at at' (Sourced.tcp W.kind)
+      rcases how with ⟨_, rfl⟩ | ⟨_, i, c, ms, _, feeds, rfl⟩
+      · exact mid
+      · exact .starts mid (by rw [made] at feeds ⊢; exact feeds)
     have mid : PlanSteps net a.target input.privateState.rest first := by
       subst made
       refine ⟨.others old ?_ rfl rfl ((Nat.le_add_right _ _).trans W.advance.ge), issues_away⟩
@@ -339,13 +361,38 @@ theorem expiry_steps (now : OccursAt net slot input.privateState.rest) (old : Ho
     have := Path.set (R := Sourced) R.sender (.tcp (tcp_prepared R.prepares).choose_spec)
     rw [← R.stores] at this
     exact (Path.expired_loop (fun due => .tcp (tcp_expired due).choose_spec) _ _ R.expires).trans this
-  | repairs R =>
+  | paced R leaves =>
+    obtain ⟨_, _, _, W, at', gens⟩ := R.went now.occurs
+    refine ⟨.others old ?_ ?_ ?_ ?_ ?_, departure_away leaves⟩
+    · change Path Sourced _ (image.HostState.generators _).val
+      rw [gens]
+      exact Path.at at' (Sourced.tcp W.kind)
+    · rw [W.left.frame]; rfl
+    · rw [W.left.frame]; rfl
+    · exact W.used ▸ Nat.le_add_right _ _
+    · rw [W.left.frame]; rfl
+  | repairs _ R =>
     obtain ⟨_, _, _, _, _, _, _, L⟩ := TcpTimeout.lapsed
       (fun g s at' kind => ((TcpCounts.counted_tcp kind).mp (now.occurs.counted g (List.mem_of_getElem? at'))).1.valid.control) R.steps
     have grows := L.used
     obtain ⟨_, _, _, _, _, _, gens, rfl⟩ := L.frame
     refine ⟨.others old ?_ rfl rfl ((Nat.le_succ _).trans grows.ge), issues_away⟩
     exact gens ▸ Path.set L.sender (.tcp L.kind')
+
+/-- **A departure event of a sender with BBR.** -/
+theorem departure_steps {flow : event.FlowId} {req : Option scalar.SupersededTimer} (now : OccursAt net slot input.privateState.rest)
+    (old : HostStands net input.privateState.rest) (does : TcpTimeout.Turns flow .Tick input a plan req) :
+    PlanSteps net a.target input.privateState.rest plan := by
+  obtain ⟨_, _, _, _, _, _, T, leaves, _, _, rfl⟩ := does
+  obtain ⟨_, _, _, W, at', gens⟩ := T.went now.occurs
+  refine ⟨.others old ?_ ?_ ?_ ?_ ?_, departure_away leaves⟩
+  · change Path Sourced _ (image.HostState.generators _).val
+    rw [gens]
+    exact Path.at at' (Sourced.tcp W.kind)
+  · rw [W.left.frame]; rfl
+  · rw [W.left.frame]; rfl
+  · exact W.used ▸ Nat.le_add_right _ _
+  · rw [W.left.frame]; rfl
 
 /-- **The packet has the size of its source**, if this is a constant source without a stage. -/
 def Whole (k : HostArm.Kept) (d : image.PacketDescriptor) : Prop := ∀ {i : Nat} {g : image.FlowGeneratorState} {c},
@@ -420,13 +467,23 @@ theorem injects_steps {brings : Raw → Seen} {marks : Mark} {seq : Nat} (now : 
       refine ⟨target, ⟨_, le_rfl, (Nat.lt_succ_self _).trans_eq new.1.symm, ?_⟩, less⟩
       rw [token, ← size, Nat.add_comm, Nat.mul_comm]
       exact made new.2.1
-  | tcp _ _ _ at' first _ _ prepares _ stored =>
+  | tcp _ _ _ _ at' first _ _ prepares _ stored =>
     refine ⟨.others old ?_ rfl rfl ((Nat.le_add_right _ _).trans (TcpMade.prepared prepares).1.used.ge), .none' (emits_away issues_away)⟩
     have two := (Path.set (R := Sourced) at' (.tcp (first_tcp first).choose_spec)).trans
       (Path.set (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1) (.tcp (tcp_prepared prepares).choose_spec))
     rw [List.set_set] at two
     exact stored ▸ two
-  | @sack _ position g g1 _ _ charged _ _ _ _ _ _ at' first _ charges steps =>
+  | @paced _ position g g1 _ _ charged _ host _ _ _ _ at' first _ mine charges steps leaves =>
+    obtain ⟨_, _, _, _, tcp, gen, _, _, _, _, _, W, _, _, gens⟩ :=
+      paced_went at' first mine charges steps (now.occurs.counted _ (List.mem_of_getElem? at')) now.occurs.agreed
+    refine ⟨.others old ?_ ?_ ?_ (W.used ▸ Nat.le_add_right _ _) ?_, .none' (emits_away (departure_away fun c is => (leaves c is).2))⟩
+    · change Path Sourced _ host.generators.val
+      rw [gens]
+      exact Path.set at' (Sourced.tcp W.kind)
+    · rw [W.left.frame]; rfl
+    · rw [W.left.frame]; rfl
+    · rw [W.left.frame]; rfl
+  | @sack _ position g g1 _ _ charged _ _ _ _ _ _ _ at' first _ charges steps =>
     have here : charged.val[position.val]? = some g1 := by rw [charges, List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1]
     obtain ⟨one', _⟩ := TcpCounts.initial (now.occurs.counted _ (List.mem_of_getElem? at')) first
     obtain ⟨_, k', _, _, _, zs, B⟩ := TcpTimeout.first_window (fun k s at2 kind => by
@@ -573,6 +630,9 @@ theorem host_steps (now : OccursAt r.net slot input.privateState.rest) (one : On
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     exact (replies_steps now one joined all (heeds.told call.remote) (heeds.quiet call.remote) old call.remote (heeds.phase' call.remote) call.does).call (answered_follows call)
   | HostPacingTimer =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · obtain ⟨_, _, _, _, does, follows⟩ := bbr_departs call
+      exact (departure_steps now old does).call follows
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact alarms_steps now one old (.inl call)
     · exact (paces_steps now one joined staffed (heeds.noticed (kind_injective (congrArg Prod.snd call.branch).symm)) old
@@ -677,6 +737,9 @@ theorem swift_steps (now : OccursAt r.net slot input.privateState.rest) (one : O
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     exact (swift_replies_steps now one joined all (heeds.told call.remote) (heeds.quiet call.remote) old call.remote (heeds.phase' call.remote) heeds.time call.does).call (answered_follows call)
   | HostPacingTimer =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · obtain ⟨_, _, _, _, does, follows⟩ := bbr_departs call
+      exact (departure_steps now old does).call follows
     rcases call with ⟨_, call⟩ | ⟨_, call⟩
     · rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
       · exact falcon_alarm_steps old call

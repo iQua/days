@@ -18,10 +18,10 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
   {x : Rust} {m : MachineState Rows} {mode : scalar.ObservationMode}
 
 /-- A queue entry for either kind of LP names a resident of the image. -/
-theorem waiting_packet (start : Start.Starts r.net mode x) (sync : Synced r.image r.shape x m)
+theorem waiting_from (start : Start.Starts r.net mode x) (sync : Synced r.image r.shape x m)
     {node : NodeDescriptor} (mem : node ∈ r.image.nodes) {time : Option Nat} {d : image.PacketDescriptor}
     (waiting : some (time, d) ∈ (m.localState node).privateState.waiting) :
-    ∃ q ∈ r.net.initial_packets.val, d.flow = q.flow ∧ d.kind = q.kind := by
+    ∃ q ∈ r.net.initial_packets.val, d.id = q.id ∧ d.flow = q.flow ∧ d.kind = q.kind := by
   have row := sync.arena _ mem
   change (((hostStorage r.values.sent).rows x node.kind).map (decode ((hostStorage r.values.sent).table x)))[node.stateSlot]? = _ at row
   obtain ⟨R, _, eq⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ row)
@@ -34,12 +34,19 @@ theorem waiting_packet (start : Start.Starts r.net mode x) (sync : Synced r.imag
   rw [start.table] at stored
   obtain ⟨q, look, rfl⟩ := Option.map_eq_some_iff.mp stored
   cases is
-  exact ⟨q, Start.image_packet (List.mem_of_find?_eq_some look), rfl, rfl⟩
+  exact ⟨q, Start.image_packet (List.mem_of_find?_eq_some look), rfl, rfl, rfl⟩
+
+theorem waiting_packet (start : Start.Starts r.net mode x) (sync : Synced r.image r.shape x m)
+    {node : NodeDescriptor} (mem : node ∈ r.image.nodes) {time : Option Nat} {d : image.PacketDescriptor}
+    (waiting : some (time, d) ∈ (m.localState node).privateState.waiting) :
+    ∃ q ∈ r.net.initial_packets.val, d.flow = q.flow ∧ d.kind = q.kind :=
+  let ⟨q, mq, _, flow, kind⟩ := waiting_from start sync mem waiting
+  ⟨q, mq, flow, kind⟩
 
 /-- A live arrival carries the corresponding entry of the same table. -/
-theorem pending_packet (start : Start.Starts r.net mode x) (sync : Synced r.image r.shape x m)
+theorem pending_from (start : Start.Starts r.net mode x) (sync : Synced r.image r.shape x m)
     {b : DaysExecutor.Event} (mem : b ∈ m.pending) (remote : b.kind = .remoteArrival)
-    {d : image.PacketDescriptor} (carries : Carries r b d) : d ∈ r.net.initial_packets.val := by
+    {d : image.PacketDescriptor} (carries : Carries r b d) : d ∈ r.net.initial_packets.val ∧ d.id.val = b.payload := by
   have during : r.During x m := sync.valid.2.2.2.2.2.2.2.2.2
   obtain ⟨c, here, next, _⟩ := during.comes _ mem (.inl remote)
   obtain ⟨_, sent⟩ := carries
@@ -50,7 +57,12 @@ theorem pending_packet (start : Start.Starts r.net mode x) (sync : Synced r.imag
   obtain ⟨q, look, rfl⟩ := Option.map_eq_some_iff.mp stored
   split at is
   · cases is
-  · cases is; exact Start.image_packet (List.mem_of_find?_eq_some look)
+  · cases is; exact ⟨Start.image_packet (List.mem_of_find?_eq_some look), by simpa using List.find?_some look⟩
+
+theorem pending_packet (start : Start.Starts r.net mode x) (sync : Synced r.image r.shape x m)
+    {b : DaysExecutor.Event} (mem : b ∈ m.pending) (remote : b.kind = .remoteArrival)
+    {d : image.PacketDescriptor} (carries : Carries r b d) : d ∈ r.net.initial_packets.val :=
+  (pending_from start sync mem remote carries).1
 
 /-- The initial state read by every arm has the same two tables, the
     same generators and the same stage records as its image. -/

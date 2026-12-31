@@ -62,6 +62,7 @@ def packetTag : PacketKind → String
   | .FalconNack _ => "falcon_nack"
   | .FalconPacingTimer => "falcon_pacing_timer"
   | .FalconAckTimer => "falcon_ack_timer"
+  | .TcpPacingTimer => "tcp_pacing_timer"
 
 /-- Traffic uses the monitored queue rule directly. Its four excluded
 tags receive the total replay classifier's data class. -/

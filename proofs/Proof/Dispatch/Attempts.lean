@@ -18,6 +18,15 @@ namespace DispatchProof.HostArm
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm
 open SourceTick (Inv placed)
+
+/-- The search for a sender changes nothing of the index. -/
+theorem first_same {index index1 : stage_index.HostStageIndex} {flow : event.FlowId} {o : Option Usize}
+    (run : stage_index.HostStageIndex.first_generator index flow = ok (o, index1)) : index1 = index := by
+  unfold stage_index.HostStageIndex.first_generator at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨_, note, run⟩ := bound run
+  cases same note
+  cases same run; rfl
 open TcpSend (Leave Enter ledger fifo issues head_read)
 
 /-- `y` is `x` after packets left: one host row, the packet store and the sprayer changed, and the
@@ -118,7 +127,8 @@ theorem leaves {SPRAY : Bool} {node : image.NodeDescriptor} {now : U64} : ∀ (p
     queue nor the wake. Then the segments of `plan` join the queue, its timer is armed, and an idle transmitter wakes. `sent` is the table
     of segments after the plan. -/
 structure Installed (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (h h1 h' : image.HostState)
-    (plan : scalar.TcpSendPlan) (sent : TcpLedger.Table) (ready : Option event.PayloadId) (blank out : Children) : Prop where
+    (plan : scalar.TcpSendPlan) (sent : TcpLedger.Table) (ready : Option event.PayloadId) (ops : List scalar.ChildEmission)
+    (blank out : Children) : Prop where
   port : ∃ q pending seq, h' = { h1 with queue := q, tx_ready_pending := pending, next_origin_seq := seq }
   hosts : states y.hosts = (states x.hosts).set node.state_slot.val h'
   slots : layout y.hosts = layout x.hosts
@@ -143,9 +153,8 @@ structure Installed (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a
   wake : ready.map (·.val) = TcpTimeout.wakes (h.in_service.map (·.val)).toList h.tx_ready_pending
       (h'.queue.contents.map (·.val)) ∧ h'.tx_ready_pending = (h.tx_ready_pending || ready.isSome)
   sends : ∃ rows, Batch a h.next_origin_seq blank rows h'.next_origin_seq out ∧
-    rows.map Recorded.wire = emits a h.next_origin_seq.val (issues a plan.timer ready) ∧
-    ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧
-      (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout)
+    rows.map Recorded.wire = emits a h.next_origin_seq.val ops ∧ ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧
+      (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout ∨ row.event.kind = .PacingTimer)
 
 /-- **`install_tcp_attempts` on the shipped code.** `z` is `x` after the plan, with other trace rows and the hosts in whatever form they
     are stored. -/
@@ -157,7 +166,7 @@ theorem installed_on {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
       h1.next_origin_seq = h.next_origin_seq)
     (install : scalar.host.TransitionState.install_tcp_attempts SPRAY
       { x with hosts := hsm, tcp_sent_segments := sent, mechanism_transitions := trace } node a plan blank = ok (.Ok (), y, out)) :
-    ∃ h' ready, Installed SPRAY x y node a h h1 h' plan sent ready blank out := by
+    ∃ h' ready, Installed SPRAY x y node a h h1 h' plan sent ready (issues a plan.timer ready) blank out := by
   obtain ⟨queued, serving, waking, origin⟩ := quiet
   have there := (List.getElem?_eq_some_iff.mp hostAt).1
   let z : Rust := { x with hosts := hsm, tcp_sent_segments := sent, mechanism_transitions := trace }
@@ -210,7 +219,7 @@ theorem installed_on {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
         rw [readyIs]
         unfold TcpTimeout.wakes TcpProof.Host.ready
         cases h1.in_service <;> cases h1.tx_ready_pending <;> simp [List.head?_map]
-      sends := by rw [← origin]; exact ⟨rows, batch, wires, rings⟩ }
+      sends := by rw [← origin]; exact ⟨rows, batch, wires, fun row mem => ⟨(rings row mem).1, (rings row mem).2.1, (rings row mem).2.2.imp_right .inl⟩⟩ }
 
 /-- **What `prepare_tcp_attempts` and `install_tcp_attempts` do.** The host `h` becomes `h'`. The sender at `position` planned `plan`, and
     the plan left the host. -/
@@ -220,7 +229,7 @@ structure Attempted (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a
     (plan : scalar.TcpSendPlan) (sent : TcpLedger.Table) (ready : Option event.PayloadId)
     (blank out : Children) : Prop extends
     Installed SPRAY x y node a h { h with
-      generators := h.generators.set position g', next_payload_seq := cursor, sourced_packets := sourced } h' plan sent ready blank out where
+      generators := h.generators.set position g', next_payload_seq := cursor, sourced_packets := sourced } h' plan sent ready (issues a plan.timer ready) blank out where
   index : (indices x.hosts)[node.state_slot.val]? = some i
   first : stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index)
   generator : h.generators.val[position.val]? = some g

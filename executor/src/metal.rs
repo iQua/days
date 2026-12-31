@@ -3596,7 +3596,12 @@ fn prepare_tcp_state(
     debug_assert_eq!(next, ledger_meta_offset);
     next += image.flows.len() * TCP_LEDGER_META_WORDS;
     for flow in 0..image.flows.len() {
-        let capacity = tcp_capacity_floors.planned_ledger(FlowId(flow as u64));
+        // A flow with BBR keeps its records in its own row.
+        let id = FlowId(flow as u64);
+        let capacity = match image.bbr_sender(id) {
+            Some(_) => 0,
+            None => tcp_capacity_floors.planned_ledger(id),
+        };
         let record_offset = next;
         next += capacity * TCP_LEDGER_RECORD_WORDS;
         let base = ledger_meta_offset + flow * TCP_LEDGER_META_WORDS;
@@ -3737,6 +3742,7 @@ fn encode_packet_metadata(kind: PacketKind, words: &mut [u64]) {
         }
         PacketKind::RocePacingTimer
         | PacketKind::HpccPacingTimer
+        | PacketKind::TcpPacingTimer
         | PacketKind::StageNotify
         | PacketKind::SwiftPacingTimer
         | PacketKind::SwiftDrainTimer => {}
@@ -5588,6 +5594,7 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, MetalE
                 code: 93,
                 node: None,
             }),
+        34 if metadata == [0, 0, 0] => Ok(PacketKind::TcpPacingTimer),
         code @ 28..=33 => crate::packet_words::falcon_of_words(code, metadata).ok_or(
             MetalError::DeviceExecution {
                 code: 93,
@@ -6308,6 +6315,8 @@ fn compile_library(
         include_str!(concat!(env!("OUT_DIR"), "/metal_nscc.metal"))
     } else if flags & crate::kernel_modules::MECHANISM_FALCON != 0 {
         include_str!(concat!(env!("OUT_DIR"), "/metal_falcon.metal"))
+    } else if flags & crate::kernel_modules::MECHANISM_BBR != 0 {
+        include_str!(concat!(env!("OUT_DIR"), "/metal_bbr.metal"))
     } else if flags & crate::kernel_modules::MECHANISM_TCP_SACK != 0 {
         include_str!(concat!(env!("OUT_DIR"), "/metal_sack.metal"))
     } else if flags & crate::kernel_modules::MECHANISM_PLB != 0 {

@@ -14,10 +14,20 @@ def tokenIn : event.FlowId × Transport → Option event.PayloadId
   | (_, .swift token ..) | (_, .falcon token ..) => some token
   | _ => none
 
-/-- **The timer of a queue pair carries its token.** It is a fact about the image. -/
-def Tokens (image : SimulationImage (family (Role Kept))) (net : RustTime.image.SimulationImage) : Prop :=
-  ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ token, tokenIn (fixedOf g) = some token →
+/-- **The timer of a queue pair carries its token, and so does the departure event of a sender with BBR.** It is a fact about the image. -/
+structure Tokens (image : SimulationImage (family (Role Kept))) (net : RustTime.image.SimulationImage) : Prop where
+  pairs : ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ token, tokenIn (fixedOf g) = some token →
     (image.packetIdentity token.val).kind = .rocePacingTimer
+  departs : ∀ h ∈ net.host_states.val, ∀ e ∈ tickersOf (scores h.tcp_receivers), (image.packetIdentity e.2.val).kind = .rocePacingTimer
+
+/-- The senders with BBR of a host are those of the image. -/
+theorem Still.departing {net : RustTime.image.SimulationImage} {x : Rust} (still : Still net x) {h : RustTime.image.HostState}
+    (host : h ∈ states x.hosts) : ∃ h0 ∈ net.host_states.val, tickersOf (scores h0.tcp_receivers) = tickersOf (scores h.tcp_receivers) := by
+  obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp host
+  have here := congrArg (·[i]?) still.tickers
+  simp only [others, List.getElem?_map, List.getElem?_mapIdx, at', Option.map_some] at here
+  obtain ⟨h0, there, eq⟩ := Option.map_eq_some_iff.mp here.symm
+  exact ⟨h0, List.mem_of_getElem? there, eq⟩
 
 /-- The fixed part of a sender is that of a sender of the image. -/
 theorem from_image {net : RustTime.image.SimulationImage} {x : Rust} (still : Still net x) {h : RustTime.image.HostState}
@@ -37,18 +47,31 @@ theorem Tokens.here {image : SimulationImage (family (Role Kept))} {net : RustTi
     {g : RustTime.image.FlowGeneratorState} (sender : g ∈ h.generators.val) {token : event.PayloadId}
     (is : tokenIn (fixedOf g) = some token) : (image.packetIdentity token.val).kind = .rocePacingTimer := by
   obtain ⟨h0, first, g0, there, eq⟩ := from_image still host sender
-  exact tokens h0 first g0 there token (eq ▸ is)
+  exact tokens.pairs h0 first g0 there token (eq ▸ is)
 
-/-- **The image names the token of each queue pair**, so no new packet has the id of a token. -/
-def Pinned (image : SimulationImage (family (Role Kept))) (net : RustTime.image.SimulationImage) : Prop :=
-  ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ token, tokenIn (fixedOf g) = some token →
+theorem Tokens.departing {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage} {x : Rust}
+    (tokens : Tokens image net) (still : Still net x) {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {e : event.FlowId × event.PayloadId}
+    (is : e ∈ tickersOf (scores h.tcp_receivers)) : (image.packetIdentity e.2.val).kind = .rocePacingTimer := by
+  obtain ⟨h0, first, eq⟩ := still.departing host
+  exact tokens.departs h0 first e (eq ▸ is)
+
+/-- **The image names the token of each queue pair and of each sender with BBR**, so no new packet has the id of a token. -/
+structure Pinned (image : SimulationImage (family (Role Kept))) (net : RustTime.image.SimulationImage) : Prop where
+  pairs : ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ token, tokenIn (fixedOf g) = some token →
     token.val ∈ initialPayloadIds image
+  departs : ∀ h ∈ net.host_states.val, ∀ e ∈ tickersOf (scores h.tcp_receivers), e.2.val ∈ initialPayloadIds image
+
+theorem Pinned.departing {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage} {x : Rust}
+    (pinned : Pinned image net) (still : Still net x) {h : RustTime.image.HostState} (host : h ∈ states x.hosts) {e : event.FlowId × event.PayloadId}
+    (is : e ∈ tickersOf (scores h.tcp_receivers)) : e.2.val ∈ initialPayloadIds image := by
+  obtain ⟨h0, first, eq⟩ := still.departing host
+  exact pinned.departs h0 first e (eq ▸ is)
 
 theorem Pinned.here {image : SimulationImage (family (Role Kept))} {net : RustTime.image.SimulationImage} {x : Rust}
     (pinned : Pinned image net) (still : Still net x) {h : RustTime.image.HostState} (host : h ∈ states x.hosts)
     {g : RustTime.image.FlowGeneratorState} (sender : g ∈ h.generators.val) {token : event.PayloadId}
     (is : tokenIn (fixedOf g) = some token) : token.val ∈ initialPayloadIds image := by
   obtain ⟨h0, first, g0, there, eq⟩ := from_image still host sender
-  exact pinned h0 first g0 there token (eq ▸ is)
+  exact pinned.pairs h0 first g0 there token (eq ▸ is)
 
 end DispatchProof.HostArm

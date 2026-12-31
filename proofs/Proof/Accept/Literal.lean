@@ -40,6 +40,9 @@ elab_rules : term <= ty
 private theorem lengthParts {α : Type} (xs ys : List α) :
     (List.append xs ys).length = xs.length + ys.length := List.length_append
 
+/-- The filter of BBR for the aggregation of ACKs. -/
+def ten {T : Type} (l : List T) (all : l.length = 10 := by rfl) : Aeneas.Std.Array T 10#usize := Aeneas.Std.Array.from l (by simpa using all)
+
 open DispatchProof.Small (vec slice) in
 elab_rules : term <= ty
   | `(list![$rows,*]) => do
@@ -48,7 +51,8 @@ elab_rules : term <= ty
     let stx ←
       if head == ``Slice then `(slice [$rows,*])
       else if head == ``image.TcpReceivers then `(.Plain (slice [$rows,*]))
-      else if head == ``Aeneas.Std.Array then `(DispatchProof.Small.eight [$rows,*])
+      else if head == ``Aeneas.Std.Array then
+        if rows.getElems.size == 10 then `(ten [$rows,*]) else `(DispatchProof.Small.eight [$rows,*])
       else if head == ``alloc.vec.Vec then do
         -- Large list literals introduce untyped local bindings. Keep the
         -- element type available when the length proof is elaborated.
@@ -74,6 +78,9 @@ def emptyRanges : sack.ring.RangeRing := ⟨alloc.vec.Vec.new _, 0#usize, 0#usiz
 def freshSender : sack.SackSender := ⟨emptyRanges, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64⟩
 
 def freshReceiver : sack.SackReceiver := ⟨emptyRanges, emptyRanges⟩
+
+/-- A flow with BBR that has not started has no place for the records of its packets. -/
+def freshPackets : bbr.packets.Packets := ⟨alloc.vec.Vec.new _⟩
 
 theorem freshSender_new : sack.SackSender.new = Result.ok freshSender := by
   simp only [sack.SackSender.new, sack.ring.RangeRing.new, bind_ok, freshSender, emptyRanges]

@@ -1,3 +1,4 @@
+import Proof.Dispatch.OnSpec.AttemptBbr
 import Proof.Dispatch.OnSpec.AttemptSack
 import Proof.Dispatch.OnSpec.StageQueue
 
@@ -91,9 +92,12 @@ private theorem release {stage : image.CollectiveStage} {next : U64} {port port'
     intro d mem
     obtain ⟨_, _, data⟩ := TcpTimeout.planned_data result d mem
     exact joined_line mem rfl (packets d mem).1 (by rw [data]; rfl)
-  | sack _ _ began queue _ _ _ _ flight =>
+  | sack _ _ _ began queue _ _ _ _ flight =>
     rw [queue]
     exact start_sack began rfl flight
+  | paced kind kind' flow on _ steps _ queue _ _ _ _ flight =>
+    rw [queue]
+    exact start_bbr kind flow (by rw [blocked]; simp) flight steps
 
 theorem launched (steps : Launched net node now sel b ms b') :
     Origin b.senders b'.senders b'.port.queue.2 ∧ ∀ z ∈ b.port.queue.2, z ∈ b'.port.queue.2 := by

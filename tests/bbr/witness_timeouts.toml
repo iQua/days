@@ -1,0 +1,158 @@
+# Twelve short flows into a buffer of two packets: timeouts, and a second timeout before the first is repaired.
+seed = 42
+edges = [[0, 13], [1, 13], [2, 13], [3, 13], [4, 13], [5, 13], [6, 13], [7, 13], [8, 13], [9, 13], [10, 13], [11, 13], [12, 13]]
+hosts = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+duration = 5.0
+
+[switch]
+port_rate = 8000000000
+capacity = 2
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 5000
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 12]]
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+
+[[flow]]
+flow_type = "TCP"
+graph = [[1, 12]]
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+
+[[flow]]
+flow_type = "TCP"
+graph = [[2, 12]]
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+
+[[flow]]
+flow_type = "TCP"
+graph = [[3, 12]]
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+
+[[flow]]
+flow_type = "TCP"
+graph = [[4, 12]]
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+
+[[flow]]
+flow_type = "TCP"
+graph = [[5, 12]]
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+
+[[flow]]
+flow_type = "TCP"
+graph = [[6, 12]]
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+
+[[flow]]
+flow_type = "TCP"
+graph = [[7, 12]]
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+
+[[flow]]
+flow_type = "TCP"
+graph = [[8, 12]]
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+
+[[flow]]
+flow_type = "TCP"
+graph = [[9, 12]]
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+
+[[flow]]
+flow_type = "TCP"
+graph = [[10, 12]]
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+
+[[flow]]
+flow_type = "TCP"
+graph = [[11, 12]]
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true

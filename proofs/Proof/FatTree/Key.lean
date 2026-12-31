@@ -64,6 +64,7 @@ def kindOf (rs : List RoceTrafficKey) : TrafficKind → Option Kind
   | .Tcp .Reno sack => some (.reno sack)
   | .Tcp .Cubic sack => some (.cubic sack)
   | .Tcp .Dctcp sack => some (.dctcp sack)
+  | .Tcp .Bbr sack => some (.bbr sack)
   | .Roce i => rs[i.val]?.map (.roce ∘ roceOf)
 
 def trafficOf (rs : List RoceTrafficKey) (t : TrafficKey) : Option Traffic :=

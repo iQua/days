@@ -93,7 +93,8 @@ structure Left (SPRAY : Bool) (x y : Rust) (t : scalar.HostTables) (slot : Nat) 
     h'.next_origin_seq.val = h.next_origin_seq.val + b.ops.length ∧
     (∀ j : Join, j.later = b.later → rows.filterMap j.brings = b.later) ∧
     ∀ r ∈ rows, r.event.target = a.target ∧ r.marked = false ∧ (r.event.kind = .TxReady ∨
-      r.event.kind = .RetransmissionTimeout ∨ r.event.kind = .PacketArrival ∧ r.event.payload.val ∈ b.later)
+      r.event.kind = .RetransmissionTimeout ∨ r.event.kind = .PacketArrival ∧ r.event.payload.val ∈ b.later ∨
+      r.event.kind = .PacingTimer ∧ (e.descriptor.flow, r.event.payload) ∈ tickersOf (scores h.tcp_receivers))
   inv : Inv y.packets
   /-- No packet gets a length to remember. -/
   lengths : saved y.packets = saved x.packets
@@ -272,7 +273,9 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
         line := after (z := { x with packets := ps }) hostAt queue
           (fun p mem ne => others _ fun eq => ne (UScalar.eq_of_val_eq eq)) here
         wake := pending, busy := rfl, departed := rfl, pfc := rfl
-        sends := ev
+        sends := by
+          obtain ⟨rows, last, batch, wires, cursor, brings, all⟩ := ev
+          exact ⟨rows, last, batch, wires, cursor, brings, fun r mem => (all r mem).imp_right fun h => h.imp_right fun h => h.imp_right fun h => h.imp_right .inl⟩
         inv := inv', lengths := lengths', options := rfl, bitmaps := rfl, distinct := List.nodup_nil, absent := by simp [Born.ids], enters := by simp [Born.ids], fresh := by simp, later := by simp
         kept := fun p _ => congrFun entries' p
         grows := Nat.le_refl _, numbered := by simp [Born.ids] }⟩
@@ -358,8 +361,8 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
         wake := by rw [eq]; exact went.pending
         busy := by rw [eq], departed := by rw [eq], pfc := by rw [eq]
         sends := by
-          obtain ⟨rows, last, batch, wires, cursor, more⟩ := ev
-          exact ⟨rows, last, batch, wires, by rw [eq]; exact cursor, more⟩
+          obtain ⟨rows, last, batch, wires, cursor, brings, all⟩ := ev
+          exact ⟨rows, last, batch, wires, by rw [eq]; exact cursor, brings, fun r mem => (all r mem).imp_right fun h => h.imp_right fun h => h.imp_right fun h => h.imp_right .inl⟩
         inv := inv2, lengths := lengths2.trans lengths', options := by rw [eq], bitmaps := by rw [eq]
         distinct := by change (([] : List Nat) ++ (next.map (·.1.id.val)).toList).Nodup; cases next <;> simp
         absent := fun p mem => by

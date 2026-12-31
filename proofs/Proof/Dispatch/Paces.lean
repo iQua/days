@@ -1,6 +1,7 @@
 import Proof.Dispatch.CompletionArm
 import Proof.Dispatch.StageAnswer
 import Proof.Dispatch.StageTurn
+import Proof.Dispatch.BbrTickArm
 import Proof.Dispatch.TickArm
 
 /-! # The pacing timers of a host
@@ -253,7 +254,7 @@ theorem source_pacing {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
       | true => obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, E, _⟩ := notify_ticked real.whole handled; exact ⟨_, E.slot⟩
     have supplied : Supplied x n.id h i noCauses :=
       { whole := real.whole, store := real.store, low := owner ▸ low, sorted := still.sent.order, older := owner ▸ older
-        counted := counted, unreleased := at_slot still.unreleased stateAt, sound := {
+        counted := counted, unreleased := at_slot still.unreleased stateAt, agrees := at_slot still.boarded stateAt, sound := {
         keyed := keyed_none
         finds := fun is => at_slot still.finds stateAt (by rw [index]; exact is)
         sole := fun one two flow => alone there stateAt one two flow } }
@@ -280,8 +281,8 @@ theorem source_pacing {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
       rcases List.mem_append.mp new with new | new
       · exact T.begins.windows_fit still single stateAt (fun _ g at' idle => ⟨g, at', rfl, idle⟩) rfl q new
       · exact meets q new
-    · rintro t ⟨g, sender, is⟩
-      have bare := steady.here still inside sender is
+    · intro t own
+      have bare := steady.ticks still inside own
       refine ⟨bare, fun eq => not_deferred bare (by rw [eq, named]; exact deferred), fun isNew => ?_⟩
       obtain ⟨p, new, eq⟩ := List.mem_map.mp isNew
       obtain ⟨home, above, _, which, _⟩ := numbered p new
@@ -342,9 +343,11 @@ theorem source_pacing_lawful {image : SimulationImage (family (Role Kept))} {cho
 
 /-! ## The whole arm -/
 
-/-- **What a pacing timer does at a host**: the tick of a queue pair for a token, and the plan `Paces` for any other timer. -/
-abbrev Pacing (image : SimulationImage (family (Role Kept))) (timed : Nat → Option Content) : Body (family (Role Kept)) :=
-  Split (fun _ a _ => Ticks image a) (Alarms image (Renews (tokenFlow image) tickQp)) (Queues image (Paces image timed))
+/-- **What a pacing timer does at a host**: the departure of a sender with BBR for its packet, the tick of a queue pair for a token, and
+    the plan `Paces` for any other timer. -/
+abbrev Pacing (image : SimulationImage (family (Role Kept))) (loaded timed : Nat → Option Content) : Body (family (Role Kept)) :=
+  Split (fun _ a _ => TimedBy image loaded .TcpPacingTimer a) (Retimes image (SenderTicks image))
+    (Split (fun _ a _ => Ticks image a) (Alarms image (Renews (tokenFlow image) tickQp)) (Queues image (Paces image timed)))
 
 /-- **The arm of `HostPacingTimer`** in runs without Swift, with and without spraying, on the shipped dispatcher. The
     premises are those of `source_pacing`. `tokens` says that a pending token is stored. -/
@@ -359,41 +362,53 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
     (routes : Routes d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer SPRAY))
     (ordinary : ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ handle, g.kind ≠ .Falcon handle)
     (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .PacingTimer →
-      Ticks image a → ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
+      Ticks image a → ∃ u e, fix.loaded a.payload.val = some u ∧ packets x a.payload.val = some e ∧ e.descriptor = u.2 ∧
+        (Token HPCC u.2.kind ∨ u.2.kind = .TcpPacingTimer))
+    (departing : Departing image net fix.loaded fix.identity) (away : ∀ p, (image.packetIdentity p).kind = .rocePacingTimer → course p = [])
+    (sprayer : Sprayer SPRAY net)
     (alone : ∀ {x s} {slot p q : Nat} {h : RustTime.image.HostState} {g g' : RustTime.image.FlowGeneratorState}, reached x s →
       (states x.hosts)[slot]? = some h → h.generators.val[p]? = some g → h.generators.val[q]? = some g' →
       g.flow = g'.flow → p = q)
-    (moded : SPRAY = true → net.spray.isSome = true)
-    (charted : SPRAY = true → ∀ plan, net.spray = some plan → Charted plan)
     (steady : Tokens image net)
     (staffed : Staffed net)
     (ways : Ways image course net)
     (starts : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → Deferred f.kind →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
+    (segments : ∀ {x s h} {m : NodeDescriptor} {p f}, reached x s → m ∈ image.nodes → m.kind = .host →
+      (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → f.kind = .data →
+      TcpTimeout.sends h f.flow = true → m.id ∈ course p)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
     (lone : OneSender net) (timers : EmptyTimers net) (sized : ∀ t, Edges.Fits net t → fits t)
-    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostPacingTimer (Pacing image fix.timed) reached)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostPacingTimer (Pacing image fix.loaded fix.timed) reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)) :
-    Arm buf image (Pacing image fix.timed) fix.marks .HostPacingTimer := by
+    Arm buf image (Pacing image fix.loaded fix.timed) fix.marks .HostPacingTimer := by
+  refine Arm.split (on := fun _ _ a => TimedBy image fix.loaded .TcpPacingTimer a) (fun _ _ _ _ => .rfl) ?_ ?_
+  · exact departures owned ids oracle distinct listed steady nodes departing away (fun ran => (Driver.only_ran ran).1)
+      (fun _ _ _ _ _ ran => routes (Driver.only_ran ran).2) sprayer lone small filled segments sized
+      (run.only fun _ _ on call => .inl ⟨on, call⟩) (buf.only _) held rest'
+  have run := run.only (part := Split (fun _ a _ => Ticks image a) (Alarms image (Renews (tokenFlow image) tickQp)) (Queues image (Paces image fix.timed)))
+    (on := fun _ _ a => ¬TimedBy image fix.loaded .TcpPacingTimer a) fun _ _ off call => .inr ⟨off, call⟩
   refine Arm.split (on := fun _ _ a => Ticks image a) (fun _ _ _ _ => .rfl) ?_ ?_
   · refine queue_pair_ticks owned ids oracle distinct steady (fun {x _ _ _ a _ _} there live due real _ ran => ?_) listed
-      (run.only fun _ _ on call => .inl ⟨on, call⟩) (buf.only _) held rest'
+      (run.only fun _ _ on call => .inl ⟨on, call⟩) ((buf.only _).only _) held rest'
     obtain ⟨on, ran⟩ := Driver.only_ran ran
+    obtain ⟨other, ran⟩ := Driver.only_ran ran
     obtain ⟨blank, empty, ran⟩ := routes ran
-    obtain ⟨e, stored, token⟩ := tokens there live.1 due on
+    obtain ⟨u, e, loaded, stored, eq, token⟩ := tokens there live.1 due on
+    have token : Token HPCC e.descriptor.kind := eq ▸ token.resolve_right fun is => other ⟨on, u, loaded, is⟩
     exact ⟨blank, e, empty, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf],
       (fun h host g sender _ handle kind _ => ordinary h host g sender handle kind), (paced real stored ran).1 (token.imp_right And.right)⟩
-  · exact source_pacing owned ids oracle distinct listed nodes small (fun ran => routes (Driver.only_ran ran).2)
-      (fun _ _ _ _ ran => (Driver.only_ran ran).1) alone moded charted steady staffed ways starts filled lone timers sized
-      (run.only fun _ _ off call => .inr ⟨off, call⟩) (buf.only _) held rest'
+  · exact source_pacing owned ids oracle distinct listed nodes small (fun ran => routes (Driver.only_ran (Driver.only_ran ran).2).2)
+      (fun _ _ _ _ ran => (Driver.only_ran ran).1) alone sprayer.on sprayer.charted steady staffed ways starts filled lone timers sized
+      (run.only fun _ _ off call => .inr ⟨off, call⟩) ((buf.only _).only _) held rest'
 
 /-- What the scheduling results need of this arm. -/
 theorem pacing_lawful {image : SimulationImage (family (Role Kept))} {choice : Choice (family (Role Kept))}
-    {timed : Nat → Option Content} (machine : MachineState (family (Role Kept))) :
-    Lawful image choice (Pacing image timed) :=
-  (ticks_lawful machine).split (source_pacing_lawful machine)
+    {loaded timed : Nat → Option Content} (machine : MachineState (family (Role Kept))) :
+    Lawful image choice (Pacing image loaded timed) :=
+  (departures_lawful machine).split ((ticks_lawful machine).split (source_pacing_lawful machine))
 
 end DispatchProof.HostArm

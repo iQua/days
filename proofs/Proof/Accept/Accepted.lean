@@ -50,7 +50,8 @@ theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Admissi
       claims := a.ticked.claims
       made := by obtain ⟨_, ⟨reserved⟩, counts⟩ := a.reserved; exact a.numbered.allocated.made reserved counts
       unreleased := a.unstarted.unreleased
-      boarded := fun s ms => TcpTimeout.Boards.boarded.mp (a.boards s ms)
+      boarded := a.boards
+      ticking := a.ticking
       issued := a.attempted.issued a.unstarted hosts dense fun s ms g mg t kind => by
         have asks := a.asks s ms g mg
         simp only [Asked, kind] at asks

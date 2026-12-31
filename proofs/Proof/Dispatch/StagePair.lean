@@ -94,7 +94,7 @@ theorem counted_keeps {sel : Option roce_selective.HostSelectiveRoceState} {b : 
     gens = lentSenders b.senders ∧ (Keyed b.causes → Keyed causes) ∧
       Keeps' sel b { b with stages := keptStages stages, index := index, causes := causes } := by
   obtain ⟨rfl, C, table, keys⟩ := locally_completed (fixed := plannedOf) (fun _ _ => rfl) run
-  exact ⟨rfl, keys, fun _ g at' idle => ⟨g, at', rfl, idle⟩, id, rfl, C.same, fun old j g r t there stage off tcp => by
+  exact ⟨rfl, keys, fun _ g at' idle => ⟨g, at', rfl, idle⟩, id, rfl, C.same, rfl, fun old j g r t there stage off tcp => by
     obtain ⟨r0, was, live⟩ := C.live j r stage
     exact old j g r0 t there was (live.trans off) tcp, table, fun _ old => (completed_indexed run old).1, completed_heard run, rfl⟩
 
@@ -197,7 +197,7 @@ private theorem paired {SPRAY : Bool} {x x1 y : Rust} {node : image.NodeDescript
     · subst step; exact rfl
     · obtain ⟨_, _, _, _, _, _, rfl⟩ := step; exact rfl
   have K1 : Keeps' s.roce_selective (boardOf x s i noCauses) (boardOf x1 s1 { i with index := b.index } b.causes) := by rw [board]; exact K
-  obtain ⟨c, ms, q, last, S⟩ := stages_started (supplied.moved R.moved supplied.store rfl K1 (keys keyed_none) supplied.sorted supplied.older)
+  obtain ⟨c, ms, q, last, S⟩ := stages_started (supplied.moved R.moved supplied.store rfl K1 supplied.agrees (keys keyed_none) supplied.sorted supplied.older)
     owner host1 slot1 (stage_releases act)
   have follows := S.follows
   rw [board] at follows
@@ -226,7 +226,7 @@ theorem followed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : 
 
 /-- A timer of the starts belongs to a sender that was not done. -/
 theorem AllBegin.arms {net : image.SimulationImage} {node : event.NodeId} {now : U64} {l : List image.FlowGeneratorState}
-    {seq last : U64} {ms : List Begun} (h : AllBegin net node now l seq ms last) :
+    {seq last : U64} {ms : List Begun} {T : List (event.FlowId × event.PayloadId)} (h : AllBegin T net node now l seq ms last) :
     ∀ entry ∈ ms.flatMap Begun.armed, ∃ g ∈ l, entry.1 = g.flow.val ∧ ¬Idle g := by
   induction h with
   | nil => simp
@@ -240,7 +240,7 @@ theorem AllBegin.arms {net : image.SimulationImage} {node : event.NodeId} {now :
       | nothing _ _ bare => rw [bare.2.2] at mem; cases mem
       | packet _ _ _ _ _ _ _ bare => rw [bare.2.2] at mem; cases mem
       | pace _ _ _ bare => rw [bare.2.2] at mem; cases mem
-      | window _ made _ _ _ _ =>
+      | window _ made _ _ _ _ _ =>
         rw [made] at mem
         obtain ⟨e, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp mem)
         rfl
@@ -276,8 +276,8 @@ theorem feedback_starts {image : SimulationImage (family (Role Kept))} {replies 
     (named : (image.packetIdentity a.payload.val).flow = flow)
     {R : RoleState (family (Role Kept)) .host} (here : HEq input R) {first : Plan Kept} {timer : Option ArmedTimer}
     {i : stage_index.HostStageSlot} {c : Board} {ms : List Begun} (does : replies .host R a (withStarts first i c ms) timer)
-    {net : RustTime.image.SimulationImage} {l : List RustTime.image.FlowGeneratorState} {seq0 last : U64}
-    (begins : AllBegin net a.target a.key.time_ns l seq0 ms last)
+    {net : RustTime.image.SimulationImage} {l : List RustTime.image.FlowGeneratorState} {seq0 last : U64} {T : List (event.FlowId × event.PayloadId)}
+    (begins : AllBegin T net a.target a.key.time_ns l seq0 ms last)
     (recovery : SameRecovery first.rest.state.roce_selective c.pairs)
     (timers : (armedIn first.rest.state.roce_selective c.senders.val).Perm
       (armedIn first.rest.state.roce_selective first.rest.state.generators.val ++ ms.flatMap Begun.armed))
@@ -341,16 +341,16 @@ theorem EndStarts.apart {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
   obtain rfl := List.inj_on_of_nodup_map distinct other sender (UScalar.eq_of_val_eq (flow.symm.trans eq))
   exact busy (idle fun none' => by rw [none'] at inside; cases inside)
 
-/-- A TCP sender that has begun does not start again. If it has no timer, no timer of the starts is its own. -/
+/-- A TCP sender without BBR that has begun does not start again. If it has no timer, no timer of the starts is its own. -/
 theorem EndStarts.begun {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {s : image.HostState} {i : stage_index.HostStageSlot}
     {c : Board} {ms : List Begun} {q : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global} {last : U64}
     {mid out : Children} (T : EndStarts SPRAY x y node a s i c ms q last mid out) (distinct : (s.generators.val.map (·.flow)).Nodup)
     {g : image.FlowGeneratorState} {t : image.TcpGenerator} (sender : g ∈ s.generators.val) (kind : g.kind = .Tcp t)
-    (sent : ms ≠ [] → t.next_sequence.val ≠ 0 ∧ t.active_timer = none) : ∀ entry ∈ ms.flatMap Begun.armed, entry.1 ≠ g.flow.val := by
+    (sent : ms ≠ [] → t.next_sequence.val ≠ 0 ∧ t.active_timer = none) (free : ¬ WithBbr (scores s.tcp_receivers) g.flow) : ∀ entry ∈ ms.flatMap Begun.armed, entry.1 ≠ g.flow.val := by
   intro entry inside eq
   obtain ⟨began, rests⟩ := sent fun none' => by rw [none'] at inside; cases inside
   obtain ⟨p, here⟩ := List.mem_iff_getElem?.mp sender
-  have now := T.stays here kind began
+  have now := T.stays here kind began free
   have all := T.timers.mem_iff.mpr (List.mem_append_right _ inside)
   obtain ⟨g1, other, shown⟩ := List.mem_filterMap.mp all
   obtain ⟨timer, armed, rfl⟩ := Option.map_eq_some_iff.mp shown

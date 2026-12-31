@@ -21,12 +21,6 @@ open HostArm (kindOf)
 /-- The event brings a packet to its target. -/
 def Brings (e : Raw) : Prop := e.kind = .RemoteArrival ∨ e.kind = .PacketArrival
 
-/-- The next id that an LP makes: a host counts its packets, a switch all its events. -/
-def nextId (im : Image) (d : image.NodeDescriptor) : Nat :=
-  match d.kind with
-  | .Host => (im.host_states.val[d.state_slot.val]?).elim 0 (·.next_payload_seq.val)
-  | .Switch => (im.switch_states.val[d.state_slot.val]?).elim 0 (·.next_origin_seq.val)
-
 /-- **The initial positions of the packets**, as the validator checks them. -/
 structure Positions (im : Image) (course : Course) : Prop where
   serving : ∀ e ∈ im.initial_events.val, e.kind = .TxComplete → ∀ d ∈ im.nodes.val, d.id.val = e.target.val →

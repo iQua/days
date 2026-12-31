@@ -74,7 +74,7 @@ cargo run --bin leanguard-run -- \
   checker(s). `all` expands to `replay,roce,collective,schema`. Mixed TCP+RoCE inbound
   collective joins cannot be written to the single-log `collective_events.csv` and
   require `--witness-checker collective` (or `all`). `roce` and `collective`, and so `all`,
-  reject runs with HPCC; `replay` and `schema` accept them. All of them can reject runs with Swift. All of them reject a run with Falcon flows when they compile it, with `ECMP manifest export does not support Falcon flows`, whatever its routing policy.
+  reject runs with HPCC; `replay` and `schema` accept them. All of them can reject runs with Swift. All of them reject a run with Falcon flows when they compile it, with `ECMP manifest export does not support Falcon flows`, whatever its routing policy. They reject a run with TCP selective acknowledgements or BBR in the same way, with `ECMP manifest export does not support SACK` or `ECMP manifest export does not support BBR`. Without `--witness-checker` such a run usually has [no certificate either](/docs/verification/leanguard#simulate-and-check-days-certificates).
   If a collective stage uses Falcon or RoCE with selective recovery (including NSCC), `leanguard-run` skips `collective_events.csv` and still writes the other certificates. See
   [the limits of witness replay](/docs/verification/leanguard#replay-from-producer-witnesses).
 - `--coverage` and `--coverage-dir <path>`: request checker coverpoints and

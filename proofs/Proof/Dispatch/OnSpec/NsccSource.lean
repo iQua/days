@@ -76,7 +76,7 @@ theorem injects {t : DispatchProof.Tables run.d run.image} (machine : Machine ru
     · intro pkt mem
       obtain rfl : pkt = _ := by simpa using mem
       exact fun flow => absurd flow (quiet found at' plain)
-  | tcp found _ _ at' first _ _ prepares _ stored =>
+  | tcp found _ _ _ at' first _ _ prepares _ stored =>
     refine c.others loc ?_ rfl rfl (c.waiting.line ?_)
     · have two := (Path.set (R := Sourced) at' (.tcp (first_tcp first).choose_spec)).trans
         (Path.set (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1) (.tcp (tcp_prepared prepares).choose_spec))
@@ -87,7 +87,18 @@ theorem injects {t : DispatchProof.Tables run.d run.image} (machine : Machine ru
       · exact fun flow => absurd flow (quiet found at' (initial_source first))
       obtain ⟨i, here⟩ := List.mem_iff_getElem?.mp mem
       exact .tcp ((TcpMade.prepared prepares).1.each i _ here).2.2.1.choose_spec
-  | @sack _ position g g1 _ _ charged _ _ _ found _ _ at' first _ charges steps =>
+  | paced found _ _ at' first _ mine charges steps =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, W, _, _, gens⟩ :=
+      paced_went at' first mine charges steps (c.now.occurs.counted _ (List.mem_of_getElem? at')) c.now.occurs.agreed
+    refine c.others loc ?_ (by rw [W.left.frame]; rfl) (by rw [W.left.frame]; rfl) (c.waiting.line ?_)
+    · have moved := Path.at (R := Sourced) at' (.tcp W.kind)
+      rw [alloc.vec.Vec.set_val_eq, ← gens] at moved
+      exact moved
+    · intro pkt mem
+      rcases List.mem_cons.mp mem with rfl | mem
+      · exact fun flow => absurd flow (quiet found at' (initial_source first))
+      exact .tcp (W.each mem).2.1.choose_spec
+  | @sack _ position g g1 _ _ charged _ _ _ found _ _ _ at' first _ charges steps =>
     have here : charged.val[position.val]? = some g1 := by rw [charges, List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1]
     obtain ⟨one', _⟩ := TcpCounts.initial (c.now.occurs.counted _ (List.mem_of_getElem? at')) first
     obtain ⟨_, _, _, _, _, _, B⟩ := TcpTimeout.first_window (fun k s at2 kind => by

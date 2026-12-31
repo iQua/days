@@ -129,6 +129,7 @@ pub const fn packet_kind(kind: PacketKind) -> &'static str {
         PacketKind::FalconNack(_) => "falcon_nack",
         PacketKind::FalconPacingTimer => "falcon_pacing_timer",
         PacketKind::FalconAckTimer => "falcon_ack_timer",
+        PacketKind::TcpPacingTimer => "tcp_pacing_timer",
     }
 }
 

@@ -135,6 +135,8 @@ theorem sent_on (call : bodies r h h n a mark input seq rows req res) : Leaves r
     obtain ⟨p, q, busy, marks, _, _, plan, call⟩ := call
     exact .joins call.joins (by rw [call.result, call.wires]; rfl)
   | HostPacingTimer =>
+    rcases call with ⟨_, _, _, ⟨p, q, busy, marks, _, _, plan, call⟩, rfl, _⟩ | ⟨_, call⟩
+    · exact .joins call.joins (by rw [call.result, call.wires]; rfl)
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact .alarms call
     · exact .joins call.joins (by rw [call.result, call.wires]; rfl)
@@ -268,7 +270,12 @@ theorem owned {r : Setting HeapT M A Y} {n : NodeDescriptor} {h : model.Transiti
   | HostTxComplete | SwitchTxComplete => obtain ⟨_, _, _, _, _, _, owner, _⟩ := call; exact owner
   | HostPacketArrival => obtain ⟨_, _, _, _, _, _, _, call⟩ := call; exact call.owner
   | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; exact call.owner
-  | HostRetransmissionTimeout | HostPacingTimer =>
+  | HostPacingTimer =>
+    rcases call with ⟨_, _, _, ⟨_, _, _, _, _, _, _, call⟩, _⟩ | ⟨_, ⟨_, _, owner, _⟩ | ⟨_, _, _, _, _, _, _, _, call⟩⟩
+    · exact call.owner
+    · exact owner
+    · exact call.owner
+  | HostRetransmissionTimeout =>
     rcases call with ⟨_, _, owner, _⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
     · exact owner
     · exact call.owner

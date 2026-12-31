@@ -73,6 +73,7 @@ structure Due (x w : Rust) (node : image.NodeDescriptor) (a : event.Event) (t : 
 structure SackDue (x w : Rust) (node : image.NodeDescriptor) (a : event.Event) (h : image.HostState)
     (flow : event.FlowId) (plan : scalar.TcpSendPlan) : Prop where
   found : scalar.sack.expired h a = ok (some flow)
+  free : scalar.host.bbr.TransitionState.bbr_endpoint x node flow = ok (.Ok false)
   steps : ∃ step, scalar.sack.TransitionState.sack_step x node flow a.key.time_ns .Expiry = ok (.Ok step, w) ∧
     step.plan = plan
 
@@ -90,7 +91,7 @@ theorem back_same {x : Rust} {node : image.NodeDescriptor} {h : image.HostState}
 
 /-- **`host_tcp_timeout` on the shipped code.** Either no timer is due and nothing
     changes, or one sender shrinks, plans and installs. If a sender with a SACK row has
-    the due timer, then its scoreboard makes the plan. Without SACK rows in the host
+    the due timer, then its scoreboard makes the plan, or BBR if the flow has a row of it. Without SACK rows in the host
     `scalar.sack.expired` finds none, and the first part is all. -/
 theorem split {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : event.Event} {blank out : Children}
     {t : scalar.HostTables} (whole : x.local_node = none) (table : tableOf x.hosts = some t)
@@ -103,8 +104,10 @@ theorem split {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : eve
         ∃ w position g g' hit plan, Due x w node a t h position g g' hit plan ∧
           scalar.host.TransitionState.install_tcp_attempts SPRAY w node a plan blank =
             ok (.Ok (), y, out)) ∨
-      ∃ w flow plan, SackDue x w node a h flow plan ∧
-        scalar.host.TransitionState.install_tcp_attempts SPRAY w node a plan blank = ok (.Ok (), y, out)) := by
+      (∃ w flow plan, SackDue x w node a h flow plan ∧
+        scalar.host.TransitionState.install_tcp_attempts SPRAY w node a plan blank = ok (.Ok (), y, out)) ∨
+      ∃ flow, scalar.sack.expired h a = ok (some flow) ∧ scalar.host.bbr.TransitionState.bbr_endpoint x node flow = ok (.Ok true) ∧
+        scalar.host.bbr.TransitionState.host_bbr SPRAY x node a flow .Expiry blank = ok (.Ok (), y, out)) := by
   unfold scalar.host.timeout.TransitionState.host_tcp_timeout at run
   obtain ⟨⟨r, back⟩, borrow, run⟩ := bound run
   cases r with
@@ -118,12 +121,21 @@ theorem split {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : eve
     right
     dsimp only at run
     rw [back_same table hostAt (put h)] at run
+    obtain ⟨r, probe, run⟩ := bound run
+    cases r with
+    | Err e => simp at run
+    | Ok hit =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+    cases hit with
+    | true => exact .inr ⟨flow, asked, probe, by simpa using run⟩
+    | false =>
+    simp only [Bool.false_eq_true, ite_false] at run
     obtain ⟨⟨r, w⟩, steps, run⟩ := bound run
     cases r with
     | Err e => simp at run
     | Ok step =>
     simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-    exact ⟨w, flow, step.plan, ⟨asked, step, steps, rfl⟩, run⟩
+    exact .inl ⟨w, flow, step.plan, ⟨asked, probe, step, steps, rfl⟩, run⟩
   | none =>
   refine .inl ⟨asked, ?_⟩
   simp only [lift, bind_ok, uncurry] at run

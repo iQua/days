@@ -1,4 +1,4 @@
-import Proof.Local.HostSack
+import Proof.Local.HostBbr
 
 /-! # A host starts the stages that are ready
 
@@ -47,6 +47,7 @@ theorem planned {x g cursor sourced retry fill reserved plan g' cursor' sourced'
 /-- If a stage starts with TCP segments, their flow starts at `n`. -/
 abbrev Opens (n : Node) (o : State × State) : scalar.stage.Publication → Prop
   | .Tcp plan => Planned n o (alloc.vec.Vec.deref plan.packets).val
+  | .Bbr step => Planned n o (alloc.vec.Vec.deref step.plan.packets).val
   | _ => True
 
 @[agree] theorem roce_stage_agree {flow} (T : Twin n A o g l) :
@@ -94,6 +95,19 @@ local notation "batch" => scalar.TransitionState.Insts.Days_executorScalarStageB
     Agree (Step fun _ _ x y => Alongside n A o x y)
       (scalar.host.TransitionState.install_tcp_attempts S g n parent plan children) (scalar.host.TransitionState.install_tcp_attempts S l n parent plan children) := by
   unfold scalar.host.TransitionState.install_tcp_attempts scalar.tcp.publish
+  walk
+
+@[agree] theorem install_bbr_agree {S : Bool} {step : scalar.host.bbr.Step} (T : Twin n A o g l) (host : n.kind = .Host)
+    (all : Planned n o (alloc.vec.Vec.deref step.plan.packets).val) :
+    Agree (Step fun _ _ x y => Alongside n A o x y)
+      (scalar.host.bbr.TransitionState.install_bbr S g n parent step children) (scalar.host.bbr.TransitionState.install_bbr S l n parent step children) := by
+  unfold scalar.host.bbr.TransitionState.install_bbr
+  walk
+
+@[agree] theorem host_bbr_agree {S : Bool} {flow input} (T : Twin n A o g l) (host : n.kind = .Host) :
+    Agree (Step fun _ _ x y => Alongside n A o x y)
+      (scalar.host.bbr.TransitionState.host_bbr S g n parent flow input children) (scalar.host.bbr.TransitionState.host_bbr S l n parent flow input children) := by
+  unfold scalar.host.bbr.TransitionState.host_bbr
   walk
 
 /-- Both engines have the same work for host `n`. -/

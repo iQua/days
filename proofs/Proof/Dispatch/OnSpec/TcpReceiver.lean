@@ -99,6 +99,26 @@ def TcpSegment (net : image.SimulationImage) (content : Nat → Nat → Option C
 
 variable {net : image.SimulationImage} {content : Nat → Nat → Option Content} {a : Raw} {slot : Nat} {input : RoleState Rows .host}
 
+/-- The index gives the receiver of the flow of the packet. -/
+theorem receiver_is (now : OccursAt net slot input.privateState.rest) {flow : event.FlowId} {i : stage_index.HostStageSlot} {position : Usize}
+    {r : image.TcpReceiverState} (first : stage_index.HostStageIndex.first_receiver i.index flow = ok (some position, i.index))
+    (index : input.privateState.rest.index = some i)
+    (here : (tcpRows input.privateState.rest.state.tcp_receivers).val[position.val]? = some r) : r.flow = flow := by
+  obtain ⟨x, s, still, host, state, at', _⟩ := now
+  exact receiver_named still host (at'.symm.trans index) first (by
+    rw [state] at here; exact (congrArg (fun rows : Slice image.TcpReceiverState => rows.val[position.val]?) (tcpRows_withoutOptions s.tcp_receivers)).symm.trans here)
+
+/-- A segment that arrives ends inside its flow. -/
+theorem segment_inside (told : Told net content a) {packet : image.PacketDescriptor} {header : image.TcpDataHeader} (kind : packet.kind = .TcpData header)
+    (brought : Brings content a packet) : ∀ n, Transfer net packet.flow n → header.sequence.val + packet.size_bytes.val ≤ n := by
+  rintro n ⟨s, inS, g, inG, flow, t, tcp, rfl⟩
+  have edge : ((factsOf packet).original net).edge = some (header.sequence.val + packet.size_bytes.val) := by
+    rw [Facts.intact (by change kindOf packet.kind ≠ _; rw [kind]; exact nofun)]
+    change edgeOf packet = _; unfold edgeOf; rw [kind]
+  have ends : Edged net ((factsOf packet).original net).flow (header.sequence.val + packet.size_bytes.val) :=
+    (told packet brought).elim (fun given => given.2 _ edge) (fun fits => fits.1 _ edge)
+  exact (ends s inS g inG (flow.trans (Facts.original_flow net (factsOf packet)).symm)).2 t tcp
+
 /-- **Each segment at a TCP receiver is a step of its specification**, with or without SACK. -/
 theorem Listens.takes (now : OccursAt net slot input.privateState.rest) (told : Told net content a)
     (all : Listens net input.privateState.rest.state.tcp_receivers) {packet : image.PacketDescriptor} {header : image.TcpDataHeader}
@@ -114,31 +134,15 @@ theorem Listens.takes (now : OccursAt net slot input.privateState.rest) (told : 
       sourced.val = input.privateState.rest.state.sourced_packets.val + 1 ∧
       first = replied input a table' answer blocks flow.dctcp total next sourced ∧ timer = none := by
   have image' := now.occurs.image
-  obtain ⟨x, s, still, host, state, at', _⟩ := now
-  -- The segment ends inside the flow of the receiver that takes it.
-  have names : ∀ {position r}, stage_index.HostStageIndex.first_receiver i.index packet.flow = ok (some position, i.index) →
-      input.privateState.rest.index = some i → (tcpRows input.privateState.rest.state.tcp_receivers).val[position.val]? = some r →
-      r.flow = packet.flow := fun {position r} first index here =>
-    receiver_named still host (at'.symm.trans index) first (by
-      rw [state] at here; exact (congrArg (fun rows : Slice image.TcpReceiverState => rows.val[position.val]?) (tcpRows_withoutOptions s.tcp_receivers)).symm.trans here)
-  have within : ∀ n, packet.kind = .TcpData header → Brings content a packet → Transfer net packet.flow n →
-      header.sequence.val + packet.size_bytes.val ≤ n := by
-    rintro n kind brought ⟨s, inS, g, inG, flow, t, tcp, rfl⟩
-    have edge : ((factsOf packet).original net).edge = some (header.sequence.val + packet.size_bytes.val) := by
-      rw [Facts.intact (by change kindOf packet.kind ≠ _; rw [kind]; exact nofun)]
-      change edgeOf packet = _; unfold edgeOf; rw [kind]
-    have ends : Edged net ((factsOf packet).original net).flow (header.sequence.val + packet.size_bytes.val) :=
-      (told packet brought).elim (fun given => given.2 _ edge) (fun fits => fits.1 _ edge)
-    exact (ends s inS g inG (flow.trans (Facts.original_flow net (factsOf packet)).symm)).2 t tcp
   cases on : sacked input.privateState.rest.state.tcp_receivers packet.flow false with
   | false =>
     obtain ⟨flow, brought, kind, route, position, r, r', id, n, ⟨named, transfer⟩, at', _, reception, label, _, reply, marked, _, none', total, next, sourced,
       counts, news, sources, rfl⟩ := does.refines on (bytes := fun r n => r.flow = packet.flow ∧ Transfer net packet.flow n)
         fun {position r} brought kind index first here => by
-          have named := names first index here
+          have named := receiver_is now first index here
           obtain ⟨n, transfer, admitted⟩ := all.plain r (List.mem_of_getElem? here) (by rw [named]; exact on)
           rw [named] at transfer
-          exact ⟨n, ⟨named, transfer⟩, within n kind brought transfer, admitted⟩
+          exact ⟨n, ⟨named, transfer⟩, segment_inside told kind brought n transfer, admitted⟩
     rw [image'] at route label
     exact ⟨flow, position, r, r', id, n, _, _, _, total, next, sourced, brought, kind, route, at', named, transfer, .plain on reception ⟨reply, marked⟩,
       label, counts, news, sources, rfl, none'⟩
@@ -146,9 +150,9 @@ theorem Listens.takes (now : OccursAt net slot input.privateState.rest) (told : 
     cases does with
     | @takes flow _ position r r' _ nodes count total cursor id table found reply blocks brought kind route index first receiver
         receives many minted counts attached =>
-    have named := names first index receiver
+    have named := receiver_is now first index receiver
     obtain ⟨n, s, b, transfer, merged, moved, rfl, told', count'⟩ :=
-      receives.merged named receiver all.ranged (fun n transfer => within n kind brought transfer) on
+      receives.merged named receiver all.ranged (fun n transfer => segment_inside told kind brought n transfer) on
     obtain ⟨_, _, _, _, _, _, _, _, after, kept, _⟩ := _root_.id merged
     obtain ⟨answer, id', flow'⟩ := attached.replies after.edge told' count'
     have label := EventProof.from_node_sequence_refines a.target nodes input.privateState.rest.state.next_payload_seq

@@ -85,7 +85,7 @@ theorem replaced {timer' : ArmedTimer} (action : TimerAction model n parent befo
     exact ⟨e, (List.mem_filter.mp mem).1, carries⟩
   · unfold TickTimerEffect at tick
     rw [retired] at tick
-    obtain ⟨_, _, _, _, active, _, _, _, _, schedule, _⟩ := tick
+    obtain ⟨_, _, _, active, _, _, schedule, _⟩ := tick
     have same := same_owner valid was active hit
     rw [← same, post] at schedule
     obtain ⟨e, mem, carries⟩ := scheduled schedule

@@ -68,7 +68,22 @@ def ownToken (im : Image) (x : Packet × image.FlowDescriptor) : Bool :=
   | .FalconAckTimer => (falconReceiver im x.2).any fun r => decide (r.ack_timer_payload = x.1.id)
   | .SwiftDrainTimer => (im.host_states.val.flatMap fun h => (HostArm.receiversOf h).swift).any fun r =>
       decide (r.flow = x.2.id) && decide (r.drain_timer_payload = x.1.id)
+  | .TcpPacingTimer => match (im.bbr_sender x.2.id).match with | .ok (some r) => decide (r.token = x.1.id) | _ => false
   | _ => false
+
+/-- The owner of a token of departure events is the BBR row of its flow. -/
+theorem ownToken_bbr {im : Image} {q : Packet} {f : image.FlowDescriptor} (kind : q.kind = .TcpPacingTimer) (owns : ownToken im (q, f) = true) :
+    ∃ row, im.bbr_sender f.id = ok (some row) ∧ row.token = q.id := by
+  unfold ownToken at owns
+  simp only [kind] at owns
+  cases run : im.bbr_sender f.id with
+  | ret o =>
+    simp only [run, Result.match.ok] at owns
+    cases o with
+    | none => cases owns
+    | some row => exact ⟨row, rfl, of_decide_eq_true owns⟩
+  | div => simp [run] at owns
+  | vis e k => simp [run] at owns
 
 /-- `way` in `validate_packets_and_derive_delays`: a sprayed packet takes the path of its choice, and any path of its flow
     before it has one. `hops` is the closure for the hops of a flow. -/

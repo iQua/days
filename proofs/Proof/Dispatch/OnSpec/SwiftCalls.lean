@@ -21,12 +21,12 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 variable {HeapT M A Y : Type}
 
 /-- **The event `a` of a host is none that only a run with Swift has**: no wake-up, no Swift data, and no timer whose packet belongs to a Swift
-    receiver. A pacing timer may be one of a queue pair, which can be a Swift sender, or one of a stage. A retransmission timer is
+    receiver. A pacing timer may be one of a queue pair, which can be a Swift sender, one of a sender with BBR, or one of a stage. A retransmission timer is
     one of a queue pair. -/
 structure Foreign (r : Setting HeapT M A Y) (a : Raw) : Prop where
   wakes : a.kind ≠ .TxReady
   data : a.kind = .RemoteArrival → ∃ packet, Brings r.values.content a packet ∧ Into.Foreign packet.kind
-  paces : a.kind = .PacingTimer → HostArm.Ticks r.image a → Paired r.image r.values.loaded a
+  paces : a.kind = .PacingTimer → HostArm.Ticks r.image a → Paired r.image r.values.loaded a ∨ TimedBy r.image r.values.loaded .TcpPacingTimer a
   expires : a.kind = .RetransmissionTimeout → Paired r.image r.values.loaded a
 
 /-- **A call at a host in a run with Swift.** -/
@@ -56,6 +56,14 @@ variable {r : Setting HeapT M A Y} {h : model.TransitionHandler} {id slot : Nat}
 theorem undeferred {im : SimulationImage Rows} (ticks : HostArm.Ticks im a) : ¬Deferred (im.packetIdentity a.payload.val).kind := by
   unfold HostArm.Ticks at ticks
   rintro (is | is) <;> cases ticks.symm.trans is
+
+/-- The token of a queue pair is no packet of a sender with BBR. -/
+theorem pair_timed {im : SimulationImage Rows} {loaded : Nat → Option Content} (paired : Paired im loaded a) : PairTimed im loaded a := by
+  obtain ⟨ticks, u, known, pair⟩ := paired
+  refine ⟨ticks, fun ⟨_, u', known', kind⟩ => ?_⟩
+  obtain rfl := Option.some.inj (known.symm.trans known')
+  rw [kind] at pair
+  rcases pair with is | is | ⟨_, is⟩ <;> cases is
 
 /-- **Each call at a host in a run with Swift is one of the listed ones.** -/
 theorem swift_call (hpcc : r.HPCC = false) (branch : handler h = (NodeKind.host, EventProof.kind a.kind))
@@ -91,22 +99,24 @@ theorem swift_call (hpcc : r.HPCC = false) (branch : handler h = (NodeKind.host,
     rcases call with ⟨timed, call⟩ | ⟨_, call⟩
     · exact .falcon (.alarm (.inr kind) timed call)
     rcases call with ⟨paired, call⟩ | ⟨no, p, q, busy, marks, from', to', plan, call⟩
-    · exact .common (.inl ⟨paired.1, call⟩) ⟨by simp [kind], by simp [kind], by simp [kind], fun _ => paired⟩
+    · exact .common (.inl ⟨pair_timed paired, call⟩) ⟨by simp [kind], by simp [kind], by simp [kind], fun _ => paired⟩
     · exact .alarm kind no call.does (queued_follows call)
   | HostPacingTimer =>
     have kind : a.kind = .PacingTimer := kind_injective kind.symm
+    rcases call with ⟨owned, call⟩ | ⟨other, call⟩
+    · exact .common (.inl ⟨owned, call⟩) ⟨by simp [kind], by simp [kind], fun _ _ => .inr owned, by simp [kind]⟩
     rcases call with ⟨timed, call⟩ | ⟨_, call⟩
     · rcases call with ⟨sender, call⟩ | ⟨off, p, q, busy, marks, from', to', plan, call⟩
       · exact .falcon (.alarm (.inl kind) sender call)
       · exact .falcon (.ack kind (Or.resolve_left timed off) call.does (queued_follows call))
     rcases call with ⟨paired, call⟩ | ⟨no, p, q, busy, marks, from', to', plan, call⟩
-    · exact .common (.inl ⟨paired.1, call⟩) ⟨by simp [kind], by simp [kind], fun _ _ => paired, by simp [kind]⟩
+    · exact .common (.inr ⟨other, .inl ⟨paired.1, call⟩⟩) ⟨by simp [kind], by simp [kind], fun _ _ => .inl paired, by simp [kind]⟩
     have follows := queued_follows call
     obtain ⟨own, b, m, does, rfl⟩ := call.does
     cases does with
     | sender does =>
       have off : ¬HostArm.Ticks r.image a := fun ticks => undeferred ticks (by cases does <;> assumption)
-      exact .common (.inr ⟨off, p, q, busy, marks, from', to', _, { call with does := ⟨own, b, m, does, rfl⟩ }⟩)
+      exact .common (.inr ⟨other, .inr ⟨off, p, q, busy, marks, from', to', _, { call with does := ⟨own, b, m, does, rfl⟩ }⟩⟩)
         ⟨by simp [kind], by simp [kind], fun _ ticks => absurd ticks off, by simp [kind]⟩
     | drain token named does => exact .drain kind no named does follows
   | _ => cases congrArg Prod.fst branch
@@ -164,7 +174,8 @@ theorem timeout_unheard {plan : Plan HostArm.Kept} (does : TcpTimeout.Timeouts i
     Untold input.privateState.rest.state plan.rest.state := by
   cases does with
   | stale | due => exact ⟨rfl, rfl, rfl⟩
-  | repairs repair _ =>
+  | paced R => exact bbr_unheard _ _ _ _ _ R.steps
+  | repairs _ repair _ =>
     have keeps (src : scalar.tcp.Source) (st : image.HostState) (pos : Usize) :
         Sizes.Holds (scalar.sack.step src st pos .Expiry) fun out => Untold st out.2 := by
       unfold scalar.sack.step

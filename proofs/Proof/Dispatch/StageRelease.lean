@@ -39,7 +39,7 @@ def Begun.packet (m : Begun) : Option image.PacketDescriptor := m.child.bind (·
 /-- The event to send. -/
 def Begun.op (m : Begun) : Option scalar.ChildEmission := m.child.map (·.2)
 /-- All events to send, in order. -/
-def Begun.ops (m : Begun) : List scalar.ChildEmission := m.op.toList ++ m.rings
+def Begun.ops (m : Begun) : List scalar.ChildEmission := m.rings ++ m.op.toList
 
 /-- **The start of a sender at time `now`.** `none` if the call fails, and for a TCP sender. -/
 def opened (net : image.SimulationImage) (node : event.NodeId) (flow : event.FlowId) (now : U64)
@@ -57,7 +57,7 @@ def opened (net : image.SimulationImage) (node : event.NodeId) (flow : event.Flo
     | _ => none
   | _ => none
 
-/-- A TCP sender does not start with a timer or a pacing tick. -/
+/-- A TCP sender does not start with a timer of a stage or the tick of a queue pair. -/
 theorem opened_tcp {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64}
     {g : image.FlowGeneratorState} {stage : Option image.CollectiveStage} {seq : U64} {t : image.TcpGenerator}
     (kind : g.kind = .Tcp t) : opened net node flow now g stage seq = none := by
@@ -89,12 +89,13 @@ def ringing (node : event.NodeId) (now : U64) (timer : Option image.TcpTimerStat
   (timer.map fun t => ⟨node, .RetransmissionTimeout, t.attempt, t.deadline_ns⟩).toList ++
     (ready.map fun p => ⟨node, .TxReady, p, now⟩).toList
 
-/-- What the start of a TCP sender makes. -/
+/-- What the start of a TCP sender makes. `tick` is the next departure of a sender with BBR. -/
 def windowOf (node : event.NodeId) (flow : event.FlowId) (now : U64) (g : image.FlowGeneratorState) (next : U64)
-    (ps : List image.PacketDescriptor) (timer : Option image.TcpTimerState) (ready : Option event.PayloadId) : Begun where
+    (ps : List image.PacketDescriptor) (timer : Option image.TcpTimerState) (ready : Option event.PayloadId)
+    (tick : Option (event.PayloadId × U64)) : Begun where
   sender := g
   next := next
-  child := none
+  child := tick.map fun k => (none, TcpBurst.ticking node k)
   burst := ps
   rings := ringing node now timer ready
   armed := (timer.map fun e => (flow.val, ⟨.tcp e.attempt.val, e.deadline_ns.val⟩)).toList
@@ -115,9 +116,10 @@ inductive Starts (net : image.SimulationImage) (node : event.NodeId) (flow : eve
     (g : image.FlowGeneratorState)
     (stage : Option image.CollectiveStage) (b : Board) (m : Begun) (port : TcpBurst.Port) : Prop
   | plain (run : opened net node flow now g stage b.next = some m) (stays : port = b.port)
-  | window {t : image.TcpGenerator} {timer : Option image.TcpTimerState} {ready : Option event.PayloadId} (kind : g.kind = .Tcp t)
-    (sends : TcpBurst.Bursts node net.nodes.val.length flow now g m.sender b.next m.next b.port port m.burst timer ready)
-    (made : m = windowOf node flow now m.sender m.next m.burst timer ready)
+  | window {t : image.TcpGenerator} {timer : Option image.TcpTimerState} {ready : Option event.PayloadId}
+    {tick : Option (event.PayloadId × U64)} (kind : g.kind = .Tcp t)
+    (sends : TcpBurst.Bursts node net.nodes.val.length flow now g m.sender b.next m.next b.port port m.burst timer ready tick)
+    (made : m = windowOf node flow now m.sender m.next m.burst timer ready tick)
 
 theorem Starts.once {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64}
     {g : image.FlowGeneratorState} {stage : Option image.CollectiveStage} {b : Board} {m m' : Begun} {p p' : TcpBurst.Port}
@@ -131,8 +133,8 @@ theorem Starts.once {net : image.SimulationImage} {node : event.NodeId} {flow : 
     cases two with
     | plain run => rw [opened_tcp kind] at run; cases run
     | window _ sends' made' =>
-      obtain ⟨g, next, port, ps, timer, ready⟩ := sends.once sends'
-      exact ⟨by rw [made, made', g, next, ps, timer, ready], port⟩
+      obtain ⟨g, next, port, ps, timer, ready, tick⟩ := sends.once sends'
+      exact ⟨by rw [made, made', g, next, ps, timer, ready, tick], port⟩
 
 /-- The record of a stage that has started. -/
 def started (s : image.CollectiveStage) : image.CollectiveStage := { s with activated := true }
@@ -453,15 +455,6 @@ theorem stage_at {l : Slice (Option image.CollectiveStage)} {position : Usize} {
   · rename_i out
     cases same run
     rw [List.getElem?_eq_none (by simpa [UScalar.lt_equiv] using out)]; rfl
-
-/-- The search for a sender changes nothing of the index. -/
-theorem first_same {index index1 : stage_index.HostStageIndex} {flow : event.FlowId} {o : Option Usize}
-    (run : stage_index.HostStageIndex.first_generator index flow = ok (o, index1)) : index1 = index := by
-  unfold stage_index.HostStageIndex.first_generator at run
-  obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨_, note, run⟩ := bound run
-  cases same note
-  cases same run; rfl
 
 /-- A write-back of a lent sender with a new packet number. -/
 theorem relent {x : Rust} {slot : Nat} {flow : event.FlowId} {position : Usize} {s : image.HostState}

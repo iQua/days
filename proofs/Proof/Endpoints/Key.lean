@@ -108,13 +108,14 @@ def termination : Termination → TerminationInputs
   | .DurationNs d => .durationNs d.val
 
 /-- Resolve the table index for a fixed-route manifest. The manifest has
-no SACK key, no per-packet PLB label and no NSCC or Falcon pair. The compiler orders all four. -/
+no SACK key (so no BBR sender), no per-packet PLB label and no NSCC or Falcon pair. The compiler orders all four. -/
 def trafficKind (rs : List RoceTrafficKey) : TrafficKind → Option TrafficKindInputs
   | .Constant => some .constant
   | .Tcp _ true => none
   | .Tcp .Reno false => some .tcpReno
   | .Tcp .Cubic false => some .tcpCubic
   | .Tcp .Dctcp false => some .tcpDctcp
+  | .Tcp .Bbr false => none
   | .Roce i => (rs[i.val]?.filter fixedRoute).map roce
 
 def traffic (rs : List RoceTrafficKey) (t : TrafficKey) : Option TrafficInputs :=

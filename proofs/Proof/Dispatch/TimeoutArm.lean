@@ -391,6 +391,15 @@ def tokenFlow (image : SimulationImage (family (Role Kept))) (a : Raw) : Nat :=
 def Ticks (image : SimulationImage (family (Role Kept))) (a : Raw) : Prop :=
   (image.packetIdentity a.payload.val).kind = .rocePacingTimer
 
+/-- A timer identified by its immutable loaded packet. -/
+def TimedBy (image : SimulationImage (family (Role Kept))) (loaded : Nat → Option Content)
+    (kind : RustTime.image.PacketKind) (a : Raw) : Prop :=
+  Ticks image a ∧ ∃ u, loaded a.payload.val = some u ∧ u.2.kind = kind
+
+/-- The timers of queue pairs: the packet is a token, and not that of a departure event of a sender with BBR. -/
+def PairTimed (image : SimulationImage (family (Role Kept))) (loaded : Nat → Option Content) (a : Raw) : Prop :=
+  Ticks image a ∧ ¬TimedBy image loaded .TcpPacingTimer a
+
 /-- The timer carries the token of a pair. -/
 def Tokened (x : Rust) (a : Raw) : Prop :=
   ∃ e, packets x a.payload.val = some e ∧ kindOf e.descriptor.kind = .rocePacingTimer

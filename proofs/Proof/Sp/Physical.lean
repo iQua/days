@@ -57,7 +57,7 @@ def TrafficAt (f : FlowDescriptor) (slots : Slots) (starts : List Nat) (d : Pack
     (∃ j, 1 ≤ j ∧ f.reverse_route.val[j]? = some link ∧ ∃ k ∈ starts, k ≤ j) ∨
       (link ∈ f.reverse_route.val ∧ slots link = some (some d))
   | .StageNotify | .Pfc _ | .CreditReturn _ | .RocePacingTimer | .SwiftPacingTimer
-  | .SwiftDrainTimer | .HpccPacingTimer | .FalconPacingTimer | .FalconAckTimer => False
+  | .SwiftDrainTimer | .HpccPacingTimer | .FalconPacingTimer | .FalconAckTimer | .TcpPacingTimer => False
 
 variable {f : FlowDescriptor} {slots : Slots} {starts : List Nat} {link : LinkId}
   {d : PacketDescriptor}

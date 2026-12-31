@@ -116,6 +116,16 @@ variable {F : Moving} {W : Way} {g k : State} {l : Option image.HostPfcState}
   unfold scalar.host.TransitionState.start_roce_stage
   walk
 
+@[agree] theorem bbr_endpoint_follow {node : image.NodeDescriptor} {flow} (A : Ahead W g k) (whole : g.local_node = none) :
+    Follow (Tries Eq) (scalar.host.bbr.TransitionState.bbr_endpoint g node flow) (scalar.host.bbr.TransitionState.bbr_endpoint k node flow) := by
+  unfold scalar.host.bbr.TransitionState.bbr_endpoint
+  walk
+
+@[agree] theorem bbr_step_follow {node : image.NodeDescriptor} {flow now input} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
+    Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.host.bbr.TransitionState.bbr_step g node flow now input) (scalar.host.bbr.TransitionState.bbr_step k node flow now input) := by
+  unfold scalar.host.bbr.TransitionState.bbr_step
+  walk
+
 @[agree] theorem host_activate_wrapped_stage_follow {node : image.NodeDescriptor} {parent : event.Event} {flow : event.FlowId} {net} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.host.TransitionState.activate_wrapped_stage g node parent flow) (scalar.host.TransitionState.activate_wrapped_stage k node parent flow) := by
   unfold scalar.host.TransitionState.activate_wrapped_stage

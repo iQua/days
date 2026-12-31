@@ -101,8 +101,8 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
   have returns := mapped.returns given listed
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have fits : Fits r.image r.net r.During := ⟨given.arenas,
-    fun h host g sender q kind => given.steady h host g sender _ (by simp only [tokenIn, fixedOf, kind]),
-    fun h host g sender q kind => given.steady h host g sender _ (by simp only [tokenIn, fixedOf, kind]),
+    fun h host g sender q kind => given.steady.pairs h host g sender _ (by simp only [tokenIn, fixedOf, kind]),
+    fun h host g sender q kind => given.steady.pairs h host g sender _ (by simp only [tokenIn, fixedOf, kind]),
     OneSender.lone given.one⟩
   have begin' := o.starting given listed mapped run
   have includes : ∀ (i : Kind) {input a plan timer}, i.replies r.HPCC r.values.content r.values.carried .host input a plan timer →

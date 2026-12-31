@@ -69,7 +69,7 @@ theorem swift_host_timeouts {SPRAY TRIM : Bool} {image : SimulationImage (family
         rcases token with kind | ⟨_, kind⟩ <;> simp [kind]) ran
       obtain ⟨z, same, ran⟩ := dispatched real stored token (run.still there).plain (by simp) ran
       exact ⟨blank, z, empty, ⟨e, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf]⟩, same, ran⟩
-  · refine tcp_timeouts owned ids oracle distinct listed nodes (fun {x _ _ _ a _ _} there _ due real ran => ?_) sprayer
+  · refine tcp_timeouts owned ids oracle distinct listed tokens nodes (fun {x _ _ _ a _ _} there _ due real ran => ?_) sprayer
       (fun there => has_table (run.still there).form) one small filled starts sized (run.only fun _ _ off call => .inr ⟨off, call⟩)
       (buf.only _) held rest'
     obtain ⟨off, ran⟩ := Driver.only_ran ran

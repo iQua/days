@@ -23,6 +23,8 @@ structure Clocking (r : Setting HeapT M A Y) : Prop where
   ways : Ways r.image r.course r.net
   /-- The timer of a compute stage has 0 bytes. -/
   timers : EmptyTimers r.net
+  /-- The packets of BBR's departure events belong to the senders of their flows. -/
+  departing : Departing r.image r.net r.values.loaded r.values.identity
   /-- `fits` holds for each packet that the validator's channel check covers. -/
   sized : ∀ t, Edges.Fits r.net t → r.fits t
 
@@ -30,16 +32,16 @@ structure Clocking (r : Setting HeapT M A Y) : Prop where
 theorem pacing_timer (m : Machine r) {choice : Choice Rows} (s : MachineState Rows) (given : Accepted r)
     (listed : Listed r.image r.values.identity) {t : Tables r.d r.image} (mapped : Mapped r t) (start : Loaded r)
     (staffed : Staffed r.net) (o : Clocking r) :
-    Shares r choice .HostPacingTimer (Pacing r.image r.values.timed) := by
-  refine .of_arm ((Alarms.protocol m.ids m.oracle).split (Queues.protocol m.ids m.oracle)) (pacing_lawful s) fun w run => ?_
+    Shares r choice .HostPacingTimer (Pacing r.image r.values.loaded r.values.timed) := by
+  refine .of_arm ((Retimes.protocol m.ids m.oracle).split ((Alarms.protocol m.ids m.oracle).split (Queues.protocol m.ids m.oracle))) (pacing_lawful s) fun w run => ?_
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have tokens := fun {x s p} (there : r.During x s) => start.token mapped run there (p := p)
   have calls : Routes w.d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer r.SPRAY) := w.routed Into.pacing
   exact pacing_arm m.owned m.ids m.oracle m.distinct listed given.count given.small calls start.ordinary.senders
-    (fun there _ _ => tokens there)
+    (fun there _ _ => tokens there) o.departing mapped.away o.sprayer
     (fun there at' one two same => (OneSender.still given.one (still there) at' at' one two same).2)
-    o.sprayer.on o.sprayer.charted given.steady
+    given.steady
     staffed o.ways
-    (fun there => mapped.opener listed (still there)) (fun there => given.filled (still there)) given.one o.timers o.sized run w.buffer w.held w.rest
+    (fun there => mapped.opener listed (still there)) (fun there => mapped.sender listed (still there)) (fun there => given.filled (still there)) given.one o.timers o.sized run w.buffer w.held w.rest
 
 end DispatchProof.Assembly

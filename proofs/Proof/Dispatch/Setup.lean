@@ -109,22 +109,62 @@ theorem Passed.machine : Machine l.setting where
   marks := o.marks
   mode := o.mode
 
+/-- A timer token goes nowhere. -/
+theorem Passed.token_loose {im : Image} {via : Wiring.Choices} (p : Passed im via) {d : Packet} (mem : d ∈ im.initial_packets.val) (kind : kindOf d.kind = .rocePacingTimer) :
+    Loose im d := by
+  have same {q : Packet} (mq : q ∈ im.initial_packets.val) (id : q.id.val = d.id.val) : q = d :=
+    List.inj_on_of_nodup_map p.packets mq mem id
+  refine ⟨fun n mn own => ?_, fun e me is eq => ?_⟩
+  · obtain ⟨q, mq, id, path, terminal, step, way, leaves⟩ := p.stands.held n mn _ own
+    obtain rfl := same mq id
+    rcases way.lane (leaving_some leaves) with lane | ⟨h, frame⟩
+    · rw [kind] at lane; cases lane
+    · rw [kind] at frame; cases frame
+  · rcases is with is | is | ⟨_, later⟩
+    · exact p.lanes.tokens e me (.inl is) d mem (UScalar.eq_of_val_eq eq.symm) kind
+    · exact p.lanes.tokens e me (.inr is) d mem (UScalar.eq_of_val_eq eq.symm) kind
+    · rw [kind] at later; rcases later with k | k <;> cases k
+
+/-- The model knows the packet of the departure events of a sender with BBR. -/
+theorem Passed.ticked {via : Wiring.Choices} {mode : scalar.ObservationMode} (p : Passed l.im via)
+    (start : Starts l.im mode l.x) (made : ∀ t : SwitchArm.Facts, l.fits t → t.kind ≠ .roceTrimmed) {s : image.HostState}
+    (host : s ∈ l.im.host_states.val) {e : event.FlowId × event.PayloadId} (row : e ∈ HostArm.tickersOf (HostArm.scores s.tcp_receivers)) :
+    (l.setting.image.packetIdentity e.2.val).kind = .rocePacingTimer ∧ (l.setting.image.packetIdentity e.2.val).flow = e.1.val := by
+  obtain ⟨d, own, id, flow, kind⟩ := p.ticking.named s host e row
+  have kind : kindOf d.kind = .rocePacingTimer := by rw [kind]; rfl
+  have eq : l.setting.image.packetIdentity d.id.val = _ := (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start made
+    (log := l.log)).packets d (Senders.token_imported own kind)
+  rw [← id, eq, ← flow]
+  exact ⟨by rw [originalOf_intact (by rw [kind]; decide)]; exact kind, rfl⟩
+
 /-- **The timer of a queue pair carries its token**, for `Accepted.steady`. -/
 theorem Passed.steady {via : Wiring.Choices} {mode : scalar.ObservationMode} (p : Passed l.im via)
-    (start : Starts l.im mode l.x) (made : ∀ t : SwitchArm.Facts, l.fits t → t.kind ≠ .roceTrimmed) : HostArm.Tokens l.setting.image l.im := by
-  intro h host g mem token is
-  have own : tokenOf g = some token := by
-    cases kind : g.kind <;> simp only [HostArm.tokenIn, HostArm.fixedOf, kind, reduceCtorEq] at is <;>
-      simpa [tokenOf, kind] using is
-  exact (Senders.token_known (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start made (log := l.log))
-    p.tokens host mem own).1
+    (start : Starts l.im mode l.x) (made : ∀ t : SwitchArm.Facts, l.fits t → t.kind ≠ .roceTrimmed) : HostArm.Tokens l.setting.image l.im where
+  pairs := by
+    intro h host g mem token is
+    have own : tokenOf g = some token := by
+      cases kind : g.kind <;> simp only [HostArm.tokenIn, HostArm.fixedOf, kind, reduceCtorEq] at is <;>
+        simpa [tokenOf, kind] using is
+    exact (Senders.token_known (p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start made (log := l.log))
+      p.tokens host mem own).1
+  departs _ host _ row := (p.ticked start made host row).1
 
-/-- **The image names the token of each queue pair**, for `Remote.pinned`. -/
-theorem Passed.pinned {via : Wiring.Choices} (p : Passed l.im via) : HostArm.Pinned l.setting.image l.im := by
-  intro h host g mem token is
-  have own : tokenOf g = some token := by
-    cases kind : g.kind <;> simp only [HostArm.tokenIn, HostArm.fixedOf, kind, reduceCtorEq] at is <;>
-      simpa [tokenOf, kind] using is
+/-- Each host of the image pins the timer tokens. -/
+theorem Passed.pins_at {via : Wiring.Choices} (p : Passed l.im via) {n : NodeDescriptor} (declared : n ∈ l.im.nodes.val.map descriptor)
+    (host : n.kind = .host) {d : Packet} (own : d ∈ l.im.initial_packets.val) (kind : kindOf d.kind = .rocePacingTimer) :
+    d.id.val ∈ l.setting.image.pinnedPayloads n.id := by
+  obtain ⟨id, k, slot⟩ := n
+  obtain rfl : k = .host := host
+  change _ ∈ pinsOf l.im id
+  unfold pinsOf
+  rw [nodeOf_mem p.ids declared]
+  exact List.mem_append_right _ (List.mem_map.mpr ⟨d, List.mem_filter.mpr
+    ⟨Senders.token_imported own kind, by simpa using p.token_loose own kind⟩, rfl⟩)
+
+/-- The packet of a timer token is an initial payload. -/
+theorem Passed.pins_token {via : Wiring.Choices} (p : Passed l.im via) {s : image.HostState} (host : s ∈ l.im.host_states.val)
+    {d : Packet} (own : d ∈ l.im.initial_packets.val) (kind : kindOf d.kind = .rocePacingTimer) :
+    d.id.val ∈ initialPayloadIds l.setting.image := by
   obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp host
   obtain ⟨⟨id, k, slot⟩, md, is'⟩ := List.mem_filterMap.mp ((p.exact.1.2 i).mpr (List.getElem?_eq_some_iff.mp at').1)
   cases k with
@@ -132,12 +172,23 @@ theorem Passed.pinned {via : Wiring.Choices} (p : Passed l.im via) : HostArm.Pin
   | Host =>
     obtain rfl : slot.val = i := by simpa using is'
     have declared : (⟨id.val, .host, slot.val⟩ : NodeDescriptor) ∈ l.im.nodes.val.map descriptor := List.mem_map_of_mem md
-    refine List.mem_append_right _ (List.mem_flatMap.mpr ⟨_, declared, List.mem_append_left _ (List.mem_append_right _ ?_)⟩)
-    change _ ∈ pinsOf l.im id.val
-    unfold pinsOf
-    rw [nodeOf_mem p.ids declared]
-    simp only [at', Option.elim_some]
-    exact List.mem_append_left _ (List.mem_map_of_mem (List.mem_filterMap.mpr ⟨g, mem, own⟩))
+    refine List.mem_append_right _ (List.mem_flatMap.mpr ⟨_, declared, List.mem_append_left _ (List.mem_append_right _
+      (p.pins_at declared rfl own kind))⟩)
+
+/-- **The image names the token of each queue pair and of each sender with BBR**, for `Remote.pinned`. -/
+theorem Passed.pinned {via : Wiring.Choices} (p : Passed l.im via) : HostArm.Pinned l.setting.image l.im where
+  pairs := by
+    intro h host g mem token is
+    have own : tokenOf g = some token := by
+      cases kind : g.kind <;> simp only [HostArm.tokenIn, HostArm.fixedOf, kind, reduceCtorEq] at is <;>
+        simpa [tokenOf, kind] using is
+    obtain ⟨d, inside, rfl, _, kind, _⟩ := p.tokens h host g mem token own
+    exact p.pins_token host inside kind
+  departs := by
+    intro h host e row
+    obtain ⟨d, inside, id, _, kind⟩ := p.ticking.named h host e row
+    rw [← id]
+    exact p.pins_token host inside (by rw [kind]; rfl)
 
 /-- **`Accepted` of the run**, from the image. `one` is the validator's check that no
     two senders have one flow. -/

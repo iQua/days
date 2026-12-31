@@ -340,7 +340,7 @@ theorem advanced {SPRAY : Bool} {brings : Raw → image.PacketDescriptor → Pro
         aside := segments ▸ aside.trans aside2, sorted := segments ▸ sorted2
         paths := T.paths, injects := A.injects.before rfl rfl, books := .trans (es := [.arrived packet a.key .Feedback]) logged (A.books.frame rfl rfl), stays := fun p stored was => ?_, grows := grows
         shape := ⟨_, _, _, _, _, _, rfl⟩, sender := writes, wake := A.wake.2
-        writes := A.writes
+        writes := A.writes (by intro o is; unfold issues at is; generalize plan.timer = timer at is; cases timer <;> cases ready <;> simp at is <;> rcases is with rfl | rfl <;> simp)
         timers := by rw [timers]; exact cancels
         plans := .inr ⟨_, r, _, _, _, plan, asks, size, rfl, prepares⟩
         logs := fun g t at' flow kind counted fixed silent within => by

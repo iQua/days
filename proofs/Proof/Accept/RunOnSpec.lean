@@ -20,7 +20,8 @@ variable {HPCC SPRAY SWIFT TRIM : Bool} {c : Containers HeapT M A} {d : Driver A
   {log : List (Visit HeapT M State)} {mode : scalar.ObservationMode} {last' : Notes}
 
 /-- **Every step of a run without Swift of an accepted image is the step of its specification.** The states of the senders, receivers and stages
-    at the start come from `Accepted` and `Starts` alone. -/
+    at the start come from `Accepted` and `Starts` alone. For an ACK, a timeout or a departure event of a TCP sender with BBR, `OnSpec` names the
+    extracted step of BBR. `accepted_bbr_on_spec` says that this step is the one of the specification of BBR. -/
 theorem accepted_on_spec (a : Accepted HPCC SPRAY false TRIM im last')
     (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
     (o : Start.Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t) {q last : Queue HeapT M}
@@ -45,7 +46,8 @@ theorem accepted_swift_on_spec (a : Accepted HPCC SPRAY true TRIM im last') (sta
 
 /-- **Below the recovery point, a TCP sender without SACK sends each hole that an acknowledgment uncovers again at once**, in a run without
     Swift. A sender with SACK may have sent this hole again before, so it queues what its scoreboard selects for this acknowledgment. The
-    recovery point is the end of the data that was sent when the sender last found a loss, by three duplicates or by its timer. -/
+    recovery point is the end of the data that was sent when the sender last found a loss, by three duplicates or by its timer. The theorem
+    says nothing about a sender with BBR (`HoleResent`): it sends a lost segment when its pacing rate allows it (`accepted_bbr_on_spec`). -/
 theorem accepted_hole_resent (a : Accepted HPCC SPRAY false TRIM im last')
     (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
     (o : Start.Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t) {q last : Queue HeapT M}
@@ -58,7 +60,7 @@ theorem accepted_hole_resent (a : Accepted HPCC SPRAY false TRIM im last')
   obtain ⟨_, _, row⟩ := accepted_on_spec a start o init run f mem
   exact OnSpec.row_resends row a.premises.1.single (OnSpec.occurs_in run mem)
 
-/-- The same for a run with Swift, in which TCP flows may run beside Swift flows. -/
+/-- The same for a run with Swift, in which TCP flows may run beside Swift flows. It leaves out a sender with BBR too. -/
 theorem accepted_swift_hole_resent (a : Accepted HPCC SPRAY true TRIM im last') (start : Start.Starts im mode x)
     {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
     (o : Start.Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t) {q last : Queue HeapT M}

@@ -170,7 +170,7 @@ theorem Shipped.typed (pairs : SwiftPairs r) (R : Rowed s.before k) (p : event.P
     unfold tokenOf
     cases one : v₀.kind <;> cases two : v.kind <;> simp_all
   have token := same.1.trans token
-  have kind' := E.shared.accepted.steady h₀ mem₀ v₀ inside₀ p (by
+  have kind' := E.shared.accepted.steady.pairs h₀ mem₀ v₀ inside₀ p (by
     unfold tokenOf at token
     unfold HostArm.tokenIn HostArm.fixedOf
     cases k : v₀.kind <;> simp_all)
@@ -205,13 +205,14 @@ theorem Shipped.timed_swift (kind' : s.parent.kind = .PacingTimer) (q : Nat) :
       split at eq
       · cases eq
       · cases eq; cases here.symm.trans here'
-        rcases token with token | token | (token | token) | token | token
+        rcases token with token | token | (token | token) | token | token | token
         · rw [show x.descriptor.kind = _ from token] at apart; cases apart
         · rw [show x.descriptor.kind = _ from token] at apart; cases apart
         · rw [show x.descriptor.kind = _ from token] at plain; cases plain
         · cases token.1
         · rw [show x.descriptor.kind = _ from token] at apart; cases apart
         · rw [show x.descriptor.kind = _ from token] at apart; cases apart
+        · rw [show x.descriptor.kind = _ from token] at plain; cases plain
     · rcases brings with no | no | ⟨_, no⟩
       · cases timer.symm.trans no
       · cases timer.symm.trans no

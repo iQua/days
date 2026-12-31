@@ -322,7 +322,8 @@ impl PlannerCapacityContext {
             tcp_receiver_range_bounds[flow] =
                 crate::device_sizing::tcp_receiver_range_bound(tcp, data_counts[flow]);
             tcp_fallback_timer_bounds[flow] =
-                crate::device_sizing::tcp_fallback_timer_packet_bound(data_counts[flow]);
+                crate::device_sizing::tcp_fallback_timer_packet_bound(data_counts[flow])
+                    + crate::device_bbr::departures(image, flow);
         }
 
         let mut matching_arrivals = vec![0_usize; flow_count];
@@ -644,7 +645,8 @@ impl PlannerCapacityContext {
         #[cfg(any(test, feature = "planner-test-hooks"))]
         if self.mode == PlannerCapacityMode::Legacy {
             return usize::from(self.tcp_generator(image, flow).is_some()).saturating_mul(
-                crate::device_sizing::tcp_fallback_timer_packet_bound(planned_data_capacity),
+                crate::device_sizing::tcp_fallback_timer_packet_bound(planned_data_capacity)
+                    + crate::device_bbr::departures(image, flow),
             );
         }
         let _ = (image, planned_data_capacity);
@@ -918,6 +920,7 @@ impl PlannerCapacityContext {
         use crate::tcp_ledger_ring::TCP_LEDGER_RECORD_WORDS;
         let mut range_words = 0_usize;
         let mut sack_words = 0_usize;
+        let bbr = usize::from(image.has_bbr());
         for receiver in image
             .host_states
             .iter()
@@ -938,7 +941,7 @@ impl PlannerCapacityContext {
                 .ok_or("TCP receiver capacity class changed between retry attempts")?;
             if sack.is_some() {
                 sack_words = crate::device_sack::words(capacity)
-                    .and_then(|n| sack_words.checked_add(n))
+                    .and_then(|n| sack_words.checked_add(n + bbr))
                     .ok_or("SACK arena overflows usize")?;
             } else if owns_target(flow) {
                 range_words = capacity
@@ -962,10 +965,12 @@ impl PlannerCapacityContext {
             .ok_or("TCP metadata overflows usize")?;
         for (flow, &data_count) in data_counts.iter().enumerate() {
             let id = crate::FlowId(flow as u64);
-            let resident = ledger.get(&id).map_or(0, |entries| entries.len());
-            let derived = self
-                .tcp_ledger_segment_bound(image, flow, data_count)
-                .max(resident);
+            let records = crate::device_bbr::records(image, id);
+            let (resident, derived) = records.unwrap_or_else(|| {
+                let resident = ledger.get(&id).map_or(0, |entries| entries.len());
+                let derived = self.tcp_ledger_segment_bound(image, flow, data_count);
+                (resident, derived.max(resident))
+            });
             // Skip registration before applying caps. A TCP sender capped at zero must
             // still grow on retry, but a non-TCP flow must never receive retry slack.
             if derived == 0 {
@@ -980,7 +985,11 @@ impl PlannerCapacityContext {
             let capacity = retry
                 .ledger(id, base)
                 .ok_or("TCP ledger capacity class changed between retry attempts")?;
-            if owns_source(flow) {
+            if records.is_some() {
+                sack_words = crate::device_bbr::words(capacity)
+                    .and_then(|n| sack_words.checked_add(n))
+                    .ok_or("BBR arena overflows usize")?;
+            } else if owns_source(flow) {
                 packed_words = capacity
                     .checked_mul(TCP_LEDGER_RECORD_WORDS)
                     .and_then(|n| packed_words.checked_add(n))

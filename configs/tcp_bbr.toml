@@ -1,0 +1,46 @@
+# Two senders with BBR version 3 share the link to their receiver. The second starts later.
+seed = 44
+duration = 20.0
+edges = [[0, 2], [1, 2], [2, 3]]
+hosts = [0, 1, 3]
+model_host_attachment = true
+
+[switch]
+port_rate = 10_000_000_000
+capacity = 512
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 5000
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 3]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 2_000_000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+# What a handshake would have measured. Without this key the first pacing rate assumes 1 ms.
+initial_rtt_ns = 25_000
+
+[[flow]]
+flow_type = "TCP"
+graph = [[1, 3]]
+
+[flow.traffic]
+initial_delay = 0.0005
+size = 1_000_000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+initial_rtt_ns = 25_000

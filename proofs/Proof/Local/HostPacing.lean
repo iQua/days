@@ -55,9 +55,16 @@ variable {n : Node} {A : Owned} {o : State × State} {g l g' : State} {S : Bool}
 /-- A notice of a stage. -/
 def notice (k : image.PacketKind) : Bool := match k with | .StageNotify => true | _ => false
 
+/-- The packet of the departure events of a sender with BBR. -/
+def ownDeparture (k : image.PacketKind) : Bool := match k with | .TcpPacingTimer => true | _ => false
+
+/-- A packet of a timer that stays with its sender: the token of a queue pair, or of a sender with BBR. -/
+def held (k : image.PacketKind) : Bool := token k || ownDeparture k
+
 /-- The handler for each kind of timer, without the repetition for each kind of packet. -/
 def tick (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out :=
   if token p.kind then scalar.host.pair.TransitionState.host_pair_tick x n parent p.flow children
+  else if ownDeparture p.kind then scalar.host.bbr.TransitionState.host_bbr SPRAY x n parent p.flow .Tick children
   else if notice p.kind then scalar.host.TransitionState.host_notify_timer SPRAY x n parent p.flow children
   else scalar.host.TransitionState.host_compute_timer SPRAY x n parent p.flow children
 
@@ -71,17 +78,20 @@ theorem pacing_eq (x : State) :
   refine congrArg (Std.bind _) (funext fun r => ?_)
   obtain ⟨id, flow, size, ecn, kind⟩ | e := r
   · forms
-    cases kind <;> simp only [tick, token, notice] <;> forms
+    cases kind <;> simp only [tick, token, ownDeparture, notice] <;> forms
   · forms
 
 @[agree] theorem tick_agree {p p' : Packet} (T : Twin n A o g l) (host : n.kind = .Host) (near : Near p p')
-    (mine : token p.kind = false → A parent.payload.val ∧ picked g.spray parent.payload.val = none)
+    (mine : held p.kind = false → A parent.payload.val ∧ picked g.spray parent.payload.val = none)
     (out : parent.payload.val ∉ waiting l) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (tick S g n parent p children) (tick S l n parent p' children) := by
   obtain ⟨_, rfl, _⟩ := near
   simp only [tick]
   cases h : token p.kind
-  · obtain ⟨own, bare⟩ := mine h
+  · cases c : ownDeparture p.kind
+    swap
+    · exact host_bbr_agree T host
+    obtain ⟨own, bare⟩ := mine (by rw [held, h, c]; rfl)
     cases notice p.kind
     · exact compute_timer_agree T host own out bare rfl
     · exact notify_timer_agree T host
@@ -89,7 +99,7 @@ theorem pacing_eq (x : State) :
 
 /-- **A pacing timer expires at a host.** The call owns the packet of the timer, unless it is the token of a queue pair. -/
 @[agree] theorem pacing_agree (T : Twin n A o g l) (host : n.kind = .Host) (out : parent.payload.val ∉ waiting l) (_on : S = o.1.spray.isSome)
-    (mine : ∀ x, packets g parent.payload.val = some x → token x.descriptor.kind = false → A parent.payload.val ∧ A.first parent.payload.val ∧ picked g.spray parent.payload.val = none) :
+    (mine : ∀ x, packets g parent.payload.val = some x → held x.descriptor.kind = false → A parent.payload.val ∧ A.first parent.payload.val ∧ picked g.spray parent.payload.val = none) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
       (scalar.host.TransitionState.dispatch_host_pacing_timer S g n parent children) (scalar.host.TransitionState.dispatch_host_pacing_timer S l n parent children) := by
   rw [pacing_eq, pacing_eq]
@@ -108,11 +118,13 @@ theorem pacing_eq (x : State) :
   by_cases idle : b.resident.transmitters = 0
   · exact C.idle idle
   cases kind : token a.descriptor.kind
-  · exact absurd ((T.moved _).idle (mine _ here kind).1 b there) idle
+  · cases c : ownDeparture a.descriptor.kind
+    · exact absurd ((T.moved _).idle (mine _ here (by rw [held, kind, c]; rfl)).1 b there) idle
+    · exact uncut_plain (fun h cut => by rw [cut] at c; cases c) ▸ C.sends idle
   · exact uncut_plain (token_plain kind) ▸ C.sends idle
 
-/-- The packet of a pacing timer, if it is not the token of a queue pair. The token stays with its sender. -/
-def Carried (g : State) (id : event.PayloadId) (p : Nat) : Prop := p = id.val ∧ ∃ x, packets g p = some x ∧ token x.descriptor.kind = false
+/-- The packet of a pacing timer, if it is not the token of a queue pair or of a sender with BBR. The token stays with its sender. -/
+def Carried (g : State) (id : event.PayloadId) (p : Nat) : Prop := p = id.val ∧ ∃ x, packets g p = some x ∧ held x.descriptor.kind = false
 
 /-- **A pacing timer that expires at host `n` does the same on the state of its worker**: the same events, the same
     records, and the worker's state is still the part of the serial state. `fresh` and `out`: the packet of the timer is

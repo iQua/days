@@ -163,10 +163,12 @@ theorem pins_host (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (names : �
   cases pins with
   | timer is j named at' =>
     have h : ∃ m, im.nodes.val[j.val]? = some m ∧ m.kind = .Host := by
-      rcases names _ _ named with ⟨m, _, there, host, _⟩ | ⟨_, _, _, _, eq, called⟩
+      rcases names _ _ named with ⟨m, _, there, host, _⟩ | ⟨_, _, _, _, eq, called⟩ | ⟨_, _, called⟩
       · exact ⟨m, there, host⟩
       · obtain ⟨m, there, host, _⟩ := ack_read.mp called
         exact ⟨m, eq ▸ there, host⟩
+      · obtain ⟨m, _, _, there, host, _⟩ := departs_at a called
+        exact ⟨m, there, host⟩
     obtain ⟨m, there, host⟩ := h
     rw [at', here] at there
     exact Option.some.inj there ▸ host

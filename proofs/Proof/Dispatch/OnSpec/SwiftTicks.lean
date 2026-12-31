@@ -51,11 +51,21 @@ theorem SwiftOnSpec.rows (row : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire
   case unwaited on unpaired _ _ => exact .inr (.inr (.inr (.inr ⟨on, unpaired⟩)))
 
 /-- **The only row of a pacing timer of a Swift sender is its tick.** The host has no Swift receiver of the same flow. -/
-theorem SwiftOnSpec.ticked (sided : OneSided r.net) (now : OccursAt r.net slot input.privateState.rest) (kind : a.kind = .PacingTimer)
+theorem SwiftOnSpec.ticked (one : OneSender r.net) (sided : OneSided r.net) (now : OccursAt r.net slot input.privateState.rest) (kind : a.kind = .PacingTimer)
     (ticks : HostArm.Ticks r.image a) (swift : SwiftSender input.privateState.rest (tokenFlow r.image a))
     (row : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩) : PairTick r.image r.net a seq input res := by
   rcases row.rows (by simp [FalconOnly, kind, swift]) with ⟨_, row⟩ | ⟨on, _⟩ | ⟨on, _⟩ | ⟨_, _, row⟩ | ⟨on, _⟩
-  · exact (pacing_rows kind row).resolve_right fun other => other.1 ticks
+  · rcases pacing_rows kind row with row | other | ⟨_, flow, plan, req, own, ⟨i, position, _, _, _, _, T, _⟩, _⟩
+    · exact row
+    · exact absurd ticks other.1
+    · obtain ⟨g, s, at', tcp⟩ := BbrCall.ran_sender T.steps
+      obtain ⟨g', mem, flow', _, is⟩ := swift
+      obtain ⟨place, inside⟩ := List.mem_iff_getElem?.mp mem
+      have same' := now.single one at' inside (UScalar.eq_of_val_eq
+        ((congrArg UScalar.val (now.occurs.named T.index T.finds at')).trans (own.trans flow'.symm)))
+      rw [same', inside] at at'
+      obtain rfl := Option.some.inj at'
+      cases is.symm.trans tcp
   · cases kind.symm.trans on
   · cases kind.symm.trans on
   · obtain ⟨rs, position, r₁, _, _, _, has, there, own, _⟩ := row
@@ -114,7 +124,7 @@ theorem swift_ticks [Ord M] (p : SwiftApproved SPRAY im) (checks : Checked im) {
   have queue : HostArm.Ticks (Start.first false SPRAY TRIM c d sides im x log).setting.image a := by unfold HostArm.Ticks; rw [named]; exact ticks
   have sender : SwiftSender input.privateState.rest token.flow.val :=
     ⟨g₁, List.mem_of_getElem? at₁, congrArg (·.val) ((congrArg Prod.fst fixed : g₁.flow = g₀.flow).trans flow), kind₁⟩
-  exact ⟨sender, seq, number, row.ticked p.sided now kind queue (own.symm ▸ sender)⟩
+  exact ⟨sender, seq, number, row.ticked p.single p.sided now kind queue (own.symm ▸ sender)⟩
 
 end
 

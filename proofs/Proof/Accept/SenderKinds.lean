@@ -30,11 +30,12 @@ theorem Accepted.kinds {HPCC SPRAY SWIFT TRIM : Bool} (a : Accepted HPCC SPRAY S
         (∃ h, d.kind = .FalconPacingTimer ∧ g.kind = .Falcon h)) := by
   obtain ⟨d, md, label, flow, timer, correct⟩ := p.tokens s hs g mg token is
   refine ⟨d, md, label, timer, ?_⟩
-  rcases a.timer_transport hs mg md flow timer with one | two | three | ⟨h, _, tag⟩
+  rcases a.timer_transport hs mg md flow timer with one | two | three | ⟨h, _, tag⟩ | ⟨_, _, tcp⟩
   · exact .inl one
   · exact .inr (.inl two)
   · exact .inr (.inr (.inl three))
   · exact .inr (.inr (.inr ⟨h, correct h tag, tag⟩))
+  · simp [Start.tokenOf, tcp] at is
 
 /-- **A queue pair whose timer packet is of the kind of Swift is a Swift sender**, in the state that `new` returns. -/
 theorem Accepted.swift_typed {HPCC SPRAY SWIFT TRIM : Bool} (a : Accepted HPCC SPRAY SWIFT TRIM im last) {mode : scalar.ObservationMode} {x : Start.State} (start : Start.Starts im mode x) {s : image.HostState} (hs : s ∈ im.host_states.val) {g : image.FlowGeneratorState} (mg : g ∈ s.generators.val)

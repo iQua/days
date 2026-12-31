@@ -26,6 +26,18 @@ local notation "batch" => scalar.TransitionState.Insts.Days_executorScalarStageB
   unfold scalar.host.TransitionState.install_tcp_attempts scalar.tcp.publish
   walk
 
+@[agree] theorem install_bbr_follow {step} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
+    Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k')
+      (scalar.host.bbr.TransitionState.install_bbr false g node parent step children) (scalar.host.bbr.TransitionState.install_bbr false k node parent step children) := by
+  unfold scalar.host.bbr.TransitionState.install_bbr
+  walk
+
+@[agree] theorem host_bbr_follow {flow input} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
+    Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k')
+      (scalar.host.bbr.TransitionState.host_bbr false g node parent flow input children) (scalar.host.bbr.TransitionState.host_bbr false k node parent flow input children) := by
+  unfold scalar.host.bbr.TransitionState.host_bbr
+  walk
+
 /-- Both calls have the same work. -/
 @[reducible] def Working (W : Way) (net : image.SimulationImage) (x y : State × scalar.stage.Work) : Prop :=
   ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k'

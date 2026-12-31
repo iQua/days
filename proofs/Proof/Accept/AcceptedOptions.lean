@@ -89,6 +89,13 @@ theorem Accepted.bitmap_order (a : Accepted HPCC SPRAY SWIFT TRIM im last) :
   obtain ⟨_, _, _, _, _, _, checked⟩ := a.sacked.options
   exact Options.bitmap_order checked a.hosted
 
+/-- **Each table of SACK blocks lists its replies in ascending order of the packet.** The multicore engine starts its filters on the mail with it. -/
+theorem Accepted.option_order (a : Accepted HPCC SPRAY SWIFT TRIM im last) :
+    (∀ s ∈ im.host_states.val, (HostArm.optionsOf s.tcp_receivers).entries.Pairwise (·.1.val < ·.1.val)) ∧
+      ∀ s ∈ im.switch_states.val, ∀ u ∈ s.queues.val, (SwitchArm.optionsOf u.pfc).entries.Pairwise (·.1.val < ·.1.val) := by
+  obtain ⟨_, _, _, _, _, _, checked⟩ := a.sacked.options
+  exact Options.option_order checked a.hosted a.switched
+
 /-- **Each live option belongs to a SACK acknowledgment of the image.** -/
 theorem Accepted.known (a : Accepted HPCC SPRAY SWIFT TRIM im last) :
     (∀ s ∈ im.host_states.val, ∀ p, replyIn (HostArm.optionsOf s.tcp_receivers) p ≠ none → ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ optioned q.kind = true) ∧

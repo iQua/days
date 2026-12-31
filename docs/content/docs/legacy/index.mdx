@@ -44,7 +44,7 @@ cargo test -p days-legacy --features test,dcqcn
 
 Legacy Days accepts parts of the TOML vocabulary that Days rejects at compilation:
 
-- the VirtualClock scheduler and TCP BBR;
+- the VirtualClock scheduler, and TCP BBR without selective acknowledgements;
 - sampled arrival and packet-size distributions;
 - the Broadcast, Gather, and fan-in AllReduce collectives, and TCP collectives with actor-managed application buffers;
 - flow dependencies, explicit flow IDs, per-flow ECMP, and explicit paths;

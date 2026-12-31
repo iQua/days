@@ -853,6 +853,8 @@ set_option maxHeartbeats 4000000 in
 prove_moves RustTime.scalar.host.TransitionState.host_hpcc_data_arrival
 set_option maxHeartbeats 4000000 in
 prove_moves RustTime.scalar.host.TransitionState.host_hpcc_feedback_arrival
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.bbr.TransitionState.host_bbr_ack
 
 namespace Moved.scalar.host.TransitionState
 

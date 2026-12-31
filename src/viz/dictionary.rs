@@ -134,6 +134,9 @@ fn routes(image: &SimulationImage, links: &[Link]) -> Result<Vec<Route>, String>
     if image.trim_config().is_some() {
         return Err("the viewer does not support switch.trim".to_owned());
     }
+    if image.has_bbr() {
+        return Err("the viewer does not support BBR".to_owned());
+    }
     if image.has_sack() {
         return Err("the viewer does not support TCP SACK".to_owned());
     }

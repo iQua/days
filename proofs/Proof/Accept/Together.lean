@@ -41,13 +41,14 @@ theorem accepted_of {HPCC SPRAY SWIFT TRIM : Bool} {im : Image} {last : Notes} (
     (questioned : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Questioned im.stop_time_ns s.roce_selective g)
     (typed : Typed im) (streamed : Streamed im) (swifts : Swifts im) (metered : Metered im) (calm : ∀ q ∈ im.initial_packets.val, ∀ h, HostArm.kindOf q.kind ≠ .pfc h)
     (acknowledgments : AckPackets im) (controllers : NsccRows im) (falcon : FalconChecks im)
-    (hpcc : HPCC = true → OnSpec.HpccChecked im := by exact nofun) : Accepted HPCC SPRAY SWIFT TRIM im last := by
+    (hpcc : HPCC = true → OnSpec.HpccChecked im := by exact nofun)
+    (bbrs : BbrRows im := by exact .off (by look [HostArm.scores])) : Accepted HPCC SPRAY SWIFT TRIM im last := by
   have screened : Screened HPCC SPRAY im := by
     cases SWIFT with
     | false => exact p.toScreened
     | true => obtain ⟨rfl, p⟩ := p; exact p.toScreened
   exact { screened, watching, falcon with
-    flows, packets, received, carded, vetted, constants, shaped, depending, rested, awake, timed, numbered, durations, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, kept, plain, replied, acknowledgments, controllers, driven, typed, streamed, swifts, metered, links, trimmed, sacked, labelled
+    bbrs, flows, packets, received, carded, vetted, constants, shaped, depending, rested, awake, timed, numbered, durations, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, kept, plain, replied, acknowledgments, controllers, driven, typed, streamed, swifts, metered, links, trimmed, sacked, labelled
     arrivals := arrivals_of screened.lanes screened.stands calm queued own_origins crossed
     heard := listened
     asked := questioned
@@ -151,6 +152,7 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     sprayed := $spraying
     trimmed := trimmed
     sacked := sacked
+    bbrs := by first | exact bbr_rows | exact .off (by look [HostArm.scores])
     labelled := labelled })
 
 set_option hygiene false in

@@ -9,6 +9,7 @@ import Proof.Dispatch.OnSpec.Tally
 import Proof.Dispatch.OnSpec.TcpAck
 import Proof.Dispatch.OnSpec.TcpFirst
 import Proof.Dispatch.OnSpec.TcpReceiver
+import Proof.Dispatch.OnSpec.BbrDeparture
 import Proof.Dispatch.OnSpec.TcpTimeout
 
 /-! # Each step of a run and the specification of its protocol
@@ -45,8 +46,11 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   | tcpSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (row : TcpSegment r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The timer of a TCP sender is due. -/
-  | tcpTimeout {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (unpaired : ¬HostArm.Ticks r.image a) (row : TcpTimeout a mark seq input res) :
+  | tcpTimeout {id slot a mark input res} (on : a.kind = .RetransmissionTimeout) (unpaired : ¬HostArm.PairTimed r.image r.values.loaded a) (row : TcpTimeout a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- A departure event of a TCP sender with BBR is due. -/
+  | bbrDeparts {id slot a mark input res} (on : a.kind = .PacingTimer) (owned : HostArm.TimedBy r.image r.values.loaded .TcpPacingTimer a)
+      (row : BbrDeparts r.image a mark seq input res) : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- RoCE data arrives at a Go-back-N receiver. -/
   | roceData {id slot a mark input res} (on : a.kind = .RemoteArrival) (flat : Unstaged r.net) (row : RoceData r.net r.values.content a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -62,6 +66,9 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   /-- An acknowledgment arrives at a TCP sender with SACK, with or without blocks. If it ends the flow, the end counts at the stages that
       list the flow. -/
   | sackAcked {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : SackAcked r.net r.values.content r.values.carried a mark seq input res) :
+      OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
+  /-- An acknowledgment arrives at a TCP sender with BBR. If it ends the flow, the end counts at the stages that list the flow. -/
+  | bbrAcked {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : BbrAcked r.net r.values.content r.values.carried a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The header of a cut packet arrives at a receiver with selective recovery, which answers it with a NACK. -/
   | trimmedSegment {id slot a mark input res} (on : a.kind = .RemoteArrival) (row : TrimmedSegment r.net r.values.content a mark seq input res) :
@@ -209,7 +216,7 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     | constant found plain =>
       exact .constantSends kind (constant_sends now old (heeds.fresh kind) came (data kind t d came) (heeds.sized kind t d came) does found plain
         planned follows)
-    | tcp found is | sack found is => exact .tcpFirst kind (tcp_first now.occurs came does is found planned follows)
+    | tcp found is | sack found is | paced found is => exact .tcpFirst kind (tcp_first now.occurs came does is found planned follows)
   | HostRetransmissionTimeout =>
     have due : a.kind = .RetransmissionTimeout := kind_injective kind.symm
     rcases call with ⟨_, call⟩ | ⟨unpaired, p, q, busy, marks, _, _, plan, call⟩
@@ -235,7 +242,9 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     | tcpAck =>
       rcases staged_ack now one joined all old does follows with row | row
       exacts [.tcpAck call.remote row, .stagedAck call.remote row]
-    | sackAck => exact .sackAcked call.remote (sack_acked now one joined old does follows)
+    | sackAck =>
+      rcases sack_acked now one joined old does follows with row | row
+      exacts [.sackAcked call.remote row, .bbrAcked call.remote row]
     | header => exact .trimmedSegment call.remote (trimmed_segment now does follows)
     | tcpData =>
       by_cases flat : Unstaged r.net
@@ -258,6 +267,8 @@ theorem host_step {input : RoleState Rows .host} {res : TransitionResult Rows .h
     | credit => exact .hostRefund call.remote (host_refunded does follows)
   | HostPacingTimer =>
     have kind : a.kind = .PacingTimer := kind_injective kind.symm
+    rcases call with ⟨owned, call⟩ | ⟨_, call⟩
+    · exact .bbrDeparts kind owned (bbr_departs call)
     rcases call with ⟨_, call⟩ | ⟨unpaired, p, q, busy, marks, _, _, plan, call⟩
     · exact .pairTick kind (pair_tick now old call)
     have follows := queued_follows call

@@ -72,6 +72,10 @@ theorem common {t : DispatchProof.Tables run.d run.image} (machine : Machine run
     obtain ⟨⟨pr, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     exact c.follows (.joins call.joins (by rw [call.result, call.wires]; rfl)) (answered_follows call) (c.replies call.remote call.does)
   | HostPacingTimer =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · obtain ⟨_, _, _, _, does, follows⟩ := bbr_departs call
+      obtain ⟨_, _, ⟨_, _, _, _, _, _, _, call⟩, rfl, _⟩ := call
+      exact c.follows (.joins call.joins (by rw [call.result, call.wires]; rfl)) follows (c.departs does)
     rcases call with ⟨_, call⟩ | ⟨_, pr, q, busy, marks, _, _, plan, call⟩
     · exact c.alarms (.inl call)
     · exact c.follows (.joins call.joins (by rw [call.result, call.wires]; rfl)) (queued_follows call)

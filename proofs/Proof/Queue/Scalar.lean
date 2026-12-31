@@ -39,6 +39,7 @@ def kindName : image.PacketKind → String
   | .FalconNack _ => "falcon_nack"
   | .FalconPacingTimer => "falcon_pacing_timer"
   | .FalconAckTimer => "falcon_ack_timer"
+  | .TcpPacingTimer => "tcp_pacing_timer"
 
 def data (k : image.PacketKind) : Bool :=
   match AqmEventLog.dataKind (kindName k) with

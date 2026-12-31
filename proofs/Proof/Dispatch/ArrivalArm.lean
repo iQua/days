@@ -3,6 +3,8 @@ import Proof.Dispatch.HostFirst
 import Proof.Dispatch.TcpInside
 import Proof.Dispatch.TcpIssued
 import Proof.Dispatch.SackBoards
+import Proof.Dispatch.BbrSource
+import Proof.Dispatch.TokenKind
 
 /-! # The arm of `host_packet_arrival`
 
@@ -89,14 +91,16 @@ private theorem tcp_grid {node : event.NodeId} {now sourced sourced' : U64} {pac
 
 /-- **A source keeps what the run says of the senders.** -/
 theorem Sources.renewed {st : Source} {a : Raw} {d : image.PacketDescriptor} {b : Born} (step : Sources st a d b)
-    (counted : ∀ g ∈ st.privateState.rest.state.generators.val, Counted st.privateState.rest.state.roce_selective g) :
+    (counted : ∀ g ∈ st.privateState.rest.state.generators.val, Counted st.privateState.rest.state.roce_selective g)
+    (boards : Boarded st.privateState.rest.state.generators.val (scores st.privateState.rest.state.tcp_receivers)) :
     b.state.roce_selective = st.privateState.rest.state.roce_selective ∧
       receiversOf b.state = receiversOf st.privateState.rest.state ∧
       b.state.stages = st.privateState.rest.state.stages ∧
       b.state.generators.val.map fixedOf = st.privateState.rest.state.generators.val.map fixedOf ∧
       (∀ g ∈ b.state.generators.val, Counted st.privateState.rest.state.roce_selective g) ∧
       b.state.generators.val.map standing = st.privateState.rest.state.generators.val.map standing ∧
-      b.state.pfc = st.privateState.rest.state.pfc := by
+      b.state.pfc = st.privateState.rest.state.pfc ∧
+      tickersOf (scores b.state.tcp_receivers) = tickersOf (scores st.privateState.rest.state.tcp_receivers) := by
   have one : ∀ {position : Usize} {g g' : image.FlowGeneratorState} {generators : alloc.vec.Vec image.FlowGeneratorState},
       st.privateState.rest.state.generators.val[position.val]? = some g →
       generators.val = st.privateState.rest.state.generators.val.set position.val g' → fixedOf g' = fixedOf g → grid g = none →
@@ -111,18 +115,18 @@ theorem Sources.renewed {st : Source} {a : Raw} {d : image.PacketDescriptor} {b 
     · exact counted k old
     · exact now
   cases step with
-  | preloaded => exact ⟨rfl, rfl, rfl, rfl, counted, rfl, rfl⟩
+  | preloaded => exact ⟨rfl, rfl, rfl, rfl, counted, rfl, rfl, rfl⟩
   | constant _ _ generator _ step _ stored =>
     obtain ⟨c, kind, kind'⟩ := constant_kind step
     obtain ⟨fixed, counts, stands⟩ := one generator stored (by unfold fixedOf; rw [kind, kind', (Arrival.minted step).2.1])
       (by unfold grid; rw [kind]) (by unfold Counted; rw [kind']; trivial)
-    exact ⟨rfl, rfl, rfl, fixed, counts, stands, rfl⟩
-  | tcp found kind _ generator first _ _ prepares _ stored _ =>
+    exact ⟨rfl, rfl, rfl, fixed, counts, stands, rfl, rfl⟩
+  | tcp found kind _ _ generator first _ _ prepares _ stored _ =>
     obtain ⟨one', same'⟩ := TcpCounts.initial (counted _ (List.mem_of_getElem? generator)) first
     obtain ⟨two, same''⟩ := TcpCounts.prepared one' prepares
     obtain ⟨fixed, counts, stands⟩ := one generator stored (same''.trans same') (tcp_grid first) two
-    exact ⟨rfl, rfl, rfl, fixed, counts, stands, rfl⟩
-  | @sack _ position g g1 _ _ charged _ _ _ found kind _ generator first _ charges steps _ =>
+    exact ⟨rfl, rfl, rfl, fixed, counts, stands, rfl, rfl⟩
+  | @sack _ position g g1 _ _ charged _ _ _ found kind _ _ generator first _ charges steps _ =>
     obtain ⟨one', same'⟩ := TcpCounts.initial (counted _ (List.mem_of_getElem? generator)) first
     have here : charged.val[position.val]? = some g1 := by
       rw [charges, List.getElem?_set_self (List.getElem?_eq_some_iff.mp generator).1]
@@ -137,12 +141,21 @@ theorem Sources.renewed {st : Source} {a : Raw} {d : image.PacketDescriptor} {b 
       rw [set, show charged.val = _ from charges, List.set_set]
     obtain ⟨fixed, counts, stands⟩ := one generator stored (same''.trans same') (tcp_grid first) two
     have board : st.privateState.rest.state.tcp_receivers = .WithSack table := board
-    exact ⟨rfl, by simp only [receiversOf, board, tcpRows], rfl, fixed, counts, stands, rfl⟩
+    exact ⟨rfl, by simp only [receiversOf, board, tcpRows], rfl, fixed, counts, stands, rfl, by rw [board]; rfl⟩
+  | paced found kind _ generator first _ mine charges steps _ _ =>
+    obtain ⟨s, r, o, out, _, genR, _, same', one', flow, _, W, _, _, stored⟩ :=
+      paced_went generator first mine charges steps (counted _ (List.mem_of_getElem? generator)) boards
+    obtain ⟨two, same''⟩ := W.counted (genR ▸ one')
+    obtain ⟨fixed, counts, stands⟩ := one generator stored (same''.trans (genR ▸ same')) (tcp_grid first) two
+    have mode : st.privateState.rest.state.tcp_receivers = .WithSack r.table := W.rows.mode
+    exact ⟨by rw [W.left.frame]; rfl, by rw [W.left.frame]; simp only [receiversOf, mode]; rfl, by rw [W.left.frame]; rfl, fixed, counts, stands,
+      by rw [W.left.frame]; rfl, W.tickers⟩
 
 /-- **A departure keeps the ids of the TCP senders issued.** The first segment of a sender leaves with the id that
     the sender reserved. -/
 theorem Sources.issued {st : Source} {a : Raw} {d : image.PacketDescriptor} {b : Born} (step : Sources st a d b)
     (counted : ∀ g ∈ st.privateState.rest.state.generators.val, Counted st.privateState.rest.state.roce_selective g)
+    (boards : Boarded st.privateState.rest.state.generators.val (scores st.privateState.rest.state.tcp_receivers))
     (low : a.target.val < st.privateState.rest.net.nodes.val.length) (grows : st.privateState.rest.payloads ≤ b.state.next_payload_seq.val)
     {i : Nat} {g g' : image.FlowGeneratorState} (at' : st.privateState.rest.state.generators.val[i]? = some g)
     (now : b.state.generators.val[i]? = some g') (tcp : ∃ t, g.kind = .Tcp t)
@@ -160,7 +173,7 @@ theorem Sources.issued {st : Source} {a : Raw} {d : image.PacketDescriptor} {b :
       exact tcp.elim fun _ is => nomatch kind.symm.trans is
     · rw [List.getElem?_set_ne here] at now
       obtain rfl := Option.some.inj (at'.symm.trans now); exact old.later grows
-  | @tcp header position g1 g2 g3 nodes _ _ _ _ _ _ generators _ _ _ _ generator first _ size prepares _ stored _ =>
+  | @tcp header position g1 g2 g3 nodes _ _ _ _ _ _ generators _ _ _ _ _ generator first _ size prepares _ stored _ =>
     change generators.val[i]? = some g' at now
     rw [stored] at now
     by_cases here : position.val = i
@@ -176,7 +189,7 @@ theorem Sources.issued {st : Source} {a : Raw} {d : image.PacketDescriptor} {b :
       rw [size] at this; exact this
     · rw [List.getElem?_set_ne here] at now
       obtain rfl := Option.some.inj (at'.symm.trans now); exact old.later grows
-  | @sack _ position g1 g2 nodes _ charged _ _ _ _ _ _ generator first size charges steps _ =>
+  | @sack _ position g1 g2 nodes _ charged _ _ _ _ _ _ _ generator first size charges steps _ =>
     have mine : charged.val[position.val]? = some g2 := by
       rw [charges, List.getElem?_set_self (List.getElem?_eq_some_iff.mp generator).1]
     obtain ⟨one', _⟩ := TcpCounts.initial (counted _ (List.mem_of_getElem? generator)) first
@@ -200,6 +213,23 @@ theorem Sources.issued {st : Source} {a : Raw} {d : image.PacketDescriptor} {b :
       rw [size] at this; exact this
     · rw [List.getElem?_set_ne here] at now
       obtain rfl := Option.some.inj (at'.symm.trans now); exact old.later grows
+  | @paced _ position g1 g2 nodes _ charged _ _ _ _ _ _ generator first size mine charges steps _ _ =>
+    obtain ⟨s, r, o, out, _, rfl, _, _, one', flow, _, W, _, _, stored⟩ :=
+      paced_went generator first mine charges steps (counted _ (List.mem_of_getElem? generator)) boards
+    rw [stored] at now
+    by_cases here : position.val = i
+    · subst here
+      obtain rfl := Option.some.inj (generator.symm.trans at')
+      rw [List.getElem?_set_self (List.getElem?_eq_some_iff.mp generator).1] at now
+      obtain rfl := Option.some.inj now
+      obtain ⟨issued, waits, _⟩ := TcpIssued.started first old
+      have flight := ((TcpCounts.counted_tcp W.rows.kind).mp one').1.flight
+      have := W.issued (by change _ < nodes.val; rw [size]; exact low) (by omega) (fun is => absurd is waits)
+        (by change IdsIssued nodes.val _ _; rw [size]; exact issued)
+      change IdsIssued nodes.val _ _ at this
+      rw [size] at this; exact this
+    · rw [List.getElem?_set_ne here] at now
+      obtain rfl := Option.some.inj (at'.symm.trans now); exact old.later grows
 
 open OnSpec.Sack in
 /-- **A departure keeps the scoreboards right.** `issued` says that a sender whose first packet waits has no timer. `sole` says that a flow has
@@ -218,12 +248,12 @@ theorem Sources.agreed {st : Source} {a : Raw} {d : image.PacketDescriptor} {b :
     obtain ⟨c, kind, kind'⟩ := constant_kind step
     simp only [stored]
     exact Boarded.write old generator (by unfold fixedOf; rw [kind, kind', (Arrival.minted step).2.1]) fun t is => nomatch kind.symm.trans is
-  | tcp found kind bare generator first _ _ prepares _ stored _ =>
+  | tcp found kind bare _ generator first _ _ prepares _ stored _ =>
     obtain ⟨one', same'⟩ := TcpCounts.initial (counted _ (List.mem_of_getElem? generator)) first
     obtain ⟨_, same''⟩ := TcpCounts.prepared one' prepares
     simp only [stored]
     exact Boarded.write old generator (same''.trans same') fun _ _ => .inr (finds found generator ▸ unsacked_sender bare)
-  | @sack _ position g g1 nodes v charged' _ host _ found kind board generator first _ charges steps _ =>
+  | @sack _ position g g1 nodes v charged' _ host _ found kind board free generator first _ charges steps _ =>
     have member := List.mem_of_getElem? generator
     obtain ⟨one', same'⟩ := TcpCounts.initial (counted _ member) first
     obtain ⟨waits, s, t, kindS, kindT, grows, rest⟩ := first_charged first
@@ -239,28 +269,40 @@ theorem Sources.agreed {st : Source} {a : Raw} {d : image.PacketDescriptor} {b :
       | some e => exact absurd waits ((issued _ member s kindS).2.2 e armed).1
     have ready : Boarded charged'.val (scores st.privateState.rest.state.tcp_receivers) := by
       intro rows is
-      obtain ⟨keys, agree⟩ := old rows is
-      refine ⟨keys, fun k inside u o kindU row => ?_⟩
+      obtain ⟨keys, agree, paced⟩ := old rows is
+      refine ⟨keys, fun k inside u o kindU row => ?_, fun bbr has => ⟨(paced bbr has).1, fun k inside u row kindU mine => ?_⟩⟩
+      rotate_left
+      · rw [charges] at inside
+        rcases List.mem_or_eq_of_mem_set inside with was | rfl
+        · exact (paced bbr has).2 k was u row kindU mine
+        · exact absurd ⟨(k.flow, row.token), by
+            unfold tickersOf; rw [is, Option.bind_some, has]; exact List.mem_map_of_mem (f := fun e => (e.1, e.2.token)) mine, flow1⟩ free
       rw [charges] at inside
       rcases List.mem_or_eq_of_mem_set inside with was | rfl
       · exact agree k was u o kindU row
       · obtain rfl := image.FlowGeneratorKind.Tcp.inj (kindT.symm.trans kindU)
         obtain ⟨rep, room⟩ := agree g member s o kindS (by rwa [flow, ← flow1])
-        refine ⟨rep_grown (by rw [deadline, clock]; exact rep) (by rw [← total]; exact good.sent) grows rest, by rw [total]; exact room⟩
+        refine ⟨rep_grown (by rw [deadline, clock]; exact rep) (by rw [← total]; exact good.sent) (by omega) rest, by rw [total]; exact room⟩
     have here : charged'.val[position.val]? = some g1 := by
       rw [charges, List.getElem?_set_self (List.getElem?_eq_some_iff.mp generator).1]
-    have boards : TcpTimeout.Boards { st.privateState.rest.state with generators := charged', sourced_packets := v } := TcpTimeout.Boards.boarded.mpr ready
+    have boards : TcpTimeout.Boards { st.privateState.rest.state with generators := charged', sourced_packets := v } := TcpTimeout.Boards.boarded ready
     obtain ⟨rows, own, _, pre⟩ := boards.takes (position := position) (g := g1) (input := .Start)
       (src := { node := a.target, nodes := nodes, flow := d.flow, now := a.key.time_ns }) board here flow1 kindT good timer
     obtain ⟨out, kept, W⟩ := step_spec pre steps
-    have new := ready.stepped pre W rfl (own ▸ here) fun j k at3 same3 => by
+    have new := ready.stepped pre W rfl (own ▸ here) (fun j k at3 same3 => by
       rw [charges] at at3
       by_cases eq : position.val = j
       · exact eq.symm
       · rw [List.getElem?_set_ne eq] at at3
-        exact sole at3 generator (same3.trans flow.symm)
+        exact sole at3 generator (same3.trans flow.symm)) free
     have gens : host.generators.val = charged'.val.set position.val out.gen := by rw [W.frame]; exact alloc.vec.Vec.set_val_eq ..
     rw [gens]; exact new
+  | paced found kind _ generator first _ mine charges steps _ _ =>
+    obtain ⟨s, r, o, out, kindS, _, total, _, _, flow, _, W, _, _, stored⟩ :=
+      paced_went generator first mine charges steps (counted _ (List.mem_of_getElem? generator)) old
+    rw [stored]
+    refine BbrCall.boarded_from ?_ W generator kindS flow total fun j k at3 same3 => sole at3 generator (same3.trans flow.symm)
+    exact old
 
 section
 
@@ -440,7 +482,7 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
-    (listed : Listed image fix.identity) (single : Edges.Single net) (full : Edges.Nonempty net fits)
+    (listed : Listed image fix.identity) (tokens : Tokens image net) (single : Edges.Single net) (full : Edges.Nonempty net fits)
     (nodes : net.nodes.val.length = image.nodes.length) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (starts : ∀ {p q t u}, fix.identity p = some t → fix.identity q = some u → t.flow = u.flow →
       t.kind = .data → u.kind = .data → (course q).head? = (course p).head?)
@@ -547,6 +589,11 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
       (owner.trans mine.symm)
     rw [here] at this
     exact this
+  have boardsR : Boarded h.generators.val (scores h.tcp_receivers) := by
+    have := still.boarded.row (bits := sentBits) oldR
+    rwa [show (othersOf R.rest).boards = scores h.tcp_receivers from scores_withoutOptions _] at this
+  have boardsE : Boarded h.generators.val (scores (erase h).tcp_receivers) := by
+    rw [show scores (erase h).tcp_receivers = scores h.tcp_receivers from scores_withoutOptions _]; exact boardsR
   obtain ⟨hN, b, E⟩ : ∃ hN b, Left SPRAY x shown t slotU.val a e h hN b blank children := by
     by_cases tcp : ∃ position header, SourceTick.Finds t n.state_slot.val e.descriptor.flow position ∧
         e.descriptor.kind = .TcpData header
@@ -554,7 +601,7 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
       rw [cast] at hostAt ⊢
       exact first_left real.store real.whole table own (by rw [lengths, ← owner]; exact low) still.sent.order hostAt away older
         came.stored
-        (fun found' at' => indexed (by rw [cast]; exact found') at') found kind (still.counted.row (bits := sentBits) oldR) ran
+        (fun found' at' => indexed (by rw [cast]; exact found') at') found kind (still.counted.row (bits := sentBits) oldR) boardsR ran
     · rw [cast] at hostAt ⊢
       obtain ⟨h0, hN, b, E⟩ := quiet_left real.store real.whole table own (by rw [lengths, ← owner]; exact low)
         (fun h0 at' => by obtain rfl := Option.some.inj (hostAt.symm.trans at'); exact ⟨away, older⟩) came.stored
@@ -643,12 +690,18 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
   have segments : Segments net shown.tcp_sent_segments := .logs still single stateAt logs
   -- A source that is finished makes nothing, so it stays.
   have renewed : Renewed R.rest (rowTo sentBits x shown slotU.val hN).rest := by
-    obtain ⟨selective, receivers, stages, fixed', counted, stands, port⟩ := (E.sources sentBits).renewed
-      (still.counted.row (bits := sentBits) oldR)
-    rw [← E.erased] at selective receivers stages fixed' counted stands port
+    obtain ⟨selective, receivers, stages, fixed', counted, stands, port, tickers⟩ := (E.sources sentBits).renewed
+      (still.counted.row (bits := sentBits) oldR) boardsE
+    rw [← E.erased] at selective receivers stages fixed' counted stands port tickers
+    have agrees := (E.sources sentBits).agreed (still.counted.row (bits := sentBits) oldR)
+      (fun {q g} look at' => indexed (by
+        obtain ⟨i, index, look⟩ := look
+        exact ⟨i, by rw [← table_indices table]; exact index, look⟩) at')
+      (fun at' at2 flow => sole there stateAt at' at2 flow) (by have old := still.issued.row (bits := sentBits) oldR; rw [← still.image] at old; exact old) boardsE
+    rw [← E.erased] at agrees
     refine .sends (fun i g at' idle => ⟨g, ?_, rfl, idle⟩) (fun _ => ?_) fixed' (congrArg recorded selective) rfl receivers
       (fun i g g' at' now tcp => ?_) (.still stands (congrArg waitingOf port) fun n round => (congrArg (turnsOf n) port).trans round)
-      ?boards (.of stages) (.still (congrArg (·.val) stages) rfl)
+      ?boards (.of stages) (.still (congrArg (·.val) stages) rfl) tickers
     · have status : g.next_emission.status = .Finished := idle
       have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [status]; simp)
       rw [← E.erased] at made
@@ -656,23 +709,26 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     · intro g inside
       change Counted (erase hN).roce_selective g
       rw [selective]; exact counted g inside
-    · refine ⟨fun unsent => ?_, fun grows old => ?_⟩
-      · have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [unsent.1]; simp)
+    · have flow : g'.flow = g.flow := by
+        have := congrArg (·[i]?) fixed'
+        simp only [List.getElem?_map] at this
+        rw [show (erase hN).generators.val[i]? = some g' from now] at this
+        change _ = Option.map fixedOf (h.generators.val[i]?) at this
+        rw [show h.generators.val[i]? = some g from at'] at this
+        exact congrArg Prod.fst (Option.some.inj this)
+      refine ⟨fun waits => ⟨fun free => ?_, fun on => agrees.watched (List.mem_of_getElem? now) (by
+        obtain ⟨e, inside, eq⟩ := on
+        exact ⟨e, tickers.symm ▸ inside, eq⟩)⟩, fun grows old => ?_⟩
+      · have unsent := waits.1 (flow ▸ free)
+        have made := (E.sources sentBits).rests (i := i) (g := g) at' (by rw [unsent.1]; simp)
         rw [← E.erased] at made
         obtain rfl := Option.some.inj (made.symm.trans now)
         exact unsent
-      · have made := (E.sources sentBits).issued (still.counted.row (bits := sentBits) oldR) (by change a.target.val < x.image.nodes.val.length; rw [lengths, ← owner]; exact low) (by rw [← E.erased]; exact grows) at'
+      · have made := (E.sources sentBits).issued (still.counted.row (bits := sentBits) oldR) boardsE (by change a.target.val < x.image.nodes.val.length; rw [lengths, ← owner]; exact low) (by rw [← E.erased]; exact grows) at'
           (by rw [← E.erased]; exact now) tcp old
         rw [← E.erased] at made
         exact made
-    case boards =>
-      have made := (E.sources sentBits).agreed (still.counted.row (bits := sentBits) oldR)
-        (fun {q g} look at' => indexed (by
-          obtain ⟨i, index, look⟩ := look
-          exact ⟨i, by rw [← table_indices table]; exact index, look⟩) at')
-        (fun at' at2 flow => sole there stateAt at' at2 flow) (by have old := still.issued.row (bits := sentBits) oldR; rw [← still.image] at old; exact old)
-      rw [← E.erased] at made
-      exact made
+    case boards => exact fun _ => agrees
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner role ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows E.distinct
     ?counted rfl (brought _ rfl) ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there) empty batch wires ?does ?wake rest ?waiting
@@ -775,18 +831,25 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     exact ⟨l.trans owner.symm, r, by rw [rest]; exact u⟩
   case own =>
     intro r inside
-    obtain ⟨target, plain, kind | kind | kind⟩ := sent r inside
+    obtain ⟨target, plain, kind | kind | kind | ⟨kind, tick⟩⟩ := sent r inside
     · exact .inl ⟨target, plain, .inl kind⟩
     · exact .inl ⟨target, plain, .inr (.inr (.inl kind))⟩
     · exact .inl ⟨target, plain, .inr (.inr (.inr kind))⟩
+    · exact .inl ⟨target, plain, .inr (.inl ⟨kind, .inl (tokens.departing still (List.mem_of_getElem? stateAt) tick)⟩)⟩
   case onward =>
     intro r inside is
-    obtain ⟨_, _, k | k | ⟨k, _⟩⟩ := sent r inside <;> rw [is] at k <;> cases k
+    obtain ⟨_, _, k | k | ⟨k, _⟩ | ⟨k, _⟩⟩ := sent r inside <;> rw [is] at k <;> cases k
   case again =>
     intro r inside _ _ books
-    have := And.left books
-    obtain ⟨_, _, k | k | ⟨k, _⟩⟩ := sent r inside <;>
-      simp [Recorded.wire, EventProof.wire, k, kind] at this
+    obtain ⟨first', note⟩ := books
+    obtain ⟨_, _, k | k | ⟨k, _⟩ | ⟨k, tick⟩⟩ := sent r inside
+    · simp [Recorded.wire, EventProof.wire, k, kind] at first'
+    · simp [Recorded.wire, EventProof.wire, k, kind] at first'
+    · simp [Recorded.wire, EventProof.wire, k, kind] at first'
+    · have token := tokens.departing still (List.mem_of_getElem? stateAt) tick
+      simp only [Recorded.wire, EventProof.wire] at note
+      rw [token] at note
+      simp [Deferred] at note
   case starts =>
     intro p inside
     obtain ⟨d, time, at', flow, kind, _⟩ := E.enters p inside
@@ -796,8 +859,10 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     exact List.mem_of_mem_head? first
   case heads =>
     intro r inside is
-    obtain ⟨_, _, k | k | ⟨_, later⟩⟩ := sent r inside
+    obtain ⟨_, _, k | k | ⟨_, later⟩ | ⟨k, _⟩⟩ := sent r inside
     · rw [is] at k; cases k
+    · rw [is] at k; cases k
+    rotate_left
     · rw [is] at k; cases k
     · obtain ⟨d, time, at', flow, kind, _⟩ := E.enters _ (List.mem_append_right _ later)
       have known := fixed _ (List.mem_append_right _ later) _ at'
@@ -833,8 +898,16 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
     intro p inside f at'
     exact sized _ (met p inside f at')
   case laters =>
-    intro r inside is
-    obtain ⟨_, _, k | k | ⟨k, _⟩⟩ := sent r inside <;> rw [is] at k <;> cases k
+    intro r inside is later
+    obtain ⟨_, _, k | k | ⟨k, _⟩ | ⟨_, tick⟩⟩ := sent r inside
+    · rw [is] at k; cases k
+    · rw [is] at k; cases k
+    · rw [is] at k; cases k
+    · have isId : r.event.payload.val ∈ b.ids := List.mem_append_right _ later
+      obtain ⟨d, _, at', _, kind, _⟩ := E.enters _ isId
+      have token := tokens.departing still (List.mem_of_getElem? stateAt) tick
+      rw [listed.packet (fixed _ isId _ at')] at token
+      exact nomatch (show kindOf d.kind = .rocePacingTimer from token).symm.trans kind
   case queued =>
     intro p inside
     obtain ⟨f, at', data, new⟩ : ∃ f, packets shown p = some f ∧ kindOf f.descriptor.kind = .data ∧ f.descriptor ∈ e.descriptor :: b.fresh := by
@@ -862,7 +935,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
-    (listed : Listed image fix.identity) (single : Edges.Single net) (full : Edges.Nonempty net fits)
+    (listed : Listed image fix.identity) (tokens : Tokens image net) (single : Edges.Single net) (full : Edges.Nonempty net fits)
     (nodes : net.nodes.val.length = image.nodes.length) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (starts : ∀ {p q t u}, fix.identity p = some t → fix.identity q = some u → t.flow = u.flow →
       t.kind = .data → u.kind = .data → (course q).head? = (course p).head?)
@@ -885,7 +958,7 @@ theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} 
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Queues image (Injects brings fix.marks fix.carried)) fix.marks .HostPacketArrival :=
-  spray_arrival_arm owned ids oracle distinct listed single full nodes small starts dispatched (fun is => by cases is) (fun is => by cases is)
+  spray_arrival_arm owned ids oracle distinct listed tokens single full nodes small starts dispatched (fun is => by cases is) (fun is => by cases is)
     tabled lone sole filled comes sized run buf held rest'
 
 /-- What the scheduling results need of this arm. -/

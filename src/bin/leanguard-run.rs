@@ -636,6 +636,9 @@ fn emit_days_outputs(
                 if table.senders.contains_key(&g.flow)
                     && (g.feedback.arrivals != 0 || tcp.timer_generation > 1)
                 {
+                    if table.bbr_sender(g.flow).is_some() {
+                        return Err("LeanGuard's TCP certificate does not support BBR".into());
+                    }
                     return Err("LeanGuard's TCP certificate does not support SACK recovery".into());
                 }
             }
@@ -1506,6 +1509,12 @@ fn tcp_certificate_requires_the_cumulative_ack_rule() {
     let message = run(example).unwrap_err();
     assert!(
         message.contains("TCP") && message.contains("SACK"),
+        "{message}"
+    );
+    let bbr = example.replacen("\"Reno\"", "\"BBR\"", 1);
+    let message = run(&bbr).unwrap_err();
+    assert!(
+        message.contains("TCP") && message.contains("BBR"),
         "{message}"
     );
     run(&example.replace("sack = true", "")).unwrap();

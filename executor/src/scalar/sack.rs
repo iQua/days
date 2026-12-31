@@ -120,7 +120,7 @@ pub(super) fn step(
 }
 
 /// Allocate in send order after ending the borrow of the scoreboard.
-fn attempts(
+pub(super) fn attempts(
     source: tcp::Source,
     out: &[rule::Segment],
     generator: &mut FlowGeneratorState,
