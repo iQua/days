@@ -3,3 +3,108 @@ title: The design at a glance
 description: From a scenario to a result, and why four engines return the same one.
 ---
 
+Three hosts are connected by three switches. Host 0 and host 1 each send four packets of 1,000 bytes to host 2, all at once. When does the last packet arrive, and how long did it wait?
+
+Days answers such a question by following every packet through every queue and over every link. Here the last packet arrives after 2,300 ns, and it waited 320 ns in front of the link to host 2, behind packets from both senders.
+
+<Figure
+  src="/figures/architecture.svg"
+  height={603}
+  alt="The compiler turns a scenario in TOML into a SimulationImage, the validator checks it, and one of four engines runs it: Serial one event at a time, Multicore in rounds on threads, Metal and CUDA in rounds of kernels. All four return the same result; Serial and Multicore are proved, the compiler and the validator are proved in parts, and Metal and CUDA are tested."
+/>
+
+## A scenario goes in
+
+You write down the network and its traffic in a TOML file, the **scenario**: which switches and hosts exist, how fast the links are, who sends to whom, and with which protocol. The [scenario of the three hosts](#the-scenario-of-this-section) stands at the end.
+
+The **compiler** turns the scenario into an **image**, one data structure with everything that a run needs: hosts, switch ports, links, the route of each flow, the state in which every protocol starts, and the first events. All engines start from the same image.
+
+The **validator** looks for contradictions in the image and for things that the chosen engine cannot do. If it finds one, Days stops and says what is wrong. It never leaves a part of your scenario out, and it never takes another engine than the one that you asked for.
+
+## A network is a set of processes
+
+Days divides the network into **processes**: one for every host, and one for every port through which a switch sends packets. The three hosts and three switches have ten: three hosts, two ports each at the switches of the senders, and three ports at the switch of the receiver.
+
+Each process has a state of its own, such as the packets that wait at a port or the windows of the senders at a host. No other process can read or change it. A process affects another one only by an event that takes time to arrive, usually a packet that crosses a link.
+
+## Every event has its place in one order
+
+An **event** happens at one process at one time: a packet arrives, a transmission ends, a timer fires. Handling it changes the state of this process and can create new events, there or at another process.
+
+Often several events fall into the same nanosecond. In the example, two packets from different switches reach the port to host 2 at exactly 1,160 ns. Which one is sent first? The [order of events](/docs/design/events) decides it from the events alone, so the answer does not depend on the engine, on the number of threads, or on which thread was faster.
+
+## An engine runs the image
+
+The **engine** handles the events until none is left before the stop time. There are four:
+
+- The **serial** engine handles one event after another on one CPU core. Its result is the reference for the others.
+- The **multicore** engine spreads the processes over the cores of a CPU.
+- The **Metal** engine runs on the GPU of a Mac, and the **CUDA** engine on GPUs from NVIDIA.
+
+The last three work in **rounds**. In a round, many processes handle their events at the same time, each only so far that no other process can still send it something earlier. How far that is follows from the [least delay](/docs/design/rounds) between two processes, 506 ns in the example.
+
+## One result comes out
+
+The **result** is the final state of every host and every port, together with the packets and events that are left at the stop time and the totals of packets sent, received and dropped. If you ask for it, Days also records every packet and every step of every protocol.
+
+All engines that accept a scenario return the same result, byte for byte. They can, because the three ideas above fit together: processes share no state, all events have one order, and no round goes so far that a late message could change it.
+
+## How sure is this?
+
+The serial and the multicore engine are proved, in Lean, about their Rust code:
+
+- In a run of the serial engine, every protocol step is the step that the specification of the protocol defines.
+- The multicore engine returns, with any number of threads, the same result as the serial engine. This holds for a run that goes to the stop time of its scenario, without `--observe full` and not divided into partitions.
+
+Both statements are about scenarios that the validator accepted and runs that end without an error, and they have [conditions](/docs/trust/proved) that are worth knowing. The compiler and the validator are proved in parts. The Metal and CUDA engines have code of their own, which is tested: their results are compared with those of the serial engine, byte for byte.
+
+A right simulation is still a simulation. Days computes exactly what its [model of a network](/docs/design/packet#what-the-model-leaves-out) says, and a real network can behave differently.
+
+## The scenario of this section
+
+All numbers in this section come from it. Save it as `three-hosts.toml` to follow them:
+
+```toml title="three-hosts.toml"
+seed = 1
+duration = 0.0001                 # seconds of simulated time
+
+edges = [[0, 2], [1, 2]]          # the links between the switches 0, 1 and 2
+hosts = [0, 1, 2]                 # one host at each switch
+
+[switch]
+port_rate = 100000000000          # 100 Gbit/s, for all links
+capacity = 100                    # packets that can wait at a port
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 2]]                  # from host 0 to host 2
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000                       # bytes
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+retransmit_timeout_ns = 0         # nothing is lost here, so no timeout
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[1, 2]]                  # from host 1 to host 2
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+retransmit_timeout_ns = 0
+```
