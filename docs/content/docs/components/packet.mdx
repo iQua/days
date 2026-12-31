@@ -7,19 +7,17 @@ A simulation in Days is a sequence of events, and most of them concern a packet.
 
 ## Packet and event records
 
-Days keeps the packet apart from the events that move it. An event does not contain the packet, only its number:
+Days keeps the packet apart from the events that move it. An event does not contain the packet, only its number. It happens at a [logical process](/docs/architecture/overview), here just called a process: a host or an egress port of a switch.
 
 | Record | Contents |
 | --- | --- |
 | Packet (`PacketDescriptor`) | Its number (`PayloadId`), its flow (`FlowId`), its size in bytes, one bit for an ECN mark, and its kind (`PacketKind`) with the header of this kind |
-| Event (`Event`) | The [process](/docs/architecture/overview) at which it happens, its kind, the number of the packet, and its key (`EventKey`) |
+| Event (`Event`) | The process at which it happens, its kind, the number of the packet, and its key (`EventKey`) |
 | Flow (`FlowDescriptor`) | Source, target, priority, and the routes in both directions. A packet has the number of its flow, so none of this is repeated in it |
 
 Packets and events are fixed in size and contain no pointer. All four engines can therefore store and exchange the same records, and the numbers in them stay valid in a checkpoint.
 
-There are six kinds of events:
-
-| Event | What happens |
+| Kind of event | What happens |
 | --- | --- |
 | `PacketArrival` | A generator makes a packet available at its host |
 | `RemoteArrival` | A packet reaches the next process |
