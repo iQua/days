@@ -1,9 +1,11 @@
 ---
 title: Architectural design
-description: The scenario layer and the Days LP executor.
+description: How Days divides a network into processes, runs them at the same time, and still returns one result.
 ---
 
-Days compiles a scenario into fixed logical-process (LP) state and canonical events, then runs it on Scalar, CPU, Metal, or CUDA. Hosts and switch egress queues are LPs with explicit owned state; they are not coroutines or mailboxes.
+Days simulates a network packet by packet. You describe the network and its traffic in a scenario, a TOML file, and choose one of four engines to run it: serial, multicore, Metal or CUDA. They differ in speed and hardware, not in the result: every engine that accepts a scenario returns the same final state, byte for byte.
+
+## From a scenario to a result
 
 <Figure
   src="/figures/architecture.svg"
@@ -11,22 +13,89 @@ Days compiles a scenario into fixed logical-process (LP) state and canonical eve
   alt="The compiler turns a scenario in TOML into a SimulationImage, the validator checks it, and one of four engines runs it: Serial one event at a time, Multicore in rounds on threads, Metal and CUDA in rounds of kernels. All four return the same result; Serial and Multicore are proved, the compiler and the validator are proved in parts, and Metal and CUDA are tested."
 />
 
-## Lowering and execution
+The **scenario compiler** builds the topology, prepares the routes, and writes everything that a run needs into one data structure, the **image**: hosts, switch ports, links, flows, the state in which each protocol starts, and the first events.
 
-`src/scenario/compile.rs` lowers supported configuration into `executor::SimulationImage`. The image contains stable node, link, flow, and packet IDs; one LP for each host and switch egress queue; fixed event payloads; owned protocol state; and channel delay bounds.
+The **validator** checks that the image is consistent and that the chosen engine can run it. For example, the Metal and CUDA engines have no weighted fair queueing. They refuse a scenario that uses it, and Days stops with an error instead of changing to another engine.
 
-Events use integer nanosecond time and a canonical `(time_ns, phase, origin_node, origin_seq)` key. `executor/src/validate.rs` checks the complete image and the selected backend before execution. The global scalar path uses one ordered event calendar. Scalar-round, CPU, Metal, and CUDA use conservative safe-horizon rounds and canonical cross-LP exchange.
+The **result** contains the final state of every host and port, the packets and events that are left at the stop time, and the totals of packets sent, received and dropped. Days prints a hash of it, the fingerprint, so two runs are easy to compare.
 
-See [/docs/architecture/executor-scope](/docs/architecture/executor-scope) for the implemented mechanism and backend matrix.
+## A network is a set of processes
 
-## Topology and assembly
+Every host is a logical process, here just called a process. So is every egress port of a switch, that is, every port through which packets leave it. The switch itself is not a process: a packet that is sent to a switch arrives directly at the port through which it will leave.
 
-`src/topos/build.rs` constructs FatTree, Torus, Dragonfly, Spectrum-X, or custom graphs and returns both the switch graph and semantic host attachments. The compiler assembles the image from that structure:
+The state of a process belongs to it alone. A port has the packets that wait there and the packet that is being sent. A host has the senders and receivers of its flows and the queue of its network card.
 
-| Concern | Days |
-| --- | --- |
-| Component | Host or switch-egress LP |
-| Communication | Fixed `Event` values and LP outboxes |
-| Time | `u64` nanoseconds in `EventKey` |
-| Parallel safety | Positive-lookahead safe horizons |
-| Result | Normalized state and observations |
+How does one process affect another? Only by an event that takes time to arrive, usually a packet that crosses a link.
+
+## Every event has its place in one order
+
+An event happens at one process at one time: a packet arrives, a transmission ends, a timer fires, or a port chooses the next packet to send. Handling it changes the state of this process and can create new events.
+
+Many events can fall into the same nanosecond. Each event therefore has a key with four parts, compared in this order:
+
+1. **Time**, in whole nanoseconds.
+2. **Phase.** Arrivals come first, then timers and ends of transmissions, then the choice of the next packet. So a port chooses only after all packets of that nanosecond have arrived.
+3. **Origin**, the process that created the event.
+4. **Number.** Each process counts the events that it creates.
+
+Two events never have the same key, so their order does not depend on the engine or on the number of threads.
+
+## Why processes can run at the same time
+
+The serial engine handles one event after another. The other engines work in rounds, in which many processes handle their events at the same time.
+
+How far can a round go? Days takes the time of the earliest pending event in the whole network and adds the least delay between any two processes. For a packet, this delay is the time to send it plus the propagation delay of the link. The sum is the **safe horizon**. The round handles all events before it.
+
+For example, host A sends to host B through the switch port P, and the least delay is 1,000 ns. The next event of A is at 5,000 ns, that of P at 5,300 ns, and that of B at 6,200 ns. The round handles all events before 5,000 + 1,000 = 6,000 ns:
+
+- **A** starts to send a packet, which reaches P at 6,000 ns or later.
+- **P** starts to send another packet, which reaches B at 6,300 ns or later. P does not have to wait for A, because nothing that A does in this round can reach it before 6,000 ns.
+- **B** has nothing to do in this round.
+
+If the packet from A arrives at exactly 6,000 ns, the next round starts there and handles all events before 7,000 ns.
+
+## What each engine does
+
+- **Serial.** One thread always takes the pending event with the smallest key. There are no rounds. This engine gives the reference result.
+- **Multicore.** Each thread owns a fixed group of processes for the whole run and handles their events in each round. Threads do not share these states. They send each other events as messages.
+- **Metal and CUDA.** They run on Apple and NVIDIA GPUs. In a round, each process with events to handle gets a GPU thread. CUDA can also [use several GPUs](/docs/architecture/partitioning).
+
+In all three parallel engines, an event for another process takes effect after the round.
+
+## Why the results are equal
+
+Within a round, no process can affect another, and each handles its own events in the order of their keys. Each process therefore takes the same steps as in a serial run, whichever is finished first.
+
+How sure can you be that the code follows this idea?
+
+- **Serial engine: proved.** Every protocol step is the step that the specification of the protocol defines.
+- **Multicore engine: proved.** It returns the same result as the serial engine, in the default mode and without partitions.
+- **Compiler and validator: proved in parts.**
+- **Metal and CUDA engines: tested.** Their code is separate. Tests compare their results with those of the serial engine, byte for byte, and cover only the runs that they make.
+
+The proofs are written in Lean and are about the Rust code. They cover scenarios that the validator accepted and runs that end without an error. [How the proofs work](/docs/how-the-proofs-work) explains them.
+
+Equal results are still results of a model, which can differ from real hardware.
+
+## Where to read on
+
+- [Quickstart](/docs/quickstart): run a scenario and compare two engines.
+- [Configuration](/docs/configuration/overview): what a scenario can contain.
+- [Engines](/docs/architecture/executor-scope): what each one supports and refuses.
+- [Internals](/docs/internals): GPU memory, checkpoints and validation.
+
+## Where this is in the code
+
+The code calls the serial engine Scalar, the multicore engine CPU, a process LP, compiling lowering, and the least delay lookahead.
+
+| Part | File | Look for |
+| --- | --- | --- |
+| Topologies | `src/topos/build.rs` | `build_graph_with_profile`, `HostAttachments` |
+| Scenario compiler | `src/scenario/compile.rs` | `compile_config` |
+| Image | `executor/src/image.rs` | `SimulationImage` |
+| Validator | `executor/src/validate.rs` | `validate` |
+| Events and keys | `executor/src/event.rs` | `Event`, `EventKey` |
+| Serial engine, result | `executor/src/scalar.rs` | `run_scalar`, `RunResult` |
+| Multicore engine | `executor/src/cpu.rs` | `run_cpu` |
+| Metal engine | `executor/src/metal.rs` | `run_metal` |
+| CUDA engine | `executor/src/cuda.rs` | `run_cuda` |
