@@ -805,6 +805,7 @@ fn every_image_finds_the_module_of_its_mechanisms() {
             "days_cuda_kernels_falcon",
             &[spray, swift, "DAYS_PLB", "DAYS_FALCON"],
         ),
+        ("days_cuda_kernels_bbr", &[spray, "DAYS_SACK", "DAYS_BBR"]),
     ];
     for (module, (file, macros)) in expected.into_iter().enumerate() {
         assert_eq!(names(module), (file, macros.to_vec()), "module {module}");
@@ -852,6 +853,20 @@ fn every_image_finds_the_module_of_its_mechanisms() {
             MECHANISM_HPCC,
             MECHANISM_SWIFT,
             MECHANISM_PLB,
+        ] {
+            assert_eq!(kernel_module(flags | neighbor), None);
+        }
+    }
+    let bbr = MECHANISM_BBR | MECHANISM_TCP_SACK;
+    for flags in [MECHANISM_BBR, bbr, bbr | MECHANISM_SPRAY] {
+        assert_eq!(kernel_module(flags), Some(18));
+        for neighbor in [
+            MECHANISM_CREDIT,
+            MECHANISM_ROCE_SELECTIVE,
+            MECHANISM_HPCC,
+            MECHANISM_SWIFT,
+            MECHANISM_PLB,
+            MECHANISM_FALCON,
         ] {
             assert_eq!(kernel_module(flags | neighbor), None);
         }
@@ -974,18 +989,20 @@ fn metal_keeps_the_large_round_helpers_out_of_line() {
 }
 
 #[test]
-fn only_modules_16_and_17_contain_rows_beside_a_packet() {
+fn only_modules_16_to_18_contain_rows_beside_a_packet() {
     let mut cuda = cuda_source();
     cuda.push_str(include_str!("../src/cuda_exchange_merge_body.inc"));
     for (backend, source) in [("CUDA", cuda), ("Metal", metal_source())] {
         for (index, &(flags, _)) in KERNEL_MODULES.iter().enumerate() {
             let text = preprocess(&source, flags);
             for (symbol, modules) in [
-                ("sack_step(", &[16_usize][..]),
-                ("sack_ring(", &[16]),
-                ("sack_blocks(", &[16]),
-                ("sack_forward(", &[16, 17]),
-                ("sack_merge(", &[16, 17]),
+                ("sack_step(", &[16_usize, 18][..]),
+                ("sack_ring(", &[16, 18]),
+                ("sack_blocks(", &[16, 18]),
+                ("sack_forward(", &[16, 17, 18]),
+                ("sack_merge(", &[16, 17, 18]),
+                ("bbr_", &[18]),
+                ("TCP_PACING_TIMER_PACKET", &[18]),
                 ("falcon_data_arrival(", &[17]),
                 ("FALCON_DATA_PACKET", &[17]),
             ] {

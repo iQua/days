@@ -154,7 +154,8 @@ impl ProducerWitnesses {
             ),
             CreditReturn(h) => writeln!(csv, ",,,,,,,{},{},", h.controlled_link.0, h.credits),
             Data | Feedback | RocePacingTimer | StageNotify | SwiftPacingTimer
-            | SwiftDrainTimer | HpccPacingTimer | FalconPacingTimer | FalconAckTimer => {
+            | SwiftDrainTimer | HpccPacingTimer | FalconPacingTimer | FalconAckTimer
+            | TcpPacingTimer => {
                 writeln!(csv, ",,,,,,,,,")
             }
             // The side table carries the echoed size and ordered ranges by payload.

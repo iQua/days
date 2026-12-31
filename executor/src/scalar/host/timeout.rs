@@ -71,6 +71,10 @@ impl TransitionState<'_> {
         let timed_out = match self.host_state_mut(node) {
             Ok(state) => {
                 if let Some(flow) = sack::expired(state, parent) {
+                    if self.bbr_endpoint(node, flow)? {
+                        let expiry = bbr::Input::Expiry;
+                        return self.host_bbr::<SPRAY>(node, parent, flow, expiry, children);
+                    }
                     let step =
                         self.sack_step(node, flow, parent.key.time_ns, sack::Input::Expiry)?;
                     return self.install_tcp_attempts::<SPRAY>(node, parent, step.plan, children);

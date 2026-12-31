@@ -31,6 +31,9 @@
 #ifndef DAYS_FALCON
 #define DAYS_FALCON 0
 #endif
+#ifndef DAYS_BBR
+#define DAYS_BBR 0
+#endif
 #ifndef DAYS_PLB
 #define DAYS_PLB 0
 #endif
@@ -2793,6 +2796,9 @@ __device__ __forceinline__ ulong cubic_window_scaled(
 #endif
 #include "kernels/nscc.inc"
 #include "kernels/sack.inc"
+#if DAYS_BBR
+#include "kernels/bbr_base.inc"
+#endif
 #include "kernels/bbr.inc"
 __device__ __forceinline__ ulong controller_cwnd_bytes(const ulong *control) {
     if (control[CTL_KIND] == 0) {
@@ -4626,6 +4632,9 @@ __device__ __forceinline__ bool prepare_tcp_attempts(
 
 #if DAYS_SACK
 #include "kernels/sack_send.inc"
+#if DAYS_BBR
+#include "kernels/bbr_send.inc"
+#endif
 #endif
 // The queue-pair controller follows `DcqcnController` and the Scalar handlers.
 // The controller schedules no timer events. Apply rate changes strictly before the supplied
@@ -8554,6 +8563,9 @@ __device__ __forceinline__ bool stage_release(
     ulong now = event[E_TIME];
     ulong kind = row[G_KIND];
     if (kind == 1) {
+#if DAYS_BBR
+        if (BBR_FLOW(flow)) return BBR_STEP(B_START);
+#endif
         return prepare_tcp_attempts<true>(
             node, flow, event, false, 0, true, false, error, params, node_state, generators,
             fel_meta, fel_records, queue_meta, queue_records, remote_meta, remote_staging,
@@ -8951,6 +8963,9 @@ __device__ __forceinline__ bool event_transition(
                 remote_staging, stream_state, stream_records, tcp_state);
         }
 #endif
+#if DAYS_BBR
+        if ((event[PK_KIND] & PK_KIND_MASK) == TCP_PACING_TIMER_PACKET) return BBR_STEP(B_TICK);
+#endif
         // The notification token identifies the sending stage's timer.
         if (MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == STAGE_NOTIFY_PACKET) {
             return notify_timer(
@@ -9027,6 +9042,10 @@ __device__ __forceinline__ bool event_transition(
                 !record_sourced(node, event, error, params, summary, observation_meta, observed)) {
                 return false;
             }
+#if DAYS_BBR
+            ulong flow = event[PK_FLOW];
+            if (BBR_FLOW(flow)) return BBR_STEP(B_START);
+#endif
             return prepare_tcp_attempts<MECHANISMS>(
                 node, event[PK_FLOW], event, false, 0, true, false, error, params, node_state,
                 generators, fel_meta, fel_records, queue_meta, queue_records, remote_meta,
@@ -10133,6 +10152,9 @@ __device__ __forceinline__ bool event_transition(
         }
         generators[generator + G_FEEDBACK] += 1;
 #if DAYS_SACK
+#if DAYS_BBR
+        if (BBR_FLOW(flow)) return BBR_STEP(B_FEEDBACK);
+#endif
         if (SACK_FLOW != NONE) {
             return sack_step(node, flow, event, false, generators + generator + G_CONTROL, error, params, node_state,
                 generators, fel_meta, fel_records, queue_meta, queue_records, remote_meta,
@@ -10310,6 +10332,9 @@ __device__ __forceinline__ bool event_transition(
         }
         generators[generator + G_TCP_TIMER_ACTIVE] = 0;
 #if DAYS_SACK
+#if DAYS_BBR
+        if (BBR_FLOW(flow)) return BBR_STEP(B_EXPIRY);
+#endif
         if (SACK_FLOW != NONE) {
             return sack_step(node, flow, event, true, generators + generator + G_CONTROL, error, params, node_state,
                 generators, fel_meta, fel_records, queue_meta, queue_records, remote_meta,

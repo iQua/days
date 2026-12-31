@@ -4,11 +4,13 @@
 //! later CPU and GPU executors. The scalar backend defines their executable reference behavior.
 
 mod aqm_trace;
+pub mod bbr;
 mod certificate_capture;
 pub mod cpu;
 #[cfg(feature = "cuda")]
 pub mod cuda;
 mod dcqcn;
+mod device_bbr;
 mod device_capacity;
 #[cfg(any(
     test,
@@ -172,10 +174,10 @@ pub use hpcc::{
     PfcIntQueueState, SwitchIntState,
 };
 pub use image::{
-    CREDIT_RETURN_FRAME_BYTES, CollectiveAlgorithm, CollectiveChannelPolicy, CollectiveChunkPolicy,
-    CollectivePhase, CollectiveStage, CollectiveStageIdentity, ComputeStage, ConstantGenerator,
-    CreditEgressState, CreditIngressState, CreditQueueState, CreditReturnHeader, EcnCodepoint,
-    FalconHandle, FalconHost, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState,
+    BbrHost, CREDIT_RETURN_FRAME_BYTES, CollectiveAlgorithm, CollectiveChannelPolicy,
+    CollectiveChunkPolicy, CollectivePhase, CollectiveStage, CollectiveStageIdentity, ComputeStage,
+    ConstantGenerator, CreditEgressState, CreditIngressState, CreditQueueState, CreditReturnHeader,
+    EcnCodepoint, FalconHandle, FalconHost, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState,
     GeneratorFeedbackState, GeneratorStatus, GeneratorTermination, HostLinkExtra, HostPfcState,
     HostState, LinkDescriptor, NodeDescriptor, PacketDescriptor, PacketKind, PfcHeader,
     PfcIngressState, PfcQueueState, RemoteChannel, RendezvousStage, RendezvousTask, RoceAckHeader,

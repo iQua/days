@@ -16,6 +16,7 @@ open Aeneas Aeneas.Std Result Protocols RustEndpoints RustEndpoints.scenario.com
 @[simp] theorem tag_reno : tag "TPC_RENO" = 6075429974004026959 := by decide
 @[simp] theorem tag_cubic : tag "TPC_CUBI" = 6075429973753414217 := by decide
 @[simp] theorem tag_dctcp : tag "TPC_DCTC" = 6075429973769016387 := by decide
+@[simp] theorem tag_bbr : tag "TPC_BBR3" = 6075429973735395891 := by decide
 @[simp] theorem tag_roce : tag "ROCE_QP" = 5931033199501201408 := by decide
 @[simp] theorem tag_selectiv : tag "SELECTIV" = 6000285938907105622 := by decide
 @[simp] theorem tag_line : tag "NOCCLINE" = 5642802814440263237 := by decide
@@ -95,7 +96,7 @@ theorem traffic_val (state : U64) (t : TrafficKey) (rs : Slice RoceTrafficKey) (
       refine ⟨_, rfl, ?_⟩
       simp only [Traffic.words, terminationOf, mixW_val, UScalar.val_xor, List.cons_append,
         List.nil_append, absorb_cons, absorb_nil, lit64, tag_bytes, tag_duration,
-        tag_reno, tag_cubic, tag_dctcp, tag_sack, Bool.false_eq_true, ↓reduceIte]
+        tag_reno, tag_cubic, tag_dctcp, tag_bbr, tag_sack, Bool.false_eq_true, ↓reduceIte]
   · simp only [kindOf, Option.map_eq_some_iff, Function.comp_apply] at hk
     obtain ⟨x, hx, rfl⟩ := hk
     have hr : roce_key rs i = ok x := entry_some rs i x hx

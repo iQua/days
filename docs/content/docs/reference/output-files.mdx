@@ -142,6 +142,9 @@ fall beyond the scenario stop time.
 ### TCP sender
 
 `tcp.csv` records congestion control changes. Sequence numbers are byte offsets.
+A TCP flow with [selective acknowledgements](/docs/configuration/flows#selective-acknowledgements),
+which includes every [BBR](/docs/configuration/flows#bbr) flow, has no rows in it, also with
+`--observe full`. A run with no other TCP flow writes no `tcp.csv`.
 A scaled window uses 1,000,000,000 units per maximum segment size (MSS).
 
 | Columns | Meaning |

@@ -570,7 +570,8 @@ pub fn size_default_device_plan(
                 (2, ROCE_FALLBACK_SLOTS)
             }
             Some(FlowGeneratorKind::Tcp(_)) => {
-                let live = tcp_fallback_timer_packet_bound(data_count);
+                let live = tcp_fallback_timer_packet_bound(data_count)
+                    + crate::device_bbr::departures(image, flow_index);
                 (live, live)
             }
             _ => (0, 0),
@@ -917,6 +918,7 @@ impl<'a> CapacityContext<'a> {
                     | PacketKind::HpccPacingTimer
                     | PacketKind::FalconPacingTimer
                     | PacketKind::FalconAckTimer
+                    | PacketKind::TcpPacingTimer
                     | PacketKind::StageNotify
                     | PacketKind::CreditReturn(_)
             ) || (packet.kind == PacketKind::Data && packet.size_bytes == 0)
@@ -1037,6 +1039,7 @@ pub(crate) fn initial_packet_is_routed(packet: &crate::PacketDescriptor) -> bool
             | PacketKind::HpccPacingTimer
             | PacketKind::FalconPacingTimer
             | PacketKind::FalconAckTimer
+            | PacketKind::TcpPacingTimer
             | PacketKind::Pfc(_)
             | PacketKind::CreditReturn(_)
             | PacketKind::StageNotify
@@ -1162,6 +1165,7 @@ fn packed_tcp_state_words(
     const LEDGER_META_WORDS: usize = crate::tcp_ledger_ring::TCP_LEDGER_META_WORDS;
     const LEDGER_RECORD_WORDS: usize = crate::tcp_ledger_ring::TCP_LEDGER_RECORD_WORDS;
     let flow_count = image.flows.len();
+    let bbr = usize::from(image.has_bbr());
     let receiver_range_words = image
         .host_states
         .iter()
@@ -1172,7 +1176,7 @@ fn packed_tcp_state_words(
                 .tcp_generator(flow)
                 .map_or(1, |tcp| tcp_receiver_range_bound(tcp, data_counts[flow]));
             let words = match crate::device_sack::resident(image, receiver.flow) {
-                Some(n) => crate::device_sack::words(bound.max(n)),
+                Some(n) => crate::device_sack::words(bound.max(n)).map(|n| n + bbr),
                 None => bound
                     .max(receiver.out_of_order.len())
                     .checked_mul(TCP_RANGE_WORDS),
@@ -1211,6 +1215,16 @@ fn packed_tcp_state_words(
             .checked_add(bound.max(resident))
             .ok_or_else(|| sizing_error("TCP ledger record slots overflow usize"))
     })?;
+    let bbr_words =
+        (0..image.flows.len()).try_fold(
+            0_usize,
+            |total, flow| match crate::device_bbr::records(image, crate::FlowId(flow as u64)) {
+                Some((_, limit)) => crate::device_bbr::words(limit)
+                    .and_then(|n| total.checked_add(n))
+                    .ok_or_else(|| sizing_error("BBR record words overflow usize")),
+                None => Ok(total),
+            },
+        )?;
     // The planners allocate the receiver, range and ledger regions as one buffer of at least one
     // word, then append the stage and RoCE regions.
     let packed = [
@@ -1222,6 +1236,7 @@ fn packed_tcp_state_words(
             LEDGER_RECORD_WORDS,
             "TCP ledger records",
         )?,
+        bbr_words,
     ]
     .into_iter()
     .try_fold(0_usize, |total, words| {
@@ -1591,9 +1606,15 @@ pub(crate) fn tcp_execution_transition_bound(
     let hops = flow.route.len().max(flow.reverse_route.len()) as u128;
     let per_hop = if has_pfc { 5_u128 } else { 3_u128 };
     let per_packet = 1_u128.saturating_add(hops.saturating_mul(per_hop));
+    // Each packet with BBR sets at most one departure.
+    let departures = match image.bbr_sender(generator.flow) {
+        Some(_) => attempts.saturating_add(1),
+        None => 0,
+    };
     let transitions = extra_packets
         .saturating_mul(per_packet)
-        .saturating_add(timeouts);
+        .saturating_add(timeouts)
+        .saturating_add(departures);
     usize::try_from(transitions).unwrap_or(usize::MAX)
 }
 

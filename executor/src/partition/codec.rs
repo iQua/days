@@ -120,7 +120,8 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
         | PacketKind::StageNotify
         | PacketKind::SwiftPacingTimer
         | PacketKind::SwiftDrainTimer
-        | PacketKind::HpccPacingTimer => [0; 3],
+        | PacketKind::HpccPacingTimer
+        | PacketKind::TcpPacingTimer => [0; 3],
         PacketKind::TcpData(header) => [
             header.sequence,
             header.sent_time_ns,
@@ -297,6 +298,7 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
         27 => packet_words::tcp_sack_ack_of_words(metadata)
             .map(PacketKind::TcpSackAck)
             .ok_or(corrupt),
+        34 if metadata == [0, 0, 0] => Ok(PacketKind::TcpPacingTimer),
         28..=33 => packet_words::falcon_of_words(code, metadata).ok_or(corrupt),
         _ => Err(corrupt),
     }
@@ -445,6 +447,7 @@ pub(crate) mod tests {
             PacketKind::FalconNack(falcon),
             PacketKind::FalconPacingTimer,
             PacketKind::FalconAckTimer,
+            PacketKind::TcpPacingTimer,
         ];
         let mut packets = kinds
             .into_iter()

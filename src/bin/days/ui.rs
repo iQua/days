@@ -28,6 +28,7 @@ pub(super) fn describe(cli: &Cli, image: &SimulationImage, lookahead: Option<u64
                 continue;
             }
             FlowGeneratorKind::Constant(_) => "PacketDistribution",
+            FlowGeneratorKind::Tcp(_) if image.bbr_sender(generator.flow).is_some() => "TCP BBR",
             FlowGeneratorKind::Tcp(tcp) => match tcp.control {
                 TcpCongestionControl::Reno(_) => "TCP Reno",
                 TcpCongestionControl::Cubic(_) => "TCP CUBIC",

@@ -19,6 +19,7 @@ fn main() {
 
     if env::var_os("CARGO_FEATURE_METAL").is_some() {
         assemble_metal(&["SACK"], "metal_sack.metal");
+        assemble_metal(&["SACK", "BBR"], "metal_bbr.metal");
         assemble_metal(&["PLB"], "metal_plb.metal");
         assemble_metal(&["PLB", "FALCON"], "metal_falcon.metal");
         let nscc = assemble_metal(&["NSCC"], "metal_nscc.metal");
@@ -149,18 +150,17 @@ fn assemble_metal(with: &[&str], output: &str) -> String {
         let text = fs::read_to_string(source.join(name))
             .unwrap_or_else(|error| panic!("failed to read src/{name}: {error}"));
         // Keep the source of earlier libraries byte-identical, including the original
-        // guarded PLB, NSCC and Falcon arithmetic. Only the new call sites have to drop out.
+        // guarded PLB, NSCC, Falcon and BBR arithmetic. Only the new call sites have to drop out.
         if matches!(
             name,
-            "kernels/plb.inc" | "kernels/nscc.inc" | "kernels/falcon.inc"
+            "kernels/plb.inc" | "kernels/nscc.inc" | "kernels/falcon.inc" | "kernels/bbr.inc"
         ) {
             return text;
         }
-        let text = if with.contains(&"FALCON") {
-            text
-        } else {
-            without_falcon(&text)
-        };
+        let text = ["FALCON", "BBR"]
+            .into_iter()
+            .filter(|name| !with.contains(name))
+            .fold(text, |text, name| without(name, &text));
         let mut depth = 0;
         let source = text
             .split_inclusive('\n')
@@ -201,14 +201,16 @@ fn assemble_metal(with: &[&str], output: &str) -> String {
     assembled
 }
 
-/// The text as the preprocessor leaves it if `DAYS_FALCON` is zero.
-fn without_falcon(text: &str) -> String {
-    // The open conditionals. Those of Falcon say whether their present branch stays.
+/// The text as the preprocessor leaves it if `DAYS_` with this name is zero.
+fn without(name: &str, text: &str) -> String {
+    let guards = [format!("#if DAYS_{name}"), format!("#ifndef DAYS_{name}")];
+    let other = format!(" || DAYS_{name}");
+    // The open conditionals. Those of the mechanism say whether their present branch stays.
     let mut open: Vec<Option<bool>> = Vec::new();
     let mut rest = String::new();
     for line in text.split_inclusive('\n') {
         let directive = line.trim();
-        if directive == "#if DAYS_FALCON" || directive == "#ifndef DAYS_FALCON" {
+        if guards.iter().any(|guard| guard == directive) {
             open.push(Some(false));
             continue;
         }
@@ -225,7 +227,7 @@ fn without_falcon(text: &str) -> String {
             }
         }
         if !open.contains(&Some(false)) {
-            rest.push_str(&line.replace(" || DAYS_FALCON", ""));
+            rest.push_str(&line.replace(&other, ""));
         }
     }
     assert!(open.is_empty(), "unclosed conditional");

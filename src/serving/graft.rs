@@ -194,9 +194,11 @@ fn refuse_hpcc(workload: &Workload) -> Result<(), CompileError> {
     Ok(())
 }
 
-/// `append_host` does not move the Falcon endpoints.
+/// `append_host` does not move the host state of these protocols.
 fn refuse_uncarried(fragment: &SimulationImage) -> Result<(), CompileError> {
-    let protocol = if fragment.has_falcon() {
+    let protocol = if fragment.has_bbr() {
+        "BBR"
+    } else if fragment.has_falcon() {
         "Falcon"
     } else {
         return Ok(());

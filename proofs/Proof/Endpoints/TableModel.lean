@@ -20,6 +20,7 @@ def kind : TrafficKind → List Nat
   | .Tcp .Reno sack => [1, sack.toNat]
   | .Tcp .Cubic sack => [2, sack.toNat]
   | .Tcp .Dctcp sack => [3, sack.toNat]
+  | .Tcp .Bbr sack => [4, sack.toNat]
   | .Roce i => [5, i.val]
 
 /-- The SACK flag breaks ties within each TCP algorithm, including mixed tables. -/

@@ -368,6 +368,7 @@ inductive Kind where
   | reno (sack : Bool)
   | cubic (sack : Bool)
   | dctcp (sack : Bool)
+  | bbr (sack : Bool)
   | roce (r : Roce)
 
 structure Traffic where
@@ -387,6 +388,7 @@ def Traffic.words (t : Traffic) : List Nat :=
     | .reno sack => (if sack then [tag "TCP_SACK"] else []) ++ [tag "TPC_RENO"]
     | .cubic sack => (if sack then [tag "TCP_SACK"] else []) ++ [tag "TPC_CUBI"]
     | .dctcp sack => (if sack then [tag "TCP_SACK"] else []) ++ [tag "TPC_DCTC"]
+    | .bbr sack => (if sack then [tag "TCP_SACK"] else []) ++ [tag "TPC_BBR3"]
     | .roce r => r.words)
 
 inductive Pairing where

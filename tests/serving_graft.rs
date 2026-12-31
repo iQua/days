@@ -297,9 +297,11 @@ fn kv_over(flow_type: &str, tables: &str, src: u64, stream: u32) -> Workload {
     w
 }
 
-/// A transfer whose endpoints the graft would lose must leave the live run intact.
+/// State of a host that a graft would lose. Without the refusal BBR goes on as SACK with Reno, and
+/// Falcon loses both ends.
 #[test]
 fn a_protocol_whose_host_state_a_graft_does_not_carry_is_refused() {
+    let bbr = "[tcp]\ncc_algorithm = \"BBR\"\nsack = true\n";
     let falcon = r#"
 [roce]
 congestion_control = "falcon"
@@ -308,6 +310,26 @@ retransmit_timeout_ns = 100000
 base_target_ns = 9000
 hop_ns = 0
 "#;
+    let swift = r#"
+[roce]
+congestion_control = "swift"
+retransmit_timeout_ns = 100000
+[swift]
+base_target_ns = 9000
+hop_ns = 0
+flow_scale_ns = 0
+min_cwnd_packets = 1
+max_cwnd_packets = 4
+initial_cwnd_packets = 1
+ai = 1
+beta = 0.8
+max_cut = 0.5
+ema_alpha = 1
+rx_packets = 8
+rx_bytes = 72000
+rx_service_gbps = 400
+rx_target = 16
+"#;
     let started = || {
         let mut run = Graft::new(MINI, None, &[], 9000, 1000).unwrap();
         run.graft(1000, &kv(2, 4, 90_000, 1)).unwrap();
@@ -315,17 +337,19 @@ hop_ns = 0
         run
     };
     let mut run = started();
-    let w = kv_over("RoCE", falcon, 0, 2);
-    for error in [
-        run.lower_fragment(&w).unwrap_err(),
-        run.graft(1000, &w).unwrap_err(),
+    for (flow_type, tables, why) in [
+        ("TCP", bbr, "serving grafts do not support BBR"),
+        ("RoCE", falcon, "serving grafts do not support Falcon"),
+        // Refused for every stage of a collective, in a graft or not.
+        ("RoCE", swift, "Swift collective stages are not supported"),
     ] {
-        assert!(
-            error
-                .to_string()
-                .contains("serving grafts do not support Falcon"),
-            "{error}"
-        );
+        let w = kv_over(flow_type, tables, 0, 2);
+        for error in [
+            run.lower_fragment(&w).unwrap_err(),
+            run.graft(1000, &w).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains(why), "{error}");
+        }
     }
     let mut fresh = started();
     assert_eq!(run.image(), fresh.image());

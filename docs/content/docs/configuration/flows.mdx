@@ -92,7 +92,7 @@ unknown field `lowx`, expected `low` or `high` in `arr_dist` (in `[flow.traffic]
 
 ```toml
 [flow.traffic.tcp]
-cc_algorithm = "TCPReno" # or "TCPCubic" or "DCTCP"
+cc_algorithm = "TCPReno" # or "TCPCubic", "DCTCP" or "BBR"
 ```
 
 TCP requires this table. TCP packet size must be a positive fixed integral MSS. TCP does not use `arr_dist`. A CUBIC flow may restate its parameters, but only at these values:
@@ -104,11 +104,11 @@ c = 0.4
 fast_convergence = true
 ```
 
-Days supports byte-bounded Reno, CUBIC and DCTCP, including warm-start checkpoints. It rejects BBR, duration-bounded TCP, ECN on Reno or CUBIC, disabling ECN on DCTCP, and non-default CUBIC parameters. A switch with an ECN ramp marks Reno and CUBIC data all the same, and they ignore the mark; see [Which senders react to a mark](/docs/configuration/switches#which-senders-react-to-a-mark).
+Days supports byte-bounded Reno, CUBIC, DCTCP and [BBR](#bbr), including warm-start checkpoints. It rejects duration-bounded TCP, ECN on Reno or CUBIC, disabling ECN on DCTCP, and non-default CUBIC parameters. A switch with an ECN ramp marks Reno and CUBIC data all the same, and they ignore the mark; see [Which senders react to a mark](/docs/configuration/switches#which-senders-react-to-a-mark).
 
 ### Selective acknowledgements
 
-Set `sack = true` under `[flow.traffic.tcp]`, `[flow_set.traffic.tcp]` or `[collective.traffic.tcp]` for Reno, CUBIC or DCTCP. The default is `false`. Flows can use different settings in one run.
+Set `sack = true` under `[flow.traffic.tcp]`, `[flow_set.traffic.tcp]` or `[collective.traffic.tcp]` for Reno, CUBIC or DCTCP. BBR requires it. The default is `false`. Flows can use different settings in one run.
 
 ```toml
 [flow.traffic.tcp]
@@ -124,7 +124,36 @@ Days follows [RFC 2018](https://www.rfc-editor.org/rfc/rfc2018) and [RFC 6675](h
 - **Loss detection.** A new report counts as a duplicate even if it also advances the cumulative ACK. An ACK that ends recovery does not count. Three duplicates, three disjoint ranges above a hole, or more than two MSS of reported bytes above it can trigger recovery. A retransmission stops at the next reported byte, the end of sent data or one MSS, whichever comes first. It may cross old segment boundaries. The rescue retransmission covers up to the last MSS of the highest hole.
 - **Window.** Normal sends count all outstanding bytes. Limited Transmit and recovery use the estimate of bytes still in the network (`pipe`) and require room for a full MSS. Duplicate ACKs do not inflate the window. The loss calculation excludes Limited Transmit bytes sent since the last cumulative advance and uses at most the current window. Reno and DCTCP take half and CUBIC takes seven tenths, with a two-MSS floor. DCTCP keeps the window and threshold if marks already caused a cut covering this loss. A loss first suppresses cuts for marks until an ACK goes beyond the recovery point.
 - **Timer.** Only cumulative advances supply RTT samples. A cumulative advance or a resend of the first missing byte restarts the timer. Each expiry sets a recovery point, clears the sender's reports and sends the first hole again. Slow start repairs outstanding holes below that point in order, then sends new data as space in `pipe` permits, even past the ordinary window edge. A repeated loss waits for another timeout. The threshold cannot increase during recovery or below a prior timeout's recovery point. Repeated expiry of the same segment preserves it. Recovery can start again as soon as the cumulative ACK reaches the recovery point.
-- **Scope.** The model omits RACK, FACK, proportional rate reduction, adaptive duplicate thresholds and idle restarts. It supports ECN, PFC and packet spraying. Partitioned execution, the viewer, ECMP manifest export and link credits reject SACK. Metal and CUDA also reject combinations with selective RoCE, Swift, HPCC or PLB. LeanGuard rejects a TCP certificate that would include SACK recovery. Other queue and link certificates can still describe these packets.
+- **Scope.** The model omits RACK, FACK, proportional rate reduction, adaptive duplicate thresholds and idle restarts. It supports ECN, PFC and packet spraying. Partitioned execution, the viewer, ECMP manifest export and link credits reject SACK. Metal and CUDA also reject combinations with selective RoCE, Swift, HPCC or PLB. LeanGuard rejects a TCP certificate that would include SACK recovery. Other queue and link certificates can describe these packets, but [`leanguard-run`](/docs/verification/leanguard#simulate-and-check-days-certificates) writes none of them once a SACK sender has received an ACK or has started its retransmission timer a second time.
+
+### BBR
+
+Set `cc_algorithm = "BBR"` and `sack = true` for a flow, flow set or TCP collective. The sender measures the delivery rate and the smallest round-trip time of its path. It paces its packets at a rate near the first and limits the bytes in flight near the product of both. Days implements version 3 as described in [draft-ietf-ccwg-bbr-07](https://datatracker.ietf.org/doc/html/draft-ietf-ccwg-bbr-07).
+
+```toml
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true
+initial_rtt_ns = 25_000 # optional
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sack` | `false` | Must be `true` with BBR. |
+| `initial_rtt_ns` | none | The round-trip time that a handshake would have measured, from 1 to 2^43 ns. It sets the first pacing rate. It also counts as a measurement: the sender takes it as the smallest round-trip time of the path until an ACK measures a smaller one or 10 s have passed. A value below the real one keeps the window too small for that time. |
+
+`configs/tcp_bbr.toml` runs two BBR flows that share a link. Loss detection, the receiver, the ACKs and the retransmission timer are those of [selective acknowledgements](#selective-acknowledgements). Know these points before you read the results.
+
+- **First packets.** Days has no handshake. Without `initial_rtt_ns`, the sender paces its first packets as if a round trip took 1 ms, as in the draft, and the first ACK replaces that value. The second packet of 4,096 bytes therefore leaves about 101 µs after the first, in every message and even on a path of 10 µs. Set the key for short messages and collectives.
+- **Smallest limit.** The limit that the sender computes from bandwidth and delay never falls below three send quanta, up to 196,608 bytes. The draft and Linux intend this for segmentation offload. On a path with a small product of bandwidth and delay, each flow of an incast can keep that much in the queue. The window itself can be smaller: down to four packets after losses and while the sender measures the round-trip time again, and one packet after a timeout.
+- **Short messages.** A message can end in the first phase, Startup, before the sender ever probes for bandwidth. At 400 Gbps and 10 µs, Startup lasts for about 4 MB.
+- **Loss.** Days has no RACK and no tail loss probe. A lost last packet and a retransmission that is lost again wait for the timer, which is at least 1 s. A real BBR host usually repairs them within a few round trips.
+- **Reordering.** The sender does not undo a recovery that turns out to be unnecessary.
+- **Marks.** A CE mark changes nothing, because the draft specifies no response. See [Which senders react to a mark](/docs/configuration/switches#which-senders-react-to-a-mark).
+
+**Combinations.** BBR runs on Scalar, CPU, Metal and CUDA, in collectives with and without clear-to-send, behind compute stages, with PFC, and beside flows with other controllers. Lowering refuses BBR without `sack = true`, with an `ecn` key, with CUBIC parameters, with link credits and on a sprayed path, and `initial_rtt_ns` with another controller. Partitioned execution, the viewer, ECMP manifest export and LeanGuard's TCP certificate refuse it. Serving grafts refuse BBR, Falcon and HPCC. Metal and CUDA refuse the same neighbors as for selective acknowledgements, and Falcon.
+
+A GPU keeps one record for each packet between the first unacknowledged byte and the last byte sent. It starts with at most 1,024 per flow. If that is not enough, the run starts again with more, or stops with a TCP segment ledger capacity error if retries are off.
 
 ### DCTCP
 

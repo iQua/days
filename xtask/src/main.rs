@@ -260,6 +260,12 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         purpose: "Suppress dead-code warnings for credit packing and readback when host-only builds need just the sizing helpers",
     },
     AllowedFeatureGate {
+        path: "device_bbr.rs",
+        predicate: r#"not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))"#,
+        count: 1,
+        purpose: "Suppress dead-code warnings for BBR packing and readback when host-only builds need just the sizing helpers",
+    },
+    AllowedFeatureGate {
         path: "device_falcon.rs",
         predicate: r#"not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))"#,
         count: 1,
@@ -500,6 +506,18 @@ const TIMEOUT_HANDLERS: &[&str] = &[
 /// flow, through the counted stage view.
 const FALCON_HANDLERS: &[&str] = &["falcon_receive"];
 
+/// The functions of `scalar/host/bbr.rs` that may read a host's tables. Neither scans one.
+const BBR_TABLE_SCANNERS: &[AllowedTableScanner] = &[
+    AllowedTableScanner {
+        scope: "step",
+        reason: "reads the one generator at its place and the rows of its flow by key",
+    },
+    AllowedTableScanner {
+        scope: "bbr_endpoint",
+        reason: "looks up the one row of the flow by key",
+    },
+];
+
 /// The only function of `scalar/host/timeout.rs` that may scan a host's generator table.
 const TIMEOUT_TABLE_SCANNERS: &[AllowedTableScanner] = &[AllowedTableScanner {
     scope: "host_tcp_timeout",
@@ -632,6 +650,11 @@ fn run_audits(workspace: &Path) {
             &[][..],
         ),
         (
+            "executor/src/scalar/host/bbr.rs",
+            &[][..],
+            BBR_TABLE_SCANNERS,
+        ),
+        (
             "executor/src/scalar/pfc/host.rs",
             &["snapshot", "phase_one", "publish"][..],
             &[][..],
@@ -668,7 +691,7 @@ fn run_audits(workspace: &Path) {
         println!("legacy boundary audit: PASS");
         println!("semantic feature-gate audit: PASS");
         println!(
-            "scalar table-access audit (scalar.rs, scalar/host.rs, scalar/host/pair.rs, scalar/host/timeout.rs, scalar/host/falcon.rs, PFC host steps): PASS"
+            "scalar table-access audit (scalar.rs, scalar/host.rs, scalar/host/pair.rs, scalar/host/timeout.rs, scalar/host/falcon.rs, scalar/host/bbr.rs, PFC host steps): PASS"
         );
         println!(
             "host-table scan audit (scalar/switch.rs, cpu.rs, cpu/start.rs, cpu/rounds.rs, cpu/end.rs, stage_index.rs): PASS"

@@ -1,5 +1,6 @@
 //! Load-time validation for backend-neutral simulation images.
 
+mod bbr;
 mod broadcast;
 pub(crate) mod card;
 mod channel;
@@ -2567,6 +2568,7 @@ fn validate_generators(
     let mut roce_selective_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut swift_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let (mut falcon_flows, mut falcon_ends) = (0, (0, 0));
+    let mut bbr_senders = 0;
     let mut tcp_receivers = BTreeMap::new();
     let mut handshake = false;
     let mut collective_positions = BTreeMap::<CollectivePosition, crate::FlowId>::new();
@@ -2866,6 +2868,9 @@ fn validate_generators(
                                 )),
                             })?;
                     }
+                    GeneratorStatus::Blocked
+                        if bbr_row(image, flow.id)
+                            .is_some_and(|(board, row)| bbr::waits(&tcp, board, row)) => {}
                     GeneratorStatus::Blocked => {
                         validate_blocked_tcp_timer(image, flow_index, owner.id, flow.id, tcp)?;
                         let timer = tcp
@@ -2881,6 +2886,7 @@ fn validate_generators(
                                     | PacketKind::SwiftPacingTimer
                                     | PacketKind::HpccPacingTimer
                                     | PacketKind::FalconPacingTimer
+                                    | PacketKind::TcpPacingTimer
                             )
                         }) {
                             return Err(ValidationError::new(format!(
@@ -2937,6 +2943,24 @@ fn validate_generators(
                     GeneratorStatus::Scheduled
                     | GeneratorStatus::Finished
                     | GeneratorStatus::Stopped => {}
+                }
+                if let Some(row) = image.bbr_sender(flow.id) {
+                    let token = row.token;
+                    let ticks: Vec<_> = pacing_counts
+                        .range((owner.id, token, 0)..=(owner.id, token, u64::MAX))
+                        .flat_map(|(&(.., time_ns), &count)| std::iter::repeat_n(time_ns, count))
+                        .take(2)
+                        .collect();
+                    claimed_ticks += bbr::sender(
+                        generator.generator,
+                        &tcp,
+                        image.sack_sender(flow.id),
+                        row,
+                        packet(image, token),
+                        &ticks,
+                    )
+                    .map_err(|what| ValidationError::new(format!("flow {:?} {what}", flow.id)))?;
+                    bbr_senders += 1;
                 }
                 if flow.reverse_route.is_empty() {
                     return Err(ValidationError::new(format!(
@@ -3219,6 +3243,15 @@ fn validate_generators(
                 "host node {receiver_owner:?} owns Swift receiver state for flow {receiver_flow:?}, but the flow generator is not a Swift queue pair"
             )));
         }
+    }
+    let listed = image.host_states.iter().filter_map(|host| {
+        let table = host.tcp_receivers.sack()?;
+        Some(table.bbr.as_deref()?.senders.len())
+    });
+    if listed.sum::<usize>() != bbr_senders {
+        return Err(ValidationError::new(
+            "a host has a BBR sender whose flow is no TCP flow of the host",
+        ));
     }
     if !falcon::paired(falcon_flows, falcon_ends) {
         return Err(ValidationError::new(
@@ -4672,6 +4705,13 @@ fn validate_entry_predecessors(
     Ok(())
 }
 
+fn bbr_row(
+    image: &SimulationImage,
+    flow: crate::FlowId,
+) -> Option<(&crate::sack::SackSender, &crate::sack::bbr::BbrSender)> {
+    Some((image.sack_sender(flow)?, image.bbr_sender(flow)?))
+}
+
 fn validate_blocked_tcp_timer(
     image: &SimulationImage,
     flow_index: &FlowIndex,
@@ -4828,6 +4868,7 @@ fn validate_packets_and_derive_delays(
             PacketKind::FalconAckTimer => {
                 falcon_receiver(image, flow).map(|receiver| receiver.ack_timer_payload)
             }
+            PacketKind::TcpPacingTimer => image.bbr_sender(flow.id).map(|sender| sender.token),
             PacketKind::SwiftDrainTimer => {
                 swift_receiver(image, flow).map(|receiver| receiver.drain_timer_payload)
             }
@@ -8803,7 +8844,8 @@ pub(crate) fn packet_route(flow: &FlowDescriptor, packet_kind: PacketKind) -> &[
         | PacketKind::SwiftDrainTimer
         | PacketKind::HpccPacingTimer
         | PacketKind::FalconPacingTimer
-        | PacketKind::FalconAckTimer => &[],
+        | PacketKind::FalconAckTimer
+        | PacketKind::TcpPacingTimer => &[],
     }
 }
 
@@ -8840,6 +8882,7 @@ fn packet_terminal(flow: &FlowDescriptor, packet_kind: PacketKind) -> NodeId {
         | PacketKind::FalconExtendedAck(_)
         | PacketKind::FalconNack(_)
         | PacketKind::FalconPacingTimer
+        | PacketKind::TcpPacingTimer
         | PacketKind::HpccPacingTimer => flow.source,
     }
 }

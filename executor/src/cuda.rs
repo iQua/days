@@ -805,6 +805,7 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, CudaEr
                 code: 93,
                 node: None,
             }),
+        34 if metadata == [0, 0, 0] => Ok(PacketKind::TcpPacingTimer),
         code @ 28..=33 => {
             crate::packet_words::falcon_of_words(code, metadata).ok_or(CudaError::DeviceExecution {
                 code: 93,
@@ -2710,7 +2711,12 @@ fn prepare_tcp_state(
         let Some(local) = flow_rows.source(flow) else {
             continue;
         };
-        let capacity = tcp_capacity_floors.planned_ledger(FlowId(flow as u64));
+        // A flow with BBR keeps its records in its own row.
+        let id = FlowId(flow as u64);
+        let capacity = match image.bbr_sender(id) {
+            Some(_) => 0,
+            None => tcp_capacity_floors.planned_ledger(id),
+        };
         let row = ledger_meta_offset + local * TCP_LEDGER_META_WORDS;
         let record_offset = next;
         next += capacity * TCP_LEDGER_RECORD_WORDS;
@@ -4822,7 +4828,8 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
         | PacketKind::StageNotify
         | PacketKind::SwiftPacingTimer
         | PacketKind::SwiftDrainTimer
-        | PacketKind::HpccPacingTimer => [0; 3],
+        | PacketKind::HpccPacingTimer
+        | PacketKind::TcpPacingTimer => [0; 3],
         PacketKind::RoceSelectiveNack(header) => {
             crate::packet_words::roce_selective_nack_words(header)
         }

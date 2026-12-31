@@ -52,6 +52,7 @@ theorem packet_kind_exists (s x : String) (h : parsePacketKind s = .ok x) :
   · exact ⟨.FalconNack ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
   · exact ⟨.FalconPacingTimer, rfl⟩
   · exact ⟨.FalconAckTimer, rfl⟩
+  · exact ⟨.TcpPacingTimer, rfl⟩
   · contradiction
 
 theorem parsed_kind (line : Nat) (idx : _root_.Std.HashMap String Nat) (fields : Array String)

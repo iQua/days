@@ -32,12 +32,45 @@ pub enum TcpReceivers {
     WithSack(Box<SackHost>),
 }
 
-#[derive(Clone, Default, Debug, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct SackHost {
     pub rows: Box<[TcpReceiverState]>,
     pub senders: BTreeMap<FlowId, crate::sack::SackSender>,
     pub receivers: BTreeMap<FlowId, crate::sack::SackReceiver>,
     pub live: SackReplies,
+    /// What the senders with BBR keep beside their row in `senders`, or `None` without one.
+    pub bbr: Option<Box<BbrHost>>,
+}
+
+/// The senders of one host that use BBR.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BbrHost {
+    pub senders: BTreeMap<FlowId, crate::sack::bbr::BbrSender>,
+}
+
+/// A host without BBR has the text that it had before BBR.
+impl fmt::Debug for SackHost {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut text = formatter.debug_struct("SackHost");
+        text.field("rows", &self.rows)
+            .field("senders", &self.senders)
+            .field("receivers", &self.receivers)
+            .field("live", &self.live);
+        if let Some(host) = &self.bbr {
+            text.field("bbr", host);
+        }
+        text.finish()
+    }
+}
+
+impl SackHost {
+    #[allow(clippy::question_mark)]
+    pub fn bbr_sender(&self, flow: FlowId) -> Option<&crate::sack::bbr::BbrSender> {
+        match &self.bbr {
+            Some(host) => host.senders.get(&flow),
+            None => None,
+        }
+    }
 }
 
 /// The count travels in the packet header. The triggering length stays here at full width
@@ -2073,6 +2106,8 @@ pub enum PacketKind {
     FalconPacingTimer = 32,
     /// Target-local zero-byte token of a Falcon receiver's coalesced ACK.
     FalconAckTimer = 33,
+    /// Source-local zero-byte token of the event at which pacing lets a packet of a BBR flow leave.
+    TcpPacingTimer = 34,
 }
 
 impl PartialEq for PacketKind {
@@ -2087,7 +2122,8 @@ impl PartialEq for PacketKind {
             | (Self::SwiftDrainTimer, Self::SwiftDrainTimer)
             | (Self::HpccPacingTimer, Self::HpccPacingTimer)
             | (Self::FalconPacingTimer, Self::FalconPacingTimer)
-            | (Self::FalconAckTimer, Self::FalconAckTimer) => true,
+            | (Self::FalconAckTimer, Self::FalconAckTimer)
+            | (Self::TcpPacingTimer, Self::TcpPacingTimer) => true,
             (Self::TcpData(a), Self::TcpData(b)) => a == b,
             (Self::TcpAck(a), Self::TcpAck(b)) => a == b,
             (Self::Pfc(a), Self::Pfc(b)) => a == b,
@@ -2203,6 +2239,7 @@ impl PacketKind {
                 | Self::HpccPacingTimer
                 | Self::FalconPacingTimer
                 | Self::FalconAckTimer
+                | Self::TcpPacingTimer
         )
     }
 
@@ -2240,6 +2277,7 @@ impl PacketKind {
             Self::FalconNack(_) => 31,
             Self::FalconPacingTimer => 32,
             Self::FalconAckTimer => 33,
+            Self::TcpPacingTimer => 34,
         }
     }
 }
@@ -2483,6 +2521,60 @@ impl SimulationImage {
             }
         }
         self.open_reply_rows(id)
+    }
+
+    /// Let a flow with selective acknowledgements use BBR. Its generator has the control of
+    /// `sack::bbr::initial_control`, and its token is among the packets.
+    pub fn enable_bbr(
+        &mut self,
+        id: FlowId,
+        sender: crate::sack::bbr::BbrSender,
+    ) -> Result<(), &'static str> {
+        let flow = self.flows.get(id.0 as usize).ok_or("unknown BBR flow")?;
+        let slot = self
+            .nodes
+            .get(flow.source.0 as usize)
+            .ok_or("missing BBR sender")?
+            .state_slot as usize;
+        let table = self
+            .host_states
+            .get_mut(slot)
+            .and_then(|host| host.tcp_receivers.sack_mut())
+            .ok_or("BBR needs selective acknowledgements")?;
+        table.bbr.get_or_insert_default().senders.insert(id, sender);
+        Ok(())
+    }
+
+    pub fn has_bbr(&self) -> bool {
+        let mut i = 0;
+        while i < self.host_states.len() {
+            if let Some(table) = self.host_states[i].tcp_receivers.sack() {
+                if table.bbr.is_some() {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+
+    // The proof extraction has no model of `?` on an `Option`.
+    pub fn bbr_sender(&self, flow: FlowId) -> Option<&crate::sack::bbr::BbrSender> {
+        if flow.0 as usize >= self.flows.len() {
+            return None;
+        }
+        let source = self.flows[flow.0 as usize].source.0 as usize;
+        if source >= self.nodes.len() {
+            return None;
+        }
+        let state = self.nodes[source].state_slot as usize;
+        if state >= self.host_states.len() {
+            return None;
+        }
+        match self.host_states[state].tcp_receivers.sack() {
+            Some(table) => table.bbr_sender(flow),
+            None => None,
+        }
     }
 
     /// Set up one Falcon flow whose generator, receiving token and reverse routes are known.

@@ -118,6 +118,8 @@ mod roce_event_slots {
             "configs/roce/roce_lossless_pfc.toml",
             "configs/roce/falcon.toml",
             "tests/falcon/alltoall.toml",
+            "configs/tcp_bbr.toml",
+            "tests/bbr/shared.toml",
         ] {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
             let image = days::scenario::compile_config(&path).unwrap();

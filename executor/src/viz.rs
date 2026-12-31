@@ -36,6 +36,9 @@ pub fn run_cpu(
     observer: Option<&mut VizObserver>,
 ) -> Result<CpuRun, ExecutionError> {
     match observer {
+        Some(_) if image.has_bbr() => Err(ExecutionError::InvalidCpuConfig(
+            "the viewer does not support BBR",
+        )),
         Some(_) if image.has_sack() => Err(ExecutionError::InvalidCpuConfig(
             "the viewer does not support TCP SACK",
         )),
@@ -893,6 +896,9 @@ pub fn run_metal(
     observer: Option<&mut VizObserver>,
 ) -> Result<crate::MetalRun, crate::MetalError> {
     match observer {
+        Some(_) if image.has_bbr() => Err(crate::MetalError::Validation(
+            "the viewer does not support BBR".into(),
+        )),
         Some(_) if image.has_sack() => Err(crate::MetalError::Validation(
             "the viewer does not support TCP SACK".into(),
         )),
