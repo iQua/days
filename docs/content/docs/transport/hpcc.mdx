@@ -1,5 +1,124 @@
 ---
 title: HPCC
-description: Congestion control that reads the load of every link on the path from the acknowledgments.
+description: Congestion control in which every switch writes its queue length and its traffic into the packets.
 ---
 
+Most senders learn about congestion from one bit or from a delay, and have to guess how much there is. With HPCC, every switch on the way writes into each data packet how many bytes wait at its port, how many it has sent so far, and the time. The receiver returns these numbers with the acknowledgment. The sender can then compute how full the busiest link is, and set its window in one step so that this link is used to 95 %.
+
+## Example
+
+A host sends 4 MB at 100 Gbit/s, and the link between the two switches carries only 50.
+
+```toml title="hpcc.toml"
+seed = 1
+duration = 0.001
+
+edges = [[0, 1]]
+hosts = [0, 1]
+
+[switch]
+port_rate = 100000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+edge_attributes = [{ propagation_ns = 500, rate_bps = 50000000000 }]
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 1]]
+
+[flow.traffic]
+size = 4000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "hpcc", retransmit_timeout_ns = 1000000 }
+hpcc = { base_rtt_ns = 3400 }   # round trip without queues
+```
+
+```bash
+days hpcc.toml --engine serial --observe full --output with-hpcc
+python3 examples/port_stats.py with-hpcc
+```
+
+This is how fast the sender sends, computed from the times in `with-hpcc/departures.csv`:
+
+| Time | What the sender does | Rate |
+| --- | --- | ---: |
+| 0 to 3.5 µs | It sends its first window of 42,500 bytes | 100 Gbit/s |
+| 3.5 to 12 µs | The first reports have arrived, and the window shrinks while the queue empties | 5 to 50 Gbit/s |
+| 12 to 32 µs | The window settles | 27 to 45 Gbit/s |
+| from 32 µs on | The link is used to 95 % | 47 to 48 Gbit/s |
+
+At most 22,000 bytes wait at the slow link, and from 12 µs on the queue is empty except for the packet that is being sent. The last data arrives after 674 µs. The slow link needs 640 µs for 4 MB, and 674 µs at 95 %. With [DCQCN](/docs/transport/dcqcn#example), up to 117,000 bytes wait in the same network, and the flow takes 822 µs.
+
+## Step by step
+
+### At the switch
+
+When a switch begins to send a data packet of an HPCC flow, it adds three numbers: the bytes that still wait at this port, the bytes that the port has sent so far, and the time. The bytes include all traffic of the port, not only that of HPCC. The receiver copies the numbers into the ACK or NACK.
+
+### At the sender
+
+The sender compares the numbers of each reply with those of the reply before. For each link with rate `B`, and with `T` for `base_rtt_ns`, it computes a **utilization**:
+
+> waiting bytes / (`B` × `T`) + bytes sent in between / (`B` × time in between)
+
+The first part is the queue, measured in what the link carries in one round trip. For the waiting bytes it takes the smaller of the two reports, so that a short burst does not count. The second part is the traffic. If 10,000 bytes wait at the slow link of the example and it is never idle, the utilization is 10,000 × 8 / (50 × 3,400) + 1 = 1.47.
+
+Only the busiest link counts. A mean over time, `U`, smooths its values: a reply that covers a whole round trip replaces the old value, and a shorter interval changes it in proportion. `U` begins at 1.
+
+Then the window follows:
+
+- If `U` is at or above the target, or if the window has already been raised `max_stage` times in a row, the new window is `Wc` × target / `U` + `ai_bytes`.
+- Otherwise it is `Wc` + `ai_bytes`.
+
+`Wc` is the window that was valid one round trip ago. Every reply changes the window, but `Wc` only once in a round trip. Without this rule, the sender would react several times to the same queue. For `Wc` = 42,500, a target of 0.95 and `U` = 1.2, the window becomes 42,500 × 0.95 / 1.2 + 80 = 33,725 bytes.
+
+The rate is the window divided by `T`. The flow must obey both: it waits the time of a packet at this rate, and it stops when a whole window is under way.
+
+The small amount `ai_bytes` makes flows fair to each other. If a link has `N` flows, the authors recommend at most `W` × (1 − target) / `N`, where `W` is the first window. For 42,500 bytes and 10 flows, this is 212 bytes. In the example, there is only one flow, and `ai_bytes = 1000` brings the end forward to 652 µs.
+
+### Losses
+
+A flow with HPCC repeats lost packets by [Go-back-N](/docs/transport/roce#go-back-n). A NACK carries numbers from the switches like an ACK. A timeout does not change the window. The authors use HPCC together with [PFC](/docs/network/pfc), so that losses are rare.
+
+## Keys
+
+The table `[flow.traffic.hpcc]` holds these keys. Select HPCC with `congestion_control = "hpcc"` in the table for [RoCE](/docs/transport/roce#keys), whose other keys hold too.
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `base_rtt_ns` | ns | required | The round-trip time without queues, `T` | 0 |
+| `target_ppm` | millionths | 950,000 | The target, here 95 % | 0, more than 1,000,000 |
+| `ai_bytes` | bytes | 80 | Added at each step | 0 |
+| `max_stage` | integer | 5 | So many increases by `ai_bytes` alone in a row | 0 |
+| `max_rate_bps` | bit/s | rate of the link of the host | Largest rate; with `base_rtt_ns` it gives the first and largest window | 0 |
+| `min_rate_bps` | bit/s | 100,000,000, or less if the largest rate is lower | Smallest rate | 0, more than `max_rate_bps` |
+| `int_bytes_per_hop` | bytes | 0 | Size of the three numbers in the packet, for each switch | |
+
+`base_rtt_ns` matters. If it is too large, HPCC permits a queue. With 10,000 in the example, up to 57,000 bytes wait. Take the round trip of a full packet and its ACK on the longest path, and count the sending time at every link.
+
+With the default of `int_bytes_per_hop`, the numbers travel for free. The switches of the authors need 8 bytes for each switch.
+
+## What it does not work with
+
+- `window_bytes`, `variable_window` and `recovery = "selective"` are refused, because HPCC has its own window and repeats by Go-back-N.
+- One scenario cannot have HPCC and [selective recovery](/docs/transport/roce#selective-recovery), [NSCC](/docs/transport/nscc), [Swift](/docs/transport/swift) or [Falcon](/docs/transport/falcon), even in different flows.
+- [Spraying](/docs/network/spraying) and [trimming](/docs/network/trimming) are refused.
+- CUDA refuses it in a run that is [divided into partitions](/docs/run/several-gpus).
+
+## Differences from its source
+
+Days computes the algorithm of the paper in the form with one window for the whole path.
+
+- **Whole numbers.** The utilization is a fixed-point number with 32 bits after the point, not a floating-point number. The reports are not rounded, as they are in the 64 bits of a real switch.
+- **The first report after a loss.** In the simulator of the authors, the sender begins its history again if the first packet is lost. In Days, the report in the NACK counts.
+- **A late increase.** When a flow waits for its next packet and a reply raises the rate, the packet still leaves at the old time. In the simulator of the authors, it leaves earlier. The delay is at most `base_rtt_ns`.
+- **`max_stage = 0`**, which the configuration files of the authors use, is refused.
+
+## Source, proof and code
+
+[HPCC paper](https://doi.org/10.1145/3341302.3342085), sections 3.1 and 3.2 and algorithm 1, and the [simulator of the authors](https://github.com/alibaba-edu/High-Precision-Congestion-Control) · `proofs/Proof/Hpcc/` · `executor/src/hpcc.rs`
