@@ -121,7 +121,13 @@ Without `host_links`, the example loses as many packets as without PFC, because 
 - [Link credits](/docs/network/credits), [trimming](/docs/network/trimming) and [adaptive routing](/docs/network/adaptive-routing) are refused.
 - A scenario with an [AICB](/docs/workloads/aicb) or Chakra trace takes PFC from `SimAI.conf` and refuses a `[link]` table.
 
-In a network with a cycle, such as a torus, ports can pause each other in a circle, so that nothing moves any more. Days does not check for this. It simulates the standstill, and the flows stay incomplete.
+In a network with a cycle, such as a torus, ports could pause each other in a circle, so that nothing moves any more. Days looks at the paths of all flows in the scenario, and refuses it if they allow such a circle:
+
+```text
+PFC circular pause dependency rejected by static deadlock scope: […]
+```
+
+The list names the links of the circle, each with its priority. A torus is accepted if the paths of its flows form no circle.
 
 ## Differences from its source
 

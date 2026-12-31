@@ -76,7 +76,7 @@ There are three ways to find the pairs. The last column shows them for the first
 
 With `"Random"`, every host sends at most once and receives at most once if the switches have several hosts. If each switch has only one host, every pair is drawn by itself, and a host can occur more than once. The pairs of a set can change when you add another random set, because all of them take their numbers from one sequence.
 
-The other two take the hosts in the order of their numbers, one flow from each, so `flow_count` cannot be larger than the number of hosts. They need the same number of hosts at every switch. `"SwitchOffsetHalf"` also needs an even number of switches with hosts.
+The other two take the hosts in the order of their numbers, one flow from each, so `flow_count` cannot be larger than the number of hosts. They need the same number of hosts at every switch. `"SwitchOffsetHalf"` also needs an even number of switches with hosts, and `"SameSwitchNext"` at least two hosts at each switch.
 
 ## How much, and when
 

@@ -76,8 +76,8 @@ These keys belong to `[[collective]]` and hold for every operation:
 | Key | Default | Meaning | Refused |
 | --- | --- | --- | --- |
 | `collective_type` | required | The operation and its algorithm | Any other name |
-| `flow_count` | required | Number of hosts that take part | Less than 2 for an all-reduce |
-| `sources` | all hosts | The hosts, in the order of their ranks | Repeated hosts; a length other than `flow_count` |
+| `flow_count` | required | Number of hosts that take part | Less than 2 for a ring or tree all-reduce; other than 2 for `"SendRecv"` |
+| `sources` | all hosts | The hosts, in the order of their ranks | Repeated hosts; an empty list; a length other than `flow_count` |
 | `sinks` | the next one in `sources` | Only for rings: the receiver of each host | Anything but the next one in `sources` |
 | `flow_type` | required | `"TCP"` or `"RoCE"` | `"PacketDistribution"` |
 | `priority` | 0 | Class for [priority flow control](/docs/network/pfc) | More than 7 |
@@ -111,7 +111,7 @@ sinks = [[2, 0], [3, 1]]
 flow_type = "RoCE"
 ```
 
-The other keys are the same, but a set has no name, so nothing can wait for it, and it waits for nothing.
+The groups of a set wait for nothing, and nothing can wait for them, so a set has no `name`, `after` or `stream`. The keys for several rings and for special patterns (`channels`, `chunk`, `tree_channels`, `alltoall`) are missing too. All other keys are the same.
 
 ## Lost packets without a timeout
 
