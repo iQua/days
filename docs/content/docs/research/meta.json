@@ -1,13 +1,6 @@
 {
+  "title": "Is it right?",
   "pages": [
-    "paper-summary",
-    "design",
-    "instantiations",
-    "test-generation"
-  ],
-  "index": "Overview",
-  "paper-summary": "Paper summary",
-  "design": "Trace-certificate checking (design)",
-  "instantiations": "Protocol instantiations",
-  "test-generation": "Semantic coverage & test generation"
+    "instantiations"
+  ]
 }

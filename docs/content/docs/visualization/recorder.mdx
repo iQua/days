@@ -33,7 +33,7 @@ target/release/days-viz serve --live configs/viz/abilene.toml --port 8080 \
 
 Then open [http://127.0.0.1:8079/?demo=recorder](http://127.0.0.1:8079/?demo=recorder) in Chrome, or choose **days-viz serve** in the viewer. Each connection starts a new run, so reload the page to see it again. The server has one client at a time. A short run can be over before the viewer has drawn its first picture.
 
-**You must grant memory.** Observation gets memory only from `--tap-headroom-bytes`, here 16 MiB. Choose a number that is still free after the run itself, its longest queues, the recorder and your other programs. If the option is missing or the number is too small, the run is computed, but nothing is shown or recorded, and the program ends with this message:
+**You must grant memory.** Observation gets memory only from `--tap-headroom-bytes`, here 16 MiB. Choose a number that is still free after the run itself, its longest queues, the recorder and your other programs. If the option is missing or the number is too small, the run is computed, but nothing is shown or recorded. `record --live` then ends with the message below. `serve --live` prints it after `connection closed:` and waits for the next viewer.
 
 ```text
 days-viz: Live tap refused before Start. Reserve ordinary memory, then supply sufficient --tap-headroom-bytes
@@ -154,7 +154,7 @@ The message names the limit. `configs/viz/globe.toml`, for example, takes 4,216 
 days-viz: unsupported offline export: exceeds 4096 rounds or 1048576 link samples
 ```
 
-A [live run](#record-a-live-run) does not have these limits. Links without any delay are refused in both cases, and so are the [scenarios that the viewer does not support](/docs/visualization#what-can-be-recorded).
+A [live run](#record-a-live-run) does not have these limits. The [scenarios that the viewer does not support](/docs/visualization#what-can-be-recorded) are refused in both cases.
 
 ### Rows and groups
 

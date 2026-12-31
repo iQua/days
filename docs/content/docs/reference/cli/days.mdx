@@ -29,7 +29,7 @@ cargo run --release --bin days -- --engine scalar \
 | `metal` | The Metal engine, on a Mac with Apple silicon | `--features metal` |
 | `cuda` | The CUDA engine, on an NVIDIA GPU | `--features cuda`, needs `nvcc` of CUDA 13 |
 
-`days` never chooses an engine for you. What each engine supports is in the [table of engines](/docs/architecture/executor-scope), and what is proved about them in the [overview](/docs/architecture/overview).
+`days` never chooses an engine for you. What each engine supports is in the [table of engines](/docs/architecture/executor-scope), and [Is it right?](/docs/verification) says what is proved about them.
 
 ## Options
 
@@ -49,7 +49,7 @@ error: --workers is a CPU-engine option and does not apply to --engine scalar
 | `--digest text\|parallel\|both` | How to compute the fingerprint, see below. Default `text`. |
 | `--output DIR` | Save the result and a summary in this directory, which is created if needed. See [Saved results](#saved-results). |
 | `--force` | Replace the result files in a directory that is not empty. Other files stay. Needs `--output`. |
-| `--observe full` | Also save every packet and every transition as CSV files. Needs `--output`. Everything stays in memory until the end, so use it for small and medium runs. |
+| `--observe full` | Also save every packet as CSV files and, with `scalar` and `cpu`, also the decisions of queues and protocols (transitions). The GPU engines save only the packets. Needs `--output`. Everything stays in memory until the end, so use it for small and medium runs. |
 | `-q`, `--quiet` | Do not show progress and summary. Errors are still shown. |
 
 **Which fingerprint?** `text` hashes the text form of the result on one core. For a network with 2,048 GPUs this takes about 40 minutes. `parallel` hashes every host, switch, packet and event on all cores, and then the list of these hashes. The two values are different. So compare only runs with the same `--digest` and the same `--observe`. `--output` needs `text` or `both`.
@@ -133,7 +133,7 @@ Without `--output`, nothing is saved. With `--output DIR`, `days` writes two fil
 - **`state.txt`** has the complete result as text, exactly the bytes of which `text` computes the fingerprint. The size is not known before. It can reach about 115 GB for a network with 2,048 GPUs.
 - **`summary.json`** has every printed record in the list `records`, in the same order and with all values as strings. It also has `scenario`, `scenario_sha256` (of the TOML file), `engine`, `options` (the arguments), `git_revision` (of the build, or `null`), `started_unix_ns` and `finished_unix_ns`.
 
-With `--observe full`, CSV files for the packets and transitions are added, and `days` prints their numbers of rows and sizes. With `--repetitions`, all runs are in `summary.json`, and the other files come from the first.
+With `--observe full`, CSV files for the packets are added, with `scalar` and `cpu` also CSV files for the transitions, and `days` prints their numbers of rows and sizes. With `--repetitions`, all runs are in `summary.json`, and the other files come from the first.
 
 [Output files](/docs/reference/output-files) describes every column, with an example in Python. The [Quickstart](/docs/quickstart) compares two saved results with `cmp`.
 

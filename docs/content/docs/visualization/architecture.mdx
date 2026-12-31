@@ -26,7 +26,7 @@ A program such as NetAnim plays back a trace with a time for every packet. This 
 - **If each port were read from time to time**, the picture could show one queue as it is at 90 ns beside another as it is at 20 ns. These two states never exist at the same simulated time.
 - **If the events were sorted first**, the order would be right, but the viewer would have to know that nothing earlier can still come before it draws anything.
 
-Days already has moments at which all of this is settled. When a [round](/docs/architecture/overview) ends, every process has handled all events before the time `H`, and nothing that is still on its way can arrive before `H`. So all queue lengths belong to the same moment, and all counts cover the same interval from `F` to `H`. This is what the viewer shows. It holds for any number of threads and partitions.
+Days already has moments at which all of this is settled. When a [round](/docs/architecture/overview#why-processes-can-run-at-the-same-time) ends, every process has handled all events before the time `H`, and nothing that is still on its way can arrive before `H`. So all queue lengths belong to the same moment, and all counts cover the same interval from `F` to `H`. This is what the viewer shows. It holds for any number of threads and partitions.
 
 **Sampled runs** take such a moment after the first round, then after the next round that ends at least 33 ms later, and at the end. The threads report the bytes sent so far and the present queues. The main thread subtracts what it reported before. Which rounds are sampled depends on the speed of the computer, so two recordings of the same run can differ. The result of the simulation does not.
 

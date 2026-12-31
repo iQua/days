@@ -34,6 +34,8 @@ cargo test -p days-legacy --features test -- --show-output
 cargo test -p days-validation --features test -- --show-output
 ```
 
+Some tests of the package `days` call the LeanGuard checkers and fail if these are not built. Build them once with `bash lean/scripts/build-all-executables.sh`, which needs [Lean](/docs/verification/leanguard).
+
 With `cargo-nextest`, `cargo nextest run` takes the same options for packages and features. Use `--all-features` only on a computer that can build both GPU engines.
 
 ### Tests on a GPU

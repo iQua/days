@@ -1,234 +1,206 @@
 ---
-title: LeanGuard (Design)
-description: Days trace certificates, canonicalization, and replay.
+title: What is proved and checked
+description: Each theorem about Days with its conditions and limits, and how a LeanGuard checker decides about a certificate.
 ---
 
-LeanGuard checks an untrusted CSV certificate against executable Lean semantics. A checker parses
-typed rows, establishes a deterministic order, replays a partial transition function, and prints
-`ACCEPT` or the first `REJECT` diagnostic.
+This page says exactly what is proved about Days and where each proof ends. Its second half explains how the checkers of LeanGuard decide, for readers who want to understand a verdict or write a checker. If you are new to the subject, read [How the proofs work](/docs/how-the-proofs-work) first. To check a run, use the [guide](/docs/verification/leanguard).
 
-## Days certificates
+A **process** on this page is a host or an egress port of a switch. The **image** is the data structure that the scenario compiler makes from your scenario and that every engine runs. It does not change during a run. The protocols are compiled state machines that read it and change the state of the processes. Days is not an actor runtime: a process is a set of data that an engine works on, and not a thread or an object that runs by itself.
 
-Days represents time and protocol state with exact integers. Its certificates use
-the complete canonical `EventKey`:
+## Theorems about the Rust code [#executor-proof-surface]
 
-```text
-(time_ns, event_phase, event_origin_node, event_origin_sequence)
-```
+The proofs in `proofs/` are about the shipped Rust code, which tools translate to Lean. They answer two questions: does the serial engine follow the specifications of the protocols, and does the multicore engine return the same result?
 
-The TCP, Static Priority, AQM, PFC, DRR, WRR, WFQ, and collective checkers canonicalize by this key
-(the collective schema adds an activation ordinal where one executor event produces multiple
-rows). The Days DCQCN checker, `days_dcqcn_check`, instead requires the input to already be in strictly increasing
-`(EventKey, flow_id)` order, so rows of distinct flows may share a key. The RoCE sender log admits no
-duplicate key.
+### The serial engine follows the specifications
 
-The Rust projections live in `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, and
-`executor/src/mechanism_trace.rs`. They serialize the full-observation diagnostic records that
-Scalar and CPU return.
+Take an image that the validator accepted, and a run of the serial engine whose event loop returned without an error. Then the run handles its events in the one order that their keys define, and every protocol step is the step that the specification of its protocol defines for the state before it. The step leaves the protocol in the specified state, creates the specified packets, sends the specified events and cancels the specified timer. For NSCC, Falcon and BBR, this has more conditions, see below.
 
-## Replay contract
-
-A replay-oriented row contains the data its transition rule needs:
-
-- a canonical key and stable entity identifiers;
-- an event kind or transition input;
-- fixed configuration and guard inputs;
-- before/after state or another exact witness of the selected action.
-
-The checker rejects malformed fields, parameter drift, broken state continuity, illegal choices,
-unmatched paired events, arithmetic-domain violations, and a post-state that differs from the
-reference transition.
-
-## Lean targets
-
-`lean/lakefile.lean` defines the Days executables:
-
-| Target | Certificate |
-|---|---|
-| `days_tcp_check` | Days TCP v1 (Reno with NewReno recovery, and CUBIC) |
-| `days_sp_check` | Days Static Priority |
-| `days_mechanisms_check` | Days PFC, DRR, WRR, WFQ or FIFO transitions, TailDrop admission, ECMP path selection, or per-packet spraying (`pfc`, `drr`, `wrr`, `wfq`, `fifo`, `taildrop`, `ecmp`, `spray`); `replay`: witness replay of sources, routes, service, admission, PFC and scheduling, over one run or a chain of checkpoint windows |
-| `days_aqm_check` | Days AQM |
-| `days_dcqcn_check` | Days DCQCN |
-| `days_collective_check` | Days collective progress; `witnesses`: transport replay plus the collective graph rebuilt from the lowering tables |
-| `days_roce_check` | Days RoCE queue pairs with Go-back-N or selective recovery (receiver, sender joined with DCQCN, cross-role); `witnesses`: TCP, DCQCN and RoCE replay from a witness directory |
-| `days_collective_diff` | test only: the collective checker against its retained list-scan reference |
-| `days_aqm_diff` | test only: the Days AQM checker against its retained list-scan reference |
-| `days_witness_schema` | structural check of a witness directory (`run`, `events`, `packets`); no protocol claim |
-
-## Checker cost
-
-A Days trace can have more than 500,000 rows, so the replay passes of the RoCE, DCQCN,
-collective and AQM checkers keep their state in hash maps keyed by flow, queue or stage and do not
-search earlier rows per row: each row looks up its state in constant expected time, or, for the
-collective checker's TCP frontier, in an ordered map (log n). The total is not simply linear in
-the row count, because the work a row does varies: the DCQCN checker steps through every timer
-instant due before a row's bound, and the collective checker walks each row's predecessor lists
-and re-derives each seeded all-to-all's routing matrix, which draws `topk` experts for every token
-of every source. The whole
-checkers are not all linear: the AQM and collective checkers first sort their rows into canonical
-order (n log n). For AQM and collectives,
-CI compares the optimized checkers with test-only list scans on every fixture and on
-generated mutants. See [Continuous integration](/docs/verification/leanguard#continuous-integration).
-
-## Executor proof surface
-
-`lean/DaysExecutor.lean` imports the mechanized executor model, the modules under
-`lean/DaysExecutor/`. It covers the image and transition relations, exact `EventKey` order,
-safe-horizon construction, serial and round execution, and reordering.
-`lean/DaysExecutor/Statements.lean` states the main results.
-`Proofs.lean` exports `remoteLowerBound_proved`, `roundSerializability_proved` and
-the global-horizon corollary `globalTimePrefixCorollary_proved`. The remaining proofs are
-`runComposition_proved` in `RunComposition.lean` and `canonicalSerial_reorder` in
-`IntraRoundReordering.lean`.
+These theorems say it, all in `proofs/Proof/Accept/`:
 
 | Theorem | What it states |
-|---|---|
-| Remote arrival bound | The horizon Rust computes is a valid bound. The image stores an inclusive stop, so the horizon is `min(stop_time_ns + 1, G + L)`, where `G` is the least pending event time over all LPs (the frontier) and `L` the least channel delay. If each event runs at its target, no child precedes its parent and each remote child has a channel that covers it, then for a sequential drain of a round from a post-exchange start, no *remote* event not yet seen at the start can arrive at an LP below that LP's bound, and no envelope in the outboxes after the drain lies below it. Local children, such as a same-time `TxReady`, can lie below the bound; the round drains them in place. |
-| Round serializability | Under the seven replay conditions below, a successful round (including its drain and exchange) has the same result as canonical serial execution of the same events. With one global horizon `H`, the round's events are exactly the events before `H`, less the timers that the round's own feedback cancelled. |
-| Run composition | Under the same conditions, successful rounds from an initial machine through the inclusive stop time have the same result as the canonical serial run to that stop. |
-| Reordering | Under the same conditions, take a canonical serial run and any order of its events that keeps each event after its cause, and keeps the key order at each LP. That order can be executed and has the same result. No premise about commuting steps is needed. A counterexample shows that the key order at an LP is necessary. |
+| --- | --- |
+| `accepted_run` (`Run.lean`) | The calls of the run are the steps of the [model](#theorems-about-the-model), in its order, with the proved bodies of all nine event handlers. |
+| `accepted_on_spec` (`RunOnSpec.lean`) | Every protocol step of a run without Swift and Falcon is the specified one, except the steps of NSCC and BBR. For those, this theorem only says which Rust function made them. |
+| `accepted_swift_on_spec` (`RunOnSpec.lean`) | The same for a run with Swift or Falcon. For the steps of Falcon too, it only says which Rust function made them. |
+| `accepted_nscc_on_spec` (`RunNscc.lean`), `accepted_falcon_on_spec` (`RunFalcon.lean`), `accepted_bbr_on_spec` (`RunBbr.lean`) | The steps of a flow with this protocol are the specified ones. One history of the specification follows the flow through the whole run: the sender, the receiver and the packets on their way. |
+| `accepted_spraying_on_spec` (`SprayOnSpec.lean`) | The path choices of a sprayed run are those of the specification, in all four modes. The mode `feedback` has a limit, see below. |
 
-These theorems concern the transition relation of the model. The proofs in `proofs/` connect it to
-the shipped Rust code, which is extracted to Lean and proved there. Four theorems in
-`proofs/Proof/Accept/` are about a whole run. Take an image that the shipped validator accepted and
-a run of Scalar's event loop that returned without an error.
+Together they cover constant sources; TCP with and without selective acknowledgments; RoCE with both kinds of recovery; every congestion control; collectives with clear-to-send; per-packet spraying and Protective Load Balancing; all five queue disciplines, trimming, and marks on arrival and at departure; PFC and link credits.
 
-| Theorem | What it states |
-|---|---|
-| `accepted_run` (`Run.lean`) | The calls of the run are the steps of the model, in its order, with the proved bodies of all nine event handlers. |
-| `accepted_on_spec` (`RunOnSpec.lean`), for runs without Swift | Every protocol step of the run is the step that the specification of its protocol defines for the state before it. The step leaves the protocol in the specified state, creates the specified packets, sends the specified events and cancels the specified timer. |
-| `accepted_swift_on_spec` (`RunOnSpec.lean`), for runs with Swift | The same. |
-| `accepted_spraying_on_spec` (`SprayOnSpec.lean`) | The path choices of a sprayed run are those of the specification, in all four modes. The mode `feedback` has a limit; see below. |
+Some of these theorems have limits of their own:
 
-For spraying, each call draws exactly for the data packets that it sends for the first time, once
-for each and in the order in which it makes them. In the modes `random`, `permute` and `ecmp` this
-fixes the path of each packet. In the mode `feedback` it fixes the number and the order of the
-draws, and each value is one that the specification gives at the time of the event. It does not fix
-which packet of the call gets which value. The image can start with blocked values, as a checkpoint
-does.
+- **Spraying.** Each call draws exactly for the data packets that it sends for the first time, once for each and in the order in which it makes them. In the modes `random`, `permute` and `ecmp` this fixes the path of each packet. In the mode `feedback` it fixes the number and the order of the draws, and each value is one that the specification gives at the time of the event. It does not fix which packet of the call gets which value. The image can start with blocked values, as a checkpoint does. The validator refuses spraying together with HPCC, and a Swift flow without Protective Load Balancing in a sprayed run. The scenario compiler also refuses spraying together with Falcon and BBR.
+- **NSCC, Falcon and BBR.** Only the three theorems with these names compare the steps of these protocols with a specification. They hold for a flow that has sent nothing when the run starts. For a flow of a checkpoint that has sent before, the theorems `accepted_nscc_with_history`, `accepted_falcon_with_history` and `accepted_bbr_with_history` need its earlier history as a premise, because a checkpoint does not record it.
+- **BBR.** The history ends, and the theorem says nothing after it, if a step reaches one of these limits: the time of the event is above 2<sup>52</sup> ns (52 days), the delivery rate of an ACK is above 2<sup>40</sup> bytes per second (8.8 Tbit/s), the bound of the counters passes 2<sup>57</sup>, the window has 2<sup>30</sup> packets, or one packet needs more than 52 days at the pacing rate. The Rust code does not test these limits and goes on with the same arithmetic.
 
-No protocol specifies the wake-ups and times of a port, the statistics and the records. For these,
-the theorems say that the run is as in the model of the shipped handlers. A few fields of a step
-stay free; `proofs/Proof/Dispatch/ASSUMPTIONS.md` names them.
+What the theorems about the serial engine do not cover:
 
-`proofs/Proof/Dispatch/Lawful.lean` applies the four theorems of the model to such a run. It adds
-that a packet enters service only at a `TxReady` event, that it is the packet which the port's
-discipline names, and that it stays in service until its completion. `EagerStart.lean` in the same
-directory gives a strict-priority port whose result changes if it chooses its next packet before the
-service starts.
+- **Steps without a specification.** No protocol specifies the wake-ups and times of a port, the statistics and the records. For these, the theorems say that the run is as in the model of the shipped handlers. A few fields of a step stay free; `proofs/Proof/Dispatch/ASSUMPTIONS.md` names them.
+- **The last step to the result.** It sorts the records and stores the list of packets.
+- **Diagnostic records** of the schedulers, the ECN queues and the transports, which the model does not have. When the event loop returns, the engine has recorded what the model has recorded: the summary counters and, in Full observation, the packets, the arrivals and the departures.
+- **Some header fields of packets that are left.** A theorem in `proofs/Proof/Dispatch/Residents.lean` is about the packets that a later run needs. The function that lists them at the end of a run gives the packets that the model lists, in the same order, each with the same flow, size, CE bit and kind, as far as the model has kinds. It leaves out the other fields, such as sequence numbers and time stamps.
+- **A run that returns an error.**
+- **Termination.** The theorems start from a run that has returned.
+- **A release build that would fail a debug assertion**, because the translated code has them on.
 
-Together they cover TCP, RoCE, HPCC and Swift, collectives over TCP, RoCE and HPCC, per-packet
-spraying, all five queue disciplines, PFC and credit flow control. When the event loop returns,
-Scalar has recorded what the model has recorded: the summary counters and, in Full observation, the
-packets, the arrivals and the departures. A theorem of its own (`Residents.lean`, also there) is
-about the packets that a later run needs. The function that lists them at the end of a run gives the
-packets that the model lists, in the same order, each with the same flow, size, CE bit and kind, as
-far as the model has kinds. The theorems do not cover:
+### The multicore engine returns the same result
 
-- per-packet spraying together with HPCC or Swift, which the validator refuses;
-- the step that makes the run's result from the final state: it sorts the records and stores the
-  list of packets;
-- the other header fields of the listed packets, such as sequence numbers and time stamps;
-- the diagnostic records of the schedulers, the ECN queues and the transports, which the model does
-  not have;
-- a run that returns an error;
-- a release build that would fail a debug assertion, because the extracted code has them on;
-- termination: the theorems start from a run that has returned.
+Take an image that the validator accepted, a run of the serial engine and a run of the multicore engine, both to the stop time of the image and in Summary mode. If both return without an error, their two results are equal, in each field and in the order of each list. The number of workers and the order in which messages of different threads arrive do not matter.
 
-These four theorems are about Scalar only. They assume the contracts of the event queue's containers and of
-memory. The premises about the image are the results of validator functions that are extracted, for a
-table or for each of its rows. That the validator's loops make each of these calls is read, not
-proved. No premise about the image comes from the scenario compiler alone, so the theorems also cover
-checkpoints and edited images that the validator accepts. `proofs/Proof/Accept/ASSUMPTIONS.md` and
-`proofs/Proof/Dispatch/ASSUMPTIONS.md` list the premises. Three concrete runs meet all
-premises of `accepted_run`. The runs with TCP Reno and HPCC (`hpcc_run`, `HpccRun.lean`) also meet
-those of `accepted_on_spec`, and the run with Swift those of `accepted_swift_on_spec`. Each has two
-steps, with a pair of sorted lists as the event queue. No acknowledgment arrives in the HPCC run, so
-its window does not change.
-
-A fifth theorem, `same_result` in `proofs/Proof/Round/End/Same.lean`, is about the multicore CPU
-engine. Take an image that the validator accepted, a run of Scalar and a run of the CPU engine, both to
-the stop of the image and in Summary mode. If both return without an error, their two `RunResult`s are
-equal, in each field and in the order of each list. The number of workers and the order in which
-messages of different threads arrive do not matter. The theorem does not cover:
+This is `same_result` in `proofs/Proof/Round/End/Same.lean`. It does not cover:
 
 - the result in Full observation;
 - a run that ends before the stop of the image;
 - [partitioned execution](/docs/architecture/partitioning);
 - a run that returns an error, or a release build that would fail a debug assertion;
-- termination: it does not say that the CPU engine returns when Scalar does.
+- termination: it does not say that the multicore engine returns when the serial engine does;
+- the hooks for the live viewer, which the default build does not have.
 
-The channels between the threads, and the code that connects them to the loops of the workers and the
-coordinator, are read, not proved. `proofs/Proof/Round/ASSUMPTIONS.md` lists the premises. No proof
-covers the Metal and CUDA backends; they are tested.
+The channels between the threads, and the code that connects them to the loops of the workers and the coordinator, are read, not proved.
 
-The model includes the transitions the Rust executor takes that change pending events and packet
-state outside ordinary service:
+**No proof covers the Metal and CUDA engines.** They are tested against the serial engine.
 
-- **Timer cancellation.** A feedback event that supersedes an armed TCP or RoCE retransmission
-  timeout removes that timeout from the pending events (the least matching key) and may arm a new
-  one, as Rust cancels and re-arms. An imported timeout that no sender arms is kept.
-- **ECN marking.** A packet's identity (its attempt, flow, size and kind) is separate from its
-  CE bit. CE can be set only when a switch admits a data packet, it stays with the live copy of the
-  packet, and a retransmission keeps its own identity.
-- **Out-of-band children.** PFC PAUSE and RESUME frames and stage notifies are typed separately
-  from service children: at most one per dispatch, delivered after the exact lane delay. The model
-  lets the egress LPs of one physical switch share a reverse link, as PFC controllers do.
+### What these theorems assume
 
-What the proof establishes, and what it does not:
+- **The checks of the validator.** The premises about the image are the results of validator functions that are translated, for a table or for each of its rows. That the loops of the validator make each of these calls is read, not proved.
+- **One fact from the compiler.** With per-packet spraying or Protective Load Balancing, a flow also has a fixed return path. The theorems assume that it is the first path of the fabric, as the scenario compiler sets it. The validator checks this for the forward path only. No other premise about the image comes only from the compiler. So the theorems also cover checkpoints and edited images that the validator accepts, as long as these return paths are unchanged.
+- **Library code.** The containers of the event queue and the memory have contracts, which are assumed.
 
-- **It is about modelled handlers.** The round and run proofs assume seven replay conditions:
-  unique LP identifiers, a well-formed descriptor oracle, deterministic transitions, children with
-  valid roles and targets, children whose keys follow their parent's, coherent descriptor effects,
-  and observations keyed by their event. The theorems prove that two schedules of the modelled
-  transition relation agree. That the Rust handlers implement this relation is a separate result,
-  `accepted_run`, with the limits above. That the CPU backend returns the result of Scalar is
-  `same_result`, also with the limits above. No proof covers the Metal or CUDA backend. The byte-identity tests compare each backend with Scalar, and the
-  LeanGuard certificates check Scalar traces against separate protocol semantics.
-- **The compared result is a projection.** It covers each LP's modelled state, its descriptor
-  store, and six fields of `RunResult`: the summary, resident packets, observed packets, departures,
-  arrivals and pending events. It does not cover the diagnostic planes (the TCP, AQM and mechanism
-  records), the byte encoding of a result, or the reconstruction of a checkpoint.
-- **Resident packets follow Scalar.** Both schedules export resident packets by Scalar's rule;
-  Scalar is the oracle. The proof about the model does not show that another backend exports the same
-  resident packets, or that a saved state can be loaded again. For the CPU backend, `same_result`
-  shows that the resident packets are the same, within its limits.
+Three files list the premises: `ASSUMPTIONS.md` in `proofs/Proof/Accept/`, `proofs/Proof/Dispatch/` and `proofs/Proof/Round/`. The event queue (`proofs/Proof/Fel/`) and the handlers of a worker (`proofs/Proof/Local/`) have such files of their own. [`proofs/THREAT_MODEL.md`](https://github.com/iQua/days/blob/main/proofs/THREAT_MODEL.md) lists what has to be trusted.
 
-`lean/scripts/audit-days-executor-axioms.sh` checks the proof tree. It rejects `sorry`, `admit` and
-`native_decide` and project axioms, requires every module under `lean/DaysExecutor/` to be
-imported, and prints every non-private theorem with the axioms it depends on. Every audited
-declaration may use only Lean's three standard axioms, `propext`, `Classical.choice` and
-`Quot.sound`. After `lake build DaysExecutor`, run it from the repository root:
+Can the premises be met at all? Concrete runs show it. Runs with TCP Reno (`reno_run`) and HPCC (`hpcc_run`) meet all premises of `accepted_run` and `accepted_on_spec`, and a run with Swift (`swift_run`) those of `accepted_run` and `accepted_swift_on_spec`. Each has two steps, with a pair of sorted lists as the event queue. No acknowledgment arrives in the HPCC run, so its window does not change. Longer runs with NSCC, Falcon and BBR, each with a loss or a trimmed packet, go on until no event is left. For `same_result` there is a run with TCP Reno, `reno_same`.
+
+## Theorems about the model
+
+Why may an engine run many processes at the same time? Four theorems in `lean/DaysExecutor/` answer this for a model of an engine: events with their keys, processes, and rounds that end at a safe horizon. They are not about Rust code. `accepted_run` connects them to it: a run of the serial engine is an execution of this model.
+
+| Theorem | In words | What it states |
+| --- | --- | --- |
+| Remote arrival bound, `remoteLowerBound_proved` | No event of a round can reach another process before the horizon. | The horizon that the Rust code computes is a valid bound. The image stores an inclusive stop, so the horizon is `min(stop_time_ns + 1, G + L)`, where `G` is the least pending event time over all processes and `L` the least channel delay. If each event runs at its target, no child precedes its parent and each remote child has a channel that covers it, then for a sequential drain of a round from a start after an exchange, no *remote* event not yet seen at the start can arrive at a process below its bound, and no message that waits after the drain lies below it. Local children, such as a same-time `TxReady`, can lie below the bound; the round handles them in place. |
+| Round serializability, `roundSerializability_proved` | A round has the same result as its events one after another. | Under the seven conditions below, a successful round, with its exchange, has the same result as canonical serial execution of the same events. With one global horizon `H`, the events of the round are exactly the events before `H`, less the timers that its own feedback cancelled (`globalTimePrefixCorollary_proved`). |
+| Run composition, `runComposition_proved` | All rounds together have the result of the serial run. | Under the same conditions, successful rounds from an initial machine through the inclusive stop time have the same result as the canonical serial run to that stop. |
+| Reordering, `canonicalSerial_reorder` | Events of different processes can change places. | Under the same conditions, take a canonical serial run and any order of its events that keeps each event after its cause, and keeps the key order at each process. That order can be executed and has the same result. No premise about commuting steps is needed. A counterexample shows that the key order at a process is necessary. |
+
+"Canonical serial execution" handles the pending event with the least key, again and again. The seven conditions are: unique identifiers of the processes, a well-formed table of packet descriptors, deterministic transitions, children with valid roles and targets, children whose keys follow their parent's, coherent effects on the descriptors, and observations keyed by their event.
+
+For a run of the serial engine, `proofs/Proof/Dispatch/Lawful.lean` applies the four theorems. It adds that a packet enters service only at a `TxReady` event, that it is the packet which the port's discipline names, and that it stays in service until its completion. Why must a port wait with its choice? `EagerStart.lean` in the same folder has a strict-priority port whose result changes if it chooses its next packet before the service starts.
+
+### Steps that change more than one queue
+
+The model also has the transitions that change pending events and packets outside of ordinary service:
+
+- **Cancelled timers.** A feedback event that replaces a running retransmission timer of TCP or RoCE removes that timeout from the pending events (the least matching key) and may start a new one, as the Rust code does. A timeout in a checkpoint that no sender has started is kept.
+- **ECN marks.** The identity of a packet (its attempt, flow, size and kind) is separate from its CE bit. A new mark comes from a switch that admits a data packet, or that starts to send one if the port marks at departure. The answer of a DCTCP receiver can repeat a mark. The bit stays with the live copy of the packet, and a retransmission has an identity of its own.
+- **Trimming.** A switch can cut a data packet to a header. This is the only change of the size and kind of a packet.
+- **Control messages.** PFC frames and messages inside a server do not wait in a queue for service. There is at most one for each handled event, delivered after the exact delay of its link. The ports of one switch can share a reverse link, as PFC controllers do.
+
+### Limits of the model
+
+- **What is compared.** Two results are equal if they agree in the modelled state of each process, its table of descriptors, and six fields of a `RunResult`: the summary, resident packets, observed packets, departures, arrivals and pending events. The diagnostic records of TCP, ECN and the other mechanisms, the bytes of a result, and the reconstruction of a checkpoint are not compared.
+- **Resident packets,** the packets that a later run needs, are listed by the rule of the serial engine. The model does not show that another engine lists the same ones, or that a saved state can be loaded again. For the multicore engine, `same_result` shows it within its limits.
+
+### Check these theorems
+
+`lean/scripts/audit-days-executor-axioms.sh` builds and checks the proofs about the model. Run it from the root of the repository:
 
 ```bash
 bash lean/scripts/audit-days-executor-axioms.sh
 ```
 
-The Lean 4.36 audit includes compiler-generated declarations in the following counts.
+It rejects `sorry`, `admit`, `native_decide` and axioms of the project, and requires that every module under `lean/DaysExecutor/` is imported. It prints every theorem that is not private with the axioms on which it depends. Only Lean's three standard axioms are allowed: `propext`, `Classical.choice` and `Quot.sound`. A successful audit ends with a line that starts with `PASS audited_declarations=`. The proofs about the Rust code have their own check, see [Check it yourself](/docs/how-the-proofs-work#check-it-yourself).
+
+## How LeanGuard decides
+
+A proof is about code. A certificate checker is about one recorded sequence of steps: it replays the rows that a run has written and compares them with a reference model in Lean. The simulator is the untrusted part, and the checker is the trusted one. So you do not have to verify the code of the simulator to believe a verdict, but the verdict is only about what the certificate contains.
+
+### What a row contains
+
+A step of a protocol writes one row, with all that its rule needs:
+
+- **When and where:** the key of the event, and stable numbers for the host, queue or flow.
+- **What happened:** the kind of the event, which selects the rule.
+- **Inputs:** the configuration, and the values that the rule compares with a threshold.
+- **The result:** the state before and after the step, or another exact witness of the choice that was made.
+
+The [trace schema](/docs/reference/traces/schema) has the conventions for keys and numbers.
+
+### The order of the rows
+
+Rows can be written in another order than the events had. The order that counts is that of the complete event key:
 
 ```text
-PASS forbidden-token scan
-MODULE_COUNT modules=34
-ROOT_COUNT root=DaysExecutor.remoteLowerBound_proved declarations=581
-ROOT_COUNT root=DaysExecutor.roundSerializability_proved declarations=849
-ROOT_COUNT root=DaysExecutor.runComposition_proved declarations=877
-ROOT_COUNT root=DaysExecutor.canonicalSerial_reorder declarations=772
-ROOT_UNION declarations=1009
-KIND_COUNTS theorem=893 def=1269 inductive=59 constructor=102 recursor=59 axiom=0 opaque=0 quotient=0 missing=0
-THEOREM_ROOT_COUNT roots=810
-AXIOM_UNION [propext, Classical.choice, Quot.sound]
-PASS audited_declarations=2382
+(time_ns, event_phase, event_origin_node, event_origin_sequence)
 ```
 
-This proof surface and trace replay answer different questions: the former reasons about the
-executor model, while a certificate checker validates one concrete observed transition sequence.
+| Checker | Rows out of order |
+| --- | --- |
+| Strict priority, ECN, PFC, DRR, WRR, WFQ, FIFO, collectives | It sorts them first and rejects a duplicate key. In a collective certificate, one event can write several rows, so a second number tells them apart. |
+| DCQCN | It rejects them. The rows must be in strictly increasing order of `(EventKey, flow_id)`, so rows of different flows may share a key. |
+| TCP, RoCE, TailDrop | It rejects them, and a duplicate key too. |
+| ECMP | It rejects them, and a duplicate key too, among the rows of the same kind. |
+| PLB | The file has the time and not the whole key. The checker rejects a row that is earlier than the one before it of the same flow, and a packet that is sent twice. |
 
-## Adding a checker
+### What a checker tests
 
-1. Define a stable row schema and its canonical key.
-2. State whether the checker sorts rows or requires canonical input order.
-3. Implement parsing, domain checks, continuity, and the executable transition rule, with replay state keyed by entity rather than searched per row.
-4. Project the required record from the matching Rust transition point.
-5. Add positive, mutation-rejection, duplicate-key, and numeric-boundary fixtures.
-6. Register the executable in `lean/lakefile.lean`.
+It reads the rows and keeps their line numbers for its messages, brings them into order, applies the rule of the protocol to each, and prints `ACCEPT`, or `REJECT` with the first row that fails. It rejects malformed fields, a configuration that changes during the run, a state that does not continue the one before, choices that the rule does not allow, paired events without a partner, numbers out of range, and a state after the step that differs from that of the reference.
+
+The same kinds of tests return in every protocol:
+
+| Test | Meaning |
+| --- | --- |
+| Fixed configuration | The parameters of a queue or flow are noted at first use; a later difference is rejected. |
+| Time goes forward | Time never decreases at one component. |
+| Pairs | A send has its receipt, and a packet that enters a queue leaves it. |
+| Gates | An interval, a pause or a phase must be over before the next step. |
+| Accounts | Counters never become negative, and nothing appears or disappears. |
+| Equal state | The state after a step is computed again and compared with the recorded one. |
+
+### The programs
+
+`lean/lakefile.lean` defines them:
+
+| Program | Certificate |
+| --- | --- |
+| `days_tcp_check` | TCP Reno with NewReno recovery, and CUBIC |
+| `days_sp_check` | Strict priority |
+| `days_mechanisms_check` | One mechanism by name: `pfc`, `drr`, `wrr`, `wfq`, `fifo`, `taildrop`, `ecmp` (path selection), `spray` (per-packet spraying) or `plb` (Protective Load Balancing). With `replay`: sources, routes, service, admission, PFC and scheduling from producer witnesses, over one run or a chain of checkpoint windows |
+| `days_aqm_check` | ECN marking |
+| `days_dcqcn_check` | DCQCN |
+| `days_collective_check` | Progress of collectives. With `witnesses`: replay of the transport, and the graph of the collective rebuilt from the tables of the compiler |
+| `days_roce_check` | RoCE with Go-back-N or selective recovery: receiver, sender joined with DCQCN, and both together. With `witnesses`: TCP, DCQCN and RoCE from a witness folder |
+| `days_witness_schema` | Structure of a witness folder (`run`, `events`, `packets`); no statement about a protocol |
+| `days_collective_diff`, `days_aqm_diff` | Only for tests: the checker against a slower reference that searches lists |
+
+[Coverage by mechanism](/docs/verification/leanguard#coverage-by-mechanism) says what each checker examines and leaves out.
+
+### What a check costs
+
+A certificate can have more than 500,000 rows. The RoCE, DCQCN, collective and ECN checkers therefore keep their state in hash maps keyed by flow, queue or stage, and do not search earlier rows. Each row finds its state in constant expected time, or, for the TCP frontier of the collective checker, in an ordered map in logarithmic time.
+
+The total is still not simply linear in the number of rows:
+
+- The ECN and collective checkers sort their rows first, which takes *n* log *n* steps.
+- The DCQCN checker steps through every timer instant that is due before a row's bound.
+- The collective checker walks through the predecessors of each row, and derives the routing matrix of each seeded all-to-all again, with `topk` experts for every token of every source.
+
+CI compares the ECN and collective checkers with the slower references on every fixture and on generated mutants, see [Continuous integration](/docs/verification/leanguard#continuous-integration).
+
+### Add a checker
+
+1. Define the columns of a row and its key.
+2. Say whether the checker sorts the rows or requires them in order.
+3. Implement the parser, the ranges, the continuity of states and the rule of the protocol. Keep the state in a map by flow or queue; do not search earlier rows for each row.
+4. Write the record in the Rust code at the place where the step happens.
+5. Add fixtures that must be accepted, and changed ones that must be rejected, also with duplicate keys and with numbers at their limits.
+6. Register the program in `lean/lakefile.lean`.
+
+## Where this is in the code
+
+| Part | File or folder |
+| --- | --- |
+| Theorems about whole runs of the serial engine | `proofs/Proof/Accept/`, `proofs/Proof/Dispatch/` |
+| Theorem about the multicore engine | `proofs/Proof/Round/`, `proofs/Proof/Local/` |
+| Theorems about the model | `lean/DaysExecutor/`; statements in `Statements.lean`, proofs in `Proofs.lean`, `RunComposition.lean`, `IntraRoundReordering.lean` |
+| Keys and rounds in Rust | `executor/src/event.rs`, `executor/src/safe_horizon.rs`; `run_scalar_rounds` there runs the rounds on one thread |
+| Checkers | `lean/LeanGuard/Days/` |
+| Writers of the certificates. The library can write them from both CPU engines; `leanguard-run` uses the serial one | `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, `executor/src/mechanism_trace.rs`; for tail drop and ECMP `executor/src/certificate_capture.rs`, for PLB `src/bin/leanguard-run/plb.rs` |

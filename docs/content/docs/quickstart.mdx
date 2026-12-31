@@ -32,7 +32,7 @@ Running to 1.152ms
 ```
 
 - `Lowered` means that Days compiled the scenario. Each cable counts as two directed links.
-- `certified lookahead` is the least time that anything needs from one host or port to the next. Here it is 1,000 ns of propagation plus 1 ns to send the smallest packet. The other engines need this number to [work in parallel](/docs/architecture/overview).
+- `certified lookahead` is the least time that anything needs from one host or port to the next. Here it is 1,000 ns of propagation plus 1 ns to send the smallest packet. The other engines need this number to [work in parallel](/docs/architecture/overview#why-processes-can-run-at-the-same-time).
 - `1.152ms` is the simulated time at which the run stops.
 
 In a terminal, a bar then shows how far the run is: percentage, simulated time, simulated seconds per second of your time, events per second, and the time that is left. This network is finished before you see much of it.
@@ -73,7 +73,7 @@ target/release/days "$scenario" --engine cpu --workers 2 --output results/cpu
 cmp results/scalar/state.txt results/cpu/state.txt
 ```
 
-`cpu` is the multicore engine, here with two threads. Without `--workers` it takes one thread for each physical core that it may use. `cmp` prints nothing and ends with status 0, because the two files are identical. [Architectural design](/docs/architecture/overview) explains why, and says for which runs this is proved.
+`cpu` is the multicore engine, here with two threads. Without `--workers` it takes one thread for each physical core that it may use. `cmp` prints nothing and ends with status 0, because the two files are identical. [Architectural design](/docs/architecture/overview#why-the-results-are-equal) explains why, and says for which runs this is proved.
 
 `state.txt` has exactly the bytes from which Days computed the fingerprint. `summary.json` also has the settings, the hash of the scenario file and the times. To write into a directory that is not empty, add `--force`. Before you save a large run, check the free space: the state of a network with 2,048 GPUs can take about 115 GB.
 

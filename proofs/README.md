@@ -42,15 +42,26 @@ image that the shipped validator accepted
   observation, the packets, the departures and the arrivals.
   `whole_run` ([WholeRun](Proof/Dispatch/WholeRun.lean)) says the same from
   the single premises in place of `Accepted`.
-- **Protocols.** `accepted_on_spec` is about runs without Swift, and
-  `accepted_swift_on_spec` about runs with Swift. Every protocol step of the
-  run is the step that the specification of its protocol defines for the state
-  before it. The step leaves the protocol in the specified state, creates the
-  specified packets, sends the specified events and cancels the specified
-  timer. There is no list of exceptions. Each step has at least one row in
-  [OnSpec](Proof/Dispatch/OnSpec.lean) or, with Swift, in
-  [SwiftOnSpec](Proof/Dispatch/OnSpec/SwiftRun.lean). We did not prove that it
-  has only one.
+- **Protocols.** `accepted_on_spec` is about runs without Swift and Falcon, and
+  `accepted_swift_on_spec` about runs with one of them. Every protocol step of
+  the run is the step that the specification of its protocol defines for the
+  state before it. The step leaves the protocol in the specified state, creates
+  the specified packets, sends the specified events and cancels the specified
+  timer. The steps of NSCC, Falcon and BBR are the exception: for them, these
+  two theorems only name the extracted Rust function that ran. Each step has at
+  least one row in [OnSpec](Proof/Dispatch/OnSpec.lean) or, with Swift or
+  Falcon, in [SwiftOnSpec](Proof/Dispatch/OnSpec/SwiftRun.lean). We did not
+  prove that it has only one.
+- **NSCC, Falcon and BBR.** `accepted_nscc_on_spec`
+  ([RunNscc](Proof/Accept/RunNscc.lean)), `accepted_falcon_on_spec`
+  ([RunFalcon](Proof/Accept/RunFalcon.lean)) and `accepted_bbr_on_spec`
+  ([RunBbr](Proof/Accept/RunBbr.lean)) compare the steps of these protocols with
+  their specifications, for a flow that has sent nothing when the run starts.
+  One history of the specification follows the flow through the run. For BBR it
+  ends at the limits that the [ledger](Proof/Accept/ASSUMPTIONS.md) names. For a
+  saved flow that has sent before, `accepted_nscc_with_history`,
+  `accepted_falcon_with_history` and `accepted_bbr_with_history` take its
+  earlier history as a premise.
 - **Spraying.** `accepted_spraying_on_spec`
   ([SprayOnSpec](Proof/Accept/SprayOnSpec.lean)) is about the path choices of a
   sprayed run, in all four modes. Each call draws exactly for the data packets
@@ -60,7 +71,9 @@ image that the shipped validator accepted
   the draws, and each value is one that the specification gives at the time of
   the event. It does not fix which packet of the call gets which value. The
   image can start with blocked values, as a checkpoint does.
-  The validator refuses spraying together with HPCC or Swift.
+  The validator refuses spraying together with HPCC, and a Swift flow
+  without PLB in a sprayed run. The scenario compiler also refuses spraying
+  together with Falcon and BBR.
 
 The theorems do not say everything about a run:
 
@@ -82,9 +95,12 @@ The theorems do not say everything about a run:
 `Accepted` lists what the validator checked. Each of its fields has the returns
 of extracted checks, for a table or for each of its rows. That the loops
 of `validate.rs` make each call for each row is read, not proved. No field
-states a comparison that stands only in this text, and no field comes from the
-scenario compiler alone, so the theorems also cover checkpoints and edited
-images that the validator accepts. The other premises are
+states a comparison that stands only in this text. One field comes from the
+scenario compiler alone: in an image with a spray plan (per-packet spraying or
+PLB), the fixed return route of each flow is the one of rank zero
+(`SprayRows.back`). The validator checks this for the forward route only. So the
+theorems also cover checkpoints and edited images that the validator accepts, as
+long as these return routes are unchanged. The other premises are
 about the driver and its tables, which are reviewed, and about the containers of
 the event queue and the memory, which are contracts. The ledgers of
 [Accept](Proof/Accept/ASSUMPTIONS.md) and

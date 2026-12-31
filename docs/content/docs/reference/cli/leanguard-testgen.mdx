@@ -1,24 +1,80 @@
 ---
 title: leanguard-testgen
-description: Coverage-guided test generation on top of leanguard-run (fuzz, minimize, campaign).
+description: Generate many small scenarios, run each with the LeanGuard checkers, and keep those that reach a new rule or fail.
 ---
 
-`leanguard-testgen` drives the coverage-guided test generation pipeline on top of `leanguard-run`.
+[LeanGuard](/docs/verification) checks one run. A rule that this run does not use is not tested. `leanguard-testgen` changes given scenarios at random or towards a goal, runs each with [`leanguard-run`](/docs/reference/cli/leanguard-run), and records which cases of the protocol rules have been reached. If a checker rejects a run, it can make the scenario smaller and keep the failure.
 
-Supported campaign protocols are `dcqcn`, `aqm`, `pfc`, `drr`, `wfq`, `wrr`, `tcp`, `cubic`,
-and `sp`.
+It works for nine protocols:
 
-Source: `src/bin/leanguard-testgen.rs`
+| Name | Protocol | Checker | Trace file |
+| --- | --- | --- | --- |
+| `dcqcn` | DCQCN | `days_dcqcn_check` | `dcqcn_events.csv` |
+| `aqm` | ECN marking | `days_aqm_check` | `aqm_events.csv` |
+| `pfc` | Priority flow control | `days_mechanisms_check pfc` | `pfc_events.csv` |
+| `sp` | Strict priority | `days_sp_check` | `sp_events.csv` |
+| `drr` | Deficit round robin | `days_mechanisms_check drr` | `drr_events.csv` |
+| `wrr` | Weighted round robin | `days_mechanisms_check wrr` | `wrr_events.csv` |
+| `wfq` | Weighted fair queueing | `days_mechanisms_check wfq` | `wfq_events.csv` |
+| `tcp` | TCP Reno and CUBIC | `days_tcp_check` | `tcp_events.csv` |
+| `cubic` | TCP CUBIC only | `days_tcp_check` | `tcp_events.csv` |
 
-## Top-level options
+## First campaign
 
-- `--engine days` (the default), forwarded to `leanguard-run`
-- `--corpus-root <dir>` (default: `leanguard_corpus`)
-- `--checker-dir <dir>` (default: `lean/.lake/build/bin`)
-- `--leanguard-run <path>` (optional)
-  - If omitted, `leanguard-testgen` will try to execute `leanguard-run` (either as a sibling binary or via `$PATH`).
+Build the checkers and `leanguard-run`, copy the seeds of the repository into a corpus, and start a campaign of 20 cases:
 
-## Subcommands
+```bash
+bash lean/scripts/build-all-executables.sh
+cargo build --bin leanguard-run
+cargo run --bin leanguard-testgen -- seed-index configs/leanguard/testgen
+cargo run --bin leanguard-testgen -- campaign \
+  --protocol drr --budget 20 --rng-seed 1
+```
+
+The last command prints a summary in JSON to standard output. Its first lines are:
+
+```json
+{
+  "engine": "days",
+  "protocol": "drr",
+  "budget": 20,
+  "attempted": 20,
+  "accepted": 20,
+  "rejected": 0,
+  "errors": 0,
+  "lowering_failures": 0,
+```
+
+`lowering_failures` counts the changed scenarios that did not compile. Then come all cases of the rules that were reached (`coverage_union`), those of this protocol (`protocol_coverpoints_hit`) and their possible number (`protocol_coverpoints_total`). This campaign reaches all ten for deficit round robin. Errors go to standard error, with an exit code that is not zero.
+
+Build `leanguard-run` and the checkers from the same checkout. If a protocol rule has changed between the two, the checker rejects runs that are right.
+
+## What is covered
+
+Coverage here is about the rules of the protocol, not about lines of the simulator. While a checker replays a run, it notes the **coverpoints** that it passes. Examples are:
+
+- **Kinds of events:** an enqueue, a start of service, a timer.
+- **Branches of a rule:** a gate was open or closed, a threshold was crossed or not, a rate was held at its minimum (`rate_clamped_min`).
+- **Limits of numbers:** a queue exactly at its lower marking threshold (`at_kmin_ramp_boundary`).
+
+The names for each protocol are the lists `DAYS_*_COVERPOINTS` in `src/utils/testgen.rs`. Each case goes through these steps:
+
+1. Take a seed, a scenario that is written by hand or known from an earlier failure.
+2. Change it.
+3. Run it. The serial engine writes the certificates.
+4. Let the checkers decide and report their coverpoints.
+5. Store the case, accepted or rejected.
+
+## Global options
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--corpus-root <dir>` | `leanguard_corpus` | Folder for seeds and cases |
+| `--checker-dir <dir>` | `lean/.lake/build/bin` | Folder with the checkers |
+| `--leanguard-run <path>` | the program beside `leanguard-testgen`, or in `$PATH` | Which `leanguard-run` to use |
+| `--engine days` | `days` | Passed on to `leanguard-run`. `legacy` is for the [retired engine](/docs/legacy), as are `--legacy-runner <path>` and `--allow-nondeterministic` |
+
+## Commands
 
 ### `seed-index`
 
@@ -26,7 +82,7 @@ Source: `src/bin/leanguard-testgen.rs`
 cargo run --bin leanguard-testgen -- seed-index <seeds_src>
 ```
 
-Build an index of seed configs.
+Copies all scenarios of a folder into the corpus and notes which protocols each one uses. The other commands need this first. `configs/leanguard/testgen` has small seeds for all nine protocols.
 
 ### `fuzz`
 
@@ -34,47 +90,7 @@ Build an index of seed configs.
 cargo run --bin leanguard-testgen -- fuzz --budget <N> [--rng-seed <u64>]
 ```
 
-Run random mutations for a fixed budget.
-
-### `replay`
-
-```bash
-cargo run --bin leanguard-testgen -- replay <case_dir>
-```
-
-Re-run a saved failing (or interesting) case directory. Replay deletes and recreates the case's
-`logs/` directory before it calls `leanguard-run`, because the runner refuses a non-empty
-`log_path`.
-
-### `minimize`
-
-```bash
-cargo run --bin leanguard-testgen -- minimize <case_dir> [--max-iters 25]
-```
-
-Attempt to shrink a failing case while preserving the failure (delta debugging over scenario mutations).
-
-`minimize` first reruns the case in a fresh scratch directory.
-
-- If the rerun accepts, `minimize` stops with an error (`Case is already accepted; minimize
-  expects a failing case.`) and a nonzero exit code.
-- Otherwise the target is the rerun's first checker result that is not an acceptance. It must be
-  a rejection (exit code 1 from the checker), with a nonempty checker name and some output; a
-  simulator failure, a checker error or a missing checker gives no target. With no target,
-  `minimize` makes no change and reports `skip_reason = "Baseline did not reproduce a checker
-  rejection"`.
-- If the case directory holds a saved `run_summary.json`, the same target rule is applied to it:
-  its simulation must have succeeded (or it must be a check-only summary), and its first checker
-  result other than an acceptance must itself be a rejection equal to the rerun's target. A saved
-  summary whose first non-acceptance is a checker error, even if a matching rejection follows, or
-  that has no target at all, makes `minimize` change nothing and report `skip_reason = "Baseline
-  does not match a saved checker rejection"`. A saved file that is not valid JSON is an error.
-
-Two rejections are equal when the checker name and both standard output and standard error,
-each trimmed of surrounding whitespace, are equal, so the line number in the message must match.
-Each shrunk candidate runs in its own scratch directory and is kept only if it gives the same
-rejection; a candidate that fails differently, accepts, or produces no trace is discarded. The
-first change that is kept saves the original configuration as `config.orig.toml`.
+Runs `N` random changes of random seeds, for any protocol. Without `--rng-seed`, the clock gives the seed.
 
 ### `campaign`
 
@@ -90,33 +106,58 @@ cargo run --bin leanguard-testgen -- campaign \
   [--use-trace-signature]
 ```
 
-Run a full generation campaign for a protocol. Passing `--goal <coverpoint>`
-and `--max-calibration-iters <N>` enables goal-directed calibration for `dcqcn` (45-column
-`dcqcn_events.csv`) and `aqm` (19-column `aqm_events.csv`): when an accepted case misses a target
-coverpoint, the generator derives steering features from the emitted trace and applies up to `N`
-Days-valid mutations (`CalibrationStep`) toward the uncovered condition.
+Runs `N` cases for one protocol, from the seeds that use it.
 
-The command prints JSON summaries to stdout (or errors to stderr with a non-zero exit code).
+| Option | Meaning |
+| --- | --- |
+| `--goal` | One or more coverpoints, separated by commas, that the cases should reach |
+| `--max-calibration-iters` | How often a case that misses the goal may be changed again; default `0`. Only for `dcqcn` and `aqm` |
+| `--seed-filter` | Use only the seeds with this text in their name, path or tags; several texts, separated by commas, must all match |
+| `--dry-run` | Print the planned cases and their changes, and run nothing |
+| `--use-trace-signature` | Compare runs by the sequence of kinds in their trace files instead of by coverpoints |
 
-## Coverage and verdicts
+With a goal and calibration, the generator reads the trace of an accepted case that misses a coverpoint (45 columns in `dcqcn_events.csv`, 19 in `aqm_events.csv`). It derives from it how to change the scenario, and applies up to `N` valid changes (`CalibrationStep`) towards the missing condition.
 
-`fuzz`, `campaign`, `replay` and `minimize` call `leanguard-run` with `--engine days` and
-`--coverage`, unless a campaign is run with `--use-trace-signature`. A case counts as accepted only
-when the simulator succeeded, at least one trace was checked, every checker accepted, and, with
-coverage, every coverage-supporting checker reported at least one coverpoint. An accepted campaign
-case must also include its protocol's expected checker among those that ran (`Missing campaign
-checker: ...` otherwise), with or without `--use-trace-signature`. Each
-protocol maps via the Days protocol registry (`DAYS_PROTOCOL_REGISTRY`) to its checker executable,
-subcommand, trace file, seed tags, and coverpoint catalog; `fuzz` and `campaign` summaries report
-`lowering_failures` and `coverage_union` (plus `protocol_coverpoints_hit` /
-`protocol_coverpoints_total` for campaigns). `replay` reruns a case with the protocol and coverage
-mode it was saved with, and a failed replay replaces the case's earlier acceptance records.
+### `replay`
 
-## Corpus layout and artifacts
+```bash
+cargo run --bin leanguard-testgen -- replay <case_dir>
+```
 
-By default, `leanguard-testgen` writes a persistent corpus under `--corpus-root` (default: `leanguard_corpus/`).
+Runs a stored case again, with the protocol and the kind of coverage with which it was saved. It deletes the `logs/` folder of the case first, because `leanguard-run` refuses a `log_path` that is not empty. If the case fails now, the records of its earlier acceptance are replaced.
 
-Typical directory layout:
+### `minimize`
+
+```bash
+cargo run --bin leanguard-testgen -- minimize <case_dir> [--max-iters 25]
+```
+
+Makes a rejected case smaller and keeps the rejection. It tries a shorter duration, fewer flows, less traffic and narrower ranges of random values.
+
+`minimize` first runs the case again in a new folder:
+
+- If the run is accepted, `minimize` stops with an error (`Case is already accepted; minimize expects a failing case.`) and an exit code that is not zero.
+- Otherwise the target is the first checker result of this run that is not an acceptance. It must be a rejection (exit code 1 from the checker) with the name of the checker and some output. A failure of the simulator, an error of a checker or a missing checker gives no target. Then `minimize` changes nothing and reports `skip_reason = "Baseline did not reproduce a checker rejection"`.
+- If the case has a saved `run_summary.json`, the same rule is applied to it. Its simulation must have succeeded, or it must be a summary of a check without simulation, and its first result other than an acceptance must be a rejection equal to the target. Otherwise, also if a matching rejection follows after a checker error, `minimize` changes nothing and reports `skip_reason = "Baseline does not match a saved checker rejection"`. A saved file that is not valid JSON is an error.
+
+Two rejections are equal if the name of the checker, its standard output and its standard error are equal, without spaces at both ends. So the line number in the message must match too.
+
+Each smaller scenario runs in a folder of its own and is kept only if it gives the same rejection. One that fails in another way, is accepted or writes no trace is dropped. With the first change that is kept, the original scenario is saved as `config.orig.toml`.
+
+## When a case is accepted
+
+`fuzz`, `campaign`, `replay` and `minimize` call `leanguard-run` with `--engine days` and, unless a campaign uses `--use-trace-signature`, with `--coverage`. A case is accepted only if all of this holds:
+
+- The simulation succeeded, and at least one trace was checked.
+- Every checker accepted.
+- With coverage, every checker that supports it reported at least one coverpoint.
+- In a campaign, the checker of its protocol was among those that ran. Otherwise the case fails with `Missing campaign checker: ...`.
+
+`DAYS_PROTOCOL_REGISTRY` in `src/utils/testgen.rs` connects each protocol with its checker, its trace file, the tags of its seeds and its coverpoints.
+
+## The corpus
+
+Every case is stored, accepted or rejected:
 
 ```text
 leanguard_corpus/
@@ -130,16 +171,18 @@ leanguard_corpus/
   _work/                  # temporary scratch space (best-effort cleaned)
 ```
 
-Each case directory (`accepted/<case_id>/` or `rejected/<case_id>/`) contains:
+The folder of a case contains:
 
-- `config.toml`: the final scenario config (with `log_path` rewritten to the case’s `logs/` dir)
-- `logs/`: the Days log directory (including any `*_events.csv` traces)
-- `run_summary.json`: the JSON summary produced by `leanguard-run`
-- `mutations.json`: the list of scenario mutations applied
+| File | Content |
+| --- | --- |
+| `config.toml` | The final scenario, with `log_path` set to the `logs/` folder of the case |
+| `logs/` | The trace files of the run, `*_events.csv` and others |
+| `run_summary.json` | The summary that `leanguard-run` printed |
+| `mutations.json` | The changes that were made to the seed |
 
-### `metadata/global_coverage.json`
+`metadata/<case_id>.json` has the seed of the case, the paths of its files, the changes, the verdict and the traces that were found, the kind of coverage with the observed items, and whether they are new. For a campaign, it also has the protocol, the goal and the options.
 
-The current implementation stores a **minimal** global-union structure:
+`metadata/global_coverage.json` has everything that was ever observed in this corpus:
 
 ```json
 {
@@ -148,20 +191,8 @@ The current implementation stores a **minimal** global-union structure:
 }
 ```
 
-Where each "observed" item is either:
+An item is a coverpoint of a checker or, with `--use-trace-signature`, an entry such as `trace_kind_hash:<trace_file>:<hash>`. An accepted case with an item that is not in this file yet is marked `new` in its metadata, and any other accepted case `redundant`. No command removes redundant cases or picks the smallest set of cases that covers all items.
 
-- a checker-emitted semantic coverpoint (when coverage is enabled and available), or
-- a trace signature entry like `trace_kind_hash:<trace_file>:<hash>` when `--use-trace-signature` is enabled.
+## Where this is in the code
 
-This file is used to classify newly accepted cases as `new` vs `redundant` in the per-case metadata.
-
-### `metadata/<case_id>.json`
-
-Each case also produces a metadata record with:
-
-- the seed parent
-- file paths for the case
-- the applied mutations
-- accept/reject status and discovered traces
-- coverage mode + observed items + novelty classification
-- (for campaigns) protocol/goal/corpus options
+The program is `src/bin/leanguard-testgen.rs`, and the generator is `src/utils/testgen.rs`. The method is described in the [LeanGuard paper](https://iqua.ece.toronto.edu/papers/leanguard-infocom27.pdf) (IEEE INFOCOM 2027). The tag [`leanguard-infocom27`](https://github.com/iQua/days/tree/leanguard-infocom27) has the code of its experiments.
