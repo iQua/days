@@ -333,7 +333,43 @@ def packet(E):
     text(E, x(2580), y + 24, "time in ns", MUTED)
 
 
+def round_(E):
+    """The rounds of the three hosts. The times are those of a run."""
+    pair = [580 + 80 * k for k in range(5)]
+    busy = (
+        ("Host 0", "host", [80 * k for k in range(5)]),
+        ("Host 1", "host", [80 * k for k in range(5)]),
+        ("Switch 0", "switch", pair),
+        ("Switch 1", "switch", pair),
+        ("Switch 2", "switch", [1160 + 80 * k for k in range(9)]),
+        ("Host 2", "host", [t for k in range(6) for t in (1740 + 80 * k, 1746 + 80 * k)]),
+    )
+    left, step, first = 104, 44, 64
+    bottom = first + 5 * step + 28
+
+    def x(ns):
+        return left + ns * (WIDTH - left) / 2240
+
+    for i, start in enumerate((0, 580, 1160, 1720)):
+        tile(E, x(start) - 7, 0, x(506) - x(0) + 1, bottom, "plain", radius=0)
+        text(E, x(start + 253) - 6, 22, f"Round {i + 1}")
+        text(E, x(start) + 4 if start else x(start), bottom + 20, f"{start:,}")
+    text(E, WIDTH - 40, bottom + 20, "ns", MUTED)
+    rows = {}
+    for i, (name, role, times) in enumerate(busy):
+        y = rows[name] = first + i * step
+        text(E, 88, y, name, align="right")
+        rule(E, left, y, WIDTH, y, MUTED, w=1)
+        for t in times:
+            mark(E, x(t), y, role)
+    # The first packet of host 0, from process to process.
+    way = ((0, "Host 0", "Switch 0"), (580, "Switch 0", "Switch 2"), (1160, "Switch 2", "Host 2"))
+    for start, a, b in way:
+        arrow(E, x(start) + 3, rows[a] + 8, x(start + 580) - 4, rows[b] - 9)
+
+
 FIGURES = {
+    "round": round_,
     "packet": packet,
     "architecture": architecture,
     "proofs": proofs,
