@@ -279,6 +279,33 @@ def partition_exchange(E):
     text(E, WIDTH / 2, middle[1] + 38, "earliest time,\nevents for 0")
 
 
+def slots(E):
+    """The same eleven events in slots of 1 us and in rounds with a least delay of 3 us."""
+    events = (0.2, 0.5, 0.8, 1.3, 1.7, 2.5, 8.3, 8.7, 9.3, 9.7, 10.5)
+    left, h, space = 104, 56, 34
+
+    def x(us):
+        return left + us * (WIDTH - left - 2) / 12
+
+    for i, (name, spans) in enumerate(
+        (
+            ("Slots", [(k, k + 1) for k in range(12)]),
+            ("Rounds", [(0.2, 3.2), (8.3, 11.3)]),
+        )
+    ):
+        y = i * (h + space)
+        text(E, 88, y + h / 2, name, align="right")
+        rule(E, left, y + h / 2, WIDTH, y + h / 2, MUTED, w=1)
+        for a, b in spans:
+            tile(E, x(a) + 1 - 8 * i, y, x(b) - x(a) - 2, h, "plain", radius=0)
+        for t in events:
+            mark(E, x(t), y + h / 2, "multicore")
+    y = 2 * h + space + 24
+    for us in range(0, 12, 2):
+        text(E, x(us), y, str(us), MUTED)
+    text(E, WIDTH - 20, y, "µs", MUTED)
+
+
 def shape(E, points, role):
     """A filled shape without an outline of its own."""
     x, y = points[0]
@@ -526,6 +553,7 @@ def collectives(E):
 FIGURES = {
     "collectives": collectives,
     "port": port,
+    "slots": slots,
     "round": round_,
     "packet": packet,
     "rail-fabric": rail_fabric,

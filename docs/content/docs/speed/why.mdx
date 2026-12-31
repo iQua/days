@@ -1,5 +1,66 @@
 ---
 title: Why Days is fast
-description: What makes a run short on a CPU and on a GPU.
+description: What a run costs on a CPU and on a GPU, and how the design of Days keeps each part of this cost small.
 ---
 
+The time of a run has two parts. Every event costs something, and every round costs something, because all threads wait for each other at its end. Days is fast because it has few rounds with many events in each, and because a single event is cheap.
+
+## Rounds go where the events are
+
+A parallel simulator has to divide simulated time in some way. A simple method is a slot of fixed length: in each slot, the program looks at every queue and every host. The length must be short enough that nothing which is sent in a slot can arrive in the same slot.
+
+Days uses [rounds](/docs/design/rounds) instead. A round begins at the next event, wherever it is, and lasts as long as the least delay in the network allows.
+
+<Figure
+  src="/figures/slots.svg"
+  height={206}
+  alt="Eleven events between 0.2 and 10.5 microseconds, with a pause from 2.5 to 8.3. Slots of one microsecond need twelve steps, six of them without an event. With a least delay of three microseconds, two rounds are enough, one before the pause and one after it."
+/>
+
+The slots in the figure are 1 µs long, and the least delay is 3 µs. The slots need twelve steps, and six of them find nothing to do. The rounds need two.
+
+This has three effects.
+
+**Idle time costs almost nothing.** If all senders of a network wait one second for a timeout, the next round begins at the timeout. In a small test with bursts of traffic, 462 empty slots of 1 µs became 3 rounds.
+
+**Longer links make a run faster.** GeDES, a simulator for GPUs with fixed slots, and Days ran the same UDP traffic at 1 % load on an RTX 4090:
+
+| Delay of a link | Slots of GeDES | Its time | Rounds of Days | Its time |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 µs | 90,000 | 18.7 s | 51,138 | 3.3 s |
+| 5 µs | 90,000 | 18.7 s | 17,046 | 1.6 s |
+| 10 µs | 90,000 | 18.7 s | 8,767 | 1.2 s |
+
+**Dense traffic makes the advantage smaller.** If every slot has work, there is nothing to skip. At 60 % load, Days is 1.8 times as fast as GeDES, and at 1 % load 11.5 times.
+
+## Threads share nothing
+
+In Days, each host and each port of a switch is a [process](/docs/design/overview) of its own, with its own state and its own list of pending events. A thread works on the processes that belong to it. It reads and changes nothing of another thread. So it never waits for a lock within a round, and the memory that it uses stays close to its core.
+
+If a packet goes to a process of another thread, it is put into a message. The messages are delivered at the end of the round, all at once.
+
+The result is a good use of many cores. TCP on 8,192 hosts takes 38.5 s with one thread and 1.8 s with 24 threads on a processor with 24 cores, which is 21 times as fast.
+
+## An event is cheap
+
+**Everything that can be decided before the run has been decided.** The compiler has computed the path of each flow, the number of each port and the size of each table. An event does not search for a name or compute a route, unless a protocol chooses a new path for each packet.
+
+**An event is a small record of fixed size.** It has a time, a sender, a number and a few values, and it names the kind of step. There is no object with functions of its own that must be created and deleted.
+
+**Every process has a short list.** Many simulators keep all pending events of the network in one list. With millions of events in it, finding the next one takes many steps. In the multicore engine, each process has only its own events, often a few.
+
+**On a GPU, most events do not need to be sorted.** Events that come over one link arrive in the order in which they were sent. So each link has a simple queue, and a process compares only the first event of each of its queues. Only the events that do not fit this pattern, such as timeouts, go into a sorted list.
+
+For the iteration of [2,048 GPUs](/docs/speed/results#one-training-iteration-of-2048-gpus), the multicore engine computed 122 billion events in 5,996 s with 20 threads. This is 20 million events in each second.
+
+## The cost on a GPU
+
+A GPU has thousands of small cores, but to start work on them takes a fixed time. For four runs with UDP traffic on an RTX 4090, two numbers describe the time well:
+
+```text
+time = 0.055 ms × rounds + 0.62 ns × events
+```
+
+The run in the table with a delay of 5 µs has 17,046 rounds and 1.137 billion events. The rounds cost 0.94 s and the events 0.71 s. Together this is 1.65 s, and we measured 1.63 s. For six other runs, the formula was wrong by 4.4 % in the median and by 10.5 % at most. An event of TCP costs about twice as much as one of UDP.
+
+The formula shows when a GPU is the wrong choice. In a ring of 16 GPUs, only 16 hosts send, and a round has few events. The time for the rounds then remains, and [the multicore engine is faster](/docs/speed/results#where-days-is-slower).
