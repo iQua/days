@@ -20,7 +20,7 @@ The checkers must have been built before, with `bash lean/scripts/build-all-exec
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--config FILE` | The scenario. Also needed with `check-only` | required |
+| `--config FILE` | The scenario. Also needed with `check-only`, which takes the stop time from it. So it must compile | required |
 | `--log-path DIR` | The folder for the certificates | `log_path` in the scenario, otherwise `./output` |
 | `--mode` | `simulate-and-check`: run, then check. `check-only`: check a folder that has certificates already | `simulate-and-check` |
 | `--checker-dir DIR` | Where the checkers are | `lean/.lake/build/bin` |

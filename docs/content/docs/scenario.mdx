@@ -192,7 +192,7 @@ Days stops at a key that it does not know, instead of ignoring it. With `capcity
 ```text
 error: failed to compile my-scenario.toml: invalid scenario: TOML parse error at line 9, column 1
   |
-9 | capcity = 100
+9 | capcity = 100                    # packets that can wait at a port
   | ^^^^^^^
 unknown field `capcity`, expected one of `trim`, `ecn_mark`, `port_rate`, `capacity`, `discipline`, `drop`, `ecn`, `ecn_by_rate`, `ecn_capacity_bytes`, `weights`, `priorities`
 (in `[switch]`)
