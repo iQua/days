@@ -1,5 +1,46 @@
 ---
 title: What the proofs rest on
-description: What you have to trust, and what lies outside the proofs.
+description: The programs, libraries and pieces of code that you have to trust if you rely on the proofs, and what lies outside them.
 ---
 
+A proof moves the question of trust. You no longer have to trust the thousands of lines of the engines. You have to trust a few other things instead. This is the whole list.
+
+## Programs
+
+- **The kernel of Lean** checks every proof. It is small, and many people use it. With it come three axioms that nearly all proofs in Lean use: `propext`, `Classical.choice` and `Quot.sound`.
+- **Charon and Aeneas** translate the Rust code to Lean. If they translated a line wrongly, the theorems would be about another program.
+- **The Rust compiler** turns the proved source code into the program that you run.
+
+## Libraries
+
+The engines use lists, maps and queues of the Rust standard library, and a library for large integers. Their code is not proved. In Lean, each has a model that says what an operation returns, for example that a map gives back what was last stored under a key. A test runs these models and the real libraries on random sequences of operations and compares the results. This is a sample and no proof.
+
+The multicore engine also uses the threads and channels of the library `crossbeam`. A message that is sent is assumed to arrive once, and unchanged.
+
+## Code that people have read
+
+Some lines connect the proved parts, and these lines are read and not proved:
+
+- the code that starts the threads of the multicore engine and connects them with channels,
+- the loops of the validator that call each check for each row of a table,
+- three comparisons in the validator for BBR.
+
+With spraying or PLB, there is one more point. Acknowledgments go back on a fixed path, and the theorems assume that it is the first path of the network. The compiler sets it so, and the validator checks it only for the way to the receiver.
+
+## The specifications
+
+A specification is written by a person who has read a standard. If the person was wrong, the code has been proved to do the wrong thing. This has happened: reviews found specifications with wrong rules, and we corrected the specification and the code together. This is why every specification names its source with sections and pages. [Compare them](/docs/trust/specifications), and tell us if you find a difference.
+
+## Outside the proofs
+
+| Part | What protects it instead |
+| --- | --- |
+| Metal and CUDA engines | Tests against the serial engine |
+| Reading a scenario, generating workloads | Tests, and the validator |
+| Result files, printed text | Tests |
+| Runs with `--observe full`, partitions, or an earlier end, on the multicore engine | Tests |
+| Partitions on GPUs | Tests |
+
+Two more limits concern every theorem about a run. They say nothing about a run that stops with an error. And the Rust code was translated with its debug assertions, which are internal checks that a release build leaves out. If a run would fail such a check, the theorems do not cover it.
+
+The file [`proofs/THREAT_MODEL.md`](https://github.com/iQua/days/blob/main/proofs/THREAT_MODEL.md) has this list in technical terms, with the conditions of each group of theorems.
