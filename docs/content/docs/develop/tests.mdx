@@ -1,5 +1,94 @@
 ---
 title: Test a change
-description: Which test to run for which change, and what runs for every pull request.
+description: Which test belongs to which change, how to write a good one, and what runs for a pull request.
 ---
 
+Most tests of Days ask one question: do all engines return the same result? The result of the serial engine is what the others must reach. A second kind of test asks whether this result is right. It compares single numbers with values that somebody worked out from the scenario.
+
+## Which test for which change
+
+Begin with the tests of the part that you changed. For the example of [PLB](/docs/develop/protocol), this is one file:
+
+```bash
+cargo test -p days --features test --test plb
+```
+
+Then run what this table says:
+
+| You changed | Run |
+| --- | --- |
+| Anything in Rust | `cargo fmt --check`<br />`cargo clippy --workspace --all-targets --features test -- -D warnings`<br />`cargo xtask audit` |
+| The rules of a protocol, a CPU engine or the validator (`executor/src/`) | `cargo test -p days-executor`, `cargo test -p days --features test`, and [the proofs](/docs/develop/proofs) |
+| The compiler or a topology (`src/`) | `cargo test -p days --features test` |
+| The Metal engine | `cargo test -p days-executor --features metal,planner-test-hooks`<br />`cargo test -p days --features test,metal` |
+| The CUDA engine | `cargo test -p days-executor --features cuda,planner-test-hooks`<br />`cargo test -p days --features test,cuda` |
+| How a GPU engine plans its memory | Also `--test planner_bit_equal` of the package `days` |
+| TCP | Also `cargo test -p days-validation --features test` |
+| LeanGuard, or what it reads | `.github/test-shards.sh run leanguard` |
+| Legacy Days (`legacy/`) | `cargo test -p days-legacy --features test` |
+| The 3D view | [Its own tests](/docs/develop/viewer) |
+| Only the documentation | `bun run types:check` and `bun run build` in `docs/` |
+
+The feature `test` turns on code that only tests need. Some tests of the package `days` start LeanGuard checkers. Build these once with `bash lean/scripts/build-all-executables.sh`, for which you need Lean.
+
+Without an NVIDIA GPU and its compiler, you can still test the memory plans of CUDA:
+
+```bash
+cargo test -p days --features cuda-planner-test --test planner_bit_equal
+```
+
+Tests that take minutes or much memory are marked as ignored. They run only with `-- --ignored`. The largest TCP comparison is one of them:
+
+```bash
+cargo test --release -p days-validation --features test --test tcp_corpora \
+  full_tcp_corpora_are_byte_identical_across_available_backends \
+  -- --ignored --exact --show-output
+```
+
+## A test for all engines
+
+`tests/plb.rs` shows the usual form. Its function `check` gets an image and a time at which to stop, and does this:
+
+1. It runs the serial engine with `ObservationMode::Full`, so that the result has every packet and not only the end.
+2. It runs the multicore engine with one and with four threads. The whole results must be equal, not only their fingerprints. If they differ, the failed comparison shows the field.
+3. In a build with Metal or CUDA, it runs this engine too, with streams and without them.
+
+The tests call `check` for whole runs and for runs that stop in the middle, because an error can disappear before the end.
+
+## A test that can fail
+
+A test helps only if it fails when the code is wrong:
+
+- **Break the code once.** Before you commit a new test, change the rule that it guards and see the test fail. Then undo the change.
+- **Take the expected number from the scenario.** A packet of 1,000 bytes needs 80 ns at 100 Gbit/s. Write this calculation into the test. A number copied from the output only says that nothing has changed.
+- **Require that something happened.** A test of lost packets must first require that packets were lost. Otherwise it still passes if a later change to the scenario leaves no losses.
+
+## The four audits
+
+`cargo xtask audit` reads the source code. It takes a few seconds and prints one line with `PASS` for each of four rules:
+
+- Only the package `days-validation` uses Legacy Days, and only in tests.
+- Each condition on a build feature in `executor/src` is in a list with its reason. So an engine cannot behave differently in one build without anybody noticing.
+- An event at a host finds its flow by a key or a place in a table, not by a search. A search would give the right result, but a host with thousands of flows would become slow.
+- The same for switches and for the loop of the multicore engine.
+
+If you need an exception, add it to the list in `xtask/src/main.rs` with the reason.
+
+## What runs for a pull request
+
+`.github/workflows/ci.yml` runs on Linux, and on a Mac to compile the Metal engine:
+
+| Job | What it does |
+| --- | --- |
+| `lint` | Format, `clippy`, the four audits |
+| `test-shard` | The tests of all packages in eight parts at the same time |
+| `examples` | Small runs of `days` and of Legacy Days |
+| `cuda-planner` | The memory plans of CUDA, without a GPU |
+| `scaling` | Checks that the time to compile a scenario does not grow much faster than the network |
+| `metal-check` | Compiles the Metal engine and runs nothing |
+
+A second file, `leanguard.yml`, builds the checkers of LeanGuard and runs them on their test files. If a pull request changes only `docs/`, `logs/` or files that end in `.md`, the jobs of the table are skipped.
+
+Two things do not run there: the GPU engines, because the machines have no GPU, and the proofs, because the check takes too long. Run them yourself and say so in the pull request.
+
+A new file in `tests/` joins one of the eight parts by itself. Only if it starts a LeanGuard checker, add its name to the part `leanguard` in `.github/test-shards.sh`, because only this part builds the checkers. `.github/test-shards.sh run rest` runs the part with the name `rest` on your computer.
