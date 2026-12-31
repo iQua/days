@@ -38,7 +38,7 @@ tcp = { cc_algorithm = "Reno" }   # or "CUBIC", "DCTCP", "BBR"
 ```
 
 ```bash
-days tcp.toml --engine scalar --observe full --output with-reno
+days tcp.toml --engine serial --observe full --output with-reno
 ```
 
 The file `with-reno/tcp.csv` has the window before and after each acknowledgment. These are the moments at which the sender changes its behaviour:

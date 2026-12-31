@@ -38,7 +38,7 @@ tcp = { cc_algorithm = "BBR", sack = true, initial_rtt_ns = 10012000 }   # what 
 ```
 
 ```bash
-days bbr.toml --engine scalar --observe full --output with-bbr
+days bbr.toml --engine serial --observe full --output with-bbr
 ```
 
 About 1,250,000 bytes fit on this path: 1 Gbit/s for 10 ms. The queue of the long link, read from `with-bbr/fifo.csv`, shows what BBR does:

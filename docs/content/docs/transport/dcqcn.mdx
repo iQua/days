@@ -41,7 +41,7 @@ dcqcn = { max_rate_gbps = 100, rp_timer_ns = 55000 }  # faster after a cut than 
 ```
 
 ```bash
-days dcqcn.toml --engine scalar --observe full --output with-dcqcn
+days dcqcn.toml --engine serial --observe full --output with-dcqcn
 python3 examples/port_stats.py with-dcqcn
 ```
 

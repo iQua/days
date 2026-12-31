@@ -44,7 +44,7 @@ roce = { congestion_control = "none", retransmit_timeout_ns = 0 }
 ```
 
 ```bash
-days routing.toml --engine scalar --observe full --output with-ecmp
+days routing.toml --engine serial --observe full --output with-ecmp
 ```
 
 The file `with-ecmp/packets.csv` lists the path of every packet in the column `route`. The table compares the result with that of the default, `policy = "ShortestPath"`:

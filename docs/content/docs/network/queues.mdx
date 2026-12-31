@@ -57,7 +57,7 @@ pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
 ```
 
 ```bash
-days queues.toml --engine scalar --observe full --output with-drr
+days queues.toml --engine serial --observe full --output with-drr
 ```
 
 The file `with-drr/arrivals.csv` lists the packets in the order of their arrival. This is when the last packet of each flow reaches its host. For `SP`, the line `weights` is replaced by `priorities = [1, 2]`.

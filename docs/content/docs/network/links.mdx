@@ -74,7 +74,7 @@ tcp = { cc_algorithm = "CUBIC" }
 `edge_attributes` has one row for each cable in `edges`, in the same order. So the first row is for New York–Chicago, 1,146 km in a straight line, and the second for Chicago–Denver, 1,475 km. The second cable is slower than the others, with 1 Gbit/s. The links to the hosts keep `port_rate` and `propagation_ns`.
 
 ```bash
-days wan.toml --engine scalar --observe full --output wan
+days wan.toml --engine serial --observe full --output wan
 ```
 
 The first packet arrives in Denver at 13,325,600 ns. Its way consists of

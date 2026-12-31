@@ -45,7 +45,7 @@ roce = { congestion_control = "none", retransmit_timeout_ns = 1000000 }
 ```
 
 ```bash
-days pfc.toml --engine scalar --observe full --output with-pfc
+days pfc.toml --engine serial --observe full --output with-pfc
 python3 examples/port_stats.py with-pfc
 ```
 

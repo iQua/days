@@ -40,7 +40,7 @@ tcp = { cc_algorithm = "DCTCP" }  # a sender that reacts to marks
 ```
 
 ```bash
-days ecn.toml --engine scalar --observe full --output with-ecn
+days ecn.toml --engine serial --observe full --output with-ecn
 python3 examples/port_stats.py with-ecn
 ```
 
