@@ -83,7 +83,7 @@ All keys belong to the table `trim` in `[switch]`. If the table is there, every 
 | `size_bytes` | bytes | 64 | Size of a trimmed packet | Less than 64; as large as the packets of a flow with selective recovery, or larger |
 | `control_capacity_bytes` | bytes | as above | The same limit for packets without data | Less than the key above or than the largest packet without data |
 
-The data queue needs a limit, so `capacity = 0` is refused.
+The data queue needs a limit. Without [ECN](/docs/network/ecn), this is `capacity`, and 0 is refused. With ECN, it is `ecn_capacity_bytes`, which must be at least as large as the largest data packet.
 
 ## What it does not work with
 
@@ -99,7 +99,7 @@ The data queue needs a limit, so `capacity = 0` is refused.
 - **The high queue always goes first.** Ultra Ethernet leaves open how the queues share the link.
 - **Fixed limits.** Ultra Ethernet also recommends limits that follow the free memory of the switch.
 - **The kind of a packet decides, and not a number in its header.** Real switches read a code point.
-- **No checksum.** A receiver in Days answers every header with a NACK. In Ultra Ethernet, it can accept a packet that was shorter than the limit and is intact.
+- **No checksum.** A receiver in Days answers a header with a NACK whenever the packet lies in its window, and never uses its data. In Ultra Ethernet, it can accept a packet that was shorter than the limit and is intact.
 
 ## Source, proof and code
 

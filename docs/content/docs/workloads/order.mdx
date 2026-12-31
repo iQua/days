@@ -66,7 +66,7 @@ The file `with-step/collective.csv` has a line for every step of progress. Its l
 The rule holds for each host by itself. A host begins `gradients` when the groups in `after` that run on this host are finished. In the example, hosts 0, 1 and 2 begin at 100 µs, although host 3 still computes, and send their first message. Host 2 sends it to host 3. After that, the ring stops where a part from host 3 is missing.
 
 - **Computation** is finished on a host after `duration_ns`. Without `after`, it begins at time 0.
-- **A collective** is finished on a host when all messages of this host are acknowledged and all messages for it have arrived. Its other messages may still be under way.
+- **A collective** is finished on a host when all messages of this host are acknowledged and all messages for it have arrived. Its other messages may still be under way. In an [all-to-all with random experts](/docs/workloads/algorithms#all-to-all), a host may have nothing to send. It is then finished only when it has also begun the collective itself.
 
 A host can compute two things at the same time, and each takes its full time. If a GPU should do one after the other, connect them with `after`.
 
@@ -119,7 +119,7 @@ The fewer bytes the buffers hold, the more often the sender waits for permission
 
 The defaults are those of NCCL for rings. For trees and broadcasts, NCCL has 8 slots of 524,288 bytes, and for all-to-all and single messages up to 8 of 131,072 bytes.
 
-With CTS, a receiver may begin later than its sender. So `after` may leave out some hosts, and these begin at once. `"NvlsAllReduce"` is refused.
+With CTS, a receiver may begin later than its sender. So `after` may leave out some hosts, and these begin at once. `"NvlsAllReduce"` is refused, and so is a collective of a single host or one that sends no message over the network.
 
 There are some differences from NCCL. Each chunk is a flow of its own, so chunks share the link instead of following each other on one connection. A receiver sends its first CTS when it begins the collective, but NCCL can send it earlier if it uses its own buffers. And the slots belong to one collective, not to the connection.
 

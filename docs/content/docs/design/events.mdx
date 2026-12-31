@@ -75,6 +75,6 @@ There is no floating-point number in this calculation. This matters because sums
 
 Some mechanisms decide by chance, for example [ECN](/docs/network/ecn), which marks a packet with a probability. A usual random number generator would break the rule above: it gives its next number to whoever asks first.
 
-Days computes each random number from what the decision is about. For an ECN mark, this is the `seed` of the scenario, the port and the number of the packet. The same packet at the same port gets the same number, whoever asks and whenever. A different `seed` gives a different draw of the same experiment.
+Days computes each random number from what the decision is about. For an ECN mark, this is the `seed` of the scenario, the port and the number of the packet. The same packet at the same port gets the same number, whoever asks and whenever. A different `seed` gives a different draw of the same experiment. In formulas, the number is `mix(mix(mix(mix(seed ⊕ c) ⊕ node) ⊕ queue) ⊕ packet)`, divided by 2<sup>64</sup>. Here `node` and `queue` name the port, `c` is `0x45434e5f52414d50`, ⊕ is the exclusive or, and `mix(x)` is the first number of the generator [SplitMix64](https://doi.org/10.1145/2660193.2660195) if it starts with `x`.
 
 This works because packets have fixed numbers too. A process gives its packets the numbers `count × number of processes + own number`. In the example with ten processes, the packets 11, 21, 31 and 41 are the four that host 1 sends, in every engine.

@@ -120,8 +120,8 @@ These are the keys of `[flow.traffic.roce]`, or of the same table in a flow set 
 | `feedback_priority` | 0 to 7 | `priority` of the flow | The [PFC](/docs/network/pfc) priority of ACKs and NACKs | 8 and more |
 | `duplicate_ack` | true or false | true | Whether a packet that the receiver already has is acknowledged | False with a timeout |
 | `ack_size_bytes` | bytes | 64 | Size of an ACK or NACK | 0; less than 32 with `"selective"` |
-| `window_bytes` | bytes | 0, no window | See above | Swift, HPCC, NSCC |
-| `variable_window` | true or false | false | The window follows the rate | True without `window_bytes`; with `"none"`, Swift, HPCC or NSCC |
+| `window_bytes` | bytes | 0, no window | See above | Swift, HPCC, NSCC, Falcon |
+| `variable_window` | true or false | false | The window follows the rate | True without `window_bytes`; with `"none"`, Swift, HPCC, NSCC or Falcon |
 
 The size of a packet, `pkt_size_dist`, must be constant. `arr_dist` has no effect.
 
@@ -137,7 +137,7 @@ Without a timeout, a window can stop a flow for ever, if it closes before the re
 
 - **A flow is all that a queue pair does.** There are no headers, no memory operations, no messages, no setup and no end of the connection.
 - **No packets for congestion reports.** RoCE has a separate packet for this (CNP). In Days, the mark travels in the ACK.
-- **The order of the flows on the card is fixed** by the order of flows in the scenario. In the simulator of the HPCC paper, from which the rule comes, it is the order in which they start.
+- **The order of the flows on the card is fixed.** It is the order of the [numbers that Days gives the flows](/docs/transport/flows#what-is-refused), and not that of the file. In the simulator of the HPCC paper, from which the rule comes, it is the order in which they start.
 - **The timeout starts again when it expires**, and not when the packet is sent again. If a packet has to wait longer than that, a second timeout is counted before it has left.
 - **Selective recovery** follows Ultra Ethernet. That standard has a timeout for each packet, and Days has one for each flow. A `retry_limit` of 15 means "no limit" there and 15 here. The early detection of losses from packets that overtake each other, which the standard permits, does not exist in Days.
 

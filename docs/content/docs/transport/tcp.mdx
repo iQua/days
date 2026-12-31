@@ -67,7 +67,9 @@ A flow starts with a window of two packets, or one with CUBIC. There is no hands
 
 The receiver acknowledges every packet with the number of the first byte that is still missing. If a packet is lost, each later one repeats the same number. At the third repetition, the sender sends the missing packet again and lowers the threshold to half of the bytes under way, or seven tenths with CUBIC. In **fast recovery**, it goes on sending, and with each acknowledgment that closes one gap it repairs the next. When everything is there that was under way at the loss, the window is set to the threshold.
 
-If fewer than three packets follow the lost one, there is no third repetition. This is the case at the end of a flow. The sender then waits for its **timeout** and begins again with a window of one packet. The timeout follows from the measured round-trip time, but is at least one second. In a datacenter, this is a thousand times longer than everything else. If a flow takes a second longer than you expect, this is the reason.
+Until then, the window has these sizes. The threshold is at least two packets. The third repetition sets the window to the threshold and three packets, because three packets have left the network, and each further repetition adds one. An acknowledgment that closes a gap takes away the bytes that it acknowledges and adds one packet.
+
+If fewer than three packets follow the lost one, there is no third repetition. This is the case at the end of a flow. The sender then waits for its **timeout** and begins again with a window of one packet. The timeout follows from the measured round-trip time, but is at least one second. It doubles with each timeout in a row, up to 60 seconds. In a datacenter, this is a thousand times longer than everything else. If a flow takes a second longer than you expect, this is the reason.
 
 ### Selective acknowledgments
 

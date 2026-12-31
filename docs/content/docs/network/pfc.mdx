@@ -83,7 +83,16 @@ After the port has sent a pause, packets keep arriving until the pause works. Th
 
 The middle part is rounded up. F is the largest packet of this priority that can come over the link, R the rate of the link, D its propagation delay, and C the time in which the pause frame reaches the other end. The first part is a packet that is almost complete when the pause is sent, and the last part is one that the sender began shortly before the pause arrived.
 
-In the example, F is 1,000 bytes, D is 500 ns and C is 500 + 6 ns. At 100 Gbit/s, 12,575 bytes arrive in these 1,006 ns, so the headroom is 999 + 12,575 + 1,000 = 14,574 bytes. This is why `buffer_capacity` is 40,000 + 14,574. One byte less is refused:
+In the example, F is 1,000 bytes, D is 500 ns and C is 500 + 6 ns. At 100 Gbit/s, 12,575 bytes arrive in these 1,006 ns, so the headroom is 999 + 12,575 + 1,000 = 14,574 bytes. This is why `buffer_capacity` is 40,000 + 14,574. Days takes F from the flows of the scenario:
+
+| Packet | F |
+| --- | --- |
+| Data of RoCE | The packet size, or the whole message if it is smaller |
+| Data of TCP, constant rate | The packet size |
+| Reply of RoCE | `ack_size_bytes` |
+| Acknowledgment of TCP | 40 bytes, or 76 with `sack` |
+
+The pause frame itself has 64 bytes. A priority that no flow uses on the link needs no headroom. In the example, one byte less is refused:
 
 ```text
 switch node NodeId(3) queue 0 PFC priority 0 has 14573 bytes of headroom, below derived requirement 14574
@@ -91,7 +100,7 @@ switch node NodeId(3) queue 0 PFC priority 0 has 14573 bytes of headroom, below 
 
 ### How large the queue must be
 
-The thresholds hold for each link that feeds a port, but all packets share the queue of the port. If 15 links feed it, up to 15 times `buffer_capacity` can wait there. The queue still has its own limit, `capacity` in packets or `ecn_capacity_bytes` with [ECN](/docs/network/ecn), and drops what goes beyond it, even with PFC. So make this limit at least the number of links that feed a port times `buffer_capacity`. In the example, one link feeds the port, and 100 packets of 1,000 bytes are more than 54,574 bytes.
+The thresholds hold for each link that feeds a port, but all packets share the queue of the port. If 15 links feed it, up to 15 times `buffer_capacity` can wait there. The queue still has its own limit, `capacity` in packets or `ecn_capacity_bytes` with [ECN](/docs/network/ecn), and drops what goes beyond it, even with PFC. Bytes of one link that go beyond `buffer_capacity` are dropped as well. So make this limit at least the number of links that feed a port times `buffer_capacity`. In the example, one link feeds the port, and 100 packets of 1,000 bytes are more than 54,574 bytes.
 
 ### Host links
 
