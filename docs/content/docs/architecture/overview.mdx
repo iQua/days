@@ -69,7 +69,7 @@ Within a round, no process can affect another, and each handles its own events i
 How sure can you be that the code follows this idea?
 
 - **Serial engine: proved.** Every protocol step is the step that the specification of the protocol defines.
-- **Multicore engine: proved.** It returns the same result as the serial engine, in the default mode and without partitions.
+- **Multicore engine: proved.** With any number of threads, it returns the same result as the serial engine. This holds for a run that goes to the stop time of its scenario, without `--observe full` and not divided into [partitions](/docs/architecture/partitioning).
 - **Compiler and validator: proved in parts.**
 - **Metal and CUDA engines: tested.** Their code is separate. Tests compare their results with those of the serial engine, byte for byte, and cover only the runs that they make.
 
