@@ -1,5 +1,97 @@
 ---
 title: Use Days from Rust
-description: Compile and run a scenario in a program of your own, stop the run, and continue it.
+description: Compile a scenario, run it, stop it, save its state and continue it from a program of your own.
 ---
 
+The `days` program is a thin layer over two Rust libraries. `days` compiles a scenario, and `days-executor` contains the engines. With them, you can start many runs from one program, read a result without files, or stop a run, look at the network and go on.
+
+Add both to the `Cargo.toml` of your project, with the path of your copy of the repository:
+
+```toml title="Cargo.toml"
+[dependencies]
+days = { path = "../days" }
+days-executor = { path = "../days/executor" }
+```
+
+## Example
+
+This program compiles the scenario of [Read the results](/docs/run/results#example), runs it on two engines, and compares the results:
+
+```rust title="src/main.rs"
+use days::scenario::compile_config;
+use days_executor::{run_cpu, run_scalar, CpuConfig};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let image = compile_config("two-flows.toml")?;
+
+    let serial = run_scalar(&image, None)?;
+    let config = CpuConfig { workers: 4, ..CpuConfig::default() };
+    let multicore = run_cpu(&image, None, config)?;
+
+    assert!(serial == multicore.result);
+    println!("{} bytes received", serial.summary.received_bytes);
+    println!("{} packets dropped", serial.summary.dropped_packets);
+    println!("{} rounds", multicore.totals.rounds);
+    Ok(())
+}
+```
+
+It prints 400,000 bytes, 29 packets and 440 rounds.
+
+`compile_config` returns the [image](/docs/design/overview#a-scenario-goes-in), after the validator has accepted it. In the code, the serial engine is called `scalar` and the multicore engine `cpu`. A run only reads the image, so you can use the same one again.
+
+The result is a `RunResult`. `host_states` and `switch_states` are the final states of all hosts and ports, `summary` has the totals, and `pending_events` the events that are left. For all packets with their times, use `run_scalar_with_observations` or `run_cpu_with_observations` with `ObservationMode::Full`. They fill `departures`, `arrivals` and `observed_packets`.
+
+## Stop and continue
+
+The second argument of a run is a time. The engine handles all events before it and then stops. This makes a new image from the stopped run, which can be run in turn:
+
+```rust
+use days_executor::{RunResult, SimulationImage};
+
+fn checkpoint(image: &SimulationImage, stopped: &RunResult) -> SimulationImage {
+    let mut next = image.clone();
+    next.host_states.clone_from(&stopped.host_states);
+    next.switch_states.clone_from(&stopped.switch_states);
+    next.initial_packets.clone_from(&stopped.resident_packets);
+    next.initial_events.clone_from(&stopped.pending_events);
+    if let (Some(next), Some(stopped)) = (&mut next.spray, &stopped.spray) {
+        next.flows.clone_from(&stopped.flows);
+        next.packet_choices.clone_from(&stopped.packet_choices);
+    }
+    next
+}
+```
+
+```rust
+let stopped = run_scalar(&image, Some(100_000))?;
+let rest = run_scalar(&checkpoint(&image, &stopped), None)?;
+```
+
+At the end, the states of hosts and ports are the same as in a run without a stop. `summary` starts again at zero, so the totals of the whole run are the sums of both parts. For the same reason, the fingerprint of the second part differs from that of an uninterrupted run.
+
+You can continue on another engine, and you can change the image before that. If you change it, check it with `validate(&next, Backend::Scalar)`, because the serial and the multicore engine trust the image that they are given.
+
+The `days` program itself cannot save a stopped run and continue it.
+
+## GPUs and partitions
+
+With the feature `metal` or `cuda` in `Cargo.toml`, `run_metal` and `run_cuda` run an image on a GPU. They check it before the run.
+
+`days_executor::partition::run_partitioned` divides a network. The `days` program can only divide it among NVIDIA GPUs and between leaf switches. In Rust, a partition can also be a group of processor threads, and the policy `Lpt` divides the network by the expected load:
+
+```rust
+use days_executor::partition::{run_partitioned, PartitionPolicy, PartitionedConfig};
+use days_executor::ObservationMode;
+
+let cpu = CpuConfig { workers: 8, ..CpuConfig::default() };
+let config = PartitionedConfig::cpu(2, PartitionPolicy::RailAligned, cpu);
+let run = run_partitioned(&image, None, &config, ObservationMode::Summary)?;
+let (hash, bytes) = run.result.fingerprint(&image)?;
+```
+
+This is for tests and experiments. On one computer, the multicore engine without partitions is the better choice.
+
+## A workload from a program
+
+A scenario with thousands of collectives does not have to be a TOML file. `compile_config_with_workload` takes the network from a file and the collectives and compute stages from a `Workload`, a list of groups and operations. Its types are in `src/scenario/workload.rs`, and `tests/collective_operations.rs` has examples.
