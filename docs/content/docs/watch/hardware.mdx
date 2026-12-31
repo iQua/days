@@ -1,5 +1,55 @@
 ---
 title: Models of the hardware
-description: The 3D models of servers and switches, and how to add one.
+description: The 3D models of servers and switches, and how to change one or add one.
 ---
 
+The [viewer](/docs/watch/viewer) draws servers, network cards, switches and racks with nine 3D models. You can change them, add one, or use them in a program of your own. The simulator does not read them.
+
+| Model | Shows | Ports | The viewer uses it for |
+| --- | --- | ---: | --- |
+| `gpu-server` | A server with eight GPUs, 4 units high | 8 | A server in a hall of racks |
+| `gpu` | A GPU card with two fans | 1 | A GPU whose server is known |
+| `accelerator` | A module with six memory stacks | 1 | A host whose server is not known, together with `nic` |
+| `nic` | A network card | 2 | As above |
+| `host` | A server for general use, 2 units high | 2 | A host with a place on a map |
+| `leaf` | A switch, 1 unit high | 32 | A switch of the lowest tier |
+| `spine` | A switch, 3 units high | 64 | A switch of the second tier |
+| `wan-router` | A router, 2 units high | 12 | Every other switch |
+| `rack` | A rack with 42 units | 0 | The halls of racks |
+
+The models are only a picture. If a switch has more links than its model has ports, several links start at one port.
+
+## The files
+
+The models are in `viz/assets/out/`, as binary glTF 2.0. Each exists three times: with 6,000 to 57,000 triangles for a close look, with 900 to 2,200 for devices nearby, and with 58 to 90 for the many devices far away. `manifest.json` in the same folder lists for each file its size, its SHA-256, the number of triangles and the outer limits of the shape.
+
+To load them in your own program:
+
+- Lengths are in metres. Y points up, Z out of the front, and X to the right when you look at the front.
+- The files are compressed with `EXT_meshopt_compression`. In three.js, `GLTFLoader` reads them with `MeshoptDecoder`.
+- Each port has two named points, for example `port_03_ingress` and `port_03_egress`, where the incoming and the outgoing cable end. The ports are numbered from 00, row by row from the top left. The manifest lists these points under `anchors`.
+- The material `Activity` is that of the small lamps. The viewer makes them brighter when the device sends.
+
+## Change or add a model
+
+Python scripts in `viz/assets/src/` draw the models in Blender. `appliances.py` has the servers, switches and the rack, and `cards.py` the cards. For a new model, write a function there and add its name to `build.py`. The viewer chooses a model for each device in `viz/viewer/hardware.js`.
+
+The models in the repository were made with Blender 5.3.1 and Node 26.3.0. In `viz/assets`, this builds all of them again and checks them:
+
+```bash
+npm ci
+/Applications/Blender.app/Contents/MacOS/Blender --background \
+    --factory-startup -t 3 --python-exit-code 1 --python src/build.py
+npm run manifest
+npm test
+```
+
+To build only some, add `-- leaf spine` to the second command. The last line of the test should be:
+
+```text
+Validated 27 GLBs, 3936432 bytes
+```
+
+The test refuses a model with more than 60,000 triangles for the close look, 3,000 for nearby and 96 for far away. All files together must stay below 20,000,000 bytes. It also refuses parts that touch nothing, and two surfaces of different materials in the same plane, because they flicker.
+
+To let the viewer use models from another folder, give its absolute path in `DAYS_VIZ_ASSETS` when you start the server.
