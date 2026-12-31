@@ -1,5 +1,136 @@
 ---
 title: DCQCN
-description: Congestion control for RoCE that changes the rate of a sender when packets are marked with ECN.
+description: Congestion control for RDMA over Ethernet, which lowers the rate of a flow when packets arrive with an ECN mark.
 ---
 
+DCQCN controls the rate of a [RoCE flow](/docs/transport/roce). When a switch marks a packet, the receiver reports the mark, and the sender cuts its rate. Without reports, the rate rises again step by step. It is the default for RoCE flows in Days, and the usual choice for a cluster whose switches [mark with ECN](/docs/network/ecn).
+
+## Example
+
+Two hosts send 4 MB each to a third one, at 100 Gbit/s, over a link that carries 100 Gbit/s in all.
+
+```toml title="dcqcn.toml"
+seed = 1
+duration = 0.003
+
+edges = [[0, 2], [1, 2]]
+hosts = [0, 1, 2]
+
+[switch]
+port_rate = 100000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+ecn = { kmin_bytes = 30000, kmax_bytes = 100000, pmax = 0.2 }
+ecn_capacity_bytes = 1000000
+
+[link]
+propagation_ns = 500
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+dcqcn = { max_rate_gbps = 100, rp_timer_ns = 55000 }
+roce = { congestion_control = "dcqcn", retransmit_timeout_ns = 1000000 }
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[1, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+dcqcn = { max_rate_gbps = 100, rp_timer_ns = 55000 }
+roce = { congestion_control = "dcqcn", retransmit_timeout_ns = 1000000 }
+```
+
+```bash
+days dcqcn.toml --engine scalar --observe full --output with-dcqcn
+python3 examples/port_stats.py with-dcqcn
+```
+
+The second command shows what waited at the port to host 2. The table also has the result with the default `rp_timer_ns`, and the result with `congestion_control = "none"` and no `dcqcn` table:
+
+| | DCQCN, timer 55 µs | DCQCN, default timer 900 µs | No congestion control |
+| --- | ---: | ---: | ---: |
+| Packets dropped | 0 | 0 | 3,001 |
+| Bytes waiting, on average | 20,098 | 8,003 | 500,000 |
+| Bytes waiting, at most | 205,000 | 205,000 | 1,000,000 |
+| Last data arrives | 0.84 ms | 1.58 ms | 1.40 ms |
+
+The link needs at least 0.64 ms for 8 MB. Without control, packets are lost and sent again. With the default timer, a flow waits 0.9 ms after its last cut before it becomes faster, and the link stands idle for a large part of this time. That timer suits long flows. For short ones, set `rp_timer_ns` yourself.
+
+## Step by step
+
+The receiver copies the mark of a packet into the acknowledgment. The sender keeps a current rate, a target rate and `alpha`, a number between 0 and 1 that says how much congestion there was lately. Both rates begin at `rate_gbps`, and `alpha` begins at 1. Three timers do the work, and they start with the first report:
+
+- **`alpha`** changes every `alpha_resume_interval_ns`. It becomes `(1 − g) × alpha`, and `g` is added if a mark was reported since the last change.
+- **A cut** is possible every `rate_decrease_interval_ns`. If a mark was reported since the last check, the rate is multiplied by `1 − alpha / 2`, but it does not fall below `min_rate_gbps`. Several reports in one interval cause one cut.
+- **An increase** comes `rp_timer_ns` after the last cut, and then again after each further `rp_timer_ns`. The new rate is the mean of the current rate and the target rate. The first `fast_recovery_times` increases leave the target alone. The next one raises it by `ai_rate_gbps`, and all later ones by `hai_rate_gbps`, up to `max_rate_gbps`.
+
+A cut also sets the target to the rate before the cut, if the rate has increased since the cut before. So a series of cuts keeps the target from which it started.
+
+This is what happens to the first flow of the example. Rates are in Gbit/s:
+
+| Time | Step | `alpha` | Rate | Target |
+| ---: | --- | ---: | ---: | ---: |
+| 9,978 ns | First report | 1.000 | 100.00 | 100.00 |
+| 13,979 ns | Cut | 0.992 | 50.39 | 100.00 |
+| 45,979 ns | Ninth cut in a row | 0.975 | 0.23 | 100.00 |
+| 100,979 ns | First increase | | 50.11 | 100.00 |
+| 155,979 ns | Second increase | | 75.06 | 100.00 |
+| 173,979 ns | Cut | 0.602 | 52.45 | 75.06 |
+
+The first cut is 100 × (1 − 0.992 / 2) = 50.4. It comes 4,001 ns after the first report: the interval of 4,000 ns, and 1 ns so that `alpha` changes first. The first increase is the mean of 0.23 and 100. The second would raise the target by 0.05, but the target is already at its maximum. At the last cut, `alpha` has fallen, so the rate loses less than a third.
+
+The timers create no events. When the flow next sends or receives, it first carries out everything that was due in the meantime, in the order of time. The acknowledgment of the last byte ends the control of the flow.
+
+To see these numbers for your own run, read `dcqcn.csv` in the directory of results. It is written with `--observe full`.
+
+## Keys
+
+The table `[flow.traffic.dcqcn]` holds the keys. The defaults, except the first two, are those in the configuration files of SimAI and of the HPCC simulator.
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `max_rate_gbps` | decimal, Gbit/s | required | The largest target rate; set it to the rate of the link of the host | Less than `rate_gbps` |
+| `rate_gbps` | decimal, Gbit/s | `max_rate_gbps` | The rate at the start | Less than `min_rate_gbps` |
+| `min_rate_gbps` | decimal, Gbit/s | 0.1 | No cut goes below it | Less than 3 bit/s |
+| `g` | decimal | 0.00390625 (1/256) | How fast `alpha` follows the reports | Below 0, above 1 |
+| `ai_rate_gbps` | decimal, Gbit/s | 0.05 | The first increase of the target | |
+| `hai_rate_gbps` | decimal, Gbit/s | 0.1 | Each later increase of the target | |
+| `alpha_resume_interval_ns` | ns | 1,000 | Time between two changes of `alpha` | 0 |
+| `rate_decrease_interval_ns` | ns | 4,000 | Time between two checks for a cut | 0 |
+| `rp_timer_ns` | ns | 900,000 | Time from the last cut to an increase, and between increases | 0 |
+| `fast_recovery_times` | integer | 1 | Increases that do not raise the target | 4,294,967,295 or more |
+| `clamp_target_rate` | `true`, `false` | `false` | Whether every cut sets the target to the rate before it | |
+
+A rate must be a whole number of bits per second, and a time a whole number of nanoseconds. The controller is chosen with `congestion_control = "dcqcn"` in `[flow.traffic.roce]`, or by leaving that key out. The other keys of that table, for example for the timeout and the window, belong to [RoCE](/docs/transport/roce).
+
+## What it does not work with
+
+- Without `ecn` or `ecn_by_rate` in `[switch]`, no packet is marked, and the flow keeps its first rate.
+- A flow has one controller. A second table, for example `hpcc`, is refused. So is `dcqcn` with `congestion_control = "none"`, or with TCP.
+- [Trimming](/docs/network/trimming) is refused for a flow with DCQCN and selective recovery.
+
+## Differences from its source
+
+Days follows the form of DCQCN in the simulator of the HPCC paper, which SimAI also uses. It differs from the DCQCN paper:
+
+- **No byte counter.** In the paper, the rate also rises after a number of bytes sent. Here, only the timer raises it. The key `increase_byte_threshold` is refused, and so are `mi_factor` and `rtt_ns`.
+- **No separate report packets.** In the paper, a receiver sends at most one report in 50 µs. Here, each acknowledgment carries the mark, and the sender limits its cuts to one in each interval.
+- **The target at a cut.** In the paper, every cut moves the target. `clamp_target_rate = true` does the same.
+
+It differs from the HPCC simulator in two points. Rates and `alpha` are integers with exact rounding rules, not floating-point numbers. And if two steps fall on the same nanosecond, Days always takes them in the order report, `alpha`, increase, cut.
+
+## Source, proof and code
+
+[DCQCN paper](https://doi.org/10.1145/2785956.2787484) and [HPCC simulator](https://github.com/alibaba-edu/High-Precision-Congestion-Control), `rdma-hw.cc` · `proofs/Proof/Dcqcn/` · `executor/src/dcqcn.rs`
