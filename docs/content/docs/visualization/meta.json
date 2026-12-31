@@ -1,5 +1,5 @@
 {
-  "title": "Visualization",
+  "title": "See a run",
   "pages": ["index", "architecture", "wire-format", "recorder", "viewer", "wan-overlays", "assets"],
   "index": "Overview",
   "architecture": "Architecture",
