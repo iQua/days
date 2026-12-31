@@ -3,3 +3,104 @@ title: Packet trimming
 description: A full queue cuts the data off a packet and sends its header on, instead of dropping it.
 ---
 
+When a queue is full, a switch usually drops the packet, and the sender learns about it only after a timeout. With trimming, the switch keeps the first 64 bytes, which contain the header, and sends them on ahead of all data. The receiver then knows exactly which packet is missing and asks for it again. A loss costs about one round trip instead of a timeout. Trimming is a part of Ultra Ethernet.
+
+## Example
+
+A host sends 100 packets at 100 Gbit/s into a link that carries 50. The queue for this link has room for 20 packets, so many do not fit.
+
+```toml title="trimming.toml"
+seed = 1
+duration = 0.001
+
+edges = [[0, 1]]
+hosts = [0, 1]
+
+[switch]
+port_rate = 100000000000
+capacity = 20                     # packets with data that can wait
+discipline = "FIFO"
+drop = "TailDrop"
+trim = { trimmed_capacity_bytes = 4096 }   # headers that can wait, in bytes
+
+[link]
+propagation_ns = 500
+edge_attributes = [{ propagation_ns = 500, rate_bps = 50000000000 }]
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 1]]
+
+[flow.traffic]
+size = 100000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "none", recovery = "selective", reorder_packets = 100, retry_limit = 8, retransmit_timeout_ns = 50000 }
+```
+
+```bash
+days trimming.toml --engine scalar --observe full --output with-trimming
+```
+
+| | Without `trim` | With `trim` |
+| --- | ---: | ---: |
+| Packets dropped | 30 | 0 |
+| Packets trimmed | 0 | 46 |
+| Packets sent again | 30 | 46 |
+| Last data arrives | 66 µs | 18 µs |
+
+The slow link needs 16 µs for the 100 packets. With trimming, the link is almost never idle, because the missing packets arrive while others still wait. Without it, the sender waits for its timeout of 50 µs before it sends the 30 lost packets again. More packets are trimmed than would be dropped, because some of them meet a full queue once more.
+
+Each trimmed packet leads to one negative acknowledgment (NACK), so the 46 packets of kind `roce_selective_nack` in `with-trimming/packets.csv` count them.
+
+## Step by step
+
+With trimming, each port of a switch has two queues: one for data, as before, and a small one with **high priority** for headers and for everything that carries no data, such as acknowledgments.
+
+1. A packet with data arrives. If it fits into the data queue, it waits there.
+2. If it does not fit, the switch cuts it down to `size_bytes` and puts it into the high queue. A packet that is already shorter keeps its length.
+3. If the headers do not fit there either, because more than `trimmed_capacity_bytes` would wait, the packet is dropped.
+4. Whenever the link is free, the high queue goes first. It does not interrupt a packet that is being sent.
+5. The header follows the path of its packet. At the next switches it is not trimmed again, and it gets no mark of [ECN](/docs/network/ecn). A mark that the packet already had stays.
+6. The receiver answers with a NACK that names the missing packet.
+7. The sender sends this packet again, as soon as its window and its rate allow, and starts its timer anew.
+
+Only data of [RoCE flows with selective recovery](/docs/transport/roce) is trimmed. No other sender knows what to do with such a NACK. The data of other flows is dropped as before.
+
+NACKs do not count towards the `retry_limit` of the flow, so a packet can be trimmed any number of times.
+
+### When headers fill the link
+
+Headers are small, but they go before all data. If enough senders with a fixed rate meet at one link, headers alone can fill it, and then no data gets through. With packets of 4,096 bytes and links of 100 Gbit/s, a packet takes 328 ns and its header 6 ns, so this happens from 55 senders on. Use [NSCC](/docs/transport/nscc) then, which slows down when packets are trimmed.
+
+## Keys
+
+All keys belong to the table `trim` in `[switch]`. If the table is there, every port of every switch trims.
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `trimmed_capacity_bytes` | bytes | required | A header is dropped if more than this would wait in the high queue | Less than `size_bytes` |
+| `size_bytes` | bytes | 64 | Size of a trimmed packet | Less than 64; not below the packet size of every flow with selective recovery |
+| `control_capacity_bytes` | bytes | `trimmed_capacity_bytes` | The same limit for packets without data | Less than `trimmed_capacity_bytes` or than the largest packet without data |
+
+The data queue needs a limit, so `capacity = 0` is refused.
+
+## What it does not work with
+
+- At least one RoCE flow must have selective recovery.
+- [DCQCN](/docs/transport/dcqcn) on a flow with selective recovery is refused, because it would not slow down when packets are trimmed. A flow with DCQCN and Go-back-N can be in the same scenario.
+- [Swift](/docs/transport/swift), [HPCC](/docs/transport/hpcc) and the scheduler [`WFQ`](/docs/network/queues) are refused.
+- [Priority flow control](/docs/network/pfc) and [link credits](/docs/network/credits) are refused. They prevent the losses that trimming repairs.
+- A run that is [divided into partitions](/docs/run/several-gpus) and the [viewer](/docs/watch/viewer) refuse it.
+
+## Differences from its source
+
+- **Two queues instead of three.** Ultra Ethernet recommends a separate one for headers, but permits two.
+- **Strict priority.** Ultra Ethernet leaves open how the queues share the link.
+- **Fixed limits.** Ultra Ethernet also recommends limits that follow the free memory of the switch.
+- **The kind of a packet decides, and not a number in its header.** Real switches read a code point.
+- **No checksum.** A receiver in Days answers every header with a NACK. In Ultra Ethernet, it can accept a packet that was shorter than the limit and is intact.
+
+## Source, proof and code
+
+[Ultra Ethernet 1.1](https://ultraethernet.org/wp-content/uploads/sites/20/2026/10/UE-Specification-1.1.pdf) (sections 4.1 and 3.6.4) · `proofs/Proof/Trim/` · `executor/src/trim.rs`
