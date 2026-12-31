@@ -60,7 +60,7 @@ mutate sack-target executor/src/cpu/rounds.rs Code.Process.sent \
 mutate sack-retained executor/src/cpu/rounds.rs Code.Process.sent \
   'let row = lp.transitions.take_sack(lp.node, child.payload, bitmap)?;' \
   'let row = lp.transitions.take_sack(lp.node, child.payload, bitmap)?;
-        lp.transitions.put_sack(lp.node, child.payload, row)?;' ''
+        lp.transitions.put_sack(lp.node, child.payload, row)?;' 'Application type mismatch'
 # Install a reply under the payload id carried by its message.
 mutate sack-wrong-id executor/src/cpu/rounds.rs Code.Merges.merged_sack_reply \
   'Ok(lp) => lp.transitions.put_sack(lp.node, id, row),' \
@@ -82,12 +82,10 @@ mutate swift-drops-paths executor/src/cpu/rounds.rs Code.Rounds.ran_first \
   '        run_process::<false, SPRAY, true, _>(' \
   '        run_process::<false, false, true, _>(' 'Application type mismatch'
 # The worker must take the bitmap of the outgoing extended ACK.
-# Code.Process.sent message: to be recorded
 mutate falcon-bitmap-mail executor/src/cpu/rounds.rs Code.Process.sent \
   'let bitmap = matches!(packet.kind, crate::PacketKind::FalconExtendedAck(_));' \
-  'let bitmap = matches!(packet.kind, crate::PacketKind::TcpSackAck(_));' ''
+  'let bitmap = matches!(packet.kind, crate::PacketKind::TcpSackAck(_));' 'Application type mismatch'
 # The ACK timer belongs to the target of the flow.
-# Setup.Lists.ack_run message: to be recorded
 mutate falcon-ack-owner executor/src/cpu/start.rs Setup.Lists.ack_run \
   'let slot = input.flows[i].target.0 as usize;' \
-  'let slot = input.flows[i].source.0 as usize;' ''
+  'let slot = input.flows[i].source.0 as usize;' 'unsolved goals'
