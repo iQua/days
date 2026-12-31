@@ -184,7 +184,7 @@ These rules hold for both, unless they say otherwise. `S` is the size of a colle
 In a mixture-of-experts model, each token goes to a few experts, and these can be on other GPUs. How evenly are the tokens spread?
 
 - **`"uniform"`**: evenly, as in SimAI. Each ordered pair of ranks exchanges `floor(S / n)` bytes.
-- **`"imbalanced"`**: by a seeded choice of experts for each token. SimAI has nothing like it, so the fidelity `"simai"` refuses it ("imbalanced expert routing is a Days-only arm; use fidelity = \"megatron\"").
+- **`"imbalanced"`**: by a seeded choice of experts for each token. SimAI has nothing like it, so the fidelity `"simai"` refuses it (`imbalanced expert routing is a Days-only arm; use fidelity = "megatron"`).
 
 With `"imbalanced"`, the all-to-alls of the trace are taken in pairs: a dispatch sends tokens to the experts, and a combine sends the results back. Both use one matrix of copies, and the combine sends its transpose. The matrix is that of [`[collective.alltoall]`](/docs/configuration/collectives#seeded-all-to-all).
 
