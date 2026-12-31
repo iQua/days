@@ -87,7 +87,7 @@ Without `initial_rtt_ns`, BBR assumes 1 ms until the first acknowledgment arrive
 
 ## What it does not work with
 
-- [Spraying](/docs/network/spraying) is refused, because BBR would treat packets that overtake each other as lost.
+- [Spraying](/docs/network/spraying) and [adaptive routing](/docs/network/adaptive-routing) are refused, because BBR would treat packets that overtake each other as lost.
 - [Link credits](/docs/network/credits), a run that is [divided into partitions](/docs/run/several-gpus) and the [viewer](/docs/watch/viewer) refuse BBR.
 - Metal and CUDA refuse it in one scenario with the mechanisms that they [refuse together with selective acknowledgments](/docs/transport/tcp#what-it-does-not-work-with).
 

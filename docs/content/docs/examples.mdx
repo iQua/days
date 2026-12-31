@@ -25,6 +25,7 @@ Except for the last row, these runs take a few milliseconds. The paths begin wit
 | `roce/hpcc_int.toml` | An [HPCC](/docs/transport/hpcc) flow, while the most loaded link moves |
 | `roce/swift_example.toml` | One flow with [Swift](/docs/transport/swift) |
 | `roce/plb.toml` | A Swift flow that [changes its path](/docs/network/plb) |
+| `adaptive_fattree.toml` | 16 TCP flows in a fat tree with [adaptive routing](/docs/network/adaptive-routing) |
 | `roce/nscc.toml` | Three senders with [NSCC](/docs/transport/nscc) and [trimmed packets](/docs/network/trimming) |
 | `roce/falcon.toml` | Three senders with [Falcon](/docs/transport/falcon) |
 | `leanguard/sched_drr.toml` | Two flows share a port by [deficit round robin](/docs/network/queues). `sched_fifo.toml`, `sched_sp.toml`, `sched_wrr.toml` and `sched_wfq.toml` have the other schedulers |
@@ -34,7 +35,7 @@ Except for the last row, these runs take a few milliseconds. The paths begin wit
 | `collective_rendezvous.toml` | A ring in which the receiver [allows each part](/docs/workloads/order#clear-to-send) before it is sent |
 | `rail/rail_mini_roce.toml` | A ring of eight GPUs in a [rail fabric](/docs/network/rail-fabrics) |
 | `workloads/inkling-inference-ep2.toml` | [Inference](/docs/workloads/inference) with a mixture-of-experts model on two GPUs |
-| `workloads/inkling-mini.toml` | [One training step](/docs/workloads/training-step) of such a model on four GPUs: 17 million events, about a second |
+| `workloads/inkling-mini.toml` | [One training step](/docs/workloads/training-step) of such a model on four GPUs: 17 million events, a few seconds |
 
 ## Large networks
 

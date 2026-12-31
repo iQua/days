@@ -58,6 +58,7 @@ fn checkpoint(image: &SimulationImage, stopped: &RunResult) -> SimulationImage {
     if let (Some(next), Some(stopped)) = (&mut next.spray, &stopped.spray) {
         next.flows.clone_from(&stopped.flows);
         next.packet_choices.clone_from(&stopped.packet_choices);
+        next.switches.clone_from(&stopped.switches);
     }
     next
 }

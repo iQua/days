@@ -110,7 +110,7 @@ The table `[flow.traffic.swift]` must be there, even if it is empty. Select Swif
 
 - `recovery = "selective"`, `window_bytes`, `variable_window` and `ack_every_packets` above 1 are refused.
 - A [collective](/docs/workloads/collectives) cannot use Swift.
-- [Spraying](/docs/network/spraying) is refused, unless the flow has `plb`. [Trimming](/docs/network/trimming) and [HPCC](/docs/transport/hpcc) are refused in the same scenario.
+- [Spraying](/docs/network/spraying) is refused, unless the flow has `plb`. [Adaptive routing](/docs/network/adaptive-routing), [trimming](/docs/network/trimming) and [HPCC](/docs/transport/hpcc) are refused in the same scenario.
 - Metal and CUDA refuse it together with [NSCC](/docs/transport/nscc) and [TCP with selective acknowledgments](/docs/transport/tcp#selective-acknowledgments).
 - CUDA refuses it in a run that is [divided into partitions](/docs/run/several-gpus).
 

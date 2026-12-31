@@ -59,13 +59,13 @@ Completed 5019 events, 0 pending
   Sourced   567 packets, 453795 bytes
   Received  269 packets, 400000 bytes
   Dropped   29 packets, 43035 bytes
-Lowering 518.375µs, run 1.003ms (1994.350006 simulated s/wall s)
+Compiled in 518.375µs, ran in 1.003ms (1994.350006 simulated s/wall s)
 Complete state 773124 bytes, FNV-1a 0xb2b9e7b1dbd507ac
 ```
 
 - **`0 pending`** means that everything was done before the stop time. With `duration = 0.01`, one event would be left, because one sender still waits for a timeout. If events are pending, look for flows that have not finished.
 - **Sourced** counts all packets, also acknowledgments and repeated data. **Received** counts only data that a host accepted. Here it is 400,000 bytes, so both flows are complete.
-- **Lowering** is the time to compile the scenario, and **run** the time to simulate it. The scenario covers two seconds, which took one millisecond.
+- **Compiled in** is followed by the time to compile the scenario, and **ran in** by the time to simulate it. The scenario covers two seconds, which took one millisecond.
 - **Complete state** gives the size of the result and its fingerprint.
 
 These messages are for people. For a script, the same numbers are on lines such as `record=days_result engine=serial … pending_events=0 …` on standard output. `--quiet` leaves only those.

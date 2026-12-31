@@ -50,7 +50,7 @@ Two things are not visible in this file: messages at the start of a workload tha
 
 ## What has no checker
 
-HPCC, Swift, NSCC, Falcon, DCTCP, selective acknowledgments, BBR, link credits and clear-to-send have no checker for their own steps. What happens depends on the protocol:
+HPCC, Swift, NSCC, Falcon, DCTCP, selective acknowledgments, BBR, link credits, adaptive routing and clear-to-send have no checker for their own steps. What happens depends on the protocol:
 
 - With **HPCC, Swift, NSCC or Falcon**, the queues and links are checked, and the run is accepted if they are right. This says nothing about the protocol itself.
 - With **DCTCP**, no certificate for TCP is written, and with **clear-to-send**, none for the collectives. A message says so. The others are checked.
@@ -77,7 +77,7 @@ The folder `/tmp/reno-whole/witnesses` then contains 29 tables with the network,
 
 In this example, `replay` prints `ACCEPT dispatches=2022`: it has checked the 2,022 events of the run.
 
-This check is only possible with TCP Reno, CUBIC, RoCE with Go-back-N, and constant rates. The path of each flow must be fixed. A scenario with NSCC, Falcon, BBR, selective acknowledgments, PLB, spraying or trimming is refused. With HPCC, Swift, DCTCP or clear-to-send, some of the four programs print `REJECT`, although the run can be right.
+This check is only possible with TCP Reno, CUBIC, RoCE with Go-back-N, and constant rates. The path of each flow must be fixed. A scenario with NSCC, Falcon, BBR, selective acknowledgments, PLB, spraying, adaptive routing or trimming is refused. With HPCC, Swift, DCTCP or clear-to-send, some of the four programs print `REJECT`, although the run can be right.
 
 ## The checkers and the proofs
 

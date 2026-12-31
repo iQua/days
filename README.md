@@ -13,7 +13,7 @@ The fastest open-source packet-level network simulator, and the only provably co
 You need Git and a current stable [Rust](https://rustup.rs/). This scenario is a small fat tree with 16 hosts and 16 TCP flows:
 
 ```bash
-git clone https://github.com/iqua/days && cd days
+git clone https://github.com/iQua/days && cd days
 cargo run --release --bin days -- \
   configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml \
   --engine serial
@@ -26,7 +26,7 @@ Completed 8464 events, 0 pending
   Sourced   512 packets, 384000 bytes
   Received  256 packets, 373760 bytes
   Dropped   0 packets, 0 bytes
-Lowering 840.917µs, run 854.541µs (1.348092 simulated s/wall s)
+Compiled in 840.917µs, ran in 854.541µs (1.348092 simulated s/wall s)
 Complete state 102538 bytes, FNV-1a 0xb39c4c693ba3e330
 add --output DIR to save the complete state and a summary
 ```
@@ -48,12 +48,12 @@ How does Days run in parallel and still return one result? It divides the networ
 
 ## What you can simulate
 
-Days has 40 protocols, and the [table in the documentation](https://days.sh/docs#what-you-can-simulate) leads from each one to its settings:
+Days has 41 protocols, and the [table in the documentation](https://days.sh/docs#what-you-can-simulate) leads from each one to its settings:
 
 - **TCP:** Reno, CUBIC and DCTCP, with or without selective acknowledgments, and BBR version 3.
 - **RDMA:** RoCE with Go-back-N or selective recovery, DCQCN, HPCC, Swift, NSCC and Falcon.
 - **Switches and links:** FIFO, static priority, DRR, WRR and WFQ, ECN marking, packet trimming, priority flow control and link credits.
-- **Routing:** shortest paths, ECMP, per-packet spraying and Protective Load Balancing.
+- **Routing:** shortest paths, ECMP, per-packet spraying, adaptive routing and Protective Load Balancing.
 - **Collectives:** five kinds of all-reduce (ring, double tree, recursive, hierarchical, NVLS in one server), all-gather, reduce-scatter, broadcast, all-to-all, and send and receive, over TCP or RoCE, with compute times between them.
 - **Networks and workloads:** fat tree, torus, dragonfly, the Spectrum-X rail fabric or your own graph; AICB traces, as SimAI reads them, Chakra traces, and training or inference steps from the sizes of a model.
 

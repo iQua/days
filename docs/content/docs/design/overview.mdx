@@ -23,7 +23,7 @@ The **validator** looks for contradictions in the image and for things that the 
 
 ## A network is a set of processes
 
-Days divides the network into **processes**: one for every host, and one for every port through which a switch sends packets. The three hosts and three switches have ten: three hosts, two ports each at the switches of the senders, and three ports at the switch of the receiver.
+Days divides the network into **processes**: one for every host, and one for every port through which a switch sends packets. The three hosts and three switches have ten: three hosts, two ports each at the switches of the senders, and three ports at the switch of the receiver. The exception is [adaptive routing](/docs/network/adaptive-routing), where a whole switch is one process.
 
 Each process has a state of its own, such as the packets that wait at a port or the windows of the senders at a host. No other process can read or change it. A process affects another one only by an event that takes time to arrive, usually a packet that crosses a link.
 

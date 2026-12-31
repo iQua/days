@@ -98,7 +98,7 @@ The key `policy` of [`[routing]`](/docs/network/routing) does not matter for a f
 ## What it does not work with
 
 - PLB needs a fat tree or a [rail fabric](/docs/network/rail-fabrics), with all hosts at the lowest switches.
-- [Link credits](/docs/network/credits) and [HPCC](/docs/transport/hpcc) are refused in the same scenario.
+- [Link credits](/docs/network/credits), [adaptive routing](/docs/network/adaptive-routing) and [HPCC](/docs/transport/hpcc) are refused in the same scenario.
 - Metal and CUDA refuse it together with [NSCC](/docs/transport/nscc) or with selective acknowledgments of [TCP](/docs/transport/tcp). The serial and the multicore engine accept both.
 - A run that is [divided into partitions](/docs/run/several-gpus) and the [viewer](/docs/watch/viewer) refuse it.
 

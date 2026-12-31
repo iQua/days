@@ -112,7 +112,7 @@ An ACK has 94 bytes on the link, one with a map 134, and a NACK 102.
 
 ## What it does not work with
 
-- [HPCC](/docs/transport/hpcc) and [link credits](/docs/network/credits) are refused in the same scenario.
+- [HPCC](/docs/transport/hpcc), [link credits](/docs/network/credits) and [adaptive routing](/docs/network/adaptive-routing) are refused in the same scenario.
 - [Spraying](/docs/network/spraying) of a flow with Falcon is refused. To move such a flow to another path at congestion, use [protective load balancing](/docs/network/plb).
 - Metal and CUDA refuse it together with [NSCC](/docs/transport/nscc), [selective recovery](/docs/transport/roce#selective-recovery) of RoCE or [TCP with selective acknowledgments](/docs/transport/tcp#selective-acknowledgments).
 - A run that is [divided into partitions](/docs/run/several-gpus) and the [viewer](/docs/watch/viewer) refuse it.

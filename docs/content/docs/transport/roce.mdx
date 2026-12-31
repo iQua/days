@@ -129,7 +129,7 @@ Without a timeout, a window can stop a flow for ever, if it closes before the re
 
 ## What it does not work with
 
-- **[Spraying](/docs/network/spraying)** needs selective recovery. Go-back-N would treat every overtaken packet as lost.
+- **[Spraying](/docs/network/spraying) and [adaptive routing](/docs/network/adaptive-routing)** need selective recovery. Go-back-N would treat every overtaken packet as lost.
 - **[Trimming](/docs/network/trimming)** has an effect only on flows with selective recovery.
 - **Metal and CUDA** refuse selective recovery and [TCP with selective acknowledgments](/docs/transport/tcp#selective-acknowledgments) in one scenario. CUDA refuses selective recovery in a run that is [divided into partitions](/docs/run/several-gpus).
 

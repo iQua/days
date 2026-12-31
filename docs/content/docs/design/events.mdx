@@ -16,7 +16,7 @@ Everything that can change during a run belongs to exactly one process:
 | Host | The sending side of each flow that starts here: what is acknowledged, windows, rates, timers. The receiving side of each flow that ends here. The queue of the network card and the packet that it is sending. The progress of [collectives](/docs/workloads/collectives) |
 | Egress port of a switch | The packets that wait, the packet that is being sent, the state of the scheduler, and what the port knows about pauses and credits of its links |
 
-A switch as a whole has no state. That is why it is not a process, and why two ports of one switch can work at the same time.
+A switch as a whole has no state. That is why it is not a process, and why two ports of one switch can work at the same time. [Adaptive routing](/docs/network/adaptive-routing) is the exception. There, a switch compares its queues for each packet, so the whole switch is one process with one queue for each link.
 
 Links, routes and the settings of the protocols do not change, so all processes can read them.
 

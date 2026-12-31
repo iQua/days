@@ -24,6 +24,7 @@ The last column is for one run on [several GPUs](/docs/run/several-gpus). With o
 | [Shortest path, ECMP](/docs/network/routing) | Yes | Yes | Yes |
 | [Packet spraying](/docs/network/spraying) | Yes | Yes | **No** |
 | [PLB](/docs/network/plb) | Yes | Yes | **No** |
+| [Adaptive routing](/docs/network/adaptive-routing) | Yes | Yes | **No** |
 | **Transport** | | | |
 | [Flows without a transport](/docs/transport/flows) | Yes | Yes | Yes |
 | [TCP](/docs/transport/tcp) with Reno, CUBIC or DCTCP | Yes | Yes | Yes |
@@ -53,13 +54,13 @@ Some mechanisms exclude each other on every engine, such as priority flow contro
 The message begins with `error:`, names the file and says what the engine cannot do:
 
 ```text
-error: failed to lower scenario.toml: Metal rejected this image. WFQ requires exact unbounded arithmetic. Run it on the serial or the multicore engine.
+error: failed to compile scenario.toml: Metal rejected this image. WFQ requires exact unbounded arithmetic. Run it on the serial or the multicore engine.
 ```
 
 If a scenario contains an unknown word, the message shows its line and all permitted words:
 
 ```text
-error: failed to lower scenario.toml: invalid scenario: TOML parse error at line 9, column 1
+error: failed to compile scenario.toml: invalid scenario: TOML parse error at line 9, column 1
   |
 9 | capcity = 20
   | ^^^^^^^

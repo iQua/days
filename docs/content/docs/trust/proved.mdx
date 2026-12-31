@@ -13,16 +13,17 @@ All of them start from an **accepted** scenario: Days has compiled it, and the v
 
 A step takes the state before it and gives the state after it. That the step is the specified one means: the protocol is in the specified state, the specified packets are created, the specified events are sent, and the specified timer is cancelled.
 
-This covers the runs that a scenario of Days can have: sources with a constant rate, TCP, RoCE, every congestion control, collectives, every kind of queue, trimming, ECN, priority flow control, link credits, spraying and PLB.
+This covers the runs that a scenario of Days can have: sources with a constant rate, TCP, RoCE, every congestion control, collectives, every kind of queue, trimming, ECN, priority flow control, link credits, spraying, PLB and adaptive routing.
 
 There is one general theorem for all of this, and some protocols have a theorem of their own:
 
 | Theorem | Says that |
 | --- | --- |
 | `accepted_run` | The steps of a run are those of the event loop, in the right order |
-| `accepted_on_spec` | Every protocol step is the specified one, except those of NSCC, Falcon and BBR. For these, it only says which Rust function made them |
+| `accepted_on_spec` | Every protocol step is the specified one, except those of NSCC, Falcon and BBR and the choices of adaptive routing. For these, it only says which Rust function made them |
 | `accepted_swift_on_spec` | The same for a run with Swift or Falcon in it |
 | `accepted_nscc_on_spec`, `accepted_falcon_on_spec`, `accepted_bbr_on_spec` | Every step of a flow with this protocol is the specified one |
+| `accepted_adaptive_on_spec` | Every link that a switch chooses with adaptive routing, and what the switch remembers, is as specified |
 | `accepted_spraying_on_spec` | The paths of sprayed packets are chosen as specified |
 
 They are in `proofs/Proof/Accept/`.
@@ -38,6 +39,10 @@ For BBR, the theorem says nothing more after a step that reaches a very large nu
 ### Spraying
 
 A packet that is sprayed gets a random number, and this number decides its path. The theorem says how many numbers are drawn, when, and in which order. In the modes `random`, `permute` and `ecmp`, this fixes the path of each packet. In the mode `feedback`, it is still open which packet of one call gets which of the drawn numbers.
+
+### Adaptive routing
+
+The theorem compares each choice with the specification, for the queues as they are when the packet arrives. It holds for a run from its beginning. If a run continues a stopped one, the packets that were already under way have made some of their choices before. For their paths, the earlier part of the run must be given as a condition. The theorem `accepted_adaptive_with_history` has it.
 
 ### What these theorems leave out
 

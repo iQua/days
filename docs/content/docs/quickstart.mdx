@@ -19,24 +19,24 @@ Days first says what it has read and what it will do:
 
 ```text
 Reading tests/fixtures/days_cli/incast.toml
-Lowered 4 hosts, 4 switches, 14 directed links, 3 flows (PacketDistribution)
+Compiled 4 hosts, 4 switches, 14 directed links, 3 flows (PacketDistribution)
 Validated with certified lookahead 1010 ns
 Serial · 1 thread
 Running to 10µs
 ```
 
-- **Lowered** means that the scenario was translated into the form that the engines read. Each of the seven cables counts as two links, one for each direction. `PacketDistribution` is traffic at a constant rate, without a protocol such as TCP.
+- **Compiled** means that the scenario was translated into the form that the engines read. Each of the seven cables counts as two links, one for each direction. `PacketDistribution` is traffic at a constant rate, without a protocol such as TCP.
 - **Lookahead** is the least time that anything needs from one host or switch port to the next: 1,000 ns to send a packet and 10 ns to carry it. The other engines use it to [work in parallel](/docs/design/rounds).
 - The run stops when 10 µs of simulated time have passed.
 
-Then it says what happened. The two times in the line `Lowering` are different in every run:
+Then it says what happened. The two times in the line `Compiled in` are different in every run:
 
 ```text
 Completed 27 events, 0 pending
   Sourced   3 packets, 3000 bytes
   Received  2 packets, 2000 bytes
   Dropped   1 packets, 1000 bytes
-Lowering 457.792µs, run 49.416µs (0.202364 simulated s/wall s)
+Compiled in 457.792µs, ran in 49.416µs (0.202364 simulated s/wall s)
 Complete state 15763 bytes, FNV-1a 0xacd0c246425a1a41
 ```
 
@@ -118,7 +118,7 @@ days my-incast.toml --engine serial
 ```
 
 ```text
-error: failed to lower my-incast.toml: unsupported drop policy `RED`. Days's only drop rule is TailDrop. For ECN marking, set `switch.ecn_capacity_bytes` and either `switch.ecn` or `switch.ecn_by_rate`
+error: failed to compile my-incast.toml: unsupported drop policy `RED`. Days's only drop rule is TailDrop. For ECN marking, set `switch.ecn_capacity_bytes` and either `switch.ecn` or `switch.ecn_by_rate`
 ```
 
 The message names what is not supported and, if there is one, a way to get something similar. Days does the same with a key that it does not know, and with a protocol that the [chosen engine cannot run](/docs/run/support). It never leaves out a part of your scenario and never changes to another engine.

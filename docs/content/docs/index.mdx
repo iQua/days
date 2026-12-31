@@ -38,7 +38,7 @@ Three senders share a link, lose 11 packets and send them again. [A first run](/
 
 ## What you can simulate
 
-Days has 40 protocols. You can combine them, with a few exceptions that their pages name. All but weighted fair queueing run on [every engine](/docs/run/support).
+Days has 41 protocols. You can combine them, with a few exceptions that their pages name. All but weighted fair queueing run on [every engine](/docs/run/support).
 
 | Part | Protocols |
 | --- | --- |
@@ -47,7 +47,7 @@ Days has 40 protocols. You can combine them, with a few exceptions that their pa
 | Without a transport | [Traffic at a constant rate](/docs/transport/flows#constant-rate) |
 | Queues | [FIFO, static priority, deficit and weighted round robin, weighted fair queueing](/docs/network/queues), [ECN](/docs/network/ecn), [packet trimming](/docs/network/trimming) |
 | Links without loss | [Priority flow control](/docs/network/pfc), [credits](/docs/network/credits) |
-| Paths | [Shortest paths, ECMP](/docs/network/routing), [ECMP in rail fabrics](/docs/network/rail-fabrics#which-spine-a-message-takes), [spraying](/docs/network/spraying), [protective load balancing](/docs/network/plb) |
+| Paths | [Shortest paths, ECMP](/docs/network/routing), [ECMP in rail fabrics](/docs/network/rail-fabrics#which-spine-a-message-takes), [spraying](/docs/network/spraying), [protective load balancing](/docs/network/plb), [adaptive routing](/docs/network/adaptive-routing) |
 | Collectives | [Five kinds of all-reduce, all-gather, reduce-scatter, broadcast, all-to-all, send and receive](/docs/workloads/algorithms), [clear-to-send](/docs/workloads/order#clear-to-send), [messages within a server](/docs/network/rail-fabrics#within-a-server) |
 
 The networks and the traffic for them come from these sources:

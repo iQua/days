@@ -59,7 +59,7 @@ At a port, the end of a transmission is an event. In a plain FIFO port, it does 
 
 ## One program, many builds
 
-The rules of a protocol in a kernel cost time and registers even if a run does not use them. So `build.rs` compiles the kernels of CUDA 19 times, each with other protocols, and the engine chooses the build that fits the image. For Metal, the engine compiles the build that it needs when it first needs it. A list in `kernel_modules.rs` names all builds. An image whose mechanisms are in no build together must be refused by the validator.
+The rules of a protocol in a kernel cost time and registers even if a run does not use them. So `build.rs` compiles the kernels of CUDA 21 times, each with other protocols, and the engine chooses the build that fits the image. For Metal, the engine compiles the build that it needs when it first needs it. A list in `kernel_modules.rs` names all builds. An image whose mechanisms are in no build together must be refused by the validator.
 
 ## Read the result back
 

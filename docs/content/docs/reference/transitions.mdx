@@ -26,7 +26,7 @@ Swift, HPCC, NSCC, Falcon, BBR and TCP with selective acknowledgments have no su
 | `event_phase` | The order at the same time: 0 for arrivals, 1 for ends of transmissions and timers, 2 for starts of transmissions |
 | `event_origin_node`, `event_origin_sequence` | The process that created the event, and its number there. In `sp.csv`, they are called `origin_node` and `origin_seq` |
 | `node_id` | The process in which the event happened |
-| `queue_id` | The number of the queue in this process |
+| `queue_id` | The number of the queue in this process. With [adaptive routing](/docs/network/adaptive-routing), a process is a whole switch and has one queue for each link |
 | `flow_id` | The flow |
 | `payload`, `payload_id`, `packet_id` | The number of the packet, as in [`packets.csv`](/docs/reference/output#packetscsv) |
 | `size_bytes` | The size of the packet |

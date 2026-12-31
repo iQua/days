@@ -52,7 +52,7 @@ With `--repetitions`, `records` has the lines of all runs. The other files are t
 - Times are simulated nanoseconds from the start.
 - `payload` is the number of a packet. It is the same in all files, so it connects them.
 - Links have numbers, one for each direction.
-- `node` is the number of a process: a host, or one port of a switch. Hosts come first. In the example, 0 to 3 are the hosts, and 4 to 13 are the ports of the four switches. A port has the number of a process and one of a link, namely that of the link to which it sends.
+- `node` is the number of a process: a host, or one port of a switch. With [adaptive routing](/docs/network/adaptive-routing), it is a whole switch. Hosts come first. In the example, 0 to 3 are the hosts, and 4 to 13 are the ports of the four switches. A port has the number of a process and one of a link, namely that of the link to which it sends.
 
 ## packets.csv
 
@@ -64,7 +64,7 @@ One row for each packet that was observed.
 | `flow` | The number of its flow |
 | `kind` | Data or a reply, with the protocol, see below |
 | `size_bytes` | Its size |
-| `route` | The links on its path, separated by semicolons |
+| `route` | The links on its path, separated by semicolons. With [adaptive routing](/docs/network/adaptive-routing), the path of a dropped packet ends at the queue that dropped it |
 | `hop` | How many links it has crossed at the end, including the one after which it was dropped |
 | `ecn_marked` | 1 if it carries a congestion mark |
 
@@ -134,7 +134,7 @@ A packet that is still on a link at the end has a row in `departures.csv` and no
 
 ## Statistics for each port
 
-`python3 examples/port_stats.py results` reads these files and prints one line for each port of a switch. It needs a run with a CPU engine and does not work with [trimming](/docs/network/trimming).
+`python3 examples/port_stats.py results` reads these files and prints one line for each port of a switch. It needs a run with a CPU engine and does not work with [trimming](/docs/network/trimming) or adaptive routing.
 
 | Column | Meaning |
 | --- | --- |

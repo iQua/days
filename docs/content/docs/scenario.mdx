@@ -33,7 +33,7 @@ days my-scenario.toml --engine serial
 Two lines of the answer are of interest now:
 
 ```text
-Lowered 2 hosts, 2 switches, 6 directed links, 0 flows (no transports)
+Compiled 2 hosts, 2 switches, 6 directed links, 0 flows (no transports)
 Completed 0 events, 0 pending
 ```
 
@@ -190,7 +190,7 @@ Double brackets mean that the part can occur several times. In TOML, everything 
 Days stops at a key that it does not know, instead of ignoring it. With `capcity` for `capacity`, it says:
 
 ```text
-error: failed to lower my-scenario.toml: invalid scenario: TOML parse error at line 9, column 1
+error: failed to compile my-scenario.toml: invalid scenario: TOML parse error at line 9, column 1
   |
 9 | capcity = 100
   | ^^^^^^^

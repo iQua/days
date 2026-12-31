@@ -54,7 +54,7 @@ The file `with-ecmp/packets.csv` lists the path of every packet in the column `r
 | Most flows that share one link | 4 | 2 |
 | Last data arrives | 323 µs | 190 µs |
 
-One flow alone needs 80 µs to send its 1 MB. With the default, four flows meet on one link while other links stay empty, so 4 MB pass one after another, and that takes 320 µs. A hash is better, but not perfect. With the seeds 2 to 5, three flows meet somewhere, and the last data arrives after 250 to 252 µs. To use all paths equally, [spread the packets of each flow](/docs/network/spraying).
+One flow alone needs 80 µs to send its 1 MB. With the default, four flows meet on one link while other links stay empty, so 4 MB pass one after another, and that takes 320 µs. A hash is better, but not perfect. With the seeds 2 to 5, three flows meet somewhere, and the last data arrives after 250 to 252 µs. To use all paths equally, [spread the packets of each flow](/docs/network/spraying), or let [each switch look at its queues](/docs/network/adaptive-routing).
 
 ## Step by step
 
@@ -83,6 +83,7 @@ The hash is computed from the `seed` and from everything that describes the flow
 | `FatTreeEcmp` | Fat tree | A flow or a message |
 | [`SimAiEcmp`](/docs/network/rail-fabrics#which-spine-a-message-takes) | Rail fabric | A message, with the hash of SimAI |
 | [`Spray`](/docs/network/spraying) | Fat tree, rail fabric | A packet |
+| [`Adaptive`](/docs/network/adaptive-routing) | Fat tree, rail fabric | A packet at each switch, by the length of the queues |
 
 A flow with [protective load balancing](/docs/network/plb) chooses its paths itself, whatever the policy says. The policy then holds for the other flows.
 
@@ -90,7 +91,7 @@ A flow with [protective load balancing](/docs/network/plb) chooses its paths its
 
 | Key of `[routing]` | Type, unit | Default | Meaning | Refused |
 | --- | --- | --- | --- | --- |
-| `policy` | one of the four names | `"ShortestPath"` without the table; required in it | How paths are chosen | `FatTreeEcmp` in a network that is no fat tree; `SimAiEcmp` in one that is no rail fabric |
+| `policy` | one of the five names | `"ShortestPath"` without the table; required in it | How paths are chosen | `FatTreeEcmp` in a network that is no fat tree; `SimAiEcmp` in one that is no rail fabric |
 
 The other keys of this table belong to spraying. They are refused with every other policy.
 
@@ -101,7 +102,7 @@ A network that you write down as a list of cables also counts as a fat tree if i
 - A flow cannot have a policy or a path of its own. `routing` and `path` within a flow, a flow set or a collective are refused.
 - A scenario with an [AICB](/docs/workloads/aicb) or Chakra trace takes its paths from `SimAI.conf` and refuses `[routing]`.
 
-Paths do not change during a run. Days models no routing protocol and no broken links.
+Days models no routing protocol and no broken links.
 
 ## Differences from its source
 

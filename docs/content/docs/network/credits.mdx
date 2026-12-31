@@ -91,7 +91,7 @@ The queue of a port must have room for the credits of all links that bring packe
 
 - Credits can block a network that contains a cycle. Days accepts them in a [fat tree](/docs/network/topologies#fat-tree), a [rail fabric](/docs/network/rail-fabrics), a single switch and a list of cables without a cycle. A torus, a dragonfly and a list with a cycle are refused.
 - [NSCC](/docs/transport/nscc), [Falcon](/docs/transport/falcon), [BBR](/docs/transport/bbr) and TCP with [selective acknowledgments](/docs/transport/tcp) are refused.
-- [Priority flow control](/docs/network/pfc), [trimming](/docs/network/trimming), [protective load balancing](/docs/network/plb) and [marks at departure](/docs/network/ecn#marking-when-a-packet-leaves) are refused.
+- [Priority flow control](/docs/network/pfc), [trimming](/docs/network/trimming), [protective load balancing](/docs/network/plb), [adaptive routing](/docs/network/adaptive-routing) and [marks at departure](/docs/network/ecn#marking-when-a-packet-leaves) are refused.
 - A run that is [divided over several GPUs](/docs/run/several-gpus) refuses it.
 - A scenario with an [AICB](/docs/workloads/aicb) or Chakra trace refuses a `[link]` table.
 

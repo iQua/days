@@ -109,7 +109,7 @@ With the default of `int_bytes_per_hop`, the numbers travel for free. The switch
 
 - `window_bytes`, `variable_window` and `recovery = "selective"` are refused, because HPCC has its own window and repeats by Go-back-N.
 - One scenario cannot have HPCC and [selective recovery](/docs/transport/roce#selective-recovery), [NSCC](/docs/transport/nscc), [Swift](/docs/transport/swift) or [Falcon](/docs/transport/falcon), even in different flows.
-- [Spraying](/docs/network/spraying) and [trimming](/docs/network/trimming) are refused.
+- [Spraying](/docs/network/spraying), [adaptive routing](/docs/network/adaptive-routing) and [trimming](/docs/network/trimming) are refused.
 - CUDA refuses it in a run that is [divided into partitions](/docs/run/several-gpus).
 
 ## Differences from its source

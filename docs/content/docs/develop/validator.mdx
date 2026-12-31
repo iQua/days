@@ -7,18 +7,17 @@ Before a run, the validator reads the compiled [image](/docs/design/overview) on
 
 The compiler refuses wrong scenarios too. It can name the key in the file, so most errors come from there. The validator does not know the file. It sees only hosts, ports, flows and events, and must be right for every image, even one that a Rust program has built or changed.
 
-This scenario passes the compiler. Its buffer for priority flow control is 100,000 bytes, and it pauses at 99,000:
+The example of [priority flow control](/docs/network/pfc#example) has a buffer of exactly the necessary size. With one byte less, it still passes the compiler, and the validator refuses it:
 
 ```toml
-buffer_capacity = [100000, 0, 0, 0, 0, 0, 0, 0]
-xoff = [99000, 0, 0, 0, 0, 0, 0, 0]
+buffer_capacity = [54573, 0, 0, 0, 0, 0, 0, 0]
 ```
 
 ```text
-error: failed to lower pfc.toml: invalid scenario: lowered image failed validation: switch node NodeId(4) queue 0 PFC priority 0 has 1000 bytes of headroom, below derived requirement 2063
+error: failed to compile pfc.toml: invalid scenario: compiled image failed validation: switch node NodeId(3) queue 0 PFC priority 0 has 14573 bytes of headroom, below derived requirement 14574
 ```
 
-`lowered image failed validation` marks an error from the validator. After the pause message, 2,063 more bytes can still arrive, and there is room for only 1,000.
+`compiled image failed validation` marks an error from the validator. After a pause has been sent, 14,574 more bytes can still arrive, and there is room for only 14,573.
 
 ## The kinds of rules
 

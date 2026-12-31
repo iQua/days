@@ -1,6 +1,6 @@
 ---
 title: Where each specification comes from
-description: The document behind each of the 40 protocols in Days, the folder with its specification and proof, and whether LeanGuard has a checker for it.
+description: The document behind each of the 41 protocols in Days, the folder with its specification and proof, and whether LeanGuard has a checker for it.
 ---
 
 If you want to know whether Days implements a protocol correctly, compare two texts: the specification in Lean and the document that it follows. Everything after that is proved or tested. This comparison is not, because no program can read a standard.
@@ -24,7 +24,7 @@ def lossThreshold (flight smss : ℕ) : ℕ := max (flight / 2) (sat (2 * smss))
 
 The two agree. In Lean, the division rounds down, and `sat` limits the value to 64 bits. With 9,000 bytes in flight and segments of 1,000 bytes, both give 4,500 bytes.
 
-For some protocols with long standards, a second file `BRANCHES.md` lists every rule and every constant of the source, with its place in the specification. Selective acknowledgments, BBR, NSCC, Falcon, PLB, trimming and clear-to-send have one.
+For some protocols with long standards, a second file `BRANCHES.md` lists every rule and every constant of the source, with its place in the specification. Selective acknowledgments, BBR, NSCC, Falcon, PLB, adaptive routing, trimming and clear-to-send have one.
 
 If a document leaves something open, the specification follows the code of its authors, and names the file and the version. If you find a rule that is wrong, please [open an issue](https://github.com/iQua/days/issues). Quote the sentence of the source.
 
@@ -73,6 +73,7 @@ Under **Checker**, "yes" means that [`leanguard-run`](/docs/trust/leanguard) wri
 | [ECMP on rail fabrics](/docs/network/rail-fabrics) | SimAI and its version of ns-3 | `Rail` | yes |
 | [Spraying](/docs/network/spraying) | Ultra Ethernet 1.0.2 | `Spray` | in tests only |
 | [PLB](/docs/network/plb) | Falcon 1.2.0 and Qureshi et al., SIGCOMM 2022 | `Plb` | with Swift |
+| [Adaptive routing](/docs/network/adaptive-routing) | Ghorbani et al., SIGCOMM 2017 | `Adaptive` | no |
 
 ### Collectives
 
