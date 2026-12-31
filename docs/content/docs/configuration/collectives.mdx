@@ -1,15 +1,19 @@
 ---
 title: Collectives
-description: Ring, double-tree, hierarchical, NVLS, broadcast, recursive, all-to-all and send/receive collectives over TCP or RoCE queue pairs, with delay-only compute stages and host-matched dependencies.
+description: Collectives such as ring all-reduce and all-to-all over TCP or RoCE, compute stages between them, and what waits for what.
 ---
 
-Days models collective traffic and dependency timing. It accepts twelve collective algorithms and delay-only `[[compute]]` stages. Collectives run over `TCP` or `RoCE` on Scalar, CPU, Metal, and CUDA, byte-identically. RoCE stages cannot use Swift.
+In a collective, a group of GPUs exchanges data together, for example to add up their gradients. With `[[collective]]` you name the algorithm, the ranks and the size, and Days creates every message and decides when each one can start. With `[[compute]]` you add the time in which a GPU computes. Both can wait for one another, so you can describe a whole training step.
+
+Days has twelve algorithms. They run over `TCP` or `RoCE` on all four engines, with identical results, byte for byte. RoCE stages cannot use Swift. Only the traffic and its timing are simulated, not the values in the messages.
 
 ## Days collectives
 
-Days lowers each collective into stage flows in the `SimulationImage`. Every message of every rank is an ordinary TCP flow or RoCE queue pair that carries one chunk, together with the list of stages it waits for. A `[[compute]]` group adds one delay-only stage per host. Groups wait for one another through `after` lists, matched by host: rank `r` of a group waits, at its host, for each listed group that runs on that host. A stage with several predecessors of one kind is a counted join; it starts when every predecessor is complete.
+Days divides each collective into **stages**. A stage is one message of one rank: an ordinary TCP flow or RoCE queue pair that carries one chunk, with a list of the stages it waits for. A `[[compute]]` group adds one stage per host that only takes time. A rank is a position in the list of hosts, and each rank is one GPU.
 
-On the Spectrum-X rail fabric, a message between two GPUs of one server does not enter the network: it lowers to a stage notify, a delay-only NVLink message. See [Spectrum-X](/docs/configuration/topology#spectrum-x). An AICB training trace lowers through the same stage groups from a `[workload.aicb]` table; see [Workloads](/docs/configuration/workloads).
+Groups wait for one another through `after` lists, matched by host: rank `r` of a group waits, at its host, for each listed group that runs on that host. A stage can wait for several others and starts when all of them are complete (a counted join).
+
+On the Spectrum-X rail fabric, a message between two GPUs of one server does not enter the network: it becomes a stage notify, an NVLink message that only takes time. See [Spectrum-X](/docs/configuration/topology#spectrum-x). You do not have to write a training step by hand: Days can take it from a [trace](/docs/configuration/workloads) or generate it from a [description of the model](/docs/configuration/workload-templates), with the same stages.
 
 This scenario runs a forward compute stage on three hosts, then a TCP ring all-reduce, then a backward compute stage:
 
@@ -62,7 +66,7 @@ cargo run --release --bin days -- chain.toml --engine scalar
 cargo run --release --bin days -- chain.toml --engine cpu --workers 2
 ```
 
-Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engine metal` and `--engine cuda` run it too (see [Backends](#backends)).
+Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engine metal` and `--engine cuda` run it too (see [Engines](#backends)).
 
 ### `[[collective]]` fields
 
@@ -91,9 +95,16 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 | `traffic.tcp` | TCP only. `cc_algorithm = "TCPReno"`, `"TCPCubic"`, `"DCTCP"` or `"BBR"`, with the same limits as a TCP [flow](/docs/configuration/flows#tcp). Set `sack = true` to use [selective acknowledgements](/docs/configuration/flows#selective-acknowledgements) for every TCP stage. The default is `false`. [BBR](/docs/configuration/flows#bbr) requires it and also accepts `initial_rtt_ns`. |
 | `traffic.roce` and its controller table | Required for RoCE. Follow the [queue pair settings](/docs/configuration/flows#roce-queue-pairs) for DCQCN (default), HPCC, NSCC, Falcon or `"none"`. Swift is unavailable. NSCC requires `traffic.nscc`, selective recovery and a positive timeout. Falcon requires `traffic.falcon` and a positive timeout. Only Go-back-N accepts `retransmit_timeout_ns = 0` (see [RoCE stages](#roce-stages)). |
 
-Lowering rejects `first_flow_id`, `routing`, a nonempty `graph` and a nonempty `paths`: flow identity comes from the collective stage key, and routes come from the topology. An empty `graph = []` or `paths = []` is accepted and has no effect.
+Refused are `first_flow_id`, `routing`, a nonempty `graph` and a nonempty `paths`: Days numbers the flows of a collective itself, and their routes come from the topology. An empty `graph = []` or `paths = []` is accepted and has no effect.
 
-`[[collective_set]]` accepts all twelve algorithms. Each member lowers like an individual `[[collective]]`. Give a list of `sources` lists and, for a ring, a list of `sinks` lists. A broadcast set uses one `root_rank` for every member, with each member in source order. In an NVLS set the heads, chunk size and reduction duration apply to every member. A tree member uses two stripes. All members of a hierarchical set share the same `dimensions`. A set has no `name`, `after`, `stream`, `tree_channels`, `channels`, `chunk`, or `alltoall` key. Like every Days table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days accepts without reading are twelve root keys, listed on [Overview](/docs/configuration/overview#root-keys). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
+`[[collective_set]]` declares several collectives of the same kind at once and accepts all twelve algorithms. Give a list of `sources` lists and, for a ring, a list of `sinks` lists. Each member is treated like an individual `[[collective]]`:
+
+- a broadcast set uses one `root_rank` for every member, with each member in source order;
+- in an NVLS set, the heads, the chunk size and the reduction time apply to every member;
+- a tree member uses two stripes;
+- all members of a hierarchical set share the same `dimensions`.
+
+A set has no `name`, `after`, `stream`, `tree_channels`, `channels`, `chunk`, or `alltoall` key. Like every table, it refuses an unknown key and names the key and the table. A misspelled key is therefore an error and never ignored. The only keys Days accepts without reading are twelve root keys, listed on [Overview](/docs/configuration/overview#root-keys). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
 
 ### Receiver clear-to-send
 
@@ -144,7 +155,7 @@ Days rejects the table on `NvlsAllReduce`, on a single rank and on a collective 
 | `after` | Optional. One stage-group name, or a list of compute groups and collectives whose stages at this host the compute stage joins; see [Host-matched `after`](#host-matched-after). |
 | `stream` | Optional, default `0`. The stream affects device sizing. Two ready compute groups can overlap even on the same stream. Use `after` to order them. |
 
-Lowering rejects an unknown or duplicate name and a cycle of `after` references.
+Refused are an unknown name, a name used twice, and a cycle of `after` references.
 
 ### Host-matched `after`
 
@@ -152,7 +163,7 @@ Lowering rejects an unknown or duplicate name and a cycle of `after` references.
 
 Three rules bound the lists:
 
-- except for a collective with rendezvous, every host where the dependent starts must run at least one listed group, or lowering fails with "`{kind}` `x` rank r (host h) starts after no operation its `after` lists";
+- except for a collective with rendezvous, every host where the dependent starts must run at least one listed group; otherwise Days stops with "`{kind}` `x` rank r (host h) starts after no operation its `after` lists";
 - every listed group must run on at least one of those hosts ("collective `x` names stage group `y`, which runs on none of the hosts it starts at"; "compute `x` names stage group `y`, which runs on none of its hosts");
 - a collective's list must contain at least one compute group ("unsupported collective `x` dependency on collective `y` alone; a collective follows at least one compute group"). A collective with no `after` starts at its traffic's `initial_delay` and needs no compute group.
 
@@ -205,7 +216,7 @@ duration_ns = 1000
 after = "dp"
 ```
 
-Hosts 0 and 1 start their all-gather roots when `ep0` ends at 2,000 ns; hosts 2 and 3 when `ep1` ends at 3,000 ns. Scalar and CPU end this scenario with `result_bytes=76218 result_fnv1a64=4b6275b54d5c3678`.
+Hosts 0 and 1 start their all-gather roots when `ep0` ends at 2,000 ns; hosts 2 and 3 when `ep1` ends at 3,000 ns. The serial and the multicore engine both end this scenario with `result_bytes=76218 result_fnv1a64=4b6275b54d5c3678`.
 
 A data-parallel chain uses the same lists: a collective can name the compute group that releases it and the previous collective of its stream, so the second collective starts at each host only once the first has completed there:
 
@@ -223,7 +234,7 @@ sinks = [1, 2, 3, 0]
 
 ### Endpoints
 
-For an all-gather, reduce-scatter or all-reduce ring with explicit endpoints, the ring must be in ring-next order: `sinks[i] == sources[(i + 1) % n]`. Every participant must be a configured host, and the sources must be distinct ("collective ring participants must be unique"). If `sources` and `sinks` are omitted, the ring uses every configured host in ascending host-ID order, and each host sends to the next one, wrapping around at the end. `flow_count` must then equal the number of configured hosts. An omitted ring and the same ring written out lower to the same image, on the rail fabric too. Lists written explicitly must not be empty ("collective endpoint lists must be nonempty"); omit them to select every host.
+For an all-gather, reduce-scatter or all-reduce ring with explicit endpoints, the ring must be in ring-next order: `sinks[i] == sources[(i + 1) % n]`. Every participant must be a configured host, and the sources must be distinct ("collective ring participants must be unique"). If `sources` and `sinks` are omitted, the ring uses every configured host in ascending host-ID order, and each host sends to the next one, wrapping around at the end. `flow_count` must then equal the number of configured hosts. An omitted ring and the same ring written out give the same result, on the rail fabric too. Lists written explicitly must not be empty ("collective endpoint lists must be nonempty"); omit them to select every host.
 
 With `channels`, the collective runs several rings over the same ranks at once, as SimAI's NCCL ring channels do. Each channel is a ring order of all the `sources`, and `sinks` is omitted:
 
@@ -461,7 +472,7 @@ A one-rank group emits no transfers and cannot be named as a predecessor. Omit `
 
 ### Stages and messages
 
-Each algorithm lowers to a fixed set of stages. `S` is the declared byte `size`, `n` the rank count, and `c` the channel count (the stripe count for trees, otherwise 1 without `channels`):
+Each algorithm has a fixed set of stages. `S` is the declared byte `size`, `n` the rank count, and `c` the channel count (the stripe count for trees, otherwise 1 without `channels`):
 
 | Algorithm | Stages | Bytes per message |
 | --- | --- | --- |
@@ -482,11 +493,11 @@ The two chunk policies differ in how `S` is divided:
 - `EqualRemainderLast` (rings, the default): `S` is split into `n` chunks of `S / n` bytes, and the last chunk also carries the remainder, so the distinct chunks sum to exactly `S`. Each chunk crosses `n - 1` stages in a phase, so the messages of one phase carry `(n - 1) * S` bytes in total, before packet headers, ACKs and retransmissions. The three-rank `chain.toml` above, with `S = 9001`, sends 18,002 message bytes in each of its reduce-scatter and all-gather phases.
 - `UniformFloor` (rings with several channels, and every all-to-all): every message is `floor(floor(S / n) / c)` bytes for a ring and `floor(S / n)` for an all-to-all, SimAI's rule; the remainder is not sent.
 
-A stage flow is a TCP flow or a RoCE queue pair from the stage's source to its target that carries its message, using the collective's transport settings. Nothing is kept from one message to the next between the same two ranks: each starts with a new window or rate controller, and `FatTreeEcmp` and `SimAiEcmp` hash each message on its own, so two messages can take different paths. A library that keeps one connection for each pair of ranks behaves differently: its connections keep their window and their path. Every message needs at least one byte. For a tree or broadcast, that means one byte per stripe (`S ≥ c`). For `SendRecv`, a single byte suffices. A seeded all-to-all can have fewer than `n` source bytes because it omits pairs with no copies. An `EqualRemainderLast` ring and a uniform all-to-all require `S ≥ n`. A `UniformFloor` ring requires `floor(floor(S / n) / c) ≥ 1`. For example, lowering rejects a 7-byte `AllGather` over four ranks and two channels because the message size rounds down to zero.
+A stage flow is a TCP flow or a RoCE queue pair from the stage's source to its target that carries its message, using the collective's transport settings. Nothing is kept from one message to the next between the same two ranks: each starts with a new window or rate controller, and `FatTreeEcmp` and `SimAiEcmp` hash each message on its own, so two messages can take different paths. A library that keeps one connection for each pair of ranks behaves differently: its connections keep their window and their path. Every message needs at least one byte. For a tree or broadcast, that means one byte per stripe (`S ≥ c`). For `SendRecv`, a single byte suffices. A seeded all-to-all can have fewer than `n` source bytes because it omits pairs with no copies. An `EqualRemainderLast` ring and a uniform all-to-all require `S ≥ n`. A `UniformFloor` ring requires `floor(floor(S / n) / c) ≥ 1`. For example, a 7-byte `AllGather` over four ranks and two channels is refused, because the message size rounds down to zero.
 
 ### Seeded all-to-all
 
-`[collective.alltoall]` gives an all-to-all per-pair sizes from a seeded token-routing model, the imbalanced-routing arm of an MoE workload:
+In a mixture-of-experts model, some experts get more tokens than others, so the messages of an all-to-all differ in size. `[collective.alltoall]` draws these sizes with a seed:
 
 ```toml
 [[collective]]
@@ -518,7 +529,7 @@ skew = "Zipf1"
 | `bytes_per_copy` | Required. The traffic `size` must equal `tokens * topk * bytes_per_copy`. |
 | `skew` | `Zipf1` (the default) or `Uniform`. |
 
-The matrix is integer arithmetic throughout: a SplitMix64 stream keyed by `(seed, matrix, group, source)`, a seeded permutation of the experts, popularity weights `floor(2^40 / (p + 1))` for the expert at popularity rank `p` under `Zipf1` (equal weights under `Uniform`), and weighted draws without replacement within each token. A draw removes that expert's weight for the rest of the token. The next token starts with the full weights. A pair's bytes are its copies times `bytes_per_copy`; copies to the source itself are not sent, and a pair with zero copies has no stage. The matrix is computed at lowering, so every backend runs the same sizes. The example above routes 3,200 bytes per source rank (`16 * 2 * 100`); a combine that answers it sets `transpose = true` with the same `seed`, `matrix` and `group`.
+The matrix is integer arithmetic throughout: a SplitMix64 stream keyed by `(seed, matrix, group, source)`, a seeded permutation of the experts, popularity weights `floor(2^40 / (p + 1))` for the expert at popularity rank `p` under `Zipf1` (equal weights under `Uniform`), and weighted draws without replacement within each token. A draw removes that expert's weight for the rest of the token. The next token starts with the full weights. A pair's bytes are its copies times `bytes_per_copy`; copies to the source itself are not sent, and a pair with zero copies has no stage. The matrix is computed when the scenario is compiled, so every engine runs the same sizes. The example above routes 3,200 bytes per source rank (`16 * 2 * 100`); a combine that answers it sets `transpose = true` with the same `seed`, `matrix` and `group`.
 
 ### When a stage starts
 
@@ -558,7 +569,10 @@ A group that lists a collective in its `after` waits, at each host, for the coll
 - **All-to-all.** The acknowledgement of every message the rank sends (local) and the delivery of every message that targets the host (inbound). A seeded rank that sends nothing completes at the all-to-all's release at its host (the groups the all-to-all's own `after` names there) and the delivery of its arrivals; a group listed both by the all-to-all and by the dependent counts once.
 - **Send/receive.** At the sender, the acknowledgement of the message (local); at the receiver, its delivery (inbound). The receiver's next group lists the `SendRecv` as any other predecessor, and the coverage rules of [Host-matched `after`](#host-matched-after) apply at the sender only unless rendezvous is enabled.
 
-Two limits of the zero-send case are recorded rather than fixed: in an all-to-all with no `after`, a rank that neither sends nor receives starts at time 0 rather than at `initial_delay`; and the `after` lists are not part of the LeanGuard certificate, so a certificate that consistently drops such a rank's gate is accepted (see [LeanGuard](/docs/verification/leanguard#coverage-by-mechanism)).
+A rank that sends nothing in a seeded all-to-all has two limits:
+
+- In an all-to-all with no `after`, a rank that neither sends nor receives starts at time 0 and not at `initial_delay`.
+- The `after` lists are not part of the LeanGuard certificate, so a certificate that consistently drops the wait of such a rank is accepted (see [LeanGuard](/docs/verification/leanguard#coverage-by-mechanism)).
 
 ### RoCE stages
 
@@ -597,7 +611,7 @@ retransmit_timeout_ns = 1000000
 feedback_priority = 0
 ```
 
-`configs/roce/roce_compute_dag.toml` puts this collective between two compute groups on a four-switch line with host-link PFC and an ECN step. Scalar and CPU at 2 workers both end it with `result_bytes=205982 result_fnv1a64=4b4e81435813732f`.
+`configs/roce/roce_compute_dag.toml` puts this collective between two compute groups on a four-switch line with host-link PFC and an ECN step. The serial engine and the multicore engine with 2 threads both end it with `result_bytes=205982 result_fnv1a64=4b4e81435813732f`.
 
 `configs/roce_fixed_rate/roce_fixed_rate_ring_lossless.toml` runs the same ring without congestion control: `[collective.traffic.roce]` gains `congestion_control = "none"` and the `[collective.traffic.dcqcn]` table is removed, so each stage sends at the rate of its host link, 1 Gbps.
 
@@ -608,7 +622,7 @@ retransmit_timeout_ns = 1000000
 feedback_priority = 0
 ```
 
-Its fabric has host-link PFC on class 3 and a 20 to 60 KB ECN ramp; a mark is echoed on the stage's ACKs and ignored by its sender. All 24 stages finish, with PFC pauses and no drop, and Scalar and CPU at 2 workers both end it with `result_bytes=189498 result_fnv1a64=6f46b8c38c69763f`.
+Its fabric has host-link PFC on class 3 and a 20 to 60 KB ECN ramp; a mark is echoed on the stage's ACKs and ignored by its sender. All 24 stages finish, with PFC pauses and no drop, and the serial engine and the multicore engine with 2 threads both end it with `result_bytes=189498 result_fnv1a64=6f46b8c38c69763f`.
 
 For an HPCC stage, replace the controller and RoCE tables with these two tables. As for an individual flow, omitting `ai_bytes` selects an additive increase of 80 bytes.
 
@@ -662,7 +676,7 @@ Recursive rows use `recursive_allreduce`, `recursive_reduce_scatter` or `recursi
 
 A tree row has algorithm `tree_allreduce`, channel policy `tree` and phase `reduce` or `broadcast`. Its `step` is the positive cyclic distance to the target, so the destination rank is `(rank + step) % n`.
 
-With Full observation, Scalar and CPU record one row per collective progress event; `collective_transitions_csv` in the executor library serializes them. `stage_kind` is `tcp`, `roce`, `compute`, or `notify`, and `duration_ns` is the compute duration, or a notify's delay (0 on TCP and RoCE rows). `packet_size_bytes` is the MSS on TCP rows and the MTU on RoCE rows; `interval_ns` is 0 on TCP rows and the pacing interval on RoCE rows. A compute row whose inbound predecessor is a RoCE stage carries that queue pair's MTU and pacing interval in the same two columns, so a checker can replay its inbound packets as the Go-back-N frontier even when the predecessor itself is not logged; every other compute row writes 0 in both. Compute rows leave `algorithm` and `collective_phase` empty.
+With `--observe full`, the serial and the multicore engine record one row for each step of progress in a collective; `collective_transitions_csv` in the executor library serializes them. `stage_kind` is `tcp`, `roce`, `compute`, or `notify`, and `duration_ns` is the compute duration, or a notify's delay (0 on TCP and RoCE rows). `packet_size_bytes` is the MSS on TCP rows and the MTU on RoCE rows; `interval_ns` is 0 on TCP rows and the pacing interval on RoCE rows. A compute row whose inbound predecessor is a RoCE stage carries that queue pair's MTU and pacing interval in the same two columns, so a checker can replay its inbound packets as the Go-back-N frontier even when the predecessor itself is not logged; every other compute row writes 0 in both. Compute rows leave `algorithm` and `collective_phase` empty.
 
 The dependency columns name the stage's predecessors and its progress through them: `local_predecessors` and `inbound_predecessors` (flow ids, `;`-separated), `local_required`, `before_local_completed` and `after_local_completed` (the local count), the inbound flags and byte columns, and `cause_total_bytes`, the whole size of the predecessor a row's cause belongs to. `channel`, `chunk_policy`, `channel_policy` and `group_stages` describe the collective's shape, and `seeded_matrix` names a seeded all-to-all's matrix, which the checker re-derives. Five further columns certify completion signals:
 
@@ -674,13 +688,13 @@ Four columns bind each row to the flows it names: `cause_kind` (`tcp`, `roce`, `
 
 `collective_transitions_csv` refuses a run in which a compute stage joins inbound predecessors of two transports (a TCP and a RoCE predecessor) with `CollectiveTraceError::MixedInboundTransports` (`compute stage ... has inbound predecessors of different transports`), because each row has one carrier. Such runs are certified from producer witnesses instead (`days_collective_check witnesses`; see [Replay from producer witnesses](/docs/verification/leanguard#replay-from-producer-witnesses)). With `int_bytes_per_hop` above 0, HPCC stages on paths of different length have different pacing intervals, and the collective trace of a compute stage behind them is not written, with the same error. `days_collective_check witnesses` does not support HPCC, so it cannot certify a run with HPCC stages; see [the limits of witness replay](/docs/verification/leanguard#replay-from-producer-witnesses).
 
-### Backends
+### Engines [#backends]
 
-A collective over Swift queue pairs is refused on every backend. Metal and CUDA run collectives, compute stages, counted joins and stage notifies over TCP and RoCE, including Falcon, byte-identically to Scalar: complete state and the full-observation measurement planes. They do not return the collective transition records, which are diagnostics; generate those on Scalar or CPU.
+Every engine runs collectives, compute stages, counted joins and stage notifies over TCP and RoCE, including Falcon, and refuses a collective over Swift. The final state and the measured packets are identical, byte for byte. Only the serial and the multicore engine record the rows for [Traces](#traces), which are diagnostics. [Engines](/docs/architecture/executor-scope) has the whole list.
 
 ### Errors
 
-The compiler and the validator name the rejected field or backend:
+The error names the refused field or the engine:
 
 ```text
 unsupported collective algorithm `...`; Days lowers RingAllReduce, TreeAllReduce, HierarchicalAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll, Broadcast, NvlsAllReduce and SendRecv
