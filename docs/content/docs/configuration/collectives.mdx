@@ -9,7 +9,7 @@ Days has twelve algorithms. They run over `TCP` or `RoCE` on all four engines, w
 
 ## Days collectives
 
-Days divides each collective into **stages**. A stage is one message of one rank: an ordinary TCP flow or RoCE queue pair that carries one chunk, with a list of the stages it waits for. A `[[compute]]` group adds one stage per host that only takes time. A rank is a position in the list of hosts, and each rank is one GPU.
+Days divides each collective into **stages**. A stage is one message of one rank: an ordinary TCP flow or RoCE queue pair that carries one chunk, with a list of the stages it waits for. A `[[compute]]` group adds one stage per host that only takes time. A rank is a position in the list of hosts. On a Spectrum-X fabric, each host is one GPU.
 
 Groups wait for one another through `after` lists, matched by host: rank `r` of a group waits, at its host, for each listed group that runs on that host. A stage can wait for several others and starts when all of them are complete (a counted join).
 
