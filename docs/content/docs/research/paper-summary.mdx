@@ -11,7 +11,11 @@ code, committed fixtures, and external campaign evidence.
 
 ## LeanGuard: trace certificates + trusted replay
 
-![LeanGuard overview: the simulator emits a per-transition trace certificate and a trusted Lean checker replays it.](/figures/leanguard-intro.svg)
+<Figure
+  src="/figures/leanguard.svg"
+  height={332}
+  alt="A run of the serial engine writes a certificate with one row for each protocol step. In Lean, which is trusted, a checker replays the rows on a reference model and answers ACCEPT, or REJECT with the first wrong row."
+/>
 
 LeanGuard follows an "untrusted producer / trusted checker" workflow:
 
