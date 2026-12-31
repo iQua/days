@@ -1,60 +1,130 @@
 ---
 title: Legacy Days
-description: "The first version of Days, which is retired: what it was, and how to repeat an old result with it."
+description: The first version of Days, which is retired. How it worked, how to run it, and how its scenarios differ.
 ---
 
-**Scope: Legacy Days only.** Legacy Days is the original simulator: an actor-model engine on the vendored Nexosim runtime, in which each network element is a model with private state that communicates by message passing. The current engine, Days, superseded it. The crate `days-legacy` (version 0.4.3) is frozen in `legacy/` and kept as a running baseline: CI still builds, tests, and runs it, but it receives no new features. Its last commit on `main` before Days replaced it is tagged `legacy-main-final`.
+The first version of Days modelled each host, switch and queue as an actor, a small program with a state of its own that exchanges messages with others. It ran on Nexosim, a general library for such simulations. The paper [Days: Discrete-Event Network Simulation on Steroids](https://days.sh/papers/days.pdf), IEEE INFOCOM 2026, describes it.
+
+We replaced it for two reasons. With several threads, its results could differ from one run to the next. And Nexosim runs only on processors, while the simulator of today also runs on GPUs. The old version stays in the repository so that its published results can be repeated. It gets no new functions.
 
 ## Run it
 
-The legacy binary takes exactly one TOML path:
+The program takes one scenario file and has no options:
 
 ```bash
-RUST_LOG=info cargo run --release -p days-legacy --bin days-legacy -- configs/simple.toml
+cargo run --release -p days-legacy -- configs/simple.toml
 ```
 
-See the [`days-legacy` CLI reference](/docs/reference/cli/days-legacy) for arguments and logging.
+```text
+Total packets processed: 39
+Average one-way delay: 5.093374 seconds
+Simulation completed at time 1500.000 seconds in simulation time.
+```
 
-## Cargo features
+These are three of the lines that it prints. It writes its files into the folder `log_path`, here `logs/simple`. `RUST_LOG=debug` prints more. If the scenario has an error, the program names it and returns 1.
 
-| Feature | Enables |
+Four parts are included only if you ask for them, for example with `--features dcqcn,l2_pfc`:
+
+| Feature | Adds |
 | --- | --- |
-| `l2` | The link-frame and `Link` serializer modules in `legacy/src/l2/`; the topology inserts them only for PFC. |
-| `l2_pfc` | The PFC gate, link, and ingress pipeline (implies `l2`). |
-| `dcqcn` | DCQCN sources and sinks (`flow_type = "DCQCN"`). |
-| `lean` | LeanGuard certificate CSVs (`*_events.csv`). |
+| `l2` | Links as actors of their own |
+| `l2_pfc` | Priority flow control |
+| `dcqcn` | DCQCN |
+| `lean` | Certificates for LeanGuard |
 
-```bash
-cargo build -p days-legacy --features l2,l2_pfc
-cargo build -p days-legacy --features dcqcn,l2_pfc,lean
+## What only this version has
+
+- The scheduler VirtualClock
+- RED, which drops or marks packets by the average length of a queue
+- Random times between packets, and random sizes
+- The collectives `Broadcast`, `Gather` and `AllReduce` as lists of flows
+- A path for each flow by hand
+- Flows that wait for other flows by number
+- Pause frames that are sent again after some time
+
+It has none of the newer transports, no RoCE queue pairs, no training steps, no GPU engine and no recordings.
+
+## The same scenario in both versions
+
+Both read TOML files with largely the same keys. This file runs in both:
+
+```toml
+seed = 1
+duration = 1.0
+edges = [[0, 1], [1, 2]]
+hosts = [0, 2]
+model_host_attachment = true
+
+[switch]
+port_rate = 8000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 1000
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 10000
+arr_dist = { type = "Uniform", low = 0.002, high = 0.002 }
+pkt_size_dist = { type = "Uniform", low = 1000, high = 1000 }
 ```
 
-## Examples and tests
+Ten packets go through three switches and so over four links. Each link takes 1,000 × 8 / 8,000,000 s = 1 ms to send a packet, and 1 µs to carry it. The packets are 2 ms apart, so none waits, and each needs 4 × 1.001 = 4.004 ms. Legacy Days reports this average.
 
-The crate has six Rust examples: `basic`, `ecn`, `switch`, `tcp`, `tcp_test`, and `wire`.
+The key `model_host_attachment` decides whether the links between hosts and switches take time. Without it and without `propagation_ns`, Legacy Days leaves them out, and a packet needs only 2 ms for the two links between the switches. Days always counts these links and ignores the key.
 
-```bash
-cargo run -p days-legacy --example basic
-cargo test -p days-legacy --features test
-cargo test -p days-legacy --features test,l2_pfc
-cargo test -p days-legacy --features test,dcqcn
-```
+These parts of a scenario also have a different meaning or are missing in one version:
 
-## What only Legacy Days models
+| Key | Legacy Days | Days |
+| --- | --- | --- |
+| `drop` | `TailDrop`, `RED`, `RED_ECN` or `ECN_THRESHOLD` | `TailDrop`. [ECN](/docs/network/ecn) has keys of its own |
+| `ecn_threshold` | The part of the queue from which packets are marked | Not accepted |
+| `vticks` | For VirtualClock | Not accepted |
+| `flow_type = "DCQCN"` | A flow with DCQCN | Not accepted. DCQCN belongs to [RoCE queue pairs](/docs/transport/dcqcn) |
+| `arr_dist`, `pkt_size_dist` | Any `Uniform`, `DiscreteUniform` or `Exp` | Both limits must be equal |
+| `flow_id`, `first_flow_id` | The number of a flow | Not accepted. Days numbers the flows itself |
+| `starts_after`, `starts_before` | Flows that wait for others | Not accepted. [Collectives](/docs/workloads/order) can wait for each other |
+| `routing`, `path` in a flow | A rule or a path for this flow | Not accepted. [`[routing]`](/docs/network/routing) applies to all |
+| `refresh_interval`, `drain_interval` in `[link.pfc]` | Timers for pause frames | Not accepted |
 
-Legacy Days accepts parts of the TOML vocabulary that Days rejects at compilation:
+## Keys that only Legacy Days reads
 
-- the VirtualClock scheduler, and TCP BBR without selective acknowledgements;
-- sampled arrival and packet-size distributions;
-- the Broadcast, Gather, and fan-in AllReduce collectives, and TCP collectives with actor-managed application buffers;
-- flow dependencies, explicit flow IDs, per-flow ECMP, and explicit paths;
-- TCP ECN and non-default CUBIC parameters;
-- PFC refresh and drain timers.
+Days accepts the keys of this table and ignores them:
 
-The [configuration pages](/docs/configuration/overview) describe Days only; this section is the reference for the legacy engine.
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `threading` | all processor cores | `"single"` or `"multiple"` |
+| `num_threads` | all processor cores | The number of threads, only with `threading` |
+| `hot_workers` | | How many threads keep looking for work instead of sleeping |
+| `concurrency_level` | | `"default"` or `"accelerated"` |
+| `mailbox_capacity` | 16 | How many messages can wait for an actor |
+| `model_host_attachment` | `false` | Whether the links to the hosts take time. `propagation_ns` turns this on |
+| `log_path` | `"./output"` | The folder for the files |
+| `csv_logging` | `true` | Whether files are written |
+| `report_interval` | only at the end | Seconds between two reports |
+| `ui_interval` | | Seconds between two updates of the progress display |
+| `legacy_e5_metrics` | `false` | Whether to write `tcp_metrics.csv` |
+| `[app_source]` | | For collectives over TCP: how the data is handed to the flows |
 
-## Pages in this section
+## Its files
 
-- [Runtime and CSV configuration](/docs/legacy/runtime)
-- Components: [flows](/docs/legacy/components/flows), [packet](/docs/legacy/components/packet), [schedulers](/docs/legacy/components/schedulers), [switch](/docs/legacy/components/switch), [L2 and PFC](/docs/legacy/components/l2), [logging and reports](/docs/legacy/components/logging)
-- [Nexosim runtime](/docs/legacy/nexosim)
+Times are in seconds and sizes in bytes.
+
+| File | One row for | Columns |
+| --- | --- | --- |
+| `sources.csv` | A sender and period | `id`, `flow_id`, `start_time`, `end_time`, `sent_packets`, `packet_sizes`, `ack_bytes` |
+| `sinks.csv` | A receiver and period | `id`, `flow_id`, `start_time`, `end_time`, `received_packets`, `received_sizes`, `queueing_delay_mean`, `one_way_delay_mean` |
+| `switches.csv` | A queue and period | `id`, `start_time`, `end_time`, `received_packets`, `dropped_packets`, `forwarded_packets`, `queue_length`, `received_sizes`, `forwarded_sizes`, `throughput_mean`, `queueing_delay_mean` |
+| `pfc.csv` | An input with priority flow control and period | The pause and resume frames, dropped packets, and how full the buffer was |
+| `tcp_metrics.csv` | A TCP flow | Packets, retransmissions, and when it finished |
+| `*_events.csv`, `traces.json` | | Certificates, with the feature `lean` |
+
+## The code
+
+The program is in `legacy/`, and `crates/nexosim/` has the version of Nexosim that it uses. `legacy/README.md` lists every change since it was retired. The Git tag `legacy-main-final` marks the last state of the repository in which it was the main version.
