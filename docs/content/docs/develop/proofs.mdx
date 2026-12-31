@@ -1,5 +1,104 @@
 ---
 title: Prove a change
-description: Translate the changed code to Lean, repair its proof, and show that the proof can fail.
+description: How to translate changed Rust code to Lean, repair or add a proof, and plant errors that it must notice.
 ---
 
+The [proofs](/docs/trust/how-proofs-work) read the Rust code itself. If you change a line that a proof speaks about, the proof may no longer hold, even if the result of the program is the same. Then there are two cases. Either the new code still does what the specification says, and the proof must be written differently. Or it does not, and the proof has found an error.
+
+This page needs the tools from [Check the proofs yourself](/docs/trust/check-proofs#install-once). It follows the rule of [PLB](/docs/develop/protocol) that decides at each acknowledgment whether a flow changes its path.
+
+## The folders
+
+Each topic is a group with a folder `proofs/Proof/<Group>/`. For PLB:
+
+| File | Content |
+| --- | --- |
+| `Spec.lean` | The specification, with the differences from its source at the top |
+| `Examples.lean` | Cases with numbers, worked out by hand from the source |
+| `BRANCHES.md` | Every sentence of the source that states a rule, with its place in the specification |
+| `Step.lean`, `Label.lean`, … | The proofs |
+| `Witness.lean` | A real run that meets the conditions of the theorems |
+| `ASSUMPTIONS.md` | What is proved and what is assumed |
+| `group.toml` | The list of the theorems and of the tests that belong to them |
+
+## Change code that is proved
+
+1. **Change the Rust code**, and run its tests first. A failing test costs seconds, a failing proof minutes.
+
+2. **Translate again.** This writes new Lean files into the group folders. Git ignores them, and nobody edits them.
+
+   ```bash
+   ./proofs/extract.sh
+   (cd proofs && python3 -I groups.py generate)
+   ```
+
+   If the tool reports something that it cannot translate, write the Rust code more plainly: a loop with an index, a `match` in place of `?`, a small function in place of an exit from a nested loop.
+
+3. **Build the module of the theorem.** Then the errors of this proof appear first.
+
+   ```bash
+   (cd proofs && lake build +Proof.Plb.Step)
+   ```
+
+4. **Repair the proof**, not the specification. The specification changes only if you have read the source again and found that it says something else. Such a change is a commit of its own, with the sentence from the source.
+
+5. **Check everything** with `./proofs/check.sh`. Other groups may use the function that you changed.
+
+## Prove a new function
+
+A proof begins with the names of the functions to translate. PLB has them in `proofs/Proof/Time/roots.d/R29`, one in each line, for example `plb::compute_plb`. The group `Time` translates all functions of the event loop and of the protocols together, so that they share their types.
+
+Then the types must be connected. The translated state has numbers with 64 bits, the specification has numbers of any size. `stateOf` turns one into the other:
+
+```lean
+def stateOf (s : plb.PlbState) : PlbSpec.State :=
+  { acked := s.acked.val, congested := s.congested.val, congestedRounds := s.congested_rounds.val, moves := s.moves.val }
+```
+
+Always name the fields, as here. If somebody adds a field to a Rust type later, this proof still works.
+
+The theorem `compute_plb_refines` says that the function returns what the specification returns. It has three conditions: the state is valid, the window is at most 2<sup>32</sup> packets, and the number of moves still fits in 64 bits. A condition is allowed only if every accepted run meets it. So each needs a proof of its own, either from the validator or from the run up to this point. If you cannot give one, add a check to the [validator](/docs/develop/validator).
+
+After the function, prove the call. For PLB, `plb_ack_writes` says that the engine calls it with the right values and stores the new state in the right row. Only then do the theorems about whole runs apply to it.
+
+At the end, write the names of the theorems into `results` in `group.toml`. The check refuses a name that does not exist, and it lists the axioms of each theorem.
+
+## Show that the conditions can be met
+
+A theorem whose conditions are never true says nothing, but it looks like any other. So each group has a test that takes a real run and lets Lean check that it meets them. It is entered in `group.toml` with the exact lines that it must print:
+
+```toml
+checks = [
+  { test = "plb_witness", expect = [
+    "PASS PLB witness: Swift move and both reply paths",
+    "PASS PLB negative corruption checks: 7 of 7 rejected",
+  ] },
+]
+```
+
+The second line says that seven wrong copies of the run were refused.
+
+## Plant errors
+
+Last, show that the proof would notice a mistake. An entry in `proofs/mutate-plb.sh` names a place in the code, the wrong text, and the theorem that must fail:
+
+```bash
+mutate threshold_tie "$plb" Step.compute_plb_refines \
+  'if congested * Q16 < acked * config.congestion_threshold_q16 as u128 {' \
+  'if congested * Q16 <= acked * config.congestion_threshold_q16 as u128 {' \
+  'Tactic `rewrite` failed'
+```
+
+With `<=`, a round exactly at the threshold would not count as congested. Good places are such borders, the order of two values, a forgotten limit, and a counter that is not written back. Run one entry with its name, or all entries of the script without it:
+
+```bash
+MUTANTS="threshold_tie" ./proofs/mutate-plb.sh
+```
+
+The script works on a copy, and your files stay as they are. It succeeds if the proof fails. If the proof still holds, you have found something that no theorem covers.
+
+## Before a pull request
+
+Run `./proofs/check.sh` on the exact state that you want to merge. It is not part of the checks that start by themselves for a pull request.
+
+Every proof must be complete. A `sorry`, which stands for a missing step, makes the check fail, and so does an axiom other than `propext`, `Classical.choice` and `Quot.sound`. Say in `ASSUMPTIONS.md` what is not proved.
