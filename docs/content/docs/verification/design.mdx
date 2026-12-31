@@ -200,4 +200,4 @@ CI compares the ECN and collective checkers with the slower references on every 
 | Theorems about the model | `lean/DaysExecutor/`; statements in `Statements.lean`, proofs in `Proofs.lean`, `RunComposition.lean`, `IntraRoundReordering.lean` |
 | Keys and rounds in Rust | `executor/src/event.rs`, `executor/src/safe_horizon.rs`; `run_scalar_rounds` there runs the rounds on one thread |
 | Checkers | `lean/LeanGuard/Days/` |
-| Writers of the certificates, from the diagnostic records of the serial and the multicore engine | `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, `executor/src/mechanism_trace.rs` |
+| Writers of the certificates, from the diagnostic records of the serial and the multicore engine | `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, `executor/src/mechanism_trace.rs`; for tail drop and ECMP `executor/src/certificate_capture.rs` |

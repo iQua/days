@@ -1,33 +1,58 @@
 ---
-title: Trace schema conventions
-description: Canonical keys and integer encodings for Days certificates.
+title: Trace files
+description: What the trace files of LeanGuard have in common, and where their columns are described.
 ---
 
-There is no single global CSV schema. Each certificate family defines its own
-row type, required fields, event vocabulary, and replay rule.
+A trace file is a certificate of LeanGuard: a CSV file with one row for each step of a protocol. With this page, you can read such a file, and find the row that a checker names in its message.
 
-## Days certificates
+[`leanguard-run`](/docs/reference/cli/leanguard-run) writes the files into the folder `log_path`, each file only if it has at least one row, and lists them in [`traces.json`](/docs/reference/traces/manifest). The `days` program does not write them. With `--observe full` it writes [transition files](/docs/reference/output-files#transition-files), which are for your own analysis.
 
-Days events already carry integer nanosecond time. Its certificate
-projections use the complete canonical key:
+## Every kind has its own columns
+
+There is no common table for all files. Each kind has its own columns, kinds of events and rules. These kinds exist:
+
+| Protocols | File |
+| --- | --- |
+| TCP Reno and CUBIC | `tcp_events.csv` |
+| RoCE queue pairs | `roce_sender_events.csv`, `roce_receiver_events.csv` |
+| DCQCN | `dcqcn_events.csv` |
+| Protective Load Balancing | `plb_events.csv` |
+| ECN marking | `aqm_events.csv` |
+| Strict priority, DRR, WRR, WFQ, FIFO | `sp_events.csv`, `drr_events.csv`, `wrr_events.csv`, `wfq_events.csv`, `fifo_events.csv` |
+| Tail drop | `taildrop_events.csv` |
+| Priority flow control | `pfc_events.csv` |
+| ECMP | `ecmp_events.csv` |
+| Collectives | `collective_events.csv` |
+
+Per-packet spraying has a checker too, but a run does not write its file. [`leanguard-run`](/docs/reference/cli/leanguard-run#discovery-and-checker-selection) lists the checker of each file and the other files that it needs. The [guide](/docs/verification/leanguard) describes the rows of the kinds in detail, for example those of [ECN marking](/docs/verification/leanguard#days-aqm-rows).
+
+## Keys and numbers
+
+Every row of an event has the complete key of this event in four columns:
 
 ```text
 (time_ns, event_phase, event_origin_node, event_origin_sequence)
 ```
 
-The TCP serializer sorts by this key and rejects duplicates. Some `days_*_check`
-checkers instead require the input to be in strict canonical order and
-reject an out-of-order row. Days families cover TCP Reno and CUBIC, SP, DRR,
-WRR, WFQ, FIFO, TailDrop, PFC, ECMP, per-packet spraying, AQM, DCQCN, RoCE queue pairs and
-collectives.
+- `time_ns` is the simulated time in whole nanoseconds.
+- `event_phase` orders events of the same nanosecond: arrivals have 0, timers and ends of transmissions 1, and the choice of the next packet 2.
+- `event_origin_node` is the process that created the event, and `event_origin_sequence` its number there. `sp_events.csv` calls them `origin_node` and `origin_seq`.
 
-## Diagnostics
+A row without an event leaves these columns empty. Such a row describes, for example, the state of a queue at the start.
 
-Checkers retain original CSV line numbers for errors. The first data record is
-line 2 because line 1 is the header. Acceptance is always defined by the
-family's Lean row parser and transition function, not by physical write order
-alone.
+No file has rounded decimal numbers. Values are integers, and those of weighted fair queueing that are not whole are fractions in lowest terms, such as `4000/3`. Semicolons separate the items of a list.
 
-Mechanical sources include `executor/src/tcp_trace.rs`,
-`executor/src/aqm_trace.rs`, `executor/src/mechanism_trace.rs`, and
-`lean/LeanGuard/`.
+## The order of the rows
+
+The rows of a file are read in the order of their keys, whatever their order in the file. Some checkers sort them. Others require that they are in this order already and reject a row out of order. Two rows with the same key are rejected, except where one event can write several rows. [The order of the rows](/docs/verification/design#the-order-of-the-rows) says which checker does what.
+
+## Line numbers in messages
+
+A checker names the line of the CSV file, also if it has sorted the rows. The first line is the header, so the first row of data is line 2.
+
+## Where this is in the code
+
+| Part | File |
+| --- | --- |
+| Writers | `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, `executor/src/mechanism_trace.rs`; for tail drop and ECMP `executor/src/certificate_capture.rs`, for PLB `src/bin/leanguard-run/plb.rs` |
+| Parsers and rules, which define what is accepted | `lean/LeanGuard/Days/` |
