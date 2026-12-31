@@ -1,5 +1,44 @@
 ---
 title: How the engines are compared
-description: What the tests compare, how often, and what they cannot say.
+description: What the tests compare, why two engines can agree to the last byte, and what a second simulator in Python adds.
 ---
 
+A test of an engine is simple to describe. It runs a scenario on the serial engine and on the engine to be tested, and compares the two results. They must be equal in every byte: the state of each host and port, each queue, each counter, and every packet that is left. A result that is only close is a failure.
+
+## Why equal results are possible
+
+Many parallel simulators cannot be tested in this way, because their results change from run to run. If two packets arrive at a queue in the same nanosecond, and only one still fits, the outcome depends on which is handled first. In a parallel program, this can be a matter of chance.
+
+In Days, every event has a [key](/docs/design/events), and no two keys are equal. The key decides the order in the serial engine, on 48 threads, and on a GPU. So there is one right result for each scenario, and every difference is a fault.
+
+These are counts of delivered packets that we measured for UDP traffic at 60 % load on 8,192 hosts:
+
+| Simulator | Packets delivered |
+| --- | ---: |
+| ns-3, one thread | 56,089,156 |
+| ns-3, parallel | 56,089,156, but the arrivals at the hosts differ from run to run |
+| Unison | 56,089,199 |
+| Days, every engine and number of threads | 55,798,326 |
+
+Unison always returns the same number, but it orders simultaneous events in another way than ns-3. Days delivers 0.52 % fewer packets for a different reason. It counts whole nanoseconds, so a packet of 1,540 bytes takes 124 ns instead of 123.2 ns at 100 Gbit/s. When we computed the same traffic with 123.2 ns, the totals were those of ns-3.
+
+## What is tested
+
+- **Multicore against serial.** Every change to Days runs these tests, with different numbers of threads. There is also a [proof](/docs/trust/proved) that covers all scenarios.
+- **Metal and CUDA against serial.** These tests need a GPU, and we run them by hand before a change to an engine is merged. For 126 scenarios, 1,610 comparisons with Metal and 1,617 with CUDA ran, and all were equal. The GPU engines refuse the scenarios with weighted fair queueing, and a few comparisons did not run because there was too little memory.
+- **Stopped and continued runs.** A run is stopped, its state is saved, and another engine continues it. The end must be the same as without a stop.
+- **Partitions.** The result must not depend on how the network is divided.
+
+A test is useful only if it can fail. If a scenario sends no packets, all engines agree on it and nothing is tested. New tests must therefore first be seen to fail on a broken input, which [Test a change](/docs/develop/tests) describes for developers.
+
+## A second program
+
+If the serial engine has a fault, all others are compared with a wrong result. The proofs are the main protection against this. Another one is [ns.py](https://github.com/TL-System/ns.py), a simulator in Python that was written to be read. Its code is short, and a person can compare it with a standard line by line.
+
+For the same scenario, ns.py writes the files `departures.csv`, `arrivals.csv` and `packets.csv` with the same bytes as Days. This holds for 33 protocols. On every change, its tests compare its files with recorded files of Days for 34 scenarios. This is about the current code on GitHub and not about the release 0.6.1, which is older than some corrections in Days.
+
+ns.py is about half as fast as ns-3 with one thread. Use it to understand a protocol, or to look for a difference in a small network.
+
+## What a test cannot say
+
+A test covers only what it runs. A fault that needs a rare order of events, or a network larger than all tested ones, can stay hidden. For the serial and the multicore engine, the proofs close this gap. For the GPU engines, it stays open. If a result from a GPU matters to you, run the same scenario once more with `multicore` and compare the fingerprints.
