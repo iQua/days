@@ -7,47 +7,36 @@ A switch with explicit congestion notification (ECN) sets a bit in a packet when
 
 ## Example
 
-Two hosts send 1 MB each to a third one with DCTCP. Together they send twice as much as the last link can carry. The switches mark every packet that finds 30,000 bytes or more waiting, itself included.
+A host sends 4 MB with DCTCP. Its own link carries 100 Gbit/s, but the link between the two switches only 50, so packets wait for it. The switches mark every packet with which 30,000 bytes or more are waiting.
 
 ```toml title="ecn.toml"
 seed = 1
-duration = 0.001
+duration = 0.0007
 
-edges = [[0, 2], [1, 2]]
-hosts = [0, 1, 2]
+edges = [[0, 1]]
+hosts = [0, 1]
 
 [switch]
 port_rate = 100000000000
 capacity = 100
 discipline = "FIFO"
 drop = "TailDrop"
-ecn = { kmin_bytes = 30000, kmax_bytes = 30000, pmax = 1.0 }
-ecn_capacity_bytes = 100000
+ecn = { kmin_bytes = 30000, kmax_bytes = 30000, pmax = 1 }   # mark from 30,000 waiting bytes on
+ecn_capacity_bytes = 100000      # drop what does not fit into 100,000 bytes
 
 [link]
 propagation_ns = 500
+edge_attributes = [{ propagation_ns = 500, rate_bps = 50000000000 }]
 
 [[flow]]
 flow_type = "TCP"
-graph = [[0, 2]]
+graph = [[0, 1]]
 
 [flow.traffic]
-initial_delay = 0.0
-size = 1000000
+size = 4000000
 arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
-tcp = { cc_algorithm = "DCTCP" }
-
-[[flow]]
-flow_type = "TCP"
-graph = [[1, 2]]
-
-[flow.traffic]
-initial_delay = 0.0
-size = 1000000
-arr_dist = { type = "Uniform", low = 1, high = 1 }
-pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
-tcp = { cc_algorithm = "DCTCP" }
+tcp = { cc_algorithm = "DCTCP" }  # a sender that reacts to marks
 ```
 
 ```bash
@@ -55,16 +44,15 @@ days ecn.toml --engine scalar --observe full --output with-ecn
 python3 examples/port_stats.py with-ecn
 ```
 
-The second command prints a line for each switch port. The line that begins with `7,` belongs to the port to host 2. Here it is beside the result of the same network without the two `ecn` lines and with Reno:
+The second command prints a line for each switch port. The line that begins with `3,` belongs to the port where the slow link starts. Here it is beside the result of the same network without the two `ecn` lines and with Reno:
 
-| Port to host 2 | DCTCP with ECN | Reno without ECN |
+| Port to the slow link | DCTCP with ECN | Reno without ECN |
 | --- | ---: | ---: |
-| Packets marked | 445 of 2,023 | 0 |
-| Packets dropped | 0 | 2 |
-| Bytes waiting, on average | 24,542 | 61,664 |
-| Bytes waiting, at most | 91,070 | 99,535 |
+| Packets marked | 449 of 4,033 | 0 |
+| Bytes waiting, mean over the 0.7 ms of the run | 22,878 | 60,682 |
+| Bytes waiting, at most | 45,535 | 88,535 |
 
-Both runs move the data in about the same time. With ECN the queue is less than half as long, so other traffic through this port would wait less.
+In both runs, the last byte arrives after 0.65 ms, so the link is equally busy. With ECN, less than half as many bytes wait for it, and other traffic through this port would get through sooner.
 
 ## Step by step
 
@@ -114,7 +102,7 @@ All keys belong to `[switch]`.
 
 With ECN, a queue is limited in bytes and not in packets. The key `capacity` is still required, but only the memory plan of a GPU reads it.
 
-How large should the thresholds be? For DCTCP, [RFC 8257](https://www.rfc-editor.org/rfc/rfc8257#section-3.1) quotes a threshold of at least one seventh of rate × round-trip time, with both thresholds equal. In the example, an empty network has a round-trip time of 3,252 ns, so 100 Gbit/s × 3,252 ns / 7 is about 5,800 bytes.
+How large should the thresholds be? For DCTCP, [RFC 8257](https://www.rfc-editor.org/rfc/rfc8257#section-3.1) quotes a threshold of at least one seventh of rate × round-trip time, with both thresholds equal. In the example, a packet and its acknowledgment need 3,335 ns when nothing waits, so 50 Gbit/s × 3,335 ns / 7 is about 3,000 bytes.
 
 ## What it does not work with
 
@@ -128,7 +116,7 @@ Reno, CUBIC and BBR have no ECN in Days. A flow with one of them and `ecn = true
 - **The length at this moment.** Random early detection, from which the two thresholds come, uses an average of the queue length. Days uses the length at this moment, as the DCQCN paper does.
 - **Exactly at the upper threshold** a packet is always marked. The DCQCN paper and the example in RFC 8257 mark for certain only above it.
 - **Data of senders without ECN is marked too.** RFC 3168 drops such a packet where it would mark another one. Days marks it, and the sender ignores the mark.
-- **Arrival by default.** Ultra Ethernet recommends to mark when a packet leaves. The DCQCN paper marks at arrival. Switches of both kinds exist.
+- **Arrival by default.** Ultra Ethernet recommends marking when a packet leaves. The DCQCN paper marks at arrival.
 
 ## Source, proof and code
 

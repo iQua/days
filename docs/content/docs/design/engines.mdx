@@ -17,9 +17,9 @@ The multicore engine starts one thread for each physical core, unless you ask fo
 
 In a round, each thread goes through those of its processes that have events before the safe horizon, and handles them. Each process has a queue of pending events of its own. An event for a process of another thread goes into a batch for that thread. At the end of the round, each thread sends its batches and says when its next event is. From these times, a coordinator computes the next safe horizon.
 
-The threads share no state that changes, and there is no lock around a process. All that passes between them are messages. This is the reason why the number of threads cannot change the result, and also the reason why its proof is possible.
+The threads share no state that changes, and there is no lock around a process. All that passes between them are messages. So the number of threads cannot change the result, and this is also what makes the proof possible.
 
-To handle one event, the multicore engine calls the same Rust functions as the serial engine. What is written a second time is only the way in which events are distributed and collected.
+To handle one event, the multicore engine calls the same Rust functions as the serial engine. Only the way in which events are distributed and collected is written a second time.
 
 ## The Metal and CUDA engines
 
@@ -31,7 +31,7 @@ A GPU runs thousands of threads, but they cannot ask for memory while they work,
 
 **Memory is planned before the run.** From the image, Days computes how many packets, events and records each process can have at the same time, and reserves this space. If a plan does not fit into the memory of the GPU, the run is refused before it starts. Sometimes the estimate is too low. Then the GPU stops, Days throws away what this attempt has computed, [plans again with more space](/docs/run/gpu-memory), and starts from the beginning. So a full buffer costs time, but never an event.
 
-**Code of their own.** The rules of the protocols are written again for the GPU, once in the language of Metal and once in that of CUDA. The newer protocols have one text that both compile. CUDA can also [divide one network among several GPUs](/docs/run/several-gpus).
+**Code of their own.** The rules of the protocols are written again for the GPU, once in the language of Metal and once in that of CUDA. The code of the newer protocols is written once and compiled for both. CUDA can also [divide one network among several GPUs](/docs/run/several-gpus).
 
 ## Side by side
 

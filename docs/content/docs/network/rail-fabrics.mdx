@@ -5,7 +5,11 @@ description: The network of an AI cluster, in which GPUs with the same position 
 
 In an AI cluster, a server has several GPUs, and each GPU has its own network card. GPUs with the same position in their servers often talk to each other, because a collective gives them neighbouring parts of the work. A **rail fabric** connects them to the same leaf switch. NVIDIA's Spectrum-X networks are built this way, and SimAI models them with the same shape.
 
-<Figure name="rail-fabric" width={700} height={478} alt="Four servers with two GPUs each. The first GPUs of servers 0 and 1 are connected to leaf 0, their second GPUs to leaf 1. Servers 2 and 3 use leaves 2 and 3. Every leaf is connected to both spines." />
+<Figure
+  src="/figures/rail-fabric.svg"
+  height={478}
+  alt="Four servers with two GPUs each. The first GPUs of servers 0 and 1 are connected to leaf 0, their second GPUs to leaf 1. Servers 2 and 3 use leaves 2 and 3. Every leaf is connected to both spines."
+/>
 
 All GPUs with the same position form a rail, here blue and pink. A segment is a group of servers that use the same leaves. In each segment, every rail has one leaf, and every leaf is connected to every spine. Within a rail and a segment, a packet passes only one switch. Otherwise it goes up to a spine and down to the other leaf.
 
@@ -22,9 +26,9 @@ category = "SpectrumX"
 
 [topology.spectrum_x]
 gpus = 8
-gpus_per_server = 2
-nics_per_asw = 2
-psws = 2
+gpus_per_server = 2                # so there are 4 servers and 2 rails
+nics_per_asw = 2                   # GPUs at each leaf, so 4 leaves
+psws = 2                           # spines
 gpu_type = "H100"
 nic_rate_bps = 100000000000
 uplink_rate_bps = 400000000000
@@ -33,7 +37,7 @@ link_delay_ns = 500
 nvlink_delay_ns = 25
 
 [routing]
-policy = "SimAiEcmp"
+policy = "SimAiEcmp"               # a hash selects the spine
 
 [switch]
 capacity = 1000

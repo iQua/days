@@ -3,7 +3,7 @@ title: The way of a packet
 description: What happens to a packet between two hosts, where it takes time, and what the model leaves out.
 ---
 
-Host 1 sends a packet of 1,000 bytes to host 2, and host 0 sends one at the same moment. Both pass switch 2, and only one of them can leave it first. The upper part of the figure shows the network, the lower part follows the packet of host 1 from the left to the right in time, and from place to place downwards.
+Host 1 sends a packet of 1,000 bytes to host 2, and host 0 sends one at the same moment. Both pass switch 2, and only one of them can leave it first. The upper part of the figure shows the network, the lower part follows the packet of host 1. Time runs from left to right, and the packet moves down from place to place.
 
 <Figure
   src="/figures/packet.svg"
@@ -21,7 +21,7 @@ Host 1 sends a packet of 1,000 bytes to host 2, and host 0 sends one at the same
 
 **At switch 2, 1,160 ns.** Both packets arrive in the same nanosecond. The one of host 0 is first in the [order of events](/docs/design/events#one-nanosecond-in-detail), and the port serves it from 1,160 to 1,240 ns. The packet of host 1 waits in the **queue**. The packet that is being served is not part of the queue any more, and nothing interrupts it.
 
-**At the receiver, 1,820 ns.** The packet has crossed the last link. Host 2 handles it at once and answers with an acknowledgment of 64 bytes, which takes the same way back. At 100 Gbit/s, 64 bytes need 5.12 ns. Days counts in whole nanoseconds and rounds up, so each of the three hops takes 6 + 500 ns. At 3,338 ns, host 1 knows that its first packet has arrived.
+**At the receiver, 1,820 ns.** The packet has crossed the last link. Host 2 handles it at once and answers with an acknowledgment of 64 bytes, which takes the same path back. At 100 Gbit/s, 64 bytes need 5.12 ns. Days counts in whole nanoseconds and rounds up, so each of the three hops takes 6 + 500 ns. At 3,338 ns, host 1 knows that its first packet has arrived.
 
 ## What can happen at each place
 
@@ -31,7 +31,7 @@ In this small network nothing goes wrong. In a larger one, a packet meets the me
 | --- | --- | --- |
 | Sender | The protocol does not let the packet go yet; the card serves another packet first; then the time to send it | The switch behind the link has [paused](/docs/network/pfc#host-links) the card, or has [no room](/docs/network/credits) |
 | Link | The propagation delay | Nothing |
-| Switch port | Packets before it in the [queue](/docs/network/queues); then the time to send it | It is dropped because the queue is full, [trimmed](/docs/network/trimming) to its header, or [marked](/docs/network/ecn). The next switch has paused the port or has no room. A [scheduler](/docs/network/queues) takes a packet of another class first |
+| Switch port | Packets ahead of it in the [queue](/docs/network/queues); then the time to send it | It is dropped because the queue is full, [trimmed](/docs/network/trimming) to its header, or [marked](/docs/network/ecn). The next switch has paused the port or has no room. A [scheduler](/docs/network/queues) takes a packet of another class first |
 | Receiver | Nothing, except in [Swift](/docs/transport/swift) and [Falcon](/docs/transport/falcon), which model a receive buffer that empties at a limited rate | The protocol answers, asks for a lost packet, or keeps the packet until an earlier one arrives |
 
 The queue at a host has no limit, so a host never drops a packet that it wants to send. A packet is lost only where the queue of a switch is full, or where the protocol at the receiver discards it.
@@ -40,7 +40,7 @@ The queue at a host has no limit, so a host never drops a packet that it wants t
 
 A result of Days is exact for the network that is described here, and this network is simpler than a real one:
 
-- **Switches have no time of their own.** A packet can leave a switch in the nanosecond in which it arrives. Parsing, lookups and the way through the chip take no time. If this delay matters to you, add it to the propagation delay of the link.
+- **Switches have no time of their own.** A packet can leave a switch in the nanosecond in which it arrives. Parsing, lookups and the path through the chip take no time. If this delay matters to you, add it to the propagation delay of the link.
 - **Switches store and forward.** A switch starts to send a packet only when it has received all of it. Cut-through switching, where the first bits leave before the last ones arrive, does not exist in Days.
 - **Each port has memory of its own.** The capacity that you set belongs to one egress port. Real switches often share one memory among many ports.
 - **Hosts are quick.** Applications, drivers and the bus between memory and network card take no time, and a received packet is handled at once. The exceptions are the compute times that you [write down](/docs/workloads/order) and the receive buffer of Swift and Falcon.

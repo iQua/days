@@ -5,7 +5,7 @@ description: From a scenario to a result, and why four engines return the same o
 
 Three hosts are connected by three switches. Host 0 and host 1 each send four packets of 1,000 bytes to host 2, all at once. When does the last packet arrive, and how long did it wait?
 
-Days answers such a question by following every packet through every queue and over every link. Here the last packet arrives after 2,300 ns, and it waited 320 ns in front of the link to host 2, behind packets from both senders.
+Days answers such a question by following every packet through every queue and over every link. Here the last packet arrives at 2,300 ns. It has waited 320 ns for the link to host 2, behind packets from both senders.
 
 <Figure
   src="/figures/architecture.svg"
@@ -19,7 +19,7 @@ You write down the network and its traffic in a TOML file, the **scenario**: whi
 
 The **compiler** turns the scenario into an **image**, one data structure with everything that a run needs: hosts, switch ports, links, the route of each flow, the state in which every protocol starts, and the first events. All engines start from the same image.
 
-The **validator** looks for contradictions in the image and for things that the chosen engine cannot do. If it finds one, Days stops and says what is wrong. It never leaves a part of your scenario out, and it never takes another engine than the one that you asked for.
+The **validator** looks for contradictions in the image and for things that the chosen engine cannot do. If it finds one, Days stops and says what is wrong. It never leaves a part of your scenario out, and it never switches to another engine.
 
 ## A network is a set of processes
 
@@ -56,7 +56,7 @@ The serial and the multicore engine are proved, in Lean, about their Rust code:
 - In a run of the serial engine, every protocol step is the step that the specification of the protocol defines.
 - The multicore engine returns, with any number of threads, the same result as the serial engine. This holds for a run that goes to the stop time of its scenario, without `--observe full` and not divided into partitions.
 
-Both statements are about scenarios that the validator accepted and runs that end without an error, and they have [conditions](/docs/trust/proved) that are worth knowing. The compiler and the validator are proved in parts. The Metal and CUDA engines have code of their own, which is tested: their results are compared with those of the serial engine, byte for byte.
+Both statements are about scenarios that the validator accepted and runs that end without an error, and they have [conditions](/docs/trust/proved) that you should know. The compiler and the validator are proved in parts. The Metal and CUDA engines have code of their own, which is tested: their results are compared with those of the serial engine, byte for byte.
 
 A right simulation is still a simulation. Days computes exactly what its [model of a network](/docs/design/packet#what-the-model-leaves-out) says, and a real network can behave differently.
 

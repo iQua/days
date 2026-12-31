@@ -321,8 +321,9 @@ def packet(E):
         rule(E, x(start), rows[row], x(start + 506), rows[row - 1], ROLE["flow1"][0], w=3)
     for y in rows:
         rule(E, left, y, WIDTH, y, MUTED)
-    text(E, x(330) + 10, (rows[0] + rows[1]) / 2 - 12, "1,000 bytes", align="left")
-    text(E, x(1240) - 22, rows[2] + 46, "waits\n80 ns", align="right")
+    text(E, x(330) + 10, (rows[0] + rows[1]) / 2 - 12, "Packet of host 1, 1,000 bytes", align="left")
+    text(E, x(1240) + 14, rows[2] - 18, "waits 80 ns", align="left")
+    text(E, x(1240) - 18, rows[2] + 50, "Packet of\nhost 0", align="right")
     text(E, x(2580) + 12, (rows[2] + rows[3]) / 2, "ACK, 64 bytes", align="left")
 
     # The time.

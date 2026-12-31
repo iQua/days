@@ -5,15 +5,15 @@ description: How far the processes can go without waiting for each other, and wh
 
 At 0 ns, host 0 and host 1 both start to send. Neither needs to know what the other one does, so two threads can work for them at the same time. But for how long? At some point the port of switch 2 needs the packets of both, in the right order.
 
-The multicore, Metal and CUDA engines answer this question again and again. They divide the run into **rounds**. In a round, every process handles its own events up to a common time, without waiting for the others. Then the engine delivers what the processes have sent each other, and the next round begins.
+The multicore, Metal and CUDA engines answer this question over and over: they divide the run into **rounds**. In a round, every process handles its own events up to a common time, without waiting for the others. Then the engine delivers what the processes have sent each other, and the next round begins.
 
 <Figure
   src="/figures/round.svg"
   height={364}
-  alt="Four rounds of the three hosts, which begin at 0, 580, 1,160 and 1,720 ns. In round 1 the two sending hosts work, in round 2 the ports of switches 0 and 1, in round 3 the port of switch 2, and in round 4 this port and host 2. The first packet of host 0 reaches the next process in the next round each time."
+  alt="Four rounds of the three hosts, which begin at 0, 580, 1,160 and 1,720 ns. In round 1 the two sending hosts work, in round 2 the ports of switches 0 and 1, in round 3 the port of switch 2, and in round 4 this port and host 2. The first packet of host 0 reaches the next process in the next round."
 />
 
-Each mark is a time at which a process has something to do, and the arrows follow the first packet of host 0. In round 2, switches 0 and 1 work side by side. In round 4, host 2 receives the first packets while the port before it still sends the last ones.
+Each mark is a time at which a process has something to do, and the arrows follow the first packet of host 0. In round 2, switches 0 and 1 work side by side. In round 4, host 2 receives the first packets while the port to it is still sending the last ones.
 
 ## The safe horizon
 
@@ -25,7 +25,7 @@ safe horizon = time of the earliest pending event + least delay
 
 The earliest pending event is the first one in the whole network. The **least delay** is the shortest time in which any process can affect another one. A round handles all events before the safe horizon, and none at it or after it.
 
-Take round 3. When it begins, the earliest pending event is at 1,160 ns, where two packets arrive at the port of switch 2. The least delay in this network is 506 ns. The safe horizon is 1,160 + 506 = 1,666 ns. Why is this safe? Whatever a process does in this round, it does at 1,160 ns or later, and nobody else can notice it before 1,666 ns. For example, the packet that the port begins to send at 1,160 ns reaches host 2 at 1,740 ns, in the next round.
+Take round 3. When it begins, the earliest pending event is at 1,160 ns, where two packets arrive at the port of switch 2. The least delay in this network is 506 ns. The safe horizon is 1,160 + 506 = 1,666 ns. Why is this safe? Whatever a process does in this round, it does at 1,160 ns or later, and no other process can notice it before 1,666 ns. For example, the packet that the port begins to send at 1,160 ns reaches host 2 at 1,740 ns, in the next round.
 
 The next pending event is at 1,720 ns, when the port has sent another packet. So round 4 begins there, and not at 1,666 ns: Days skips a time in which nothing happens.
 
@@ -44,7 +44,7 @@ Links are not the only connections. The frames of [priority flow control](/docs/
 
 ## Why the result is the same
 
-Within a round, no process can affect another one, so it does not matter which of them a thread takes first. Each process handles its own events in the [order of their keys](/docs/design/events#the-key-of-an-event). When the round is over, the new events for other processes are put into their queues in the order of the same keys.
+Within a round, no process can affect another one, so it does not matter which one a thread takes first. Each process handles its own events in the [order of their keys](/docs/design/events#the-key-of-an-event). When the round is over, the new events for other processes are put into their queues in the order of the same keys.
 
 So each process sees the same events in the same order as in a serial run. Only the order between processes that cannot notice each other is different, and the result does not depend on it.
 
