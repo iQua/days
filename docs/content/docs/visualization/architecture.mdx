@@ -5,19 +5,11 @@ description: How the executor shares sampled windows and exact rounds with the r
 
 The visualization has four parts. Each part has one job, and only the first runs inside the simulator.
 
-```text
- available today:
-   scenario TOML -> days-viz record -> .dvz file -> days-viz serve -> viewer (viz/viewer)
-                    (offline, exact)                 (WebSocket)       three.js in Chrome
-
- executor tap (days_executor::viz, CPU library API)
-   -> Rust records (Start, Window, Round, Gap, End, Invalidate) -> a reader thread in the application
-
- live CPU:
-   executor tap -> days-viz serve --live  -> WebSocket -> viewer
-                -> days-viz record --live -> binary stdout
-                                          -> committed .dvz with --out
-```
+<Figure
+  src="/figures/visualization.svg"
+  height={452}
+  alt="days-viz record runs a scenario and writes a .dvz file, which days-viz serve replays to the viewer in Chrome. During a run with the tap, days-viz serve --live feeds the viewer, days-viz record --live writes a .dvz file or to standard output, and your own application can read the records."
+/>
 
 | Part | Location | Job |
 |---|---|---|

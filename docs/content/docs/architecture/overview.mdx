@@ -1,30 +1,15 @@
 ---
-title: Architecture Overview
+title: Architectural design
 description: The scenario layer and the Days LP executor.
 ---
 
 Days compiles a scenario into fixed logical-process (LP) state and canonical events, then runs it on Scalar, CPU, Metal, or CUDA. Hosts and switch egress queues are LPs with explicit owned state; they are not coroutines or mailboxes.
 
-## System map
-
-```mermaid
-flowchart LR
-  CFG[Scenario TOML]
-  GRAPH[Topology and routing]
-
-  CFG --> GRAPH
-  GRAPH --> LOWER[Exact scenario compiler]
-  LOWER --> IMAGE[SimulationImage]
-  IMAGE --> VALIDATE[Backend validation]
-  VALIDATE --> SCALAR[Global or round scalar]
-  VALIDATE --> CPU[CPU workers]
-  VALIDATE --> METAL[Metal]
-  VALIDATE --> CUDA[CUDA]
-  SCALAR --> RESULT[Canonical RunResult]
-  CPU --> RESULT
-  METAL --> RESULT
-  CUDA --> RESULT
-```
+<Figure
+  src="/figures/architecture.svg"
+  height={603}
+  alt="The compiler turns a scenario in TOML into a SimulationImage, the validator checks it, and one of four engines runs it: Serial one event at a time, Multicore in rounds on threads, Metal and CUDA in rounds of kernels. All four return the same result; Serial and Multicore are proved, the compiler and the validator are proved in parts, and Metal and CUDA are tested."
+/>
 
 ## Lowering and execution
 

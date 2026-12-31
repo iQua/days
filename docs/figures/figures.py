@@ -1,0 +1,227 @@
+"""The diagrams in the documentation of Days. See ../README.md."""
+
+import math
+from pathlib import Path
+
+from style import MUTED, ROLE, WIDTH, arrow, bend, build, known, mark, rule, text, tile, width
+
+HERE = Path(__file__).resolve().parent
+
+
+# The events of six devices in three rounds. Every engine runs these 17 events.
+ROUNDS = ((1, 1, 1, 0, 1, 1), (1, 0, 1, 1, 2, 1), (1, 1, 0, 1, 1, 1))
+
+
+def architecture(E):
+    gap, step = 38, 15
+
+    # From the scenario to a checked image.
+    h = 76
+    tile(E, 0, 0, 140, h, "plain", "Scenario\n(TOML)")
+    tile(E, 188, 0, 190, h, "plain")
+    text(E, 283, 22, "Compiler")
+    known(E, 283, 51, "part")
+    x = 426
+    tile(E, x, 0, WIDTH - x, h, "plain", "SimulationImage\ntables, first events")
+    arrow(E, 144, h / 2, 184, h / 2)
+    arrow(E, 382, h / 2, 422, h / 2)
+    y = h + gap
+    arrow(E, (x + WIDTH) / 2, h + 3, (x + WIDTH) / 2, y - 3)
+    tile(E, 0, y, WIDTH, 48, "plain")
+    text(E, WIDTH / 2 - 84, y + 24, "Validator")
+    known(E, WIDTH / 2 + 48, y + 24, "part")
+
+    # The engines, side by side.
+    y += 48
+    top = y + gap
+    left, space = 40, 14
+    w = (WIDTH - left - 3 * space) / 4
+    events = sum(map(sum, ROUNDS))
+    first = top + 54
+    bottom = first + (events - 1) * step + 18
+    names = ("Serial", "Multicore", "Metal", "CUDA")
+    centre = [left + w / 2 + i * (w + space) for i in range(4)]
+    for x, name in zip(centre, names, strict=True):
+        tile(E, x - w / 2, top, w, bottom - top, name.lower())
+        text(E, x, top + 23, name)
+        arrow(E, x, y + 3, x, top - 3)
+
+    # Events side by side, and a line at the end of each round.
+    def rounds(i, lanes, pitch):
+        role, y = names[i].lower(), first
+        for row in ROUNDS:
+            load = [sum(row[d] for d in lane) for lane in lanes]
+            for lane, n in enumerate(load):
+                for k in range(n):
+                    dx = (lane - (len(lanes) - 1) / 2) * pitch
+                    mark(E, centre[i] + dx, y + k * step, role, round_=i > 1)
+            y += max(load) * step - 2
+            rule(E, centre[i] - w / 2 + 14, y, centre[i] + w / 2 - 14, y, ROLE[role][0])
+            y += step - 2
+        return y
+
+    low = rounds(1, ((0, 1), (2, 3), (4, 5)), 38)
+    text(E, centre[1], low + 30, "threads,\nin rounds")
+    known(E, centre[1], low + 80, "proved")
+    for i in (2, 3):
+        rounds(i, [(d,) for d in range(6)], 20)
+        text(E, centre[i], low + 30, "kernels,\nin rounds")
+        known(E, centre[i], low + 80, "tested")
+
+    # Serial: one event after another.
+    x = centre[0] - w / 2 + 22
+    rule(E, x, first, x, first + (events - 1) * step, ROLE["serial"][0])
+    for k in range(events):
+        mark(E, x, first + k * step, "serial")
+    text(E, centre[0] + 15, low + 30, "one event\nat a time")
+    known(E, centre[0] + 15, low + 80, "proved")
+
+    # Run time, downwards.
+    middle, half = (top + bottom) / 2, width("run time") / 2 + 8
+    rule(E, 12, top + 2, 12, middle - half, MUTED)
+    arrow(E, 12, middle + half, 12, bottom - 2, MUTED)
+    text(E, 12, middle, "run time", MUTED)["angle"] = 1.5 * math.pi
+
+    for x in centre:
+        arrow(E, x, bottom + 3, x, bottom + gap - 3)
+    label = "One result, the same on every engine"
+    tile(E, left, bottom + gap, WIDTH - left, 48, "plain", label)
+
+
+def proofs(E):
+    w, h = 300, 64
+    right = WIDTH - w
+    rows = (
+        (0, "RFC, standard\nor paper", "Specification\nin Lean", "compared\nby people"),
+        (right, "Rust code\nof Days", "The same code\nin Lean", "Charon\nand Aeneas"),
+    )
+    y2 = h + 66
+    y = y2 + h + 38
+    for x, source, lean, how in rows:
+        tile(E, x, 0, w, h, "plain", source)
+        tile(E, x, y2, w, h, "plain", lean)
+        arrow(E, x + w / 2, h + 3, x + w / 2, y2 - 3)
+        text(E, x + w / 2 + 14, h + 33, how, align="left")
+        arrow(E, x + w / 2, y2 + h + 3, x + w / 2, y - 3)
+
+    # What is proved: about one step, a serial run and a multicore run.
+    size, step = 64, 15
+    for i, (role, label) in enumerate(
+        (
+            ("plain", "One step of the code\nis as specified"),
+            ("serial", "Every protocol step of a\nserial run is as specified"),
+            ("multicore", "A multicore run returns\nthe same result"),
+        )
+    ):
+        tile(E, 0, y, WIDTH, size, role)
+        middle, x = y + size / 2, 26
+        if i == 0:
+            mark(E, x + 4 * step, middle, "ink")
+        if i == 1:
+            rule(E, x, middle, x + 8 * step, middle, ROLE[role][0])
+            for k in range(9):
+                mark(E, x + k * step, middle, role)
+        if i == 2:
+            for row in ((2, 1, 2), (1, 2, 1)):
+                for lane, n in enumerate(row):
+                    for k in range(n):
+                        mark(E, x + 15 + k * step, middle + (lane - 1) * step, role)
+                x += 15 + 2 * step - 1
+                rule(E, x, middle - 22, x, middle + 22, ROLE[role][0])
+                x += 1
+        text(E, 190, middle, label, align="left")
+        known(E, WIDTH - 72, middle, "proved")
+        if i < 2:
+            arrow(E, WIDTH / 2, y + size + 3, WIDTH / 2, y + size + 35)
+        y += size + 38
+
+
+def leanguard(E):
+    # The run, and what it writes.
+    w, h, row = 256, 64, 30
+    tile(E, 0, 0, w, h, "serial", "Run of the\nserial engine")
+    arrow(E, w / 2, h + 3, w / 2, h + 35)
+    y = h + 38
+    bottom = y + 60 + 5 * row
+    tile(E, 0, y, w, bottom - y, "plain")
+    text(E, w / 2, y + 30, "Certificate: one row\nper protocol step")
+    y += 60
+    third = w / 3
+    line = ROLE["plain"][0]
+    for i in range(5):
+        rule(E, 0, y + i * row, w, y + i * row, line, w=1)
+    for i, name in enumerate(("time", "event", "state")):
+        x = (i + 0.5) * third
+        text(E, x, y + row / 2, name)
+        if i:
+            rule(E, i * third, y, i * third, bottom, line, w=1)
+        for k in range(1, 5):
+            mark(E, x, y + (k + 0.5) * row, "plain", w=40 - 7 * ((i + k) % 3), h=8)
+
+    # The part that is trusted.
+    x, height = 324, bottom - 64 - 38
+    w = WIDTH - x
+    middle = 126 + (height - 24 - 126) / 2
+    tile(E, x, 0, w, height, "guard")
+    text(E, x + w / 2, 24, "Lean, trusted")
+    tile(E, x + 28, 46, w - 56, 44, "empty", "Reference model")
+    arrow(E, x + w / 2, 93, x + w / 2, 123)
+    tile(E, x + 28, 126, w - 56, height - 24 - 126, "empty", "Checker replays\nthe rows")
+    arrow(E, 260, middle, x + 24, middle)
+
+    # Its answers.
+    y, left = height + 38, 130
+    tile(E, x, y, left, h, "guard", "ACCEPT")
+    tile(E, x + left + 20, y, w - left - 20, h, "refused", "REJECT, with the\nfirst wrong row")
+    for centre in (x + left / 2, x + (w + left + 20) / 2):
+        arrow(E, centre, height + 3, centre, y - 3)
+
+
+def visualization(E):
+    h, gap = 56, 38
+    ys = [i * (h + gap) for i in range(5)]
+    a, b, c = (0, 166), (222, 226), (504, 176)
+
+    def at(column, i, role, label, rows=1):
+        x, w = column
+        tile(E, x, ys[i], w, h + (rows - 1) * (h + gap), role, label)
+
+    def go(first, i, second):
+        arrow(E, sum(first) + 4, ys[i] + h / 2, second[0] - 4, ys[i] + h / 2)
+
+    at(a, 0, "plain", "Scenario\n(TOML)")
+    at(b, 0, "days", "days-viz record")
+    at(c, 0, "plain", ".dvz file")
+    at(b, 1, "days", "days-viz serve")
+    at(c, 1, "plain", "Viewer\nin Chrome", rows=2)
+    at(a, 2, "days", "Run with\nthe tap", rows=3)
+    at(b, 2, "days", "days-viz serve --live")
+    at(b, 3, "days", "days-viz record --live")
+    at(c, 3, "plain", ".dvz file or\nstandard output")
+    at(b, 4, "plain", "Your application")
+    for first, i, second in (
+        (a, 0, b),
+        (b, 0, c),
+        (b, 1, c),
+        (a, 2, b),
+        (b, 2, c),
+        (a, 3, b),
+        (b, 3, c),
+        (a, 4, b),
+    ):
+        go(first, i, second)
+    # The recorded file, back to the program that replays it.
+    x, y, turn = c[0] + c[1] / 2, b[0] + b[1] / 2, h + gap / 2 - 6
+    bend(E, ((x, h + 3), (x, turn), (y, turn), (y, ys[1] - 3)))
+
+
+FIGURES = {
+    "architecture": architecture,
+    "proofs": proofs,
+    "leanguard": leanguard,
+    "visualization": visualization,
+}
+SVG = HERE.parent / "public/figures"
+
+if __name__ == "__main__":
+    build(FIGURES, {name: SVG / f"{name}.svg" for name in FIGURES}, HERE)

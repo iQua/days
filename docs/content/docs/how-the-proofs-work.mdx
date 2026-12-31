@@ -12,15 +12,11 @@ Both are about scenarios that the validator of Days accepted, and about runs tha
 
 ## The chain
 
-```mermaid
-flowchart TD
-  SRC[RFC, standard or paper] -->|compared by people| SPEC[Specification in Lean]
-  RUST[Rust code of Days] -->|Charon and Aeneas| CODE[The same code in Lean]
-  SPEC --> STEP[Proved: each step of the code is as specified]
-  CODE --> STEP
-  STEP --> RUN[Proved: so is every protocol step of a serial run]
-  RUN --> SAME[Proved: a multicore run returns the same result]
-```
+<Figure
+  src="/figures/proofs.svg"
+  height={520}
+  alt="People compare the specification in Lean with its RFC, standard or paper, and Charon and Aeneas translate the Rust code of Days to Lean. From both, three statements are proved, each with the one before: one step of the code is as specified, every protocol step of a serial run is as specified, and a multicore run returns the same result."
+/>
 
 1. **The specification.** Each protocol has a specification in Lean, which follows an RFC, a standard, a paper or reference code ([list of the sources](/docs/how-we-measured#the-33-protocols-and-the-source-of-each-specification)). The specifications are in the folders of [`proofs/Proof/`](https://github.com/iQua/days/tree/main/proofs/Proof), for example [`Roce/Spec.lean`](https://github.com/iQua/days/blob/main/proofs/Proof/Roce/Spec.lean). Some of them use a reference model of LeanGuard, from [`lean/LeanGuard/Days/`](https://github.com/iQua/days/tree/main/lean/LeanGuard/Days). No tool can tell whether a specification is right. That takes people who compare it with the source.
 2. **The translation.** The tools [Charon and Aeneas](https://github.com/AeneasVerif/aeneas) translate the Rust code into Lean definitions. They read the source files of your checkout, not a copy that somebody made by hand. [`extract.sh`](https://github.com/iQua/days/blob/main/proofs/extract.sh) runs them again for every check.
