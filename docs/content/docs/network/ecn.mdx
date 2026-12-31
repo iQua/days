@@ -3,3 +3,133 @@ title: ECN marking
 description: A switch marks packets while its queue is long, so that the senders slow down before packets are lost.
 ---
 
+A switch with explicit congestion notification (ECN) sets a bit in a packet when many bytes wait at the port. The receiver tells the sender about the bit, and the sender slows down. The queue stays short, and no packet has to be lost to show that there is congestion. DCTCP, DCQCN and NSCC need ECN; other senders ignore the marks.
+
+## Example
+
+Two hosts send 1 MB each to a third one with DCTCP. Together they send twice as much as the last link can carry. The switches mark every packet that finds 30,000 bytes or more waiting, itself included.
+
+```toml title="ecn.toml"
+seed = 1
+duration = 0.001
+
+edges = [[0, 2], [1, 2]]
+hosts = [0, 1, 2]
+
+[switch]
+port_rate = 100000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+ecn = { kmin_bytes = 30000, kmax_bytes = 30000, pmax = 1.0 }
+ecn_capacity_bytes = 100000
+
+[link]
+propagation_ns = 500
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 1000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+tcp = { cc_algorithm = "DCTCP" }
+
+[[flow]]
+flow_type = "TCP"
+graph = [[1, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 1000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+tcp = { cc_algorithm = "DCTCP" }
+```
+
+```bash
+days ecn.toml --engine scalar --observe full --output with-ecn
+python3 examples/port_stats.py with-ecn
+```
+
+The second command prints a line for each switch port. The line that begins with `7,` belongs to the port to host 2. Here it is beside the result of the same network without the two `ecn` lines and with Reno:
+
+| Port to host 2 | DCTCP with ECN | Reno without ECN |
+| --- | ---: | ---: |
+| Packets marked | 445 of 2,023 | 0 |
+| Packets dropped | 0 | 2 |
+| Bytes waiting, on average | 24,542 | 61,664 |
+| Bytes waiting, at most | 91,070 | 99,535 |
+
+Both runs move the data in about the same time. With ECN the queue is less than half as long, so other traffic through this port would wait less.
+
+## Step by step
+
+A port marks a packet when it arrives. It adds up the bytes of all packets that wait at the port, including the new one and packets of every class, but not the packet that is being sent. With this sum `d`:
+
+1. If `d` is greater than `ecn_capacity_bytes`, the packet is dropped, or [trimmed](/docs/network/trimming) if you have turned that on.
+2. If `d` is less than `kmin_bytes`, the packet waits without a new mark.
+3. If `d` is `kmax_bytes` or more, the packet is marked.
+4. In between, it is marked with the probability `pmax × (d − kmin_bytes) / (kmax_bytes − kmin_bytes)`.
+
+For example, take `kmin_bytes = 10000`, `kmax_bytes = 50000` and `pmax = 0.2`. A packet of 1,000 bytes arrives while 29,000 bytes wait, so `d` is 30,000. It is marked with the probability 0.2 × 20,000 / 40,000 = 0.1.
+
+Only packets with data are marked. Acknowledgments and control frames are not, but their bytes count. A mark from an earlier switch stays.
+
+The chance in step 4 is [computed from the seed, the port and the number of the packet](/docs/design/events#random-choices), so it is the same on every engine. A packet that is sent again has a new number and gets a new chance. The comparison uses integers, and no probability is rounded.
+
+### Marking when a packet leaves
+
+With `ecn_mark = "departure"`, the port decides when it begins to send a packet, and from the bytes that remain behind it. The sender then learns about the queue as it is now, not as it was when the packet joined it. Drops still happen at arrival.
+
+Three packets of 3,000 bytes arrive together at an idle port, and both thresholds are 6,000 bytes. At arrival, `d` is 3,000, 6,000 and 9,000, so the second and the third packet are marked. At departure, 6,000, 3,000 and 0 bytes remain behind them, so only the first is marked.
+
+### Which senders react
+
+| Sender | Reaction to a mark |
+| --- | --- |
+| [DCTCP](/docs/transport/tcp) | Makes its window smaller, in proportion to the share of marked bytes |
+| [DCQCN](/docs/transport/dcqcn) | Lowers its rate |
+| [NSCC](/docs/transport/nscc) | Uses the mark together with the delay to set its window |
+| Reno, CUBIC, BBR, Swift, HPCC, Falcon, RoCE without congestion control, constant rate | None |
+
+A port marks the data of all of them. If senders that react share a queue with senders that do not, the latter can take most of the link.
+
+## Keys
+
+All keys belong to `[switch]`.
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `ecn` | table | no marks | The thresholds for all ports: `kmin_bytes`, `kmax_bytes` and `pmax` | Together with `ecn_by_rate` |
+| `ecn.kmin_bytes` | bytes | required | Below it, no packet is marked | 0; more than `kmax_bytes` |
+| `ecn.kmax_bytes` | bytes | required | From it on, every packet is marked | More than `ecn_capacity_bytes` |
+| `ecn.pmax` | decimal | required | The probability just below `kmax_bytes` | 0 or less, more than 1; less than 1 if both thresholds are equal |
+| `ecn_by_rate` | list of tables | none | One row for each rate of a link: `rate_bps`, and the three keys above | Two rows for one rate; no row for a rate that occurs |
+| `ecn_capacity_bytes` | bytes | required with either | The queue drops a packet that would exceed it | Without `ecn` or `ecn_by_rate` |
+| `ecn_mark` | `"arrival"`, `"departure"` | `"arrival"` | When a port decides | `"departure"` without thresholds |
+
+With ECN, a queue is limited in bytes and not in packets. The key `capacity` is still required, but only the memory plan of a GPU reads it.
+
+How large should the thresholds be? For DCTCP, [RFC 8257](https://www.rfc-editor.org/rfc/rfc8257#section-3.1) quotes a threshold of at least one seventh of rate × round-trip time, with both thresholds equal. In the example, an empty network has a round-trip time of 3,252 ns, so 100 Gbit/s × 3,252 ns / 7 is about 5,800 bytes.
+
+## What it does not work with
+
+- `ecn_mark = "departure"` is refused with [link credits](/docs/network/credits). It needs at least one [RoCE flow with selective recovery](/docs/transport/roce) in the scenario, and then holds for all flows.
+- A scenario with an [AICB](/docs/workloads/aicb) or Chakra trace takes the thresholds from `SimAI.conf` and refuses a `[switch]` table.
+
+Reno, CUBIC and BBR have no ECN in Days. A flow with one of them and `ecn = true` is refused.
+
+## Differences from its source
+
+- **The length at this moment.** Random early detection, from which the two thresholds come, uses an average of the queue length. Days uses the length at this moment, as the DCQCN paper does.
+- **Exactly at the upper threshold** a packet is always marked. The DCQCN paper and the example in RFC 8257 mark for certain only above it.
+- **Data of senders without ECN is marked too.** RFC 3168 drops such a packet where it would mark another one. Days marks it, and the sender ignores the mark.
+- **Arrival by default.** Ultra Ethernet recommends to mark when a packet leaves. The DCQCN paper marks at arrival. Switches of both kinds exist.
+
+## Source, proof and code
+
+[RFC 3168](https://www.rfc-editor.org/rfc/rfc3168), the [DCQCN paper](https://doi.org/10.1145/2785956.2787484) (section 3.1) and Ultra Ethernet 1.1 (sections 3.6.4.1 and 3.6.13) · `proofs/Proof/Queue/` · `executor/src/ecn_ramp.rs`, `executor/src/mark_point.rs`
