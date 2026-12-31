@@ -1,8 +1,0 @@
-{
-  "pages": ["days", "leanguard-run", "leanguard-testgen", "days-legacy"],
-  "index": "Overview",
-  "days": "days",
-  "leanguard-run": "leanguard-run",
-  "leanguard-testgen": "leanguard-testgen",
-  "days-legacy": "days-legacy"
-}
