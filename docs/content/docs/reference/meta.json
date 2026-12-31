@@ -1,6 +1,7 @@
 {
-  "pages": ["cli", "output-files", "traces"],
-  "index": "Overview",
-  "cli": "Commands",
-  "traces": "Trace files"
+  "title": "Commands and file formats",
+  "pages": [
+    "(commands)",
+    "(files)"
+  ]
 }

@@ -1,0 +1,10 @@
+{
+  "title": "Proofs",
+  "pages": [
+    "../how-proofs-work",
+    "../proved",
+    "../assumptions",
+    "../specifications",
+    "../check-proofs"
+  ]
+}

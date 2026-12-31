@@ -4,13 +4,18 @@
     "index",
     "install",
     "quickstart",
+    "scenario",
     "examples",
-    "(how-it-works)",
-    "configuration",
-    "(results)",
-    "(is-it-right)",
-    "visualization",
-    "(code)",
-    "legacy"
+    "design",
+    "network",
+    "transport",
+    "workloads",
+    "run",
+    "trust",
+    "speed",
+    "watch",
+    "develop",
+    "reference",
+    "legacy/index"
   ]
 }

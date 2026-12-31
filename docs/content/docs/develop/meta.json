@@ -1,0 +1,12 @@
+{
+  "title": "Extend Days",
+  "pages": [
+    "code",
+    "protocol",
+    "validator",
+    "gpu",
+    "tests",
+    "proofs",
+    "viewer"
+  ]
+}
