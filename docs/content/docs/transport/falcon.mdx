@@ -1,5 +1,133 @@
 ---
 title: Falcon
-description: The reliable transport of the Open Compute Project, with a congestion control based on delay.
+description: A complete transport for the network card, with its own acknowledgments, repairs of single packets, and Swift for the rate.
 ---
 
+Falcon is a transport that Google developed for its network cards and published through the Open Compute Project. It is not a congestion control for RoCE but takes the place of its transport: Falcon has its own rules for acknowledgments, for finding losses and for repeating packets. The rate comes from [Swift](/docs/transport/swift). In a scenario, you select it for a RoCE flow, because everything around the flow stays the same.
+
+## Example
+
+A host sends 4 MB at 100 Gbit/s, and the link between the two switches carries only 50. Its queue has room for 20 packets, so some are lost.
+
+```toml title="falcon.toml"
+seed = 1
+duration = 0.001
+
+edges = [[0, 1]]
+hosts = [0, 1]
+
+[switch]
+port_rate = 100000000000
+capacity = 20
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+edge_attributes = [{ propagation_ns = 500, rate_bps = 50000000000 }]
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 1]]
+
+[flow.traffic]
+size = 4000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "falcon", retransmit_timeout_ns = 100000 }
+falcon = { base_target_ns = 3000 }
+```
+
+```bash
+days falcon.toml --engine serial --observe full --output with-falcon
+```
+
+Falcon does not acknowledge each packet at once. By default, every sixteenth packet asks for an acknowledgment (ACK). With `ack_request_log2 = 0` in the table `falcon`, every packet does:
+
+| | An ACK for 16 packets | An ACK for each packet |
+| --- | ---: | ---: |
+| Data packets sent | 4,020 | 4,000 |
+| Data packets dropped | 20 | 0 |
+| ACKs | 259 | 4,000 |
+| Last data arrives | 0.76 ms | 0.64 ms |
+
+Few ACKs mean little work for the cards. But each of them permits many packets at once, and these leave together at 100 Gbit/s. The short queue cannot hold such a burst and the packets that already wait. With an ACK for each packet, the packets leave as evenly as they arrive. The left column also shows the repairs: 20 packets are lost, and exactly 20 are sent again. With room for 100 packets in the queue, nothing is lost, and both runs end after 0.64 ms.
+
+## Step by step
+
+### Acknowledgments
+
+The receiver keeps packets in any order, up to `rx_window_packets` beyond the first missing one. It sends an ACK when a packet asks for one, or `ack_timeout_ns` after the first packet that has no answer yet. A packet asks for an ACK in four cases:
+
+- It is a packet whose turn has come: every `2^ack_request_log2`-th that leaves asks, by default every sixteenth.
+- The window for the network is at most `ack_request_cwnd_packets`. The sender has too few packets under way to wait.
+- It is the last packet of the flow.
+- It is a probe (see below).
+
+If nothing is missing, the ACK contains only the number of the next packet that is expected. Otherwise, it also has a map of the 128 packets from there on, which shows which of them have arrived.
+
+### Finding a loss
+
+A gap in the map can be a loss, or a packet that is late. There are two ways to decide, chosen with `recovery`:
+
+- **By time**, `"rack_tlp"`, the default. If a packet that left later has arrived, and the missing one left more than a round trip and a quarter ago, it is lost. The quarter is `rack_rtt_factor`.
+- **By distance**, `"distance"`. If a packet more than `ooo_threshold` places behind the missing one has arrived, and the missing one left at least a round trip ago, it is lost.
+
+At the end of a flow, no later packet can reveal a loss. So with the first method, the sender repeats the first packet not acknowledged as a **probe** when it has heard nothing for two round trips (`tlp_rtt_factor`), but not before `min_tlp_ns`. The answer to the probe shows what is missing. If this fails too, each packet has a timeout. It begins at `retransmit_timeout_ns` and later is twice the measured round trip, but never less than `retransmit_timeout_ns`.
+
+Repeated packets go before new ones. They obey the same windows.
+
+### The rate
+
+Swift computes [two windows](/docs/transport/swift#step-by-step), one for the network and one for the buffer of the receiver. In Falcon, they begin at 32 and 64 packets and not at one. When a packet is found lost for the first time, the window for the network is cut, at most once in a round trip. If the buffer of the receiver is full, the packet is dropped, and a NACK makes the second window smaller.
+
+## Keys
+
+In `[flow.traffic.roce]`, Falcon has only two keys besides `congestion_control = "falcon"`: `retransmit_timeout_ns`, which must be positive, and `feedback_priority`. All others are refused, because Falcon has its own rules for what they set.
+
+The table `[flow.traffic.falcon]` must be there, even if it is empty. It has all [keys of Swift](/docs/transport/swift#keys) except `initial_cwnd_packets`, with the same defaults, and these:
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `initial_fcwnd_packets` | decimal, packets | 32 | First window for the network | Outside `min_cwnd_packets` and `max_cwnd_packets` |
+| `initial_ncwnd_packets` | decimal, packets | 64 | First window for the buffer of the receiver | Less than 1, more than `max_cwnd_packets` |
+| `recovery` | `"rack_tlp"`, `"distance"` | `"rack_tlp"` | How a loss is found | |
+| `rack_rtt_factor` | decimal | 0.25 | Additional wait before a packet counts as lost, in round trips | 0; 65,536 and more |
+| `tlp_rtt_factor` | decimal | 2 | Time without an answer before a probe, in round trips | 0; 65,536 and more |
+| `min_tlp_ns` | ns | 50,000 | Shortest time before a probe | 0 |
+| `ooo_threshold` | packets | 2 | Distance beyond which a packet counts as lost | More than 127 |
+| `tx_window_packets` | packets | 512 | Packets that the sender keeps track of | 0, more than 1,024 |
+| `rx_window_packets` | packets | 512 | Packets that the receiver keeps track of | 0, more than 512 |
+| `ack_request_log2` | integer | 4 | With `n`, every `2^n`-th packet asks for an ACK | More than 15 |
+| `ack_request_cwnd_packets` | decimal, packets | 2 | Up to this window, every packet asks for an ACK | More than `max_cwnd_packets` |
+| `ack_timeout_ns` | ns | 8,000 | Longest time that an ACK is held back | 0 |
+| `max_timeouts` | integer | 4,294,967,295 | How often one packet may be repeated after a timeout | 0 |
+| `max_early_retransmissions` | integer | 4,294,967,295 | How often one packet may be repeated without a timeout | 0 |
+
+A flow that would exceed one of the last two limits stops for good. The other flows continue.
+
+The specification has no defaults for most of these values. Those above are mostly from Isekai, the simulator of the authors of Falcon.
+
+An ACK has 94 bytes on the link, one with a map 134, and a NACK 102.
+
+## What it does not work with
+
+- [HPCC](/docs/transport/hpcc) and [link credits](/docs/network/credits) are refused in the same scenario.
+- [Spraying](/docs/network/spraying) of a flow with Falcon is refused. To move such a flow to another path at congestion, use [protective load balancing](/docs/network/plb).
+- Metal and CUDA refuse it beside [NSCC](/docs/transport/nscc), [selective recovery](/docs/transport/roce#selective-recovery) of RoCE or [TCP with selective acknowledgments](/docs/transport/tcp#selective-acknowledgments).
+- A run that is [divided into partitions](/docs/run/several-gpus) and the [viewer](/docs/watch/viewer) refuse it.
+
+## Differences from its source
+
+- **One flow, one path.** A connection of Falcon can use several paths at once and carry many operations with an order between them. Here it has one path and one flow. The layer for operations does not exist.
+- **At the end of the repetitions, a flow stops.** Falcon first tries to agree again on the state of the connection.
+- **Every reply counts.** A real card may skip some when it is busy.
+- **The headers of data packets are not counted.** Falcon adds 28 bytes to each. With packets of 1,000 bytes, a flow is therefore 2.8 % too fast. ACKs have their real size.
+- **Losses are counted for each packet.** The text of the specification has two meanings for this counter. With the one that Days takes, a burst of losses cuts the window once.
+- **A NACK for a full buffer does not repeat the packet.** The next ACK with a map, a probe or the timeout does.
+
+The specification contradicts itself in several other places. `proofs/Proof/Falcon/Spec.lean` lists them, each with the reading that Days takes.
+
+## Source, proof and code
+
+[Falcon 1.2.0](https://www.opencompute.org/wp-content/uploads/2026/11/Falcon-Networking-Transport-Protocol-v1.2.0.pdf), sections 7 and 9 to 11, and [Isekai](https://github.com/falcon-transport/isekai) where the text is open · `proofs/Proof/Falcon/` · `executor/src/falcon.rs`, `falcon_window.rs`, `falcon_cc.rs`
