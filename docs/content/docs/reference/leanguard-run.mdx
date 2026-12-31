@@ -1,5 +1,107 @@
 ---
 title: leanguard-run
-description: Runs a scenario and checks its certificates.
+description: All options of leanguard-run, the report that it prints, and its exit codes.
 ---
 
+`leanguard-run` runs a scenario with the serial engine, writes its [certificates](/docs/reference/certificates), starts the checker for each of them, and prints one report in JSON.
+
+```text
+leanguard-run [OPTIONS] --config <CONFIG>
+```
+
+```bash
+cargo run --release --bin leanguard-run -- \
+  --config configs/leanguard/sched_drr.toml --log-path /tmp/drr
+```
+
+The checkers must have been built before, with `bash lean/scripts/build-all-executables.sh`.
+
+## Options
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--config FILE` | The scenario. Also needed with `check-only` | required |
+| `--log-path DIR` | The folder for the certificates | `log_path` in the scenario, otherwise `./output` |
+| `--mode` | `simulate-and-check`: run, then check. `check-only`: check a folder that has certificates already | `simulate-and-check` |
+| `--checker-dir DIR` | Where the checkers are | `lean/.lake/build/bin` |
+| `--exclusive-horizon-ns T` | Stop the run before the simulated time `T` | the stop time of the scenario |
+| `--witness-checker` | Also write the tables of the whole run and check them: `replay`, `roce`, `collective`, `schema` or `all`. Several with commas | off |
+| `--coverage` | Report which cases of the rules occurred in the run | off |
+| `--coverage-dir DIR` | The folder for these reports. Also turns them on | `coverage` in the folder of `--log-path` |
+| `--engine` | `days`, or `legacy` for [Legacy Days](/docs/legacy) | `days` |
+| `--legacy-runner FILE` | The program of Legacy Days. Only with `--engine legacy` | |
+| `--allow-nondeterministic` | For Legacy Days: check a run whose order of events can differ from run to run | such a run is refused |
+
+With `simulate-and-check`, the folder must be empty or not exist. So an old certificate can never be taken for a new one. Remove the folder before you run the same command again.
+
+With `check-only` after a run with `--exclusive-horizon-ns`, give the same time again. The checker for RoCE uses it to know where the run ended.
+
+## Which files are checked
+
+After a run, the file `traces.json` in the folder lists its certificates, and exactly these are checked. If a folder has no `traces.json`, `check-only` looks for files with the known names.
+
+A listed file that is missing, a file without rows, and a folder without any certificate are errors, not successes.
+
+While it works, `leanguard-run` locks the folder. A second one that writes to the same folder at the same time ends with an error.
+
+## The report
+
+This is the report of the example, shortened:
+
+```json
+{
+  "version": 1,
+  "mode": "simulate-and-check",
+  "config_path": "configs/leanguard/sched_drr.toml",
+  "log_path": "/tmp/drr",
+  "determinism": "ok",
+  "days": "ok",
+  "days_error": null,
+  "trace_discovery": {
+    "mode": "manifest",
+    "traces": ["drr_events.csv", "taildrop_events.csv"]
+  },
+  "checker_results": [
+    {
+      "checker": "days_mechanisms_check:drr",
+      "argv": ["…/days_mechanisms_check", "drr", "/tmp/drr/drr_events.csv"],
+      "status": "accept",
+      "exit_code": 0,
+      "stdout": "ACCEPT\n",
+      "stderr": "",
+      "runtime_ms": 16.795958
+    }
+  ],
+  "accept": true
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `determinism` | `ok` for Days, because its result does not depend on the timing |
+| `days`, `days_error` | Whether the run succeeded, and the error if not. `days` is `skipped` with `check-only` |
+| `trace_discovery` | How the certificates were found (`manifest`: from `traces.json`, `scan_fallback`: by their names), and their names |
+| `checker_results` | One entry for each checker that was started |
+| `coverage` | With `--coverage`: the cases that occurred, for each checker and together |
+| `accept` | `true` only if at least one checker ran and all of them accepted |
+
+Each entry of `checker_results` has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `checker` | The program, and after a colon the part of it |
+| `argv` | The full command. You can run it again by hand |
+| `status` | `accept` (exit code 0), `reject` (1), `error` (any other), or `missing_checker` |
+| `exit_code`, `stdout`, `stderr` | What the checker returned and printed. The reason for `reject` is in `stderr` |
+| `runtime_ms` | How long it ran |
+| `coverage_path`, `coverage`, `stats` | With `--coverage`: the file of the report, the cases, and the numbers of rows read and checked |
+
+`--coverage` works for TCP, ECN marking, DCQCN, static priority, priority flow control, and the weighted schedulers DRR, WRR and WFQ. If the report of a checker is missing, or it has not checked every row, its status is `error`, even if it accepted.
+
+## Exit codes
+
+| Code | When |
+| --- | --- |
+| 0 | `accept` is `true` |
+| 1 | A checker did not accept or is missing, the scenario does not compile, or the run failed |
+| 2 | The options are wrong, the file is not valid TOML, the folder is not empty or is locked, or there is nothing to check |
