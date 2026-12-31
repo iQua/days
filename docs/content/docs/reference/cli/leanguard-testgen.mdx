@@ -27,7 +27,8 @@ Build the checkers and `leanguard-run`, copy the seeds of the repository into a 
 bash lean/scripts/build-all-executables.sh
 cargo build --bin leanguard-run
 cargo run --bin leanguard-testgen -- seed-index configs/leanguard/testgen
-cargo run --bin leanguard-testgen -- campaign --protocol drr --budget 20 --rng-seed 1
+cargo run --bin leanguard-testgen -- campaign \
+  --protocol drr --budget 20 --rng-seed 1
 ```
 
 The last command prints a summary in JSON to standard output. Its first lines are:
@@ -46,7 +47,7 @@ The last command prints a summary in JSON to standard output. Its first lines ar
 
 `lowering_failures` counts the changed scenarios that did not compile. Then come all cases of the rules that were reached (`coverage_union`), those of this protocol (`protocol_coverpoints_hit`) and their possible number (`protocol_coverpoints_total`). This campaign reaches all ten for deficit round robin. Errors go to standard error, with an exit code that is not zero.
 
-Build `leanguard-run` and the checkers from the same checkout. If a protocol rule has changed between the two, every run is rejected.
+Build `leanguard-run` and the checkers from the same checkout. If a protocol rule has changed between the two, the checker rejects runs that are right.
 
 ## What is covered
 
