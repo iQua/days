@@ -1,5 +1,94 @@
 ---
 title: What each checker covers
-description: Which steps of which mechanism a checker of LeanGuard looks at.
+description: The certificates that a run writes, which rules each checker computes again, and what it takes from the file without a check.
 ---
 
+A run writes one certificate for each mechanism that has done something. A run with TCP and weighted round robin has a certificate for TCP and one for the queues. `leanguard-run` finds the right checker for each. Every checker reads only its certificates. It never sees the scenario.
+
+## Transport
+
+| Certificate | Computed again for each row | Taken from the file |
+| --- | --- | --- |
+| `tcp_events.csv`, for Reno and CUBIC | The window, the threshold, the phase, the number of repeated acknowledgments, the average round-trip time | When an acknowledgment arrives, what it acknowledges, its own round-trip time, how much is in flight |
+| `roce_sender_events.csv`, `roce_receiver_events.csv` | When a flow can send next, the window, Go-back-N, timeouts, what the receiver answers. Also that each packet and each answer was sent before it arrived | The priority class of a flow |
+| `dcqcn_events.csv` | `alpha`, the rate and the timers | When a report arrives. The RoCE checker compares this with its own rows |
+
+The RoCE checker reads both sides together with the rows of DCQCN. It checks that the sender uses the rate that DCQCN has computed. A flow without congestion control has no rows in `dcqcn_events.csv`.
+
+## Queues and links
+
+| Certificate | Computed again for each row | Taken from the file |
+| --- | --- | --- |
+| `fifo_events.csv` | The order of the packets, when each leaves, and that each arrival belongs to one departure at the other end of the link | |
+| `taildrop_events.csv` | The number of waiting packets and bytes, and which packets are dropped | |
+| `aqm_events.csv` | For each packet, whether it gets an ECN mark. This includes the random number | Whether a packet carries data or is an acknowledgment |
+| `sp_events.csv` | Which packet is served, by priority and age | Which classes are paused |
+| `drr_events.csv`, `wrr_events.csv` | The deficits or counts of each class, and which packet is served | |
+| `wfq_events.csv` | The virtual time, the finish tags, and which packet is served. It uses fractions and never rounds | When a packet begins to be served |
+| `pfc_events.csv` | How full each buffer is, when a pause or resume frame is sent, and which priorities are paused | A frame that no row has sent is accepted |
+
+If a scenario uses trimming, there is no certificate for dropped packets and none for static priority. The one for the order of the queues then also contains the second queue.
+
+Do not use `drr_events.csv` for a run in which priority flow control stops a class of such a queue. The checker does not know about the pause and can reject a correct run. Use the check of a whole run for this case.
+
+## Paths
+
+| Certificate | Computed again for each row |
+| --- | --- |
+| `ecmp_events.csv` | The network itself, the shortest paths, the hash at each switch, and that each packet leaves through the port that it selects |
+| `plb_events.csv` | The rounds, when the label of a Swift flow changes, the new label, and the path that follows from it |
+
+`ecmp_events.csv` is written for the routing algorithms `FatTreeEcmp` and `SimAiEcmp`. Together with it, the run writes `ecmp_manifest.csv`, which contains the network and the flows as they are in the scenario, without any path.
+
+For sprayed packets, there is a checker, but no run writes a certificate for it. Only the tests use it.
+
+## Collectives
+
+`collective_events.csv` contains the progress of every collective. The checker derives from the algorithm which messages there are, how large they are, and what each waits for. Then it checks that no message began too early.
+
+Two things are not visible in this file: messages at the start of a workload that wait for nothing, and the names under `after`. The check of a whole run includes both.
+
+## What has no checker
+
+HPCC, Swift, NSCC, Falcon, DCTCP, selective acknowledgments, BBR, link credits and clear-to-send have no checker for their own steps. What happens depends on the protocol:
+
+- With **HPCC, Swift, NSCC or Falcon**, the queues and links are checked, and the run is accepted if they are right. This says nothing about the protocol itself.
+- With **DCTCP**, no certificate for TCP is written, and with **clear-to-send**, none for the collectives. A message says so. The others are checked.
+- With **selective acknowledgments or BBR**, `leanguard-run` stops with an error: `LeanGuard's TCP certificate does not support SACK recovery`, or `… does not support BBR`.
+
+## Check a whole run [#check-a-whole-run]
+
+The checkers above look at one mechanism each. Another check takes all tables of a run together, and computes the run again from its inputs:
+
+```sh
+cargo run --release --bin leanguard-run -- \
+  --config configs/leanguard/tcp_reno.toml --log-path /tmp/reno-whole \
+  --witness-checker all
+```
+
+The folder `/tmp/reno-whole/witnesses` then contains 29 tables with the network, the flows, every event and every packet. Four programs read them:
+
+| Value of `--witness-checker` | Computed again |
+| --- | --- |
+| `replay` | The order of all events, sources, paths, queues, links, marks, pauses, and the turns of the RoCE senders of a host |
+| `roce` | TCP and RoCE from end to end: every segment, acknowledgment and timer |
+| `collective` | The same as `roce`, and the collectives from their description, including messages within a server |
+| `schema` | Only that the tables are complete |
+
+In this example, `replay` prints `ACCEPT dispatches=2022`: it has checked the 2,022 events of the run.
+
+This check is only possible with TCP Reno, CUBIC, RoCE with Go-back-N, and constant rates. The path of each flow must be fixed. A scenario with NSCC, Falcon, BBR, selective acknowledgments, PLB, spraying or trimming is refused. With HPCC, Swift, DCTCP or clear-to-send, some of the four programs print `REJECT`, although the run can be right.
+
+## The checkers and the proofs
+
+A checker is useful only if it follows the same specification as the proofs. For these mechanisms, the two are connected:
+
+| Mechanism | What is proved about the checker |
+| --- | --- |
+| DCQCN, RoCE, ECN, pause and resume frames, ECMP | It accepts a row exactly if the row is the step of the specification |
+| TCP Reno and CUBIC, static priority, thresholds of priority flow control | It accepts the rows of the specified steps |
+| Collectives, except clear-to-send | It derives the same messages and the same order |
+| Spraying, PLB, constant rate | It computes the same steps |
+| Round robin, weighted fair queueing | The specification is written with the definitions of the checker |
+
+The theorems are about rows that have been read. Reading the CSV file is not part of most of them. For the order of the queues and for dropped packets, there is a checker but no such theorem.
