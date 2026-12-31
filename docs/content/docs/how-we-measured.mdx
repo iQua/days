@@ -246,7 +246,7 @@ UDP on 8,192 hosts, packets delivered:
 
 - **Exact is not real.** The result is equal to the serial run of our own model. It can differ from real hardware, and from a simulator with another model.
 - **The model has documented differences from the standards.** Most are small choices of an implementation. Examples are how far TCP sends again after a timeout, and when Reno sends a short segment. The [configuration pages](/docs/configuration/flows) describe them for each protocol.
-- **Multicore is proved, the GPU engines are tested.** For the multicore engine, a theorem covers each scenario that Days accepts, in the default mode and without partitions, when both runs end without an error. For CUDA and Metal, we took 126 scenarios and compared runs with those of the serial engine: 1,617 comparisons with CUDA and 1,610 with Metal. All that ran were equal. The GPU engines refuse the scenarios with WFQ, and a few comparisons did not run because the memory of the GPU or of the Mac was too small.
+- **Multicore is proved, the GPU engines are tested.** For the multicore engine, a theorem covers each scenario that Days accepts, in the default mode and without partitions, when both runs go to the stop time of the scenario and end without an error. For CUDA and Metal, we took 126 scenarios and compared runs with those of the serial engine: 1,617 comparisons with CUDA and 1,610 with Metal. All that ran were equal. The GPU engines refuse the scenarios with WFQ, and a few comparisons did not run because the memory of the GPU or of the Mac was too small.
 
 ## LeanGuard
 
@@ -385,7 +385,7 @@ The line that starts with `record=days_result` has the time of the simulation, `
 
 ## What is proved
 
-Both proofs are about scenarios that Days’ validator accepted and about runs that return without an error. The multicore proof covers the default summary mode, without partitions. Runs that record every observation and runs divided into partitions are tested. Each proof group lists the named results it checks in `group.toml`. The [proof package](https://github.com/iqua/days/tree/main/proofs) also has 442 planted errors. Each changes one place, 426 in the Rust code and 16 in the Lean code that checks recorded runs, and requires a specific proof to fail. [How the proofs work](/docs/how-the-proofs-work) follows one rule from its paper to a whole run, and shows how to check the proofs.
+Both proofs are about scenarios that Days’ validator accepted and about runs that return without an error. The multicore proof covers runs to the stop time of the scenario, in the default summary mode and without partitions. Runs that stop earlier, record every observation or are divided into partitions are tested. Each proof group lists the named results it checks in `group.toml`. The [proof package](https://github.com/iqua/days/tree/main/proofs) also has 442 planted errors. Each changes one place, 426 in the Rust code and 16 in the Lean code that checks recorded runs, and requires a specific proof to fail. [How the proofs work](/docs/how-the-proofs-work) follows one rule from its paper to a whole run, and shows how to check the proofs.
 
 ## What the proofs do not show
 
