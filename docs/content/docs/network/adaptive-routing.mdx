@@ -97,7 +97,7 @@ The draws are computed from the seed, the number of the switch and the number of
 
 As with [spraying](/docs/network/spraying#what-the-receiver-needs), a RoCE flow must have [selective recovery](/docs/transport/roce#selective-recovery), which keeps packets that arrive early. TCP is permitted, but treats some overtaken packets as lost. [Selective acknowledgments](/docs/transport/tcp#selective-acknowledgments) help it to repeat only what is missing.
 
-`configs/adaptive_fattree.toml` has 16 such TCP flows and queues for 24 packets. With adaptive routing, 464 packets are dropped, and with `FatTreeEcmp` 1,154.
+`configs/adaptive_fattree.toml` has 16 such TCP flows and queues for 24 packets. With `FatTreeEcmp`, 1,154 packets are dropped, and 480 of them carry data. With adaptive routing, 464 are dropped, and all of these are acknowledgments.
 
 ## Keys
 
