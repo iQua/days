@@ -1,5 +1,112 @@
 ---
 title: Per-packet spraying
-description: Every packet of a flow can take another path.
+description: Every packet of a flow can take another path, so that all paths carry the same load.
 ---
 
+With spraying, each packet gets a path of its own instead of each flow. A few large flows then cannot meet on one link while others stay empty. The price is that packets overtake each other, so the receiver must be able to put them in order. Ultra Ethernet is built for this.
+
+## Example
+
+This is the fat tree from the page on [routing](/docs/network/routing), in which 16 hosts send 1 MB each to another pod. Now the packets of each flow take turns on its four shortest paths:
+
+```toml title="spraying.toml"
+seed = 1
+duration = 0.001
+
+[topology]
+category = "FatTree"
+fat_tree = { k = 4, hosts_per_edge = 2 }
+
+[routing]
+policy = "Spray"                  # each packet gets a path of its own
+spray = "permute"                 # and all paths take turns
+
+[switch]
+port_rate = 100000000000
+capacity = 10000
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[[flow_set]]
+flow_type = "RoCE"
+flow_count = 16
+pairing = "SwitchOffsetHalf"
+
+[flow_set.traffic]
+size = 1000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "none", retransmit_timeout_ns = 100000, recovery = "selective", reorder_packets = 1000, retry_limit = 8 }
+```
+
+```bash
+days spraying.toml --engine scalar --observe full --output with-spraying
+```
+
+| | One path for each flow | Spraying |
+| --- | ---: | ---: |
+| Links that carry data | 86 of 96 | 96 of 96 |
+| Last data arrives | 190 µs | 90 µs |
+
+One flow alone needs 80 µs to send its 1 MB, plus a few microseconds on the way. With spraying, all 16 flows finish almost as fast as that, because every link carries the same load. The column `route` in `with-spraying/packets.csv` shows the path of each packet.
+
+## Step by step
+
+When a packet leaves its sender, the sender chooses a path for it. `spray` says how:
+
+| `spray` | The choice | Last data in the example |
+| --- | --- | ---: |
+| `"permute"` | Every path once, then every path once more, and so on | 90 µs |
+| `"random"` | Drawn anew for each packet | 95 µs |
+| `"ecmp"` | A number in the packet, from which each switch computes the next link | 101 µs with 64 numbers |
+| `"feedback"` | As `"ecmp"`, without the numbers that recently met congestion | |
+
+**`permute`** begins each round of paths at a random place and goes through the paths upwards or downwards from there. Between two pods of a fat tree, `k/2` neighbouring paths share an aggregation switch, so up to `k/2` packets in a row can go to the same one.
+
+**`ecmp`** is closest to a real network, where the sender cannot name a path. It puts a number into the packet, the **entropy value**, and every switch on the way up computes a hash from it. The sender takes turns among `entropy_count` values. Two values can lead to the same path, so the load is less even. With 16 values, the last data of the example arrives after 117 µs, and with 256 values after 95 µs.
+
+**`feedback`** uses the marks of [ECN](/docs/network/ecn). When an acknowledgment reports a mark, the sender does not use the entropy value of that packet for `hold_ns`. A packet that was [trimmed](/docs/network/trimming) before the last link counts like a marked one. If at least `saturated_pct` percent of the values are blocked, there is congestion everywhere, and the sender uses all of them again. Without ECN thresholds in the switches, or with a TCP sender that ignores marks, no value is ever blocked.
+
+A packet that is sent again gets a new choice. An acknowledgment returns over the path of the packet that caused it.
+
+All choices are computed from the seed, the flow and the number of packets that it has sent before, so [every engine makes the same ones](/docs/design/events#random-choices).
+
+### What the receiver needs
+
+A receiver that knows only Go-back-N throws away every packet that comes out of order. Days therefore refuses to spray a RoCE flow without [selective recovery](/docs/transport/roce), which keeps such packets.
+
+TCP is allowed, but suffers. It takes three duplicate acknowledgments for a loss, and overtaken packets cause them as well. If the flows of the example use Reno, spraying sends 0.58 MB again although no packet is lost, and the last data arrives after 339 µs. With one path for each flow, nothing is sent again, and it takes 208 µs.
+
+## Keys
+
+All keys belong to `[routing]`, together with `policy = "Spray"`. There are no defaults.
+
+| Key | Type, unit | Needed for | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `spray` | one of the four names | always | How a path is chosen | Any other name |
+| `entropy_count` | integer | `"ecmp"`, `"feedback"` | Number of entropy values | 0, more than 65,536; with the other two |
+| `hold_ns` | ns | `"feedback"` | How long a value stays blocked after a mark | 0; with the other three |
+| `saturated_pct` | percent | `"feedback"` | From this share of blocked values on, all are used | 0, more than 100; with the other three |
+
+Ultra Ethernet names 256 as a typical number of values, blocks a value for at least one round-trip time, and suggests 50 percent for `saturated_pct`.
+
+## What it does not work with
+
+- Spraying needs a fat tree or a [rail fabric](/docs/network/rail-fabrics). Other networks are refused.
+- [BBR](/docs/transport/bbr), [HPCC](/docs/transport/hpcc) and [Falcon](/docs/transport/falcon) are refused. [Swift](/docs/transport/swift) is accepted only with [protective load balancing](/docs/network/plb), and then it chooses its own paths.
+- A run that is [divided into partitions](/docs/run/several-gpus) and the [viewer](/docs/watch/viewer) refuse a scenario with spraying.
+
+## Differences from its source
+
+- **Computed instead of random.** Ultra Ethernet leaves the choice to the hardware. Days computes it from the seed, so a run can be repeated.
+- **Acknowledgments return over the same switches.** Ultra Ethernet says only that they carry the same entropy value. In a real network, the hash of their header can lead them over other switches.
+- **The hash is not that of a product.** On a real switch, a value can lead to another link.
+- **`feedback` blocks a value for a fixed time.** Ultra Ethernet asks for at least one round-trip time and leaves the method open. One of its examples keeps a bit for each value and clears it when the value would be next.
+- **TCP is not part of the source.** Ultra Ethernet sprays its own transport only.
+
+## Source, proof and code
+
+[Ultra Ethernet 1.0.2](https://ultraethernet.org/wp-content/uploads/sites/20/2026/01/UE-Specification-1.0.2-1.pdf) (sections 3.5.10.1, 3.6.16.3 and 3.6.16.4) · `proofs/Proof/Spray/` · `executor/src/spray.rs`
