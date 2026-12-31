@@ -345,7 +345,7 @@ completion or data arrival changed that stage's progress.
 | `declared_total_bytes`, `step`, `chunk_offset_bytes`, `chunk_bytes` | Declared operation size, one-based step, chunk offset and chunk length. All are zero for compute. |
 | `channel`, `chunk_policy`, `channel_policy` | Channel index, chunk split (`equal_remainder_last`, `uniform_floor` or `seeded`) and channel assignment (`ring_next`, `channels`, `all_pairs` or `pair`). Compute uses index zero and empty policies. |
 | `seeded_matrix` | For seeded all-to-all, a list containing the seed, matrix ID, group, transpose flag, expert count, top-k, token count, bytes per copy and skew (`uniform` or `zipf1`), in that order. |
-| `packet_size_bytes`, `interval_ns` | TCP MSS and zero, RoCE MTU and tick interval, or notification chunk size and sender lead time. Compute uses the inbound RoCE settings when present and zeros otherwise. |
+| `packet_size_bytes`, `interval_ns` | TCP MSS and zero, RoCE MTU and tick interval (zero for Falcon), or notification chunk size and sender lead time. Compute uses the inbound RoCE settings when present and zeros otherwise. |
 | `duration_ns` | Compute duration or total notification delay, zero for transport stages. |
 | `local_predecessors`, `inbound_predecessors` | Lists of local and incoming predecessor flow IDs. |
 | `local_required`, `inbound_predecessor_bytes` | Required number of local completions and required total incoming bytes. |

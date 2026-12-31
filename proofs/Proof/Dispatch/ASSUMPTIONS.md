@@ -1288,6 +1288,8 @@ Neither has a port that trims or a flow with SACK, so they show only that these 
      domain. The step keeps that domain. `tcp_data_once`: the state and the
      event fix the step. If the flow has a SACK row, the receiver also keeps the blocks that arrived out of order, and
      its answer carries them in a table beside the packet (`sack_received`, `sack_attached`).
+     When the answer goes to the next LP, `SackTable.Delivered` describes the table there that the byte count of the row selects: the table of
+     Falcon bitmaps for zero bytes, the table of SACK blocks otherwise. The validator refuses a row of a TCP answer with zero bytes (`sack::option`).
    - *Acknowledgments at a SACK sender* (`sack_ack_arrival`, [SackAckArrival.lean](SackAckArrival.lean)): an ACK
      with or without blocks at a sender with a SACK row. `sackAckReplies` ([SackReplies.lean](SackReplies.lean)) is one call of the
      shipped `sack::step`, then the stages that count the end of the flow and those that start. `sack_called`

@@ -198,6 +198,25 @@ fn collectives_with_and_without_clear_to_send() {
 }
 
 #[test]
+fn the_collective_table_names_a_falcon_stage_and_its_bytes() {
+    let image = lower(&(star(4, 64) + &collective("RingAllReduce", ""))).unwrap();
+    let run = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    let records = &run.diagnostics.as_ref().unwrap().mechanism_transitions;
+    let csv = collective_transitions_csv(records, &image).unwrap();
+    let mut lines = csv.lines();
+    let header: Vec<_> = lines.next().unwrap().split(',').collect();
+    let column = |name| header.iter().position(|title| *title == name).unwrap();
+    let (kind, bytes) = (column("cause_kind"), column("cause_total_bytes"));
+    let mut rows = 0;
+    for line in lines {
+        let cells: Vec<_> = line.split(',').collect();
+        assert_eq!((cells[kind], cells[bytes]), ("roce", "16000"), "{line}");
+        rows += 1;
+    }
+    assert!(rows > 0);
+}
+
+#[test]
 fn a_fat_tree_with_and_without_plb() {
     let plain = PLB
         .replace("[flow.traffic.falcon.plb]", "")

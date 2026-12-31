@@ -89,6 +89,8 @@ The main theorem joins these parts:
 
 1. **The serial run is one of the shipped driver on an accepted image** (`Shipped`, `Point`). `accepted_shipped` ([Accepted.lean](Accepted.lean)) proves both from the
    premises of `accepted_run`, the theorem about the serial engine ([Accept](../Accept/ASSUMPTIONS.md)). They include that the serial run returns without an error.
+   `Shipped.proves` says what each handler does from the model states that this run reaches from its start (`Prior`), and this is so for every image. Before Falcon
+   was added, it said so for every model state that agrees with the Rust state (`Synced`). It changed because the proofs of Falcon's steps need the earlier calls of the run.
 2. **Each table that messages add to is in the order of the packets, with one record for a packet** (`clear`, `Clear` in [Behind.lean](Behind.lean)). The searches of the code need this. The
    tables are those of SACK blocks or Falcon bitmaps and, in a run with HPCC, those of telemetry records. `accepted_ahead` ([Ahead.lean](Ahead.lean)) proves it for the telemetry records at the start of a run
    on an accepted image. For the SACK blocks it is a fact about the Rust map. For Falcon host tables it follows from `Accepted.bitmap_order`. Each round keeps it.
