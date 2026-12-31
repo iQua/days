@@ -31,6 +31,15 @@ Then run what this table says:
 
 The feature `test` turns on code that only tests need. Some tests of the package `days` start LeanGuard checkers. Build these once with `bash lean/scripts/build-all-executables.sh`, for which you need Lean.
 
+A few tests look into a running GPU engine. They need the feature `metal-test-hooks` instead of `metal`, or `cuda-test-hooks` instead of `cuda`. Run the partition tests of CUDA one after the other, because some of them need to know how much memory of the GPU is free:
+
+```bash
+cargo test --release -p days --features test,cuda \
+  --test partition_cuda -- --test-threads=1
+```
+
+The Metal engine refuses the GPU of an M1. With `DAYS_METAL_ALLOW_APPLE7=1` it runs there, so that the mistake of Apple's compiler can be examined, but the results are wrong.
+
 Without an NVIDIA GPU and its compiler, you can still test the memory plans of CUDA:
 
 ```bash

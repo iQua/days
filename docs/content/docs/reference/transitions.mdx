@@ -206,6 +206,7 @@ One row for each packet that is selected.
 | Column | Meaning |
 | --- | --- |
 | `kind` | `threshold` (the content of a buffer changed) or `control` (a pause or resume arrived) |
+| `node_id`, `queue_id` | The port. If the frame arrived at a host, the host and 0 |
 | `controlled_link` | The link that is paused |
 | `priority` | The priority |
 | `xon_bytes`, `xoff_bytes`, `buffer_capacity_bytes` | When to resume, when to pause, and the size of the buffer |

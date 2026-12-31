@@ -147,10 +147,10 @@ The scenario also needs `[topology.spectrum_x]` and `[switch]`, and it can have 
 | `parallelism` | required | `tp`, `ep`, `pp`, `dp` | See below |
 | `schedule` | `"serial"` | Or `"overlap"` | |
 | `compute_ns` | 1 | Compute times, see below | |
-| `expert_routing` | `"uniform"` | Or `"imbalanced"`, with `imbalanced = { seed, zipf }` | |
+| `expert_routing` | `"uniform"` | Or `"imbalanced"`, with `imbalanced = { seed, zipf }` | `"uniform"` if the tokens cannot be divided equally among the `ep` GPUs (`UnsupportedFractionalUniformEpCopy`) |
 
 - **`parallelism`**: `tp` × `dp` is the number of GPUs, at most 4,096. `tp` is at least 2 and divides `gpus_per_server`. `ep` divides `dp`. `pp` must be 1, because pipelines are not generated.
-- **`compute_ns`** can be a single number for every computation. Or it has the times of one pass through a layer: `fwd` for the forward pass, `ig` and `wg` for the two parts of the backward pass, each for `dense` and `moe`. Measure these times on a real GPU, because Days does not know how fast one is.
+- **`compute_ns`** can be a single number for every computation. In the backward pass, it counts twice, once for each of the two parts. The cross-entropy and the probabilities of the experts take no time then. Or it has the times of one pass through a layer: `fwd` for the forward pass, `ig` and `wg` for the two parts of the backward pass, each for `dense` and `moe`. Measure these times on a real GPU, because Days does not know how fast one is.
 - **Unequal experts** use the draw of the [seeded all-to-all](/docs/workloads/algorithms#all-to-all), where `zipf = 1` makes some experts popular.
 - **`optimizer` and `loss`** are required and have only one permitted value for each key, those in the example. They write down what the traffic assumes: Megatron's optimizer, numbers in BF16, and gradients cut to a length of 1.
 

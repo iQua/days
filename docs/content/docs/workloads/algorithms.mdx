@@ -49,7 +49,7 @@ channels = [[0, 1, 2, 3], [0, 3, 2, 1]]
 chunk = "UniformFloor"
 ```
 
-Each ring carries its share of every part. `chunk = "UniformFloor"` is required with several rings. It is the rule of SimAI: every message has the same size, and a remainder is not sent.
+Each ring carries its share of every part. `chunk = "UniformFloor"` is required with `channels`, even for a single ring. It is the rule of SimAI: every message has the same size, and a remainder is not sent. Each message must have at least one byte.
 
 ## Halving and doubling
 
@@ -100,7 +100,7 @@ Transfers to different heads do not slow each other down in Days, although a rea
 
 ## Broadcast
 
-In `"Broadcast"`, one GPU has the data, and the others pass it on in a line. `root_rank` is required and says which one begins, as a position in `sources`. The line follows `sources` from there on. `channels` works as for rings: each list is a line for its share of the data.
+In `"Broadcast"`, one GPU has the data, and the others pass it on in a line. `root_rank` is required and says which one begins, as a position in `sources`. The line follows `sources` from there on. `channels` works as for rings: each list is a line for its share of the data, and `chunk` is not needed.
 
 ## All-to-all
 
@@ -124,6 +124,49 @@ alltoall = { seed = 7, experts = 8, topk = 2, tokens = 1000, bytes_per_copy = 10
 | `matrix`, `group` | 0 | Numbers that give another draw with the same `seed` |
 
 `size` must be `tokens` × `topk` × `bytes_per_copy`, here 2,000,000 bytes. With four hosts at 100 Gbit/s, each connected as in the [example of a ring](/docs/workloads/collectives#example), this draw sends 3,072,000 bytes to the most loaded host, and the all-to-all needs 254 µs. With equal parts, each host receives 1,500,000 bytes in 131 µs. The draw is made before the run, so every engine uses the same sizes.
+
+This program draws the same numbers. Expert `e` belongs to the host with rank `e // (experts // n)`, and `result[a][b]` is what host `a` has for host `b`. With `transpose`, the two change places.
+
+```python
+M = 2**64 - 1
+
+def mix(x):                       # the first number of SplitMix64 from x
+    x = (x + 0x9E3779B97F4A7C15) & M
+    x = ((x ^ x >> 30) * 0xBF58476D1CE4E5B9) & M
+    x = ((x ^ x >> 27) * 0x94D049BB133111EB) & M
+    return x ^ x >> 31
+
+def numbers(x):                   # all numbers of SplitMix64 from x
+    while True:
+        yield mix(x)
+        x = (x + 0x9E3779B97F4A7C15) & M
+
+def draw(n, seed, experts, topk, tokens, bytes_per_copy,
+         zipf=True, matrix=0, group=0):
+    key = mix(mix(mix(seed) ^ matrix) ^ group)
+    place = list(range(experts))  # how popular each expert is, 0 first
+    random = numbers(mix(key ^ 0x5045524D))
+    for i in range(experts - 1, 0, -1):
+        j = next(random) % (i + 1)
+        place[i], place[j] = place[j], place[i]
+    weights = [2**40 // (p + 1) if zipf else 1 for p in place]
+    result = [[0] * n for _ in range(n)]
+    for host in range(n):
+        random = numbers(mix(key ^ (host + 1)))
+        for _ in range(tokens):
+            left = weights[:]     # a token takes each expert once
+            for _ in range(topk):
+                x = next(random) % sum(left)
+                e = 0
+                while x >= left[e]:
+                    x -= left[e]
+                    e += 1
+                left[e] = 0
+                result[host][e // (experts // n)] += bytes_per_copy
+    return result
+
+print(draw(4, 7, 8, 2, 1000, 1000))
+```
 
 ## Send and receive
 

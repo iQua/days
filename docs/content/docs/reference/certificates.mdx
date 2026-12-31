@@ -14,7 +14,7 @@ description: The files that leanguard-run writes and the checkers read, their fo
 
 Every file is a CSV file with the names of the columns in the first line.
 
-- The columns can have any order, and further columns are allowed. A missing one is an error.
+- The columns can have any order, and further columns are allowed. A missing one is an error, and so is a name that occurs twice.
 - All numbers are whole. Only weighted fair queueing has fractions, such as `4000/3`.
 - Lists have semicolons between their entries.
 - A certificate needs at least one row. A companion can have none.
@@ -52,6 +52,17 @@ The [columns](/docs/reference/transitions) of most files are the same as in the 
 | `dcqcn_companion.csv` | The run has RoCE flows, and none changed its rate |
 | `taildrop_fifo.csv` | No queue is FIFO. It has the packets that each scheduler selected |
 | `ecmp_manifest.csv` | Always with `ecmp_events.csv` |
+
+Some checkers also have other forms, for a part of the files or of a run:
+
+| Command | Use |
+| --- | --- |
+| `days_roce_check sender SENDER DCQCN` | Only the senders of RoCE |
+| `days_roce_check receiver RECEIVER` | Only the receivers |
+| `… --horizon-ns T` with `trace` or `sender` | The run ended before the simulated time `T` |
+| `days_roce_check trace … --collective COLLECTIVE` | Also when each message of a collective may start |
+| `days_mechanisms_check spray FILE` | A certificate for spraying. No run writes one |
+| `… --coverage-out FILE` | Write which rules the rows have reached. This works for the same checkers as [`--coverage`](/docs/reference/leanguard-run) |
 
 A checker prints `ACCEPT` and returns 0, or it prints `REJECT:` with the reason and returns 1. If it cannot read the file, it returns 2. A file that does not exist also gives 1.
 

@@ -92,7 +92,7 @@ The table `[flow.traffic.swift]` must be there, even if it is empty. Select Swif
 | --- | --- | --- | --- | --- |
 | `base_target_ns` | ns | 25,000 | The part of the target that holds for every path | |
 | `hop_ns` | ns | 1,000 | Added for each link from sender to receiver, with the links of the two hosts | |
-| `flow_scale_ns` | ns | 0, off | The most that is added for a small window | |
+| `flow_scale_ns` | ns | 0, off | The most that is added for a small window | Above 0 if the smallest and the largest window are equal |
 | `min_cwnd_packets` | decimal, packets | 0.001 | Smallest window | 0, more than the largest |
 | `max_cwnd_packets` | packets | 1,000 | Largest window | 0, more than 65,536 |
 | `initial_cwnd_packets` | decimal, packets | 1 | Both windows at the start | Outside the two limits |
