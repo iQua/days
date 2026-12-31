@@ -368,9 +368,47 @@ def round_(E):
         arrow(E, x(start) + 3, rows[a] + 8, x(start + 580) - 4, rows[b] - 9)
 
 
+def rail_fabric(E):
+    """Eight GPUs in four servers: two rails, two segments, two spines."""
+    gap, pad = 10, 5
+    server = (WIDTH - 3 * gap) / 4
+    gpu = (server - 3 * pad) / 2
+    rails = ("flow0", "flow1")
+    leaf_y, server_y, h = 152, 304, 48
+
+    def left(i):
+        return i * (server + gap)
+
+    spines = [WIDTH / 2 + 170 * side for side in (-1, 1)]
+    leaves = [left(i) + server / 2 for i in range(4)]
+    for i, x in enumerate(leaves):
+        for s in spines:
+            rule(E, s, h, x, leaf_y, MUTED)
+        for k in range(2):  # the two servers of its segment
+            g = 4 * (i // 2) + 2 * k + i % 2
+            at = left(g // 2) + pad + (g % 2) * (gpu + pad) + gpu / 2
+            rule(E, x, leaf_y + h, at, server_y + pad, ROLE[rails[i % 2]][0], w=3)
+    for i, s in enumerate(spines):
+        tile(E, s - 60, 0, 120, h, "switch", f"Spine {i}")
+    for i, x in enumerate(leaves):
+        tile(E, x - 60, leaf_y, 120, h, "switch", f"Leaf {i}")
+    for i in range(4):
+        tile(E, left(i), server_y, server, 104, "plain")
+        text(E, left(i) + server / 2, server_y + 82, f"Server {i}")
+        for k in range(2):
+            x = left(i) + pad + k * (gpu + pad)
+            tile(E, x, server_y + pad, gpu, h, rails[k])
+            text(E, x + gpu / 2, server_y + pad + h / 2, f"GPU {2 * i + k}")
+    for i, name in enumerate(("Segment 0", "Segment 1")):
+        a, b = left(2 * i), left(2 * i + 1) + server
+        rule(E, a, server_y + 122, b, server_y + 122, MUTED)
+        text(E, (a + b) / 2, server_y + 142, name)
+
+
 FIGURES = {
     "round": round_,
     "packet": packet,
+    "rail-fabric": rail_fabric,
     "architecture": architecture,
     "proofs": proofs,
     "leanguard": leanguard,
