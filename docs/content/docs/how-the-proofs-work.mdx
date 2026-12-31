@@ -8,7 +8,7 @@ Two statements are proved about the Rust code of Days:
 - **The protocols.** In a serial run, every protocol step is the step that the specification of its protocol defines.
 - **The multicore engine.** A multicore run returns the same result as the serial run, with any number of workers.
 
-Both are about scenarios that the validator of Days accepted, and about runs that return without an error. The second one is about the default Summary mode, runs to the stop time, and runs without [partitions](/docs/architecture/partitioning). The CUDA and Metal engines are separate code. They are tested against the serial engine, not proved.
+Both are about scenarios that the validator of Days accepted, and about runs that return without an error. The second one holds for a run that goes to the stop time of its scenario, without `--observe full` and not divided into [partitions](/docs/architecture/partitioning). The CUDA and Metal engines are separate code. They are tested against the serial engine, not proved.
 
 ## The chain
 
@@ -21,7 +21,7 @@ Both are about scenarios that the validator of Days accepted, and about runs tha
 1. **The specification.** Each protocol has a specification in Lean, which follows an RFC, a standard, a paper or reference code ([list of the sources](/docs/how-we-measured#the-33-protocols-and-the-source-of-each-specification)). The specifications are in the folders of [`proofs/Proof/`](https://github.com/iQua/days/tree/main/proofs/Proof), for example [`Roce/Spec.lean`](https://github.com/iQua/days/blob/main/proofs/Proof/Roce/Spec.lean). Some of them use a reference model of LeanGuard, from [`lean/LeanGuard/Days/`](https://github.com/iQua/days/tree/main/lean/LeanGuard/Days). No tool can tell whether a specification is right. That takes people who compare it with the source.
 2. **The translation.** The tools [Charon and Aeneas](https://github.com/AeneasVerif/aeneas) translate the Rust code into Lean definitions. They read the source files of your checkout, not a copy that somebody made by hand. [`extract.sh`](https://github.com/iQua/days/blob/main/proofs/extract.sh) runs them again for every check.
 3. **One step.** For each protocol, theorems say that the translated code does what the specification says, for every input that they admit. They are in the same folders, for example [`Dcqcn/Rates.lean`](https://github.com/iQua/days/blob/main/proofs/Proof/Dcqcn/Rates.lean).
-4. **A serial run.** [`accepted_run`](https://github.com/iQua/days/blob/main/proofs/Proof/Accept/Run.lean) says that the event loop makes the steps of an abstract machine, in its order. [`accepted_on_spec`](https://github.com/iQua/days/blob/main/proofs/Proof/Accept/RunOnSpec.lean) says that every protocol step of such a run is the specified one. Runs with Swift have the same theorem in the same file, `accepted_swift_on_spec`.
+4. **A serial run.** [`accepted_run`](https://github.com/iQua/days/blob/main/proofs/Proof/Accept/Run.lean) says that the event loop makes the steps of an abstract machine, in its order. [`accepted_on_spec`](https://github.com/iQua/days/blob/main/proofs/Proof/Accept/RunOnSpec.lean) says that every protocol step of such a run is the specified one. Runs with Swift or Falcon have a theorem of the same form in the same file, `accepted_swift_on_spec`. For the steps of NSCC, Falcon and BBR, these two only say which Rust function made them. One more theorem for each of the three compares them with the specification, for a flow that has sent nothing when the run starts.
 5. **A multicore run.** [`same_result`](https://github.com/iQua/days/blob/main/proofs/Proof/Round/End/Same.lean) says that the results of the two engines are equal in every field, and every list has the same order.
 
 ## One rule through the chain
@@ -112,4 +112,4 @@ A proof is about the Rust code and covers every accepted scenario, within the co
 
 ## Limits
 
-A proof cannot show that a specification is right, and some parts of a run are outside the theorems: see [what the proofs do not show](/docs/how-we-measured#what-the-proofs-do-not-show).
+A proof cannot show that a specification is right, and some parts of a run are outside the theorems. [What is proved and checked](/docs/verification/design) has every theorem with its exact limits. [What the proofs do not show](/docs/how-we-measured#what-the-proofs-do-not-show) has them in short.

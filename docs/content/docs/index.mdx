@@ -1,67 +1,85 @@
 ---
 title: Days
-description: Days, an exact safe-horizon network simulator whose Scalar, CPU, Metal, and CUDA backends produce byte-identical complete state.
+description: A fast packet-level network simulator that returns the same result on CPUs and GPUs, with proofs about its code.
 icon: Network
 ---
 
-Days simulates packet networks exactly and in parallel. It compiles a TOML scenario into a `SimulationImage`, splits the network into logical processes (LPs), and advances them concurrently in rounds bounded by a safe horizon. Lean proofs in `lean/DaysExecutor/` show, for a model of this design, that round execution reaches the same result as serial execution in canonical event order.
+Days simulates packet networks, from two hosts to a cluster with thousands of GPUs. You describe the network and its traffic in a text file, and Days follows every packet through every queue and link. It runs on one CPU core, on many, or on a GPU, and returns the same result each time.
 
-The proofs in `proofs/` are about the Rust code. In a serial run that returns without an error, every protocol step is the step that the specification of its protocol defines. If a serial run and a multicore run of the same scenario both return without an error, their results are equal. This second theorem covers the default Summary mode, runs to the stop time of the scenario, and no partitions. The Metal and CUDA engines are tested against the serial engine, not proved. See [how the proofs work](/docs/how-the-proofs-work).
+With it, you can answer questions such as these:
 
-Four backends run the same image:
+- How long does an all-reduce, or a whole training iteration, take on this network?
+- Which queues grow, and where are packets marked or dropped?
+- What changes with another congestion control, routing or topology, if the traffic stays the same?
 
-| Backend | Where it runs |
-| --- | --- |
-| Scalar | one CPU thread; the reference oracle |
-| CPU | a multicore worker pool |
-| Metal | Apple GPUs (not the M1 family) |
-| CUDA | NVIDIA GPUs (built for `sm_86`, `sm_89`, `sm_90` and `sm_121`) |
+## What makes Days different
 
-Every backend that accepts a scenario produces byte-identical complete state. A backend that cannot run a mechanism rejects the scenario at validation with a message naming the backend; it never falls back silently.
+**It is fast.** Many hosts and switch ports have something to do at the same time, and Days handles them in parallel. In 48 comparisons with 10 other simulators, each on one machine, the fastest engine of Days always needed less time. For example, 8,192 hosts with UDP traffic at 10% load took parallel ns-3 275 seconds with 32 processes, and Days 10.6 seconds on the same CPU and 4.7 seconds on the GPU of this machine. [How we measured](/docs/how-we-measured) has all results.
 
-<Cards>
-  <Card title="Install" href="/docs/install" />
-  <Card title="Quickstart" href="/docs/quickstart" />
-  <Card title="Examples" href="/docs/examples" />
-  <Card title="Configuration" href="/docs/configuration/overview" />
-  <Card title="Architecture" href="/docs/architecture/overview" />
-  <Card title="days CLI" href="/docs/reference/cli/days" />
-</Cards>
+**It is exact.** Days has four engines: serial, multicore, Metal for Apple GPUs, and CUDA for NVIDIA GPUs. Every engine that accepts a scenario returns the same final state, byte for byte, with any number of threads. An engine that cannot run a scenario refuses it and says why. It never changes to another engine or leaves something out. [Architectural design](/docs/architecture/overview) explains how this works.
 
-## What Days models
+**Its code is proved.** Proofs in Lean are about scenarios that Days accepts and runs that end without an error. In a serial run, every protocol step is the step that the specification of the protocol defines. A multicore run returns the same result as the serial run, if it goes to the stop time, without `--observe full` and not divided into partitions. The Metal and CUDA engines are tested and not proved. [Is it right?](/docs/verification) says what the proofs, the tests and the checks of single runs cover, and what they leave out.
 
-- **Topologies:** fat-tree, torus, dragonfly, custom graphs, and the Spectrum-X rail fabric of SimAI, with delay-only NVLink inside a server and SimAI's Murmur3 ECMP.
-- **Transport:** deterministic packet-distribution sources, closed-loop TCP Reno, CUBIC and DCTCP, and RoCE queue pairs with Go-back-N or selective recovery. RoCE uses Mellanox-form DCQCN by default.
-- **Switches:** FIFO, strict-priority, DRR, and WRR scheduling on all four backends, plus exact-rational WFQ on Scalar and CPU. Switches support TailDrop admission, ECN marking on a Kmin/Kmax/Pmax ramp, and PFC.
-- **Collectives:** all-reduce over a ring, two trees, a server and rail hierarchy or recursive exchanges, all-gather, reduce-scatter, ring broadcast, all-to-all (uniform or seeded imbalanced), and send/receive over TCP or RoCE queue pairs, with delay-only compute stages and counted joins between them.
-- **Workloads:** AICB/SimAI training traces, lowered onto the Spectrum-X fabric with the fabric parameters taken from `SimAI.conf`.
+## A first run
 
-RoCE queue pairs with DCQCN, PFC, the ECN ramp, collectives, compute stages, and stage notifies run on all four backends.
-
-## What makes it exact
-
-- **Integer time and canonical order.** Events carry integer-nanosecond time and a canonical key `(time_ns, phase, origin_node, origin_seq)`; no floating point appears in simulation semantics.
-- **Byte identity across backends.** The CPU pool and each compiled device backend must reproduce the Scalar oracle's complete result byte for byte. Device backends omit only diagnostic-only observation planes, which the comparison excludes.
-- **Refuse-or-run device capacity.** The device planner derives every arena capacity from the image before execution. An attempt that runs out of capacity is discarded and retried with larger floors; nothing is dropped silently. The largest committed fixture, `configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml`, has 262,144 closed-loop TCP flows.
-
-## Quick start
-
-From the repository root, run the Scalar oracle on the smoke fixture. The last line it prints, `record=days_result`, fingerprints the complete result. Every other engine that accepts the scenario must print the same fingerprint; the [TCP corpus gate](/docs/testing#tcp-corpus-byte-identity) checks this fixture on each available backend.
+You need Git and a current stable [Rust](https://rustup.rs/). This scenario is a small fat tree with 16 hosts and 16 TCP flows:
 
 ```bash
-cargo run --release --bin days -- --engine scalar \
-  configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml
+git clone https://github.com/iqua/days && cd days
+cargo run --release --bin days -- \
+  configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml \
+  --engine scalar
 ```
 
-The [quickstart](/docs/quickstart) covers the CPU, Metal, and CUDA engines.
+`scalar` is the serial engine. The output ends like this, with other times on your machine:
+
+```text
+Completed 8464 events, 0 pending
+  Sourced   512 packets, 384000 bytes
+  Received  256 packets, 373760 bytes
+  Dropped   0 packets, 0 bytes
+Lowering 4.209ms, run 879.167µs (1.310331 simulated s/wall s)
+Complete state 102538 bytes, FNV-1a 0xb39c4c693ba3e330
+add --output DIR to save the complete state and a summary
+```
+
+The 512 packets are 256 data packets and their acknowledgments. The number after `FNV-1a` is the fingerprint, a hash of the complete final state. Run the command again with `--engine cpu`, the multicore engine: the fingerprint is the same.
+
+The [quickstart](/docs/quickstart) goes on from here. To use a GPU, see [Installation](/docs/install).
+
+## What you can simulate
+
+Days has 40 protocols. Each name leads to its settings.
+
+| Part of the network | Protocols |
+| --- | --- |
+| TCP | [Reno, CUBIC](/docs/configuration/flows#tcp), [DCTCP](/docs/configuration/flows#dctcp), [BBR version 3](/docs/configuration/flows#bbr), [selective acknowledgments](/docs/configuration/flows#selective-acknowledgements) |
+| RDMA | RoCE with [Go-back-N](/docs/configuration/flows#roce-queue-pairs) or [selective recovery](/docs/configuration/flows#selective-recovery), [DCQCN](/docs/configuration/flows#dcqcn), [HPCC](/docs/configuration/flows#hpcc), [Swift](/docs/configuration/flows#swift), [NSCC](/docs/configuration/flows#nscc) of Ultra Ethernet, [Falcon](/docs/configuration/flows#falcon) of the Open Compute Project |
+| Other sources | [Constant rate](/docs/configuration/flows#traffic) |
+| Switch queues | [FIFO with tail drop, strict priority, deficit round robin, weighted round robin, weighted fair queueing](/docs/configuration/switches#scheduling-disciplines), [ECN marking](/docs/configuration/switches#days-the-ecn-ramp) on arrival or at departure, [packet trimming](/docs/configuration/switches#packet-trimming) |
+| Lossless links | [Priority flow control](/docs/configuration/l2#days-pfc), [hop-by-hop credits](/docs/configuration/l2#link-credits) |
+| Routing | [Shortest paths, ECMP on fat trees](/docs/configuration/topology#scenario-wide-routing), [ECMP on rail fabrics](/docs/configuration/topology#simai-ecmp), [per-packet spraying](/docs/configuration/topology#per-packet-spraying), [Protective Load Balancing](/docs/configuration/flows#protective-load-balancing) |
+| All-reduce | [Ring](/docs/configuration/collectives#days-collectives), [double tree](/docs/configuration/collectives#double-tree-allreduce), [recursive halving and doubling](/docs/configuration/collectives#recursive-halving-and-doubling), [hierarchical](/docs/configuration/collectives#hierarchical-allreduce), [NVLS](/docs/configuration/collectives#single-server-nvls-allreduce) in one server |
+| Other collectives | [All-gather, reduce-scatter, all-to-all, send and receive](/docs/configuration/collectives#days-collectives), [ring broadcast](/docs/configuration/collectives#ring-broadcast), [seeded all-to-all](/docs/configuration/collectives#seeded-all-to-all) for expert routing |
+| Messages of collectives | [Clear-to-send from the receiver](/docs/configuration/collectives#receiver-clear-to-send), [NVLink delay](/docs/configuration/topology#nvlink-is-delay-only) between GPUs of one server |
+
+Not every engine has every protocol, and some do not work together: see [what each engine supports](/docs/architecture/executor-scope).
+
+**Networks.** [Fat tree](/docs/configuration/topology#fattree), [torus](/docs/configuration/topology#torus), [dragonfly](/docs/configuration/topology#dragonfly), the [Spectrum-X rail fabric](/docs/configuration/topology#spectrum-x), or [any graph](/docs/configuration/topology#custom-graph) that you write down.
+
+**Traffic.** Single flows and [sets of flows](/docs/configuration/flows#flow-set), [collectives](/docs/configuration/collectives) with [compute times](/docs/configuration/collectives#compute-stages) between them, and training workloads: [AICB traces](/docs/configuration/workloads), as SimAI reads them, [Chakra traces](/docs/configuration/workloads#chakra-execution-traces), or a training or inference step that Days [generates from the sizes of a model](/docs/configuration/workload-templates).
 
 ## Where to go next
 
-- Run simulations: [Quickstart](/docs/quickstart) and [Examples](/docs/examples)
-- Every `days` option and output record: [`days` CLI](/docs/reference/cli/days)
-- The scenario format: [Configuration](/docs/configuration/overview)
-- The execution model and backends: [Architecture](/docs/architecture/overview)
-- How the Rust code is proved, and how to check it: [How the proofs work](/docs/how-the-proofs-work)
-- Checks of recorded runs: [LeanGuard](/docs/verification)
-- The design behind both: [Verification and research](/docs/research)
-- The retired engine, unsupported: [Legacy Days](/docs/legacy)
+| You want to | Read |
+| --- | --- |
+| Install Days, also for a GPU | [Installation](/docs/install) |
+| Run a scenario and compare two engines | [Quickstart](/docs/quickstart), [Examples](/docs/examples) |
+| Write a scenario of your own | [Configuration](/docs/configuration/overview) |
+| Look up an option of the program or a file that it writes | [`days`](/docs/reference/cli/days), [Output files](/docs/reference/output-files) |
+| Understand how Days works | [Architectural design](/docs/architecture/overview) |
+| Decide which engine to use | [Which engine to choose](/docs/how-we-measured#which-engine-to-choose) |
+| Know how far you can trust a result | [Is it right?](/docs/verification) |
+| Watch a run in 3D | [Visualization](/docs/visualization) |
+| Change the code | [Code tour](/docs/architecture/code-tour), [Testing](/docs/testing) |
+| Use the first version of Days, which is retired | [Legacy Days](/docs/legacy) |

@@ -1,6 +1,7 @@
 {
-  "pages": ["schema", "manifest"],
-  "index": "Overview",
-  "schema": "Trace schema conventions",
-  "manifest": "Trace Manifest (traces.json)"
+  "title": "Trace files",
+  "pages": [
+    "schema",
+    "manifest"
+  ]
 }

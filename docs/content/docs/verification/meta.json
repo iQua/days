@@ -1,6 +1,8 @@
 {
-  "pages": ["leanguard", "design"],
-  "index": "Overview",
-  "leanguard": "LeanGuard (Use Guide)",
-  "design": "LeanGuard (Design)"
+  "title": "Is it right?",
+  "pages": [
+    "index",
+    "design",
+    "leanguard"
+  ]
 }

@@ -1,7 +1,8 @@
-import { createFileRoute, notFound } from '@tanstack/react-router';
+import { createFileRoute, notFound, redirect } from '@tanstack/react-router';
 import { DocsLayout } from 'fumadocs-ui/layouts/docs';
 import { createServerFn } from '@tanstack/react-start';
 import { source } from '@/lib/source';
+import { moved } from '@/lib/moved';
 import browserCollections from 'fumadocs-mdx:collections/browser';
 import { DocsBody, DocsDescription, DocsPage, DocsTitle } from 'fumadocs-ui/layouts/docs/page';
 import defaultMdxComponents from 'fumadocs-ui/mdx';
@@ -14,6 +15,8 @@ export const Route = createFileRoute('/docs/$')({
   component: Page,
   loader: async ({ params }) => {
     const slugs = params._splat?.split('/') ?? [];
+    const target = moved.get(slugs.join('/'));
+    if (target) throw redirect({ to: '/docs/$', params: { _splat: target }, statusCode: 301 });
     const data = await serverLoader({ data: slugs });
     await clientLoader.preload(data.path);
     return data;
