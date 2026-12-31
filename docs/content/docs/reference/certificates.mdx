@@ -1,5 +1,141 @@
 ---
 title: Files for LeanGuard
-description: The names and the columns of certificates, and the manifest beside them.
+description: The files that leanguard-run writes and the checkers read, their format, and the command for each checker.
 ---
 
+[`leanguard-run`](/docs/reference/leanguard-run) writes these files into the folder of `--log-path`:
+
+- **Certificates**, one file for each mechanism, with one row for each step
+- **Companions**, which a checker needs in addition
+- `traces.json`, the list of the certificates
+- `witnesses/`, only with `--witness-checker`: the tables of the whole run
+
+## The format
+
+Every file is a CSV file with the names of the columns in the first line.
+
+- The columns can have any order, and further columns are allowed. A missing one is an error.
+- All numbers are whole. Only weighted fair queueing has fractions, such as `4000/3`.
+- Lists have semicolons between their entries.
+- A certificate needs at least one row. A companion can have none.
+
+A checker names the line of the file in which it found an error. The header is line 1, so the first row is line 2.
+
+The first four columns are the [key](/docs/design/events) of the event: `time_ns`, `event_phase`, `event_origin_node` and `event_origin_sequence`. Rows without a key describe the state at the start or at the end. The order of the rows counts in the files for TCP, RoCE, DCQCN, dropped packets and ECMP. Their checkers refuse a row that is out of order. The others sort the rows by their keys.
+
+## The certificates
+
+The [columns](/docs/reference/transitions) of most files are the same as in the files of `days --observe full`:
+
+| Certificate | Columns as in | Command for the checker |
+| --- | --- | --- |
+| `tcp_events.csv` | `tcp.csv` | `days_tcp_check FILE` |
+| `aqm_events.csv` | `aqm.csv` | `days_aqm_check FILE` |
+| `dcqcn_events.csv` | `dcqcn.csv` | `days_dcqcn_check FILE` |
+| `sp_events.csv` | `sp.csv` | `days_sp_check FILE` |
+| `pfc_events.csv` | `pfc.csv` | `days_mechanisms_check pfc FILE` |
+| `drr_events.csv` | `drr.csv` | `days_mechanisms_check drr FILE` |
+| `wrr_events.csv` | `wrr.csv` | `days_mechanisms_check wrr FILE` |
+| `wfq_events.csv` | `wfq.csv` | `days_mechanisms_check wfq FILE [PFC]` |
+| `fifo_events.csv` | `fifo.csv` | `days_mechanisms_check fifo FILE [PFC]` |
+| `taildrop_events.csv` | below | `days_mechanisms_check taildrop FILE --fifo FIFO [--pfc PFC]` |
+| `ecmp_events.csv` | below | `days_mechanisms_check ecmp FILE MANIFEST` |
+| `plb_events.csv` | below | `days_mechanisms_check plb FILE` |
+| `roce_sender_events.csv`, `roce_receiver_events.csv` | `roce_sender.csv`, `roce_receiver.csv` | `days_roce_check trace SENDER RECEIVER DCQCN` |
+| `collective_events.csv` | `collective.csv` | `days_collective_check FILE` |
+
+`PFC`, `FIFO` and `DCQCN` are the certificates of these mechanisms, if the run has them. Otherwise, `leanguard-run` writes a companion with only a header, or with the rows that are needed:
+
+| Companion | When |
+| --- | --- |
+| `pfc_companion.csv` | A port has priority flow control, but nothing happened |
+| `dcqcn_companion.csv` | The run has RoCE flows, and none changed its rate |
+| `taildrop_fifo.csv` | No queue is FIFO. It has the packets that each scheduler selected |
+| `ecmp_manifest.csv` | Always with `ecmp_events.csv` |
+
+A checker prints `ACCEPT` and returns 0, or it prints `REJECT:` with the reason and returns 1. If it cannot read the file, it returns 2. A file that does not exist also gives 1.
+
+## taildrop_events.csv
+
+The kind of a row is in the column `kind`:
+
+| `kind` | Row for | Columns with a value |
+| --- | --- | --- |
+| `queue` | A queue | `node_id`, `queue_id`, `policy`, `capacity_packets`, `capacity_bytes`, `pfc_monitor` |
+| `flow` | A flow | `flow_id`, `data_priority`, `feedback_priority` |
+| `arrival` | A packet that arrives at a queue | The key, `node_id`, `queue_id`, `ingress_link`, `payload`, `flow_id`, `packet_kind`, `size_bytes`, and `disposition`, which is `admit` or `drop`. With priority flow control also `pfc_priority`, `xoff_bytes` and `buffer_capacity_bytes` |
+| `drain` | A packet that leaves the queue | The same without `disposition` |
+| `upstream_tx` | The transmission that brought a packet here | The key, the packet, `departure_time_ns` and `propagation_ns` |
+| `queue_final` | A queue at the end | `final_waiting_packets`, `final_waiting_bytes` |
+| `switch_final` | The counters of a port at the end | `final_arrived_packets`, `final_dropped_packets` |
+
+## ecmp_events.csv and ecmp_manifest.csv
+
+`ecmp_events.csv` has all transmissions of the run:
+
+| `kind` | Row for | Columns with a value |
+| --- | --- | --- |
+| `tx_start` | A packet that begins to leave | The key, `sender_lp`, `egress_link`, `remote_target_lp`, `payload`, `flow_id`, `packet_kind`, `size_bytes`, and the times and numbers of the two next events: `tx_complete_time_ns`, `tx_complete_seq`, `remote_arrival_time_ns`, `remote_arrival_seq` |
+| `tx_complete` | The end of this transmission | The key, the sender, the packet, and `status` |
+| `remote_arrival` | Its arrival | The key, the receiver, the packet, and `status` |
+| `summary` | The end of the run | `count`, the number of all transmissions |
+
+`ecmp_manifest.csv` describes the network, without any path:
+
+| `kind` | Row for | Columns with a value |
+| --- | --- | --- |
+| `config` | The run | `policy`, `seed`, `topology_params` |
+| `host` | A host | `host_id`, `host_lp` (its process), `switch_id` |
+| `link` | A link in one direction | `link_id`, `src_endpoint` and `dst_endpoint`, such as `H:0` for a host and `S:0` for a switch, and `sending_lp` |
+| `flow` | A flow | `flow_id`, `routed`, `flow_key_kind`, `flow_src`, `flow_dst`, `key_fields`, and `traffic_fields`, all settings of the flow that go into the hash |
+
+## plb_events.csv
+
+Only this file has no key, but `time_ns` alone. The rows of a flow must be in the order of time. Columns that do not apply have 0.
+
+| `kind` | Row for | Columns with a value |
+| --- | --- | --- |
+| `flow` | A flow | `seed`, `semantic_seed`, the hosts and switches (`src_host`, `dst_host`, `src_sw`, `dst_sw`), the network (`fabric`, `param_a`, `param_b`), `mtu_bytes`, `total_bytes`, and the settings of PLB (`multiplier_q16`, `threshold_q16`, `attempts`) |
+| `send` | A data packet that leaves | `payload`, `t1_ns` (when it was sent), `label`, `switch_path`, `complete` (whether it reached its target) |
+| `reply` | A reply that leaves the receiver | The same, with `feedback` (its kind) and `acknowledgment` |
+| `receive` | A reply that arrives at the sender | Both windows (`fcwnd_q16`, `ncwnd_q16`), `delay_ns`, `target_ns`, and the counters after it: `acked`, `congested`, `rounds`, `moves` |
+| `end` | The flow at the end | The counters |
+
+Names with `q16` are fractions. Divide them by 65,536.
+
+## traces.json
+
+```json
+{
+  "version": 1,
+  "traces": ["drr_events.csv", "taildrop_events.csv"]
+}
+```
+
+`traces` has the certificates that must be checked, with names relative to the folder. Companions are not in it.
+
+## The tables of a whole run
+
+With `--witness-checker`, the folder `witnesses/` has these 29 tables. In most of them, the column `at` has the number of the event to which a row belongs. `initial` stands for the start of the run.
+
+| Tables | Content |
+| --- | --- |
+| `run.csv` | The seed, the stop time, and the number of events |
+| `nodes.csv`, `links.csv`, `channels.csv`, `rail.csv` | Hosts and ports with their counters, links, the connections between processes, and the links within servers |
+| `routing.csv` | The network as in `ecmp_manifest.csv` |
+| `flows.csv`, `sources.csv`, `senders.csv` | The flows with their paths, how each creates packets, and the state of each sender |
+| `events.csv`, `packets.csv` | Every event in its order, and every packet |
+| `queues.csv`, `monitors.csv`, `pauses.csv`, `pfc.csv` | The state of queues and buffers, and the steps of priority flow control |
+| `tcp.csv`, `tcp_receivers.csv`, `tcp_events.csv`, `ledger.csv` | TCP: senders, receivers, steps, and segments on their way |
+| `roce.csv`, `roce_receivers.csv`, `roce_sender.csv`, `roce_receiver.csv` | RoCE: the state of senders and receivers, and their steps |
+| `controllers.csv`, `dcqcn.csv` | DCQCN: the state and the steps |
+| `groups.csv`, `messages.csv`, `stages.csv`, `progress.csv` | The collectives as they were described, their messages, the state of each, and the steps |
+
+These programs read them:
+
+```text
+days_mechanisms_check replay witnesses/routing.csv witnesses
+days_roce_check witnesses witnesses
+days_collective_check witnesses witnesses
+days_witness_schema witnesses
+```
