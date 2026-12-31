@@ -279,7 +279,62 @@ def partition_exchange(E):
     text(E, WIDTH / 2, middle[1] + 38, "earliest time,\nevents for 0")
 
 
+def shape(E, points, role):
+    """A filled shape without an outline of its own."""
+    x, y = points[0]
+    points = [[px - x, py - y] for px, py in (*points, points[0])]
+    line, _, solid = ROLE[role]
+    s = rule(E, x, y, x, y, line, w=1)
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    s.update(points=points, width=max(xs) - min(xs), height=max(ys) - min(ys))
+    s.update(backgroundColor=solid, fillStyle="solid")
+    return s
+
+
+def packet(E):
+    # Two hosts send to a third one.
+    h, y = 56, 42
+    for i, top in enumerate((0, 2 * y)):
+        tile(E, 0, top, 88, h, "host", f"Host {i}")
+        tile(E, 128, top, 178, h, "switch", f"Switch {i},\nport to switch 2")
+        arrow(E, 91, top + h / 2, 125, top + h / 2)
+        arrow(E, 309, top + h / 2, 355, y + h / 2 + 14 * (2 * i - 1))
+    tile(E, 358, y, 178, h, "switch", "Switch 2,\nport to host 2")
+    tile(E, 592, y, 88, h, "host", "Host 2")
+    arrow(E, 539, y + h / 2, 589, y + h / 2)
+
+    # The first packet of host 1 in place and time, with the one of host 0 before it.
+    left, top, step = 104, 206, 92
+    rows = [top + i * step for i in range(4)]
+
+    def x(ns):
+        return left + ns * (WIDTH - left - 24) / 3400
+
+    for name, y in zip(("Host 1", "Switch 1", "Switch 2", "Host 2"), rows, strict=True):
+        text(E, 88, y, name, align="right")
+    legs = ((0, "flow1", 0, 80), (1, "flow1", 580, 80), (2, "flow0", 1160, 80), (2, "flow1", 1240, 80))
+    for row, role, start, ns in legs:
+        a, b, up, down = x(start), x(start + ns), rows[row], rows[row + 1]
+        fly = x(500) - x(0)
+        shape(E, ((a, up), (b, up), (b + fly, down), (a + fly, down)), role)
+    for row, start in ((3, 1820), (2, 2326), (1, 2832)):
+        rule(E, x(start), rows[row], x(start + 506), rows[row - 1], ROLE["flow1"][0], w=3)
+    for y in rows:
+        rule(E, left, y, WIDTH, y, MUTED)
+    text(E, x(330) + 10, (rows[0] + rows[1]) / 2 - 12, "1,000 bytes", align="left")
+    text(E, x(1240) - 22, rows[2] + 46, "waits\n80 ns", align="right")
+    text(E, x(2580) + 12, (rows[2] + rows[3]) / 2, "ACK, 64 bytes", align="left")
+
+    # The time.
+    y = rows[3]
+    for ns in (0, 1160, 1820, 3338):
+        rule(E, x(ns), y, x(ns), y + 8, MUTED)
+        text(E, x(ns) if ns else x(ns) + 4, y + 24, f"{ns:,}")
+    text(E, x(2580), y + 24, "time in ns", MUTED)
+
+
 FIGURES = {
+    "packet": packet,
     "architecture": architecture,
     "proofs": proofs,
     "leanguard": leanguard,
