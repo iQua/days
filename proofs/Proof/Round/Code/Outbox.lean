@@ -211,7 +211,7 @@ theorem credit_posts (T : Straight x.image) : Holds (scalar.switch.TransitionSta
 theorem switch_posts {C : Bool} (T : Straight x.image) : Holds (scalar.switch.TransitionState.switch_tx_ready_with H false C x n a children (some out)) fun v => ∀ r, v.1 = .Ok r → Posts out v.2.2.2 (Escorted n v.2.2.1) := by
   rw [switches_as]
   unfold switchOf closes
-  simp only [kind_sort, bind_ok]
+  simp only [HostArm.SackTable.carries_eq, bind_ok]
   refine Holds.bind fun _ _ => Holds.bind fun _ _ => ?_
   split
   swap

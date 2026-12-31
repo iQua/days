@@ -213,11 +213,8 @@ theorem sent {lp lp' : cpu.CpuLp H M} {b : event.Event} {kept : Option event.Pay
   obtain ⟨i, slot⟩ := v
   cases same branch
   dsimp only at run
-  obtain ⟨⟨kind, yes⟩, test, run⟩ := bound run
-  have check : kind = d.kind ∧ yes = HostArm.SackTable.carries d.kind := by
-    cases h : d.kind <;> rw [h] at test <;> cases same test <;> exact ⟨rfl, rfl⟩
-  obtain ⟨kindEq, testKind⟩ := check
-  subst kind
+  obtain ⟨yes, test, run⟩ := bound run
+  have testKind := same (test.symm.trans (HostArm.SackTable.carries_eq d.kind))
   -- Both branches end by adding the optional choice and then the envelope.
   obtain ⟨l, row, o₁, o₂, v, rfl, take, added, get, side, put⟩ :
       ∃ l row o₁ o₂ v, lp' = { lp with transitions := l } ∧
@@ -227,19 +224,27 @@ theorem sent {lp lp' : cpu.CpuLp H M} {b : event.Event} {kept : Option event.Pay
         addPath o₁ i b' v = ok o₂ ∧ cpu.rounds.Outgoing.put o₂ i ⟨b', d⟩ = ok o' := by
     cases yes with
     | false =>
-      obtain ⟨o₂, choice, run⟩ := bound run
+      obtain ⟨⟨ts, o₂⟩, choice, run⟩ := bound run
       obtain ⟨_, put, run⟩ := bound run
       cases same run
       have added : WithBlocks o o i b' none := fun a h => ⟨a, h, rfl, rfl, rfl, (List.append_nil _).symm, (set_same h).symm, rfl, rfl⟩
       have take (e) : Takes lp.node { lp.transitions with packets := ps } [⟨b', d, e, none, none⟩] { lp.transitions with packets := ps } :=
         .keep testKind.symm rfl (.nil _)
       cases S with
-      | false => exact ⟨_, none, o, o₂, none, rfl, take, added, rfl, choice, put⟩
+      | false =>
+        cases same choice
+        exact ⟨_, none, o, o, none, rfl, take, added, rfl, rfl, put⟩
       | true =>
         simp only [ite_true] at choice
-        obtain ⟨v, get, side⟩ := bound choice
-        exact ⟨_, none, o, o₂, v, rfl, take, added, get, side, put⟩
+        obtain ⟨v, get, choice⟩ := bound choice
+        obtain ⟨_, side, choice⟩ := bound choice
+        cases same choice
+        exact ⟨_, none, o, _, v, rfl, take, added, get, side, put⟩
     | true =>
+      obtain ⟨⟨kind, bit⟩, check, run⟩ := bound run
+      have pair : kind = d.kind ∧ bit = HostArm.SackTable.bitmap d.kind := by
+        cases h : d.kind <;> rw [h] at check <;> cases same check <;> exact ⟨rfl, rfl⟩
+      obtain ⟨rfl, rfl⟩ := pair
       obtain ⟨⟨r, l⟩, take, run⟩ := bound run
       obtain ⟨cf, branch, run⟩ := bound run
       cases r with
@@ -285,9 +290,9 @@ def Stay (lp lp' : cpu.CpuLp H M) : Prop := lp'.node = lp.node ∧ lp'.pinned_pa
 
 /-- The next handovers read only the packets and path choices. A preceding take can wait
     until after these handovers, still before the takes of their own SACK rows. -/
-theorem hands_before_take {kept : Option event.PayloadId} {n : Node} {q row} {l₀ l l' : State} {bs fs}
-    (take : scalar.sack.TransitionState.take_sack l₀ n q = ok (.Ok row, l')) (hands : Hands S kept l' bs fs l) :
-    ∃ z, Hands S kept l₀ bs fs z ∧ scalar.sack.TransitionState.take_sack z n q = ok (.Ok row, l) := by
+theorem hands_before_take {kept : Option event.PayloadId} {n : Node} {q bit row} {l₀ l l' : State} {bs fs}
+    (take : scalar.sack.TransitionState.take_sack l₀ n q bit = ok (.Ok row, l')) (hands : Hands S kept l' bs fs l) :
+    ∃ z, Hands S kept l₀ bs fs z ∧ scalar.sack.TransitionState.take_sack z n q bit = ok (.Ok row, l) := by
   induction hands generalizing l₀ with
   | nil => exact ⟨_, .nil _, take⟩
   | @cons a b _ _ ps _ _ _ _ _ hand choice _ ih =>

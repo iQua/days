@@ -176,6 +176,12 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
         PacketKind::RoceTrimmed(header) => packet_words::roce_trimmed_words(header),
         PacketKind::RoceNsccAck(header) => packet_words::roce_nscc_ack_words(header),
         PacketKind::TcpSackAck(header) => packet_words::tcp_sack_ack_words(header),
+        PacketKind::FalconData(_)
+        | PacketKind::FalconAck(_)
+        | PacketKind::FalconExtendedAck(_)
+        | PacketKind::FalconNack(_)
+        | PacketKind::FalconPacingTimer
+        | PacketKind::FalconAckTimer => packet_words::falcon_words(kind),
     }
 }
 
@@ -291,6 +297,7 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
         27 => packet_words::tcp_sack_ack_of_words(metadata)
             .map(PacketKind::TcpSackAck)
             .ok_or(corrupt),
+        28..=33 => packet_words::falcon_of_words(code, metadata).ok_or(corrupt),
         _ => Err(corrupt),
     }
 }
@@ -307,6 +314,11 @@ pub(crate) mod tests {
     /// kind has any, and the synthetic descriptor the device readback builds for a TCP timeout
     /// (`cuda.rs` `timer_packet_for`: no flow, zero bytes, a retransmitted `TcpData`).
     pub(crate) fn every_packet_kind() -> Vec<PacketDescriptor> {
+        let falcon = SwiftAckHeader {
+            acknowledgment: crate::falcon::reply_word(3, 1),
+            t1_ns: 4_444,
+            meta: crate::swift::pack_ack_meta(777, 5, true),
+        };
         let kinds = [
             PacketKind::Data,
             PacketKind::Feedback,
@@ -422,6 +434,17 @@ pub(crate) mod tests {
                 echoed_sent_time_ns: 1_111,
                 block_count: 4,
             }),
+            PacketKind::FalconData(crate::falcon::FalconDataHeader {
+                psn: 7,
+                ack_request: true,
+                eack_request: false,
+                t1_ns: 5_555,
+            }),
+            PacketKind::FalconAck(falcon),
+            PacketKind::FalconExtendedAck(falcon),
+            PacketKind::FalconNack(falcon),
+            PacketKind::FalconPacingTimer,
+            PacketKind::FalconAckTimer,
         ];
         let mut packets = kinds
             .into_iter()
@@ -554,7 +577,7 @@ pub(crate) mod tests {
                 bad[8..].fill(0);
             });
         }
-        reject(&|bad| bad[7] = 28);
+        reject(&|bad| bad[7] = 34);
         reject(&|bad| bad[9] = 8);
         reject(&|bad| bad[10] = 2);
         let selective_ack = every_packet_kind()[11];

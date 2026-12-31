@@ -1,0 +1,78 @@
+# Three senders send to one host with Falcon. The switch holds 16 packets, so the first windows
+# lose some. Falcon finds each loss by time and repeats that packet only.
+seed = 17
+duration = 0.01
+edges = [[0, 4], [1, 4], [2, 4], [3, 4]]
+hosts = [0, 1, 2, 3]
+
+[switch]
+port_rate = 100_000_000_000
+capacity = 16
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 3]]
+priority = 1
+
+[flow.traffic]
+initial_delay = 0.0
+size = 256_000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 4000, high = 4000 }
+
+[flow.traffic.roce]
+congestion_control = "falcon"
+retransmit_timeout_ns = 100_000
+feedback_priority = 2
+
+[flow.traffic.falcon]
+base_target_ns = 10_000
+hop_ns = 0
+min_tlp_ns = 20_000
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[1, 3]]
+priority = 1
+
+[flow.traffic]
+initial_delay = 0.0
+size = 256_000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 4000, high = 4000 }
+
+[flow.traffic.roce]
+congestion_control = "falcon"
+retransmit_timeout_ns = 100_000
+feedback_priority = 2
+
+[flow.traffic.falcon]
+base_target_ns = 10_000
+hop_ns = 0
+min_tlp_ns = 20_000
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[2, 3]]
+priority = 1
+
+[flow.traffic]
+initial_delay = 0.0
+size = 256_000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 4000, high = 4000 }
+
+[flow.traffic.roce]
+congestion_control = "falcon"
+retransmit_timeout_ns = 100_000
+feedback_priority = 2
+
+[flow.traffic.falcon]
+base_target_ns = 10_000
+hop_ns = 0
+min_tlp_ns = 20_000

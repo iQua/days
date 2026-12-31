@@ -17,7 +17,7 @@ open Model Completion SwitchArm
 def written (s : image.HostState) (position : Usize) (w : scalar.SourceView) : image.HostState :=
   { s with
     generators := s.generators.set position w.generator, next_payload_seq := w.next_payload_seq
-    sourced_packets := w.sourced_packets, pfc := w.pfc, roce_selective := w.selective
+    sourced_packets := w.sourced_packets, pfc := w.pfc, roce_selective := w.selective, swift_receivers := w.swift_receivers
     queue := w.port.queue
     tx_ready_pending := w.port.tx_ready_pending, next_origin_seq := w.port.next_origin_seq }
 

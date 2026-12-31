@@ -118,9 +118,10 @@ theorem chosen₀ (own : h.roce_selective = none) : Chosen n₀ (z h) := ⟨fun 
 theorem chosen₁ : Chosen n₁ (z h) := ⟨fun h => (by rw [show (z _).image = swift from rfl, selects_none.2] at h; cases h), fun _ s h => by cases (show (HostArm.states (z _).hosts)[1]? = some _ from rfl).symm.trans h; rfl⟩
 
 /-- Host 1 has no sender and no receiver of Swift, and its worker uses the common dispatcher. -/
-theorem without₁ : Without n₁ (z h) := fun s h => by
-  cases (show (HostArm.states (z _).hosts)[1]? = some _ from rfl).symm.trans h
-  exact ⟨rfl, fun x mem q is => by simp [w₁, source', vec_val] at mem; subst mem; cases is⟩
+theorem without₁ : Without n₁ (z h) := by
+  constructor <;> intro s here <;>
+    cases (show (HostArm.states (z h).hosts)[1]? = some _ from rfl).symm.trans here <;>
+    exact ⟨rfl, fun x mem q is => by simp [w₁, source', vec_val] at mem; subst mem; cases is⟩
 theorem forms : swifted (z₀ h) = true ∧ swifted z₁ = false := ⟨rfl, rfl⟩
 
 /-! ## The cases

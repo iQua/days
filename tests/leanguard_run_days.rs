@@ -363,6 +363,63 @@ fn days_mechanisms_single_log_families_accept_and_reject_mutation() {
 }
 
 #[test]
+fn falcon_stages_skip_only_the_collective_certificate() {
+    let ring = include_str!("../configs/roce/roce_ring_allreduce_lossless.toml")
+        .replace("size = 400000", "size = 80000");
+    let (common, _) = ring.split_once("[collective.traffic.dcqcn]").unwrap();
+    let falcon = format!(
+        r#"{common}
+[collective.traffic.roce]
+congestion_control = "falcon"
+retransmit_timeout_ns = 1000000
+feedback_priority = 0
+
+[collective.traffic.falcon]
+base_target_ns = 10000
+hop_ns = 0
+"#
+    );
+    for (config, collective) in [(falcon, false), (ring, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ring.toml");
+        let logs = dir.path().join("logs");
+        fs::write(&path, config).unwrap();
+        let output = cargo_bin_cmd!("leanguard-run")
+            .arg("--config")
+            .arg(path)
+            .arg("--log-path")
+            .arg(&logs)
+            .arg("--checker-dir")
+            .arg(checker_dir())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(logs.join("taildrop_events.csv").is_file(), "{stderr}");
+        assert_eq!(logs.join("collective_events.csv").is_file(), collective);
+        // The individual checkers have their own transport limits.
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(summary["days"], "ok", "{summary}");
+        if !collective {
+            assert!(stderr.contains("Falcon"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn selective_collective_with_loss_skips_only_the_collective_certificate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let logs = tmp.path().join("logs");
+    let config = repo_path("tests/selective_collective_loss.toml");
+    let summary = run_days(&config, &logs, &[], 0);
+    assert!(!logs.join("collective_events.csv").exists());
+    assert!(logs.join("fifo_events.csv").is_file());
+    let taildrop = fs::read_to_string(logs.join("taildrop_events.csv")).unwrap();
+    assert!(taildrop.contains(",drop,"));
+    find_checker(&summary, "days_mechanisms_check:fifo");
+    find_checker(&summary, "days_mechanisms_check:taildrop");
+}
+
+#[test]
 fn days_roce_trace_and_collective_single_log_accept_and_reject_mutation() {
     assert_accept_then_reject_on_mutation(
         "configs/leanguard/taildrop_roce.toml",

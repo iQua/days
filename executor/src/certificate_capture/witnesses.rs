@@ -96,6 +96,8 @@ impl ProducerWitnesses {
                 h.t1_ns,
                 bit(h.retransmission)
             ),
+            // The three bits AR, ER and the kind are not columns of this file.
+            FalconData(h) => writeln!(csv, "{},{},,,,,,,,", h.psn, h.t1_ns),
             HpccData(h) => writeln!(
                 csv,
                 "{},{},{},,,,,,,",
@@ -135,7 +137,8 @@ impl ProducerWitnesses {
                 u64::from(h.trigger_offset as u32) | (u64::from(h.sack_offset) << 32),
                 bit(h.ce_echo)
             ),
-            SwiftAck(h) | SwiftNack(h) | SwiftResourceNack(h) => writeln!(
+            SwiftAck(h) | SwiftNack(h) | SwiftResourceNack(h) | FalconAck(h)
+            | FalconExtendedAck(h) | FalconNack(h) => writeln!(
                 csv,
                 ",,,{},,{},{},,,",
                 h.acknowledgment,
@@ -151,7 +154,9 @@ impl ProducerWitnesses {
             ),
             CreditReturn(h) => writeln!(csv, ",,,,,,,{},{},", h.controlled_link.0, h.credits),
             Data | Feedback | RocePacingTimer | StageNotify | SwiftPacingTimer
-            | SwiftDrainTimer | HpccPacingTimer => writeln!(csv, ",,,,,,,,,"),
+            | SwiftDrainTimer | HpccPacingTimer | FalconPacingTimer | FalconAckTimer => {
+                writeln!(csv, ",,,,,,,,,")
+            }
             // The side table carries the echoed size and ordered ranges by payload.
             TcpSackAck(h) => writeln!(
                 csv,

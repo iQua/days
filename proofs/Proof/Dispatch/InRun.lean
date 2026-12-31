@@ -156,9 +156,12 @@ structure Reuses (d : Driver A X Y) (held : X → List scalar.SupersededTimer) (
 structure Reads (S : StateFamily) (X T V W : Type) where
   /-- What the run says of its own flags. No state is needed. -/
   mode : Prop := True
+  /-- IDs allocated in the image, including TCP attempts only in the sent ledger. -/
+  reserved : Nat → Prop := fun _ => False
   timers : X → List scalar.SupersededTimer
   still : X → Prop
   mark : X → Nat → Bool
+  label : X → event.PayloadId → Option U32
   identity : X → Nat → Option T
   /-- The stored copy, even if a transmitter still holds a terminal entry. -/
   header : X → Nat → Prop
@@ -278,6 +281,8 @@ def Reads.bit (reads : Reads S X T V W) (y : X) (e : Raw) : Bool :=
     the record with which a packet arrives at an LP. -/
 structure Fixed (T V W : Type) where
   marks : Mark
+  /-- The choice the receiver reads before the event changes the store. -/
+  label : Raw → Option U32
   sent : Model.SentBits
   identity : Nat → Option T
   chosen : Nat → Option W
@@ -303,16 +308,21 @@ def Coming (m : NodeDescriptor) (p : Nat) (e : Raw) : Prop :=
 def Clocked (p : Nat) (e : Raw) : Prop := e.kind = .PacingTimer ∧ e.payload.val = p
 
 /-- **The identity that the run gives the id `p`**: the first packet that it stores
-    for `p`, if this packet is loaded at the start or fits. Every state of a run stores
+    for `p`, if loaded at the start or newly allocated and fitting. A reserved
+    ID absent from the store cannot be assigned by a later call. Every state of a run stores
     only such packets (`Stage.identified`). So the kind of an id says where it comes from,
     before any arm is proved: no handler makes a timer token, so each token is loaded. -/
 noncomputable def identified (reads : Reads S X T V W) (x : X) (log : List (Visit H M X)) (p : Nat) : Option T :=
-  open Classical in (first reads.identity x log p).filter fun t => reads.identity x p = some t ∨ reads.fits t
+  open Classical in (first reads.identity x log p).filter fun t => reads.identity x p = some t ∨ ¬reads.reserved p ∧ reads.fits t
 
 theorem identified_iff {reads : Reads S X T V W} {x : X} {log : List (Visit H M X)} {p : Nat} {t : T} :
     identified reads x log p = some t ↔
-      first reads.identity x log p = some t ∧ (reads.identity x p = some t ∨ reads.fits t) := by
+      first reads.identity x log p = some t ∧ (reads.identity x p = some t ∨ ¬reads.reserved p ∧ reads.fits t) := by
   simp [identified, Option.filter_eq_some_iff]
+
+theorem identified_source {reads : Reads S X T V W} {x : X} {log : List (Visit H M X)} {p : Nat} {t : T}
+    (known : identified reads x log p = some t) : reads.identity x p = some t ∨ reads.fits t :=
+  (identified_iff.mp known).2.imp_right (·.2)
 
 /-- **The choice for `p`, if the state `z` can occur in the run**: it keeps the invariant, and `p` is the
     packet that the run fixed. So a fixed choice is one of the image's fabric. -/
@@ -479,10 +489,28 @@ theorem Residing.step {image : SimulationImage S} {reads : Reads S X T V W} {cut
         change p ∈ (s'.localState n).wireCopies
         rw [here]; exact List.mem_append_left _ waits)
 
+open Classical in
+/-- The last state shown before this event. Taking timers does not affect the label. -/
+noncomputable def beforeEvent (x : X) (log : List (Visit H M X)) (a : Raw) : X :=
+  (((log.takeWhile fun v => decide (v.parent ≠ a)).getLast?).map Visit.shown).getD x
+
+private theorem beforeEvent_eq {x : X} {done rest : List (Visit H M X)} {v : Visit H M X}
+    (early : ∀ w ∈ done, w.parent ≠ v.parent) :
+    beforeEvent x (done ++ v :: rest) v.parent = (done.getLast?.map Visit.shown).getD x := by
+  classical
+  have eq : (done ++ v :: rest).takeWhile (fun w => decide (w.parent ≠ v.parent)) = done := by
+    induction done with
+    | nil => simp
+    | cons w ws ih =>
+      rw [List.cons_append, List.takeWhile_cons_of_pos (by simpa using early w List.mem_cons_self),
+        ih (fun z mem => early z (List.mem_cons_of_mem _ mem))]
+  rw [beforeEvent, eq]
+
 /-- **The values of one run**, read from its log. -/
 noncomputable def valuesOf (reads : Reads S X T V W) (image : SimulationImage S) (x : X) (events : List Raw)
     (log : List (Visit H M X)) : Fixed T V W where
   marks := tag reads.bit x events log
+  label a := reads.label (beforeEvent x log a) a.payload
   sent k i p :=
     let m := (image.nodes.find? fun m => m.kind = k ∧ m.stateSlot = i).getD ⟨0, k, i⟩
     pick (Leaving m p) (reads.mark · p) x events log
@@ -518,6 +546,7 @@ structure Stage (c : Containers H M A) (d : Driver A X Y) (image : SimulationIma
       reads.chosen x p = some w) ∧
     CutHistory image reads.counter course s (parentsOf c.marks done) (emittedBy c.marks done) ∧
     (∀ z ∈ x₀ :: done.map Visit.shown, ∀ p, reads.header z p → reads.identity x p ≠ none → reads.header x p) ∧
+    reads.label x = reads.label ((done.getLast?.map Visit.shown).getD x₀) ∧
     ∀ m ∈ image.nodes, ∀ p ∈ (s.localState m).serviceQueue, ∃ z ∈ x₀ :: done.map Visit.shown,
       reads.chosen z p ≠ none
   cuts : CutMap image course (cutSource reads.header c.marks x₀ log)
@@ -528,7 +557,7 @@ structure Stage (c : Containers H M A) (d : Driver A X Y) (image : SimulationIma
   opening : ∀ p ∈ initialPayloadIds image, Below image reads.counter s p
   /-- A stored packet is one of the image, or it fits. -/
   fits : ∀ p t, reads.identity x p = some t → reads.identity x₀ p = some t ∧ reads.given t ∨ reads.fits t
-  known : ∀ p t, reads.identity x p = some t → first reads.identity x₀ log p = some t
+  known : ∀ p t, reads.identity x p = some t → DispatchProof.identified reads x₀ log p = some t
   chosen : ∀ p w, reads.chosen x p = some w → first (fixedChoice reads x₀ log) x₀ log p = some w
   initial : ∀ e ∈ events, key e.key ∈ s.allocatedKeys
   booked : Booked image reads.counter s
@@ -560,6 +589,13 @@ structure Stage (c : Containers H M A) (d : Driver A X Y) (image : SimulationIma
   rests : Residing image reads d.cut (Spare image reads x₀) x₀ x s
   /-- No packet that is a header since the start of the run is in the table of sent segments. -/
   unlisted : ∀ p, reads.listed x p → image.cut p ≠ some .imported
+  /-- An old attempt missing at the cut cannot turn into a packet. -/
+  vacant : ∀ p, (∀ i, InitialMachine image i → Below image reads.counter i p ∧
+      ∀ m ∈ image.nodes, p ∉ (i.localState m).committedService) →
+    reads.identity x₀ p = none → ¬reads.listed x₀ p →
+    Below image reads.counter s p ∧ reads.identity x p = none ∧ ¬reads.listed x p ∧
+      ∀ m ∈ image.nodes, p ∉ (s.localState m).committedService
+  reserved : ∀ p, reads.reserved p → Below image reads.counter s p
 
 variable {c : Containers H M A} {d : Driver A X Y} {image : SimulationImage S} {clear : X → X}
   {reads : Reads S X T V W} {course : Course} {x₀ : X}
@@ -598,7 +634,8 @@ theorem Stage.found (stage : Stage c d image clear reads course x₀ events log 
         reads.chosen x p = some w) ∧
       CutHistory image reads.counter course s (parentsOf c.marks done) (emittedBy c.marks done) ∧
       (∀ z ∈ x₀ :: done.map Visit.shown, ∀ p, reads.header z p → reads.identity x p ≠ none → reads.header x p) ∧
-      ∀ m ∈ image.nodes, ∀ p ∈ (s.localState m).serviceQueue, ∃ z ∈ x₀ :: done.map Visit.shown,
+      reads.label x = reads.label ((done.getLast?.map Visit.shown).getD x₀) ∧
+    ∀ m ∈ image.nodes, ∀ p ∈ (s.localState m).serviceQueue, ∃ z ∈ x₀ :: done.map Visit.shown,
         reads.chosen z p ≠ none := by
   obtain ⟨done, rest, q, y0, old0, ts, last, final, split, calls, start, memory, before⟩ := stage.here
   rw [reuse.idle call.empty] at calls
@@ -787,7 +824,7 @@ theorem Stage.timers (stage : Stage c d image clear reads course x₀ events log
 /-- The run gives a stored packet the identity that it has. -/
 theorem Stage.identified (stage : Stage c d image clear reads course x₀ events log x s) {p : Nat} {t : T}
     (held : reads.identity x p = some t) : DispatchProof.identified reads x₀ log p = some t :=
-  identified_iff.mpr ⟨stage.known p t held, (stage.fits p t held).imp_left (·.1)⟩
+  stage.known p t held
 
 /-- **The identity of a packet that this call makes** is the first that the run stores. -/
 theorem Stage.made (stage : Stage c d image clear reads course x₀ events log x s)
@@ -808,7 +845,8 @@ theorem Stage.drew (stage : Stage c d image clear reads course x₀ events log x
     (held : reads.identity y p = some t) (new : ¬Below image reads.counter s p) (fits : reads.fits t)
     (chose : reads.chosen y p = some w) : first (fixedChoice reads x₀ log) x₀ log p = some w := by
   have settles : fixedChoice reads x₀ log y p = some w := fixedChoice_iff.mpr
-    ⟨⟨still, held.trans (identified_iff.mpr ⟨stage.made reuse nodes stop ids call held new, .inr fits⟩).symm⟩, chose⟩
+    ⟨⟨still, held.trans (identified_iff.mpr ⟨stage.made reuse nodes stop ids call held new,
+      .inr ⟨fun inside => new (stage.reserved p inside), fits⟩⟩).symm⟩, chose⟩
   have read' : ∀ z u, fixedChoice reads x₀ log z p = some u → reads.chosen z p = some u := fun _ _ is => (fixedChoice_iff.mp is).2
   generalize fixedChoice reads x₀ log = read at settles read' ⊢
   obtain ⟨done, rest, q, popped, mid, after', y', last, final, rfl, _, _, _, _, _, _, _, _, past, _⟩ :=
@@ -825,13 +863,13 @@ theorem Stage.released (stage : Stage c d image clear reads course x₀ events l
     (call : Call d image c.marks reads.timers x y s n h a old out)
     {req : Option scalar.SupersededTimer} {r : TransitionResult S (descriptor n).kind}
     (pushed : reads.timers y = req.toList) (request : Request req (project c.marks a) r.supersededTimer)
-    (update : FeedbackTimerEffect image (descriptor n) (project c.marks a) (s.localState (descriptor n)) r) :
+    (update : TimerAction image (descriptor n) (project c.marks a) (s.localState (descriptor n)) r) :
     TimerUpdateValid image (descriptor n) (project c.marks a) (s.localState (descriptor n)) r s.pending := by
   obtain ⟨done, rest, q, popped, mid, after', y', last, final, _, guard, pop,
     ⟨requests, taken, retire, _⟩, _, rep, storage, _⟩ := stage.found reuse nodes stop ids call
   obtain ⟨head, _, _, view, good, _⟩ := selected c rep.model rep.size guard pop
   have pending := DispatchProof.released c ⟨_, view, good⟩ (head ▸ rep.machine.1) request
-    (feedback_only update) (retire.one (taken.trans pushed))
+    update.not_expiry (retire.one (taken.trans pushed))
   rw [← head] at pending
   exact ⟨update, pending⟩
 
@@ -853,7 +891,7 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     Stage c d image clear reads course x₀ events log y
       (materializeScalarResult image (descriptor n) (project c.marks a) r s) := by
   obtain ⟨done, rest, q, popped, mid, after', y', last, final, split, guard, pop,
-    ⟨requests, taken, retire, tail⟩, insert, rep, storage, memory, before, past, gone, chose, history, stayed, waited⟩ :=
+    ⟨requests, taken, retire, tail⟩, insert, rep, storage, memory, before, past, gone, chose, history, stayed, _, waited⟩ :=
     stage.found reuse nodes stop protocol.laws.ids call
   obtain ⟨blank, stopSeq, output, ret⟩ := protocol.emit op
   let b : Reply :=
@@ -911,12 +949,14 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     intro z inside p owner new
     by_contra used
     exact absurd (past z inside p used _ call.node owner.symm) (Nat.not_lt.mpr new)
-  have known : ∀ p t, reads.identity y p = some t → first reads.identity x₀ log p = some t := by
+  have known : ∀ p t, reads.identity y p = some t → DispatchProof.identified reads x₀ log p = some t := by
     intro p t held
-    rcases stores.kept p t held with was | ⟨owner, new, _⟩
+    rcases stores.kept p t held with was | ⟨owner, new, _, fits⟩
     · exact stage.known p t was
-    · rw [split]
-      exact first_new (v := ⟨q, mid, y, a, out⟩) (fun z inside => fresh z inside p owner new) held
+    · refine identified_iff.mpr ⟨?_, .inr ⟨fun mem => ?_, fits⟩⟩
+      · rw [split]
+        exact first_new (v := ⟨q, mid, y, a, out⟩) (fun z inside => fresh z inside p owner new) held
+      · exact absurd (stage.reserved p mem _ call.node owner.symm) (Nat.not_lt.mpr new)
   have booked := stage.booked.step call.wf.1 call.node call.least.1 moves
   have fits : ∀ p t, reads.identity y p = some t → reads.identity x₀ p = some t ∧ reads.given t ∨ reads.fits t :=
     fun p t held => (stores.kept p t held).elim (stage.fits p t) (.inr ·.2.2.2)
@@ -942,7 +982,7 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     · subst eq
       rcases stores.queued p (here ▸ waits) with old | ⟨⟨t, held, may⟩, _⟩
       · exact stage.waits _ declared p old
-      · exact ⟨t, identified_iff.mpr ⟨known p t held, (fits p t held).imp_left (·.1)⟩, may⟩
+      · exact ⟨t, known p t held, may⟩
     · exact stage.waits m declared p (away m eq ▸ waits)
   -- A stored packet with an old id was stored before.
   have older : ∀ p, Below image reads.counter s p → reads.identity x p = none → reads.identity y p = none := by
@@ -975,9 +1015,9 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     · obtain ⟨_, before, _⟩ := stage.comes _ old came
       rw [flown b old ne came, before]; simp
   refine ⟨⟨done ++ [⟨q, mid, y, a, out⟩], rest, after', y', out, requests, last, final, by simp [split], tail,
-    model, memory, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, stage.cuts, copies, stores.still, stored, fun p mem => issued p (stage.opening p mem), fits, known, ?_,
+    model, memory, ?_, ?_, ?_, ?_, ?_, ?_, by simp, ?_⟩, stage.cuts, copies, stores.still, stored, fun p mem => issued p (stage.opening p mem), fits, known, ?_,
     fun e mem => keeps _ (stage.initial e mem), booked,
-    may, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun p on => ?_⟩
+    may, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun p on => ?_, ?_, fun p mem => issued p (stage.reserved p mem)⟩
   · intro visit mem e inside
     rcases List.mem_append.mp mem with old | new
     · exact keeps _ (before visit old e inside)
@@ -1027,7 +1067,7 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     have here' : reads.identity y p ≠ none := reads.stored (by simp [now])
     obtain ⟨t, held⟩ := Option.ne_none_iff_exists'.mp here'
     have settles : fixedChoice reads x₀ log y p = some w := fixedChoice_iff.mpr
-      ⟨⟨stores.still, held.trans (identified_iff.mpr ⟨known p t held, (fits p t held).imp_left (·.1)⟩).symm⟩, now⟩
+      ⟨⟨stores.still, held.trans (known p t held).symm⟩, now⟩
     have read' : ∀ z u, fixedChoice reads x₀ log z p = some u → reads.chosen z p = some u := fun _ _ is => (fixedChoice_iff.mp is).2
     generalize fixedChoice reads x₀ log = read at settles read' ⊢
     rw [split]
@@ -1198,7 +1238,7 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     · exact stage.steered p old
     · exact may _ call.node p (here ▸ joined)
     · obtain ⟨t, held, may⟩ := direct.known
-      exact ⟨t, identified_iff.mpr ⟨known p t held, (fits p t held).imp_left (·.1)⟩, may⟩
+      exact ⟨t, known p t held, may⟩
   · intro p now
     rcases stores.spent p now with old | ⟨was, gone⟩
     · obtain ⟨below, none'⟩ := stage.spent p old
@@ -1211,6 +1251,25 @@ theorem Stage.next {body : Body S} (stage : Stage c d image clear reads course x
     · intro cut
       have switch := copies.port _ call.node p (here ▸ waits) (by simp [SimulationImage.headerAt, cut])
       rw [host] at switch; cases switch
+  · intro p low absent gone
+    obtain ⟨below, missing, off, idle⟩ := stage.vacant p low absent gone
+    have none' := older p below missing
+    refine ⟨issued p below, none', ?_, ?_⟩
+    · intro listed
+      rcases (stores.resides.logs stage.rests.logs.1 stage.rests.logs.2).2 p listed with old | ⟨waits, _⟩
+      · exact off old
+      obtain ⟨_, held⟩ := Option.ne_none_iff_exists'.mp (rests.waits _ call.node p (here ▸ waits))
+      exact reads.present held none'
+    · intro m mem serves
+      by_cases eq : m = descriptor n
+      · subst m
+        rcases stores.resides.serves p (here ▸ serves) with ⟨old, _⟩ | ⟨c, child, done, _, same⟩
+        · exact idle _ mem old
+        obtain ⟨b, inside, came, eq, _⟩ := stores.resides.pairs c child done
+        obtain ⟨_, held⟩ := Option.ne_none_iff_exists'.mp (stores.sends b inside (.inl came))
+        rw [eq, same] at held
+        exact reads.present held none'
+      · exact idle m mem (away m eq ▸ serves)
 
 /-- **A completion that a call plans has the CE bit that its packet has after the call.** -/
 theorem Stage.begun {body : Body S} (stage : Stage c d image clear reads course x₀ events log x s)
@@ -1250,6 +1309,7 @@ theorem Stage.begun {body : Body S} (stage : Stage c d image clear reads course 
 theorem Stage.clear_iff (reuse : Reuses d reads.timers clear)
     (same : ∀ p, reads.identity (clear x) p = reads.identity x p)
     (header : ∀ p, reads.header (clear x) p ↔ reads.header x p)
+    (label : reads.label (clear x) = reads.label x)
     (path : ∀ p, reads.chosen (clear x) p = reads.chosen x p) (still : reads.still (clear x) ↔ reads.still x)
     (record : ∀ m p, reads.record (clear x) m p = reads.record x m p)
     (content : ∀ p, reads.content (clear x) p = reads.content x p)
@@ -1268,17 +1328,19 @@ theorem Stage.clear_iff (reuse : Reuses d reads.timers clear)
     constructor <;> rintro ⟨waits, ends, idle, serves, pairs, wakes, logs⟩
     · exact ⟨content ▸ waits, content ▸ ends, content ▸ idle, serves, pairs, wakes, once.mp logs.1, fun p on => logs.2 p ((listed p).mpr on)⟩
     · exact ⟨content ▸ waits, content ▸ ends, content ▸ idle, serves, pairs, wakes, once.mpr logs.1, fun p on => logs.2 p ((listed p).mp on)⟩
-  constructor <;> rintro ⟨here, cuts, copies, fixed, stored, opening, fits, known, chosen, initial, booked, waits, flying, comes, carries, begins, tokens, blank, valid, arrived, early, steered, dropped, rests, unlisted⟩
-  · rw [twice, same, path, header] at here
+  constructor <;> rintro ⟨here, cuts, copies, fixed, stored, opening, fits, known, chosen, initial, booked, waits, flying, comes, carries, begins, tokens, blank, valid, arrived, early, steered, dropped, rests, unlisted, vacant, reserved⟩
+  · rw [twice, same, path, header, label] at here
     exact ⟨here, cuts, header ▸ copies, still.mp fixed, same ▸ stored, opening, same ▸ fits, same ▸ known, path ▸ chosen, initial, booked, waits,
       record ▸ flying, content ▸ comes, content ▸ carries, begins, content ▸ tokens, record ▸ blank, valid, path ▸ arrived,
       fun p on => early p ((noted p).mpr on), fun p on => steered p ((noted p).mpr on),
-      fun p on => same ▸ dropped p ((spent p).mpr on), (swap _).mp rests, fun p on => unlisted p ((listed p).mpr on)⟩
+      fun p on => same ▸ dropped p ((spent p).mpr on), (swap _).mp rests, fun p on => unlisted p ((listed p).mpr on),
+      (fun p old absent gone => by simpa only [same, listed] using vacant p old absent gone), reserved⟩
   · refine ⟨?_, cuts, header ▸ copies, still.mpr fixed, same ▸ stored, opening, same ▸ fits, same ▸ known, path ▸ chosen, initial, booked, waits,
       record ▸ flying, content ▸ comes, content ▸ carries, begins, content ▸ tokens, record ▸ blank, valid, path ▸ arrived,
       fun p on => early p ((noted p).mp on), fun p on => steered p ((noted p).mp on),
-      fun p on => same ▸ dropped p ((spent p).mp on), (swap _).mpr rests, fun p on => unlisted p ((listed p).mp on)⟩
-    rw [twice, same, path, header]; exact here
+      fun p on => same ▸ dropped p ((spent p).mp on), (swap _).mpr rests, fun p on => unlisted p ((listed p).mp on),
+      (fun p old absent gone => by simpa only [same, listed] using vacant p old absent gone), reserved⟩
+    rw [twice, same, path, header, label]; exact here
 
 /-- **The initial state occurs in the run.** -/
 theorem Stage.start (reuse : Reuses d reads.timers clear) {q last : Queue H M} {y₀ : Y} {final : X}
@@ -1306,22 +1368,24 @@ theorem Stage.start (reuse : Reuses d reads.timers clear) {q last : Queue H M} {
     (rests : Residing image reads d.cut (Spare image reads x) x x s)
     (cuts : CutMap image course (cutSource reads.header c.marks x log))
     (history : CutHistory image reads.counter course s [] [])
-    (copies : CutState image s (reads.header x)) (unlisted : ∀ p, reads.listed x p → image.cut p ≠ some .imported) :
+    (copies : CutState image s (reads.header x)) (unlisted : ∀ p, reads.listed x p → image.cut p ≠ some .imported)
+    (reserved : ∀ p, reads.reserved p → Below image reads.counter s p) :
     Stage c d image clear reads course x events log x s := by
   have known : ∀ p t, reads.identity x p = some t → first reads.identity x log p = some t :=
     fun p t held => by simp [first, held]
   have initial : ∀ b ∈ s.pending, b ∈ image.initialEvents := fun b mem => by
     rw [init.1, canonicalizeEvents] at mem; simpa using (mem_insertEvents_iff ..).mp mem
   refine ⟨⟨[], log, q, y₀, old₀, ts, last, final, rfl, ?_, rep, memory, by simp, by simpa using below,
-    by simpa using gone, by simp +contextual, history, by simp +contextual,
+    by simpa using gone, by simp +contextual, history, by simp +contextual, rfl,
       fun m mem p queued => ⟨x, by simp, (waits m mem p queued).2⟩⟩, cuts, copies, still, below, opening,
     fun p t held => .inl ⟨held, given p t held⟩,
-    known, fun p w held => ?_, ?_, booked, fun m mem p queued => ?_, ?_,
+    (fun p t held => identified_iff.mpr ⟨known p t held, .inl held⟩), fun p w held => ?_, ?_, booked, fun m mem p queued => ?_, ?_,
     ?_, ?_, fun b mem => begins b (initial b mem), fun _ _ loaded _ _ => loaded, fun m declared p some' =>
       ⟨(blank m declared p some').1, fun b mem => (blank m declared p some').2 b (initial b mem)⟩,
     fun b mem => valid b (initial b mem), fun b mem kind _ => arrived b (initial b mem) kind,
     fun p on => ⟨(noted p on).1, fun b mem => (noted p on).2 b (initial b mem)⟩,
-    fun p on => (steered p on).imp fun t is => ⟨identified_iff.mpr ⟨known p t is.1, .inl is.1⟩, is.2⟩, fun p on => absurd on (spent p), rests, unlisted⟩
+    fun p on => (steered p on).imp fun t is => ⟨identified_iff.mpr ⟨known p t is.1, .inl is.1⟩, is.2⟩, fun p on => absurd on (spent p), rests, unlisted,
+    fun p was absent gone => ⟨(was s init).1, absent, gone, (was s init).2⟩, reserved⟩
   · rwa [reuse.idle empty]
   · obtain ⟨t, is⟩ := Option.ne_none_iff_exists'.mp (reads.stored (x := x) (p := p) (by simp [held]))
     have settles : fixedChoice reads x log x p = some w :=
@@ -1376,6 +1440,8 @@ structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S 
     (fix : Fixed T V W) (arm : model.TransitionHandler) (body : Body S)
     (reached : X → MachineState S → Prop) : Prop where
   mode : reads.mode
+  label : ∀ {x y s n a old out}, reached x s → Call d image fix.marks reads.timers x y s n arm a old out →
+    fix.label a = reads.label x a.payload
   cuts : ∀ {x y s n a old out}, reached x s → Call d image fix.marks reads.timers x y s n arm a old out →
     CutCall image course fix.source s (descriptor n) (project fix.marks a) (out.val.map (project fix.marks))
       (reads.header x) (reads.header y) (fun p => reads.identity x p ≠ none ∨ ¬Below image reads.counter s p)
@@ -1392,7 +1458,7 @@ structure InRun (d : Driver A X Y) (image : SimulationImage S) (reads : Reads S 
   released : ∀ {x y s n a old out req} {r : TransitionResult S (descriptor n).kind}, reached x s →
     Call d image fix.marks reads.timers x y s n arm a old out → reads.timers y = req.toList →
     Request req (project fix.marks a) r.supersededTimer →
-    FeedbackTimerEffect image (descriptor n) (project fix.marks a) (s.localState (descriptor n)) r →
+    TimerAction image (descriptor n) (project fix.marks a) (s.localState (descriptor n)) r →
     TimerUpdateValid image (descriptor n) (project fix.marks a) (s.localState (descriptor n)) r s.pending
   still : ∀ {x s}, reached x s → reads.still x
   /-- The LPs issued the ids that the image names. -/
@@ -1502,6 +1568,18 @@ theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
     InRun d image reads course (valuesOf reads image x₀ events log) arm body
       (Stage c d image clear reads course x₀ events log) where
   mode := mode
+  label stage call := by
+    rename_i x y s n a old out
+    rw [← marks] at call
+    obtain ⟨done, rest, q, _, mid, _, _, _, _, split, _, _, _, _, _, _, _, _, _, _, _, history, _, label, _⟩ :=
+      stage.found reuse nodes stop protocol.laws.ids call
+    have early : ∀ w ∈ done, w.parent ≠ a := by
+      intro w mem eq
+      have prior := (history.called _ (List.mem_map_of_mem (f := fun v => project c.marks v.parent) mem)).1 _ call.least.1
+      rw [eq] at prior
+      exact EventKey.lt_irrefl _ prior
+    change reads.label (beforeEvent x₀ log a) a.payload = _
+    rw [split, beforeEvent_eq (v := ⟨q, mid, y, a, out⟩) early, label]
   cuts stage call := by
     have eq : (valuesOf reads image x₀ events log).source = cutSource reads.header c.marks x₀ log := by
       rw [marks]; rfl
@@ -1509,7 +1587,8 @@ theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
     exact stage.cutCall reuse nodes stop protocol.laws.ids distinct (marks ▸ call)
   known stage _ _ held := stage.identified held
   made stage call p t held new fits :=
-    identified_iff.mpr ⟨stage.made reuse nodes stop protocol.laws.ids (marks ▸ call) held new, .inr fits⟩
+    identified_iff.mpr ⟨stage.made reuse nodes stop protocol.laws.ids (marks ▸ call) held new,
+      .inr ⟨fun inside => new (stage.reserved p inside), fits⟩⟩
   drew stage call still _ _ _ held new fits chose := stage.drew reuse nodes stop protocol.laws.ids (marks ▸ call) still held new fits chose
   released stage call pushed request update := by
     rw [← marks] at call request update ⊢
@@ -1520,7 +1599,7 @@ theorem Stage.inRun {body : Body S} (reuse : Reuses d reads.timers clear)
   fits stage p t held := (stage.fits p t held).imp_left (·.2)
   waits stage m declared p waits := by
     refine ⟨stage.waits m declared p waits, fun stored => ?_⟩
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, chose, _, _, waited⟩ := stage.here
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, chose, _, _, _, waited⟩ := stage.here
     obtain ⟨z, inside, is⟩ := waited m declared p waits
     obtain ⟨w, eq⟩ := Option.ne_none_iff_exists'.mp is
     have now := chose z inside p w eq stored

@@ -168,22 +168,25 @@ theorem chosen_store : ∀ r, v.spray = some r → StoreProof.StoreInv DispatchP
 theorem lacks : ∀ p, packets v p = none → picked v.spray p = none :=
   five nofun nofun nofun nofun nofun fun p a b c d e _ => by looks [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e]
 
-theorem sprays₀ : Sprays n₀ web v.spray v₀.spray (packets v) (packets v₀) where
+theorem sprays₀ : Sprays n₀ web v.spray v₀.spray (packets v) (packets v₀) v.observation_mode where
   both := rfl
+  archive := by rintro p ⟨i, rfl, _, ⟨⟩, h⟩; exact h rfl |>.elim
   store := chosen_store
   lstore := by rintro _ ⟨⟩; choices
   lack := lacks
   same := five rfl rfl rfl rfl rfl fun p a b c d e => by looks [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e]
   flows := fun f own => by rcases (senders f).1 own with rfl | rfl; exacts [states.1.1, states.1.2]
-theorem sprays₁ : Sprays n₁ web v.spray v₁.spray (packets v) (packets v₁) where
+theorem sprays₁ : Sprays n₁ web v.spray v₁.spray (packets v) (packets v₁) v.observation_mode where
   both := rfl
+  archive := by rintro p ⟨i, rfl, _, ⟨⟩, h⟩; exact h rfl |>.elim
   store := chosen_store
   lstore := by rintro _ ⟨⟩; choices
   lack := lacks
   same := five rfl rfl rfl rfl rfl fun p a b c d e => by looks [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e]
   flows := fun f own => by obtain rfl := (senders f).2.1 own; exact states.2
-theorem sprays₂ : Sprays n₂ web v.spray v₂.spray (packets v) (packets v₂) where
+theorem sprays₂ : Sprays n₂ web v.spray v₂.spray (packets v) (packets v₂) v.observation_mode where
   both := rfl
+  archive := by rintro p ⟨i, rfl, _, ⟨⟩, h⟩; exact h rfl |>.elim
   store := chosen_store
   lstore := by rintro _ ⟨⟩; choices
   lack := lacks

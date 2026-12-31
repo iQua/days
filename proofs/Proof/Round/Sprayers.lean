@@ -324,14 +324,14 @@ private theorem blanks {n : Usize} {blank : spray.SprayEpochCache} {ca : alloc.v
     the serial engine does not keep. -/
 theorem sprays_agree {im : image.SimulationImage} {n : Node} {segments : Slice Packet} {x y : State} (X : Loads im x) (Y : LoadsLocal im n segments y) (hy : inv y.packets)
     (dense : ∀ (i : Nat) w, im.flows.val[i]? = some w → w.id.val = i) (noted : ∀ p, found x.packets p = none → picked x.spray p = none) :
-    Sprays n im x.spray y.spray (found x.packets) (found y.packets) := by
+    Sprays n im x.spray y.spray (found x.packets) (found y.packets) x.observation_mode := by
   have one := X.sprays
   have two := Y.sprays
   cases which : im.spray with
   | none =>
     rw [which] at one two
     rw [one, two]
-    exact ⟨rfl, fun _ no => (nomatch no), fun _ no => (nomatch no), fun _ _ => rfl, fun p => by simp [picked], fun _ _ => rfl⟩
+    exact ⟨rfl, fun _ no => (nomatch no), fun _ no => (nomatch no), fun _ _ => rfl, fun p => by simp [picked], fun _ _ => rfl, by rintro _ ⟨_, _, _, ⟨⟩, _⟩⟩
   | some plan =>
     rw [which] at one two
     obtain ⟨s, is, serial⟩ := one
@@ -356,7 +356,8 @@ theorem sprays_agree {im : image.SimulationImage} {n : Node} {segments : Slice P
     have nothing : ∀ p, StoreProof.storeMap choiceOf (.Small (alloc.vec.Vec.new _)) p = none := fun p => by simp [StoreProof.storeMap, StoreProof.lookup]
     obtain ⟨hs, ht, rfl, rfl, agree⟩ := choices_local hy _ rfl (by simp [StoreProof.StoreInv, StoreProof.Distinct]) (by simp [StoreProof.StoreInv, StoreProof.Distinct])
       (fun p => by rw [nothing]; simp) load load'
-    refine ⟨rfl, fun r eq => by cases eq; exact hs, fun r eq => by cases eq; exact ht, noted, agree, fun f own => ?_⟩
+    refine ⟨rfl, fun r eq => by cases eq; exact hs, fun r eq => by cases eq; exact ht, noted, agree, fun f own => ?_, ?_⟩
+    case refine_2 => rintro _ ⟨_, _, _, ⟨⟩, miss⟩; exact (miss rfl).elim
     have ⟨⟨host, _⟩, w, at', src⟩ : (hosts n = true ∧ fits f = true) ∧ ∃ w, im.flows.val[(index f).val]? = some w ∧ w.source = n.id := by
       simpa [owns, Option.any_eq_true, alloc.vec.Vec.deref, Slice.from_val] using own
     have kind : n.kind = .Host := by unfold hosts at host; cases h : n.kind <;> simp [h] at host ⊢

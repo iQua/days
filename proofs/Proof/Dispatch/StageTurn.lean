@@ -601,7 +601,7 @@ theorem stage_turn (T : StageTicked SPRAY message x y z node a flow s i op c ms 
           | some o => simp [waking, (goer o is).1]
         dsimp only
         rw [List.any_append, none', Bool.false_or]
-      busy := rfl, departed := rfl, records := rfl, options := optionsOf_rescored _ _
+      busy := rfl, departed := rfl, records := rfl, options := optionsOf_rescored _ _, bitmaps := rfl
       sends := by
         refine ⟨heads ++ rest, last, batch, wires, count, fun j later => ?_, fun r mem => ?_, fun r mem r' mem' k k' => alone r mem r' mem' (.inr k) (.inr k'), ?_⟩
         · have one : ∀ l : List Recorded, l.filterMap j.brings = (l.map proposed).filterMap (bringsLater ((ms.filterMap Begun.packet).map (·.id.val))) := by
@@ -690,7 +690,9 @@ theorem stage_turn (T : StageTicked SPRAY message x y z node a flow s i op c ms 
       numbered := fun p mem => by
         obtain ⟨q, inside, rfl⟩ := List.mem_map.mp (born p mem)
         exact (numbered q inside).1
-      paths := drawn.adds
+      paths := drawn.preserves T.stored.store fun p mem => by
+        obtain ⟨q, is, rfl⟩ := List.mem_map.mp mem
+        exact .inl (fresh q (List.mem_append_left _ is))
       noted := drawn.noted
       chosen := fun p mem => ?chosen
       booked := T.row.books

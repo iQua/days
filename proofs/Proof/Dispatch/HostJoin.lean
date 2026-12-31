@@ -303,7 +303,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
     (onward : Onward image course a rows)
     (after : r.nextState = hostAfter (before.localState ⟨id, .host, place⟩) ((hostStorage sentBits).table y) a mark R N j)
     (sent : r.children = rows.map Recorded.wire)
-    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : AddsPaths x y)
+    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : PreservesPaths x y)
     (noted : ∀ p, Noted y p → Noted x p ∨ p ∈ j.queue)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
     (form : tabled y.hosts = tabled x.hosts)
@@ -535,11 +535,11 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
   refine
     { grows := by rw [low, high]; exact grows
       kept := fun p t now => ?_
-      still := still.set (bits := sentBits) E.net paths E.old E.own renewed grows flag form
+      still := still.set (bits := sentBits) E.net paths.toAddsPaths E.old E.own renewed grows flag form
         (switches_kept (bits := sentBits) (hosts := hosts sentBits) (.inl E.switches)) segments
       chosen := fun p w chose stored => ?_
       noted := fun p now => (noted p now).imp_right fun waits => .inl (by rw [after]; exact waits)
-      spent := spent_kept paths still.choosing
+      spent := spent_kept paths.toAddsPaths still.choosing
       queued := fun p inside => ?_
       records := fun m declared p => (records m declared p).imp_right fun ⟨eq, how⟩ => .inl ⟨eq, ?_⟩
       content := fun p => ?_
@@ -854,7 +854,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
     (wake : N.wake = plan.wake) (rest : N.rest = plan.rest)
     (waiting : plan.waiting = plan.join.queue.map fun p => ((hostStorage sentBits).table y p).map Resident.seen)
     (timers : y.superseded_timers = x.superseded_timers)
-    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : AddsPaths x y)
+    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : PreservesPaths x y)
     (noted : ∀ p, Noted y p → Noted x p ∨ p ∈ plan.join.queue)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
     (form : tabled y.hosts = tabled x.hosts)

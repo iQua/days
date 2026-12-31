@@ -1,5 +1,4 @@
-import Proof.Dispatch.OnSpec.StageWaits
-import Proof.Dispatch.SwiftOpen
+import Proof.Dispatch.OnSpec.StageFalcon
 
 /-! # Hosts with stages in a run with Swift
 
@@ -21,6 +20,10 @@ theorem swift_sent_on {n : NodeDescriptor} {input : RoleState Rows n.kind} {res 
   cases h with
   | HostTxReady => exact .wakes stamped_writes call
   | HostPacingTimer =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
+      · exact .alarms call
+      · exact .joins call.joins (by rw [call.result, call.wires]; rfl)
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact .alarms call
     · exact .joins call.joins (by rw [call.result, call.wires]; rfl)
@@ -28,6 +31,8 @@ theorem swift_sent_on {n : NodeDescriptor} {input : RoleState Rows n.kind} {res 
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     exact .joins call.joins (by rw [call.result, call.wires]; rfl)
   | HostRetransmissionTimeout =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · exact .alarms call
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact .alarms call
     · exact .joins call.joins (by rw [call.result, call.wires]; rfl)
@@ -40,12 +45,13 @@ theorem swift_sent_on {n : NodeDescriptor} {input : RoleState Rows n.kind} {res 
 variable {res : TransitionResult Rows .host} {W : event.FlowId → Prop}
 
 /-- The queue after a packet that arrives, in a run with Swift. -/
-theorem Adds.swift_replies {net : image.SimulationImage} {content : Sent} {carried : Carried} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}
+theorem Adds.swift_replies {label nodes spray} {net : image.SimulationImage} {content : Sent} {carried : Carried} {plan : Plan HostArm.Kept} {timer : Option ArmedTimer}
     (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net) (all : Controlled net)
     (told : Told net content a) (quiet : Unheard content a input.privateState.rest)
     (old : HostStands net input.privateState.rest) (awake : Awake W input.privateState.rest)
     (came : ∀ packet, Brings content a packet → Carrying (kindOf packet.kind) → ¬W packet.flow) (tame : Tame W input.privateState.waiting)
-    (does : swiftReplies content carried .host input a plan timer) : Adds W input.privateState.rest plan.rest plan.waiting := by
+    (time : a.key.time_ns.val ≤ net.stop_time_ns.val)
+    (does : swiftReplies content carried (falconAnswers content carried label nodes spray) .host input a plan timer) : Adds W input.privateState.rest plan.rest plan.waiting := by
   obtain ⟨packet, _, does⟩ := does
   have data : swiftDataReplies content .host input a plan timer → Adds W input.privateState.rest plan.rest plan.waiting := by
     rintro ⟨p, _, _, _, _, _, _, _, out, _, _, _, _, brings, is, _, _, _, _, _, run, rfl, _⟩
@@ -63,12 +69,14 @@ theorem Adds.swift_replies {net : image.SimulationImage} {content : Sent} {carri
     fun does => .pairs awake tame (pair_plans now one joined told old quiet (.inr ∘ .inr ∘ .inr) does)
   have rest : hostReplies false content carried .host input a plan timer → Adds W input.privateState.rest plan.rest plan.waiting :=
     Adds.replies now one joined all told quiet old awake came tame
-  cases kind : packet.kind <;> rw [kind] at does <;> first | exact data does | exact pairs does | exact rest does
+  have special : falconAnswers content carried label nodes spray .host input a plan timer → Adds W input.privateState.rest plan.rest plan.waiting :=
+    Adds.falcon_replies now one joined old awake time came tame
+  cases kind : packet.kind <;> rw [kind] at does <;> first | exact data does | exact pairs does | exact rest does | exact special does
 
 /-- **Each step of a host queues only packets of flows that are not in `W`**, in a run with Swift. -/
-theorem Adds.swift_step (now : OccursAt r.net slot input.privateState.rest) (one : OneSender r.net) (joined : Joined r.net) (all : Controlled r.net)
+theorem Adds.swift_step (sources : FalconSources r.net) (now : OccursAt r.net slot input.privateState.rest) (one : OneSender r.net) (joined : Joined r.net) (all : Controlled r.net)
     (staffed : Staffed r.net) (heeds : Heeds r a input.privateState.rest) (old : HostStands r.net input.privateState.rest)
-    (awake : Awake W input.privateState.rest) (covers : AllFound input.privateState.rest)
+    (waiting : WaitingPairs r.net W) (awake : Awake W input.privateState.rest) (covers : AllFound input.privateState.rest)
     (came : a.kind = .RemoteArrival → ∀ packet, Brings r.values.content a packet → Carrying (kindOf packet.kind) → ¬W packet.flow)
     (home : a.kind = .PacketArrival → ∀ t d, r.brings a = some (t, d) → W d.flow → ∃ (i : Nat) (g : image.FlowGeneratorState),
       input.privateState.rest.state.generators.val[i]? = some g ∧ g.flow = d.flow)
@@ -80,12 +88,18 @@ theorem Adds.swift_step (now : OccursAt r.net slot input.privateState.rest) (one
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     rw [call.result]
-    exact .swift_replies now one joined all (heeds.told call.remote) (heeds.quiet call.remote) old awake (came call.remote) tame call.does
+    exact .swift_replies now one joined all (heeds.told call.remote) (heeds.quiet call.remote) old awake (came call.remote) tame heeds.time call.does
   | HostRetransmissionTimeout =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · exact .falcon_alarm tame call
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact .alarms tame call
     · rw [call.result]; exact .expires now awake.tcps tame call.does
   | HostPacingTimer =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
+      · exact .falcon_alarm tame call
+      · rw [call.result]; exact .falcon_ack now one sources waiting tame call.does
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact .alarms tame call
     · rw [call.result]
@@ -108,7 +122,17 @@ theorem swift_at_switch {input : RoleState Rows .switch} {res : TransitionResult
     rcases call with ⟨taken, _⟩ | ⟨_, _, _, _, _, _, _, at', _⟩
     · exact taken.elim
     · exact absurd (congrArg Prod.fst at') (by simp [handler])
-  | HostRetransmissionTimeout | HostPacingTimer =>
+  | HostRetransmissionTimeout =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · exact absurd call.2.2.2.2.1 (by simp)
+    rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
+    · exact absurd call.2.2.2.2.1 (by simp)
+    · exact absurd call.host (by simp)
+  | HostPacingTimer =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
+      · exact absurd call.2.2.2.2.1 (by simp)
+      · exact absurd call.host (by simp)
     rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
     · exact absurd call.2.2.2.2.1 (by simp)
     · exact absurd call.host (by simp)
@@ -121,7 +145,17 @@ theorem swift_owned {n : NodeDescriptor} {input : RoleState Rows n.kind} {res : 
   cases h with
   | HostTxReady => exact Wakes.owned call
   | HostRemoteArrival => obtain ⟨⟨_, _, _, _, _, _, _, _, call⟩, _⟩ := call; exact call.owner
-  | HostRetransmissionTimeout | HostPacingTimer =>
+  | HostRetransmissionTimeout =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · exact call.2.1
+    rcases call with ⟨_, _, owner, _⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
+    · exact owner
+    · exact call.owner
+  | HostPacingTimer =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · rcases call with ⟨_, _, owner, _⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
+      · exact owner
+      · exact call.owner
     rcases call with ⟨_, _, owner, _⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
     · exact owner
     · exact call.owner
@@ -132,7 +166,7 @@ theorem swift_owned {n : NodeDescriptor} {input : RoleState Rows n.kind} {res : 
   | SwitchRemoteArrival => exact owned (h := .SwitchRemoteArrival) call
 
 /-- **The calls of a run with Swift.** -/
-theorem swift_walks (r : Setting HeapT M A Y) : Walks r (swiftBodies r) where
+theorem swift_walks (r : Setting HeapT M A Y) (sources : FalconSources r.net) : Walks r (swiftBodies r) where
   sends := swift_sent_on
   joins := by
     intro h n a mark input seq rows req res switch call
@@ -146,6 +180,6 @@ theorem swift_walks (r : Setting HeapT M A Y) : Walks r (swiftBodies r) where
     exact switch_away rfl (swift_at_switch call)
   owner := swift_owned
   keeps := swift_steps
-  adds := Adds.swift_step
+  adds := Adds.swift_step sources
 
 end DispatchProof.OnSpec

@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec.SprayMoves
+import Proof.Dispatch.OnSpec.FalconLabels
 import Proof.Dispatch.SackEndpoint
 import Proof.Dispatch.HostReply
 import Proof.Dispatch.Facts
@@ -824,11 +824,15 @@ theorem SwiftEvent.of {SPRAY : Bool} {x y z : RustTime.scalar.TransitionState} {
     The choice of a packet that tells of congestion goes to the sender of its flow. A Swift reply gives its flow the acknowledgment event
     that the shipped `plb_event` makes from its header and from the sender of the flow at this host (`SwiftEvent`). -/
 def Echo (x : RustTime.scalar.TransitionState) (node : image.NodeDescriptor) (a : event.PayloadId) : Asks where
-  copy reply value := ∃ packet, x.packet a = ok (.Ok packet) ∧ HostArm.forward packet.kind = true ∧ x.spray_packet_choice packet.id = ok (some value) ∧
-    ReplyTo packet reply ∧ NextNumber x node reply.id
+  copy reply value := ∃ packet, x.packet a = ok (.Ok packet) ∧
+    ((HostArm.forward packet.kind = true ∧ x.spray_packet_choice packet.id = ok (some value) ∧
+      ReplyTo packet reply ∧ NextNumber x node reply.id) ∨
+      FalconCopy x node a packet reply value ∧ x.has_label reply.flow = ok true)
   note flow value := ∃ packet, x.packet a = ok (.Ok packet) ∧ Congested x node packet ∧ x.spray_packet_choice packet.id = ok (some value) ∧ flow = packet.flow
-  label flow event := ∃ packet kind header, x.packet a = ok (.Ok packet) ∧ SwiftReply packet.kind kind header ∧ flow = packet.flow ∧
-    SwiftEvent x node packet kind header event
+  label flow event := ∃ packet, x.packet a = ok (.Ok packet) ∧ flow = packet.flow ∧
+    ((∃ kind header, SwiftReply packet.kind kind header ∧ SwiftEvent x node packet kind header event) ∨
+      ∃ (parent : RustTime.event.Event) (reply : falcon.FalconReplyKind × image.SwiftAckHeader), parent.payload = a ∧ RustTime.scalar.host.falcon.FalconReplyKind.of packet.kind = ok (some reply) ∧
+        FalconEvent x node parent packet reply event)
   drop := True
 
 set_option maxHeartbeats 4000000 in
@@ -1023,8 +1027,8 @@ theorem host_remote_arrival (HPCC : Bool) (children : alloc.vec.Vec event.Event)
     dsimp only at same
     subst same
   all_goals first
-    | (refine (weaker ‹_›).copy _ _ ⟨_, Moved.read ‹RustTime.scalar.TransitionState.packet _ _ = _› ‹_›, ?_,
-        ‹RustTime.scalar.TransitionState.spray_packet_choice _ _ = _›, ‹ReplyTo _ _›, ‹NextNumber _ _ _›⟩
+    | (refine (weaker ‹_›).copy _ _ ⟨_, Moved.read ‹RustTime.scalar.TransitionState.packet _ _ = _› ‹_›, .inl ⟨?_,
+        ‹RustTime.scalar.TransitionState.spray_packet_choice _ _ = _›, ‹ReplyTo _ _›, ‹NextNumber _ _ _›⟩⟩
        first | assumption | (rw [‹image.PacketDescriptor.kind _ = _›]; rfl))
     | (refine (weaker ‹_›).note _ _ ⟨_, Moved.read ‹RustTime.scalar.TransitionState.packet _ _ = _› ‹_›, ?_, ?_, rfl⟩
        · first
@@ -1086,51 +1090,15 @@ theorem Moved.scalar.host.TransitionState.host_swift_feedback_arrival (x : RustT
     apply labels ‹_›
     apply SwiftEvent.of <;> assumption
 
-/-- The dispatcher of a Swift run. A Swift data packet gets its reply here, and every other event goes to the common dispatcher. -/
-theorem Moved.scalar.TransitionState.dispatch_swift_selected (x : RustTime.scalar.TransitionState) (now : U64) (asks : Asks) (SPRAY TRIM_OR_DEPARTURE : Bool)
-    (self : RustTime.scalar.TransitionState) (node : image.NodeDescriptor) (handler : model.TransitionHandler) (parent : event.Event)
-    (children : alloc.vec.Vec event.Event)
-    (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
-    (weaker : SPRAY = true → (Echo self node parent.payload).Weaker asks) :
-    Yields (RustTime.scalar.TransitionState.dispatch_swift_selected SPRAY TRIM_OR_DEPARTURE self node handler parent children)
-      fun a => SprayMoves now asks x a.2.1 := by
-  unfold RustTime.scalar.TransitionState.dispatch_swift_selected
-  walk x now asks
-  all_goals first
-    | exact (weaker ‹_›).copy _ _ ⟨_, Moved.read ‹RustTime.scalar.TransitionState.packet _ _ = _› ‹_›, by rw [‹image.PacketDescriptor.kind _ = _›]; rfl,
-        ‹RustTime.scalar.TransitionState.spray_packet_choice _ _ = _›, ‹ReplyTo _ _›, ‹NextNumber _ _ _›⟩
-    | (have made := ‹SwiftEvent _ _ _ _ _ _›
-       exact (weaker ‹_›).label _ _ ⟨_, _, _, Moved.read ‹RustTime.scalar.TransitionState.packet _ _ = _› ‹_›,
-         by rw [‹image.PacketDescriptor.kind _ = _›]; rfl, rfl, made⟩)
-
-/-- **A call of the dispatcher changes the sprayer only by the five shipped functions**. Each injection and each note has the time
-    of the event. `Echo` says which reply gets which choice, which flow hears of congestion on which path, and which acknowledgment event
-    reaches the PLB step of a labelled flow. -/
-theorem dispatch_moves {HPCC SPRAY SWIFT TRIM_OR_DEPARTURE : Bool} {x y : RustTime.scalar.TransitionState} {node : image.NodeDescriptor}
-    {handler : model.TransitionHandler} {a : event.Event} {old children : alloc.vec.Vec event.Event} {r}
-    (run : (RustTime.scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM_OR_DEPARTURE).dispatch_into x node handler a old =
-      ok (r, y, children)) : SprayMoves a.key.time_ns (Echo x node a.payload) x y := by
-  have ends : Yields ((RustTime.scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM_OR_DEPARTURE).dispatch_into x node handler a old)
-      fun a' => SprayMoves a.key.time_ns (Echo x node a.payload) x a'.2.1 := by
-    change Yields (Std.bind _ _) _
-    refine .skip fun _ => .branch ?_ ?_
-    · refine .bind _ (Moved.scalar.TransitionState.dispatch_swift_selected x _ (Echo x node a.payload) _ _ _ _ _ _ _ trivial .refl rfl fun _ => ⟨fun _ _ => id, fun _ _ => id, fun _ _ => id, id⟩) ?_
-      rintro ⟨r, y, c⟩ h; exact .ret h
-    · refine .bind _ (Moved.scalar.TransitionState.dispatch_selected x _ _ _ _ _ _ _ _ _ _ _ trivial .refl rfl fun _ => ⟨fun _ _ => id, fun _ _ => id, fun _ _ => id, id⟩) ?_
-      rintro ⟨r, y, c, _⟩ h; exact .ret h
-  exact ends _ run
-
-/-- To take the timers of a call changes neither the image nor the sprayer. -/
-theorem taken_still {HPCC SPRAY SWIFT TRIM_OR_DEPARTURE : Bool} {x y : RustTime.scalar.TransitionState} {old new : alloc.vec.Vec scalar.SupersededTimer}
-    (run : (RustTime.scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM_OR_DEPARTURE).take_timers_into x old = ok (y, new)) :
-    y.image = x.image ∧ y.spray = x.spray := by
-  have ends : Yields ((RustTime.scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM_OR_DEPARTURE).take_timers_into x old)
-      fun a => a.1.image = x.image ∧ a.1.spray = x.spray := by
-    refine .skip fun _ => .bind _ (?_ : Yields (RustTime.scalar.TransitionState.take_superseded_timers x _) fun a =>
-      a.1.image = x.image ∧ a.1.spray = x.spray) ?_
-    · refine .skip ?_
-      rintro ⟨_, _⟩; exact .ret ⟨rfl, rfl⟩
-    · rintro ⟨_, _⟩ h; exact .ret h
-  exact ends _ run
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.falcon.TransitionState.falcon_replied
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.falcon.TransitionState.falcon_receive
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.falcon.TransitionState.falcon_held_ack
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.falcon.TransitionState.falcon_ack_timer
+set_option maxHeartbeats 4000000 in
+prove_moves RustTime.scalar.host.falcon.TransitionState.host_falcon_timeout
 
 end DispatchProof.OnSpec

@@ -137,6 +137,7 @@ theorem selective_spared {net : image.SimulationImage} {packet : image.PacketDes
     { fixed := K.fixed
       over := K.rests
       pair := fun t tcp => by rw [kind] at tcp; cases tcp
+      ordinary := by simp [fixedOf, kind, Transport.isFalcon]
       token := by unfold fixedOf; rw [kind]; exact congrArg some steps.token.symm
       records := K.records
       kept := wrote.others
@@ -510,12 +511,19 @@ theorem tallied_feedback {image : SimulationImage (family (Role Kept))} {HPCC SP
     (once : ∀ {k input a plan plan' timer timer'}, replies k input a plan timer → replies k input a plan' timer' →
       plan = plan' ∧ timer = timer')
     (listed : Listed image fix.identity) (armed : image.armedTimers = armedTimers)
+    (owners : TimerOwners image net) (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival (TalliedFeedback HPCC) := by
   intro x shown before n h a old children slot this case sync wf live mem owner role ready quiet' ran
-  have plain := fun case => plain_feedback owned ids distinct routes includes run given once listed armed buf held rest' this
+  have ordinary : ∀ {p : RustTime.image.PacketDescriptor} {sel row},
+      Tallied HPCC sel row p.kind → (Given net (factsOf p) ∨ fits (factsOf p)) → OrdinaryTimer image p.flow.val := by
+    intro p sel row counted known
+    refine owners.feedback (known.imp_right (sized _).mp) counted.feedback.1 ?_
+    change falconPacket p.kind = false
+    cases k : p.kind <;> rw [k] at counted <;> first | rfl | exact False.elim counted
+  have plain := fun case => plain_feedback owned ids distinct routes includes run given once listed armed ordinary buf held rest' this
     case sync wf live mem owner role ready quiet' ran
   obtain ⟨e, s, stored, host, feedback⟩ := case
   by_cases selective : ∃ said : SelectiveSaid, e.descriptor.kind = said.kind

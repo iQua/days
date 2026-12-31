@@ -23,6 +23,8 @@ structure Draft (T : Type) where
   packet : image.PacketDescriptor
   /-- The timers that the sender sets, in order. -/
   ops : List scalar.ChildEmission
+  /-- The outstanding timer that this frame replaces, if any. -/
+  retired : Option ArmedTimer := none
   /-- The link out of the host, and the next LP of the packet. -/
   link : Hop
   target : U64
@@ -42,6 +44,7 @@ def built (image : SimulationImage (family R)) {n : NodeDescriptor} (a : Raw) (s
   { nextState := ⟨{ p with rest := d.rest, wake := false, cursor := seq + d.ops.length + 2
                            serving := [some (some a.key.time_ns.val, d.packet)] }, q, [id], marks⟩
     children := emits a seq d.ops ++ pair.map Recorded.wire
+    supersededTimer := d.retired
     packetReferenceIncrements := [ownedInServiceReference image n.id id]
     packetReferenceConsumptions := [ownedEventReference image e]
     summaryDelta := injected [recordOf image id false]
@@ -85,7 +88,7 @@ structure Built (image : SimulationImage (family R)) (drafts : Drafts R) (h : mo
   branch : handler h = (n.kind, .txReady)
   phase : a.key.phase.val = 2
   plain : mark = false
-  timer : req = none
+  timer : Request req (wire a mark) r.supersededTimer ∧ TimerAction image n (wire a mark) input r
   read : input = ⟨p, q, [], marks⟩
   once : q.Nodup
   valid : LocalMarksValid image input
@@ -170,8 +173,22 @@ theorem Builds.advances :
   simp only [built, origin, List.length_append, call.count.1, servicePair, List.length_cons, List.length_nil]
   omega
 
+/-- The timer events stay at the host. Only the service can cross a channel. -/
+theorem Builds.channels (call : Builds image drafts h n a mark input seq rows req r) :
+    RemoteChildrenCertified image n (wire a mark) r := by
+  obtain ⟨p, q, marks, _, _, d, timers, mid, due, dest, next, C⟩ := call
+  obtain ⟨before, _, _, _, sent⟩ := C.sent
+  intro c mem remote
+  rcases C.child mem with ⟨_, _, _, aim, _⟩ | is
+  · exact absurd aim remote
+  · refine C.routed.certified sent none mark C.owner
+      { r with children := (servicePair (d.service a mid) due dest next).map Recorded.wire } rfl (by simp) c ?_ remote
+    rcases is with rfl | rfl <;> simp [servicePair, Draft.service]
+
 theorem Builds.effects (call : Builds image drafts h n a mark input seq rows req r)
-    (machine : MachineState (family R)) : Effects image machine ⟨n, wire a mark, input, r⟩ := by
+    (machine : MachineState (family R))
+    (update : TimerUpdateValid image n (wire a mark) input r machine.pending) : Effects image machine ⟨n, wire a mark, input, r⟩ := by
+  have channels := call.channels
   obtain ⟨p, q, marks, from', to', d, timers, mid, due, dest, next, call⟩ := call
   have clean := call.clean
   have children := call.children
@@ -185,7 +202,7 @@ theorem Builds.effects (call : Builds image drafts h n a mark input seq rows req
   have was : ownedRoleStateReferences image n (⟨p, q, [], marks⟩ : RoleState (family R) n.kind) =
       q.map (ownedQueueReference image n.id) := by simp [ownedRoleStateReferences]
   have copies : after.wireCopies = q ++ [d.packet.id.val] := rfl
-  refine ⟨?_, ?_, ?_, no_timer _ _ _ (by simp [parent]) rfl _, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, update, ?_, channels⟩
   · refine .of_eq ?_
     have none : stateReferenceConsumptions image n ⟨p, q, [], marks⟩ after = [] := by
       apply List.eq_nil_iff_forall_not_mem.mpr
@@ -251,13 +268,6 @@ theorem Builds.effects (call : Builds image drafts h n a mark input seq rows req
         · exact (position.first.sent _ inside rfl (by intro bad; cases bad)).1
         · obtain rfl := List.mem_singleton.mp tail
           exact (position.first.sent _ inside rfl (by intro bad; cases bad)).1
-  · intro c mem remote
-    rcases child mem with ⟨_, _, _, aim, _⟩ | is
-    · exact absurd aim remote
-    · refine routed.certified sent none false owner
-        { (built image a seq.val p q marks d (servicePair (d.service a mid) due dest next)) with
-          children := (servicePair (d.service a mid) due dest next).map Recorded.wire } rfl (by simp) c ?_ remote
-      rcases is with rfl | rfl <;> simp [servicePair, Draft.service]
 
 theorem Builds.keys (call : Builds image drafts h n a mark input seq rows req r) :
     ObservationRecordsUseEventKey (wire a mark) r := by
@@ -276,11 +286,9 @@ theorem Builds.returned (call : Builds image drafts h n a mark input seq rows re
     rw [role_round_trip, call.branch, call.ready]; rfl
   have children := call.children
   have rows' := call.rows'
-  obtain rfl := call.timer
-  refine ⟨noChildren, last, out, call.owner, resolved, keep, rfl, ?_, ?_, ?_⟩
+  refine ⟨noChildren, last, out, call.owner, resolved, keep, rfl, ?_, ?_, call.timer.1⟩
   · rw [rows']; exact batch_append prior (pair_batch sent)
   · rw [children, rows', List.map_append]
-  · rw [call.result]; trivial
 
 /-- The result is a function of the arm's inputs, if the draft is. -/
 theorem Builds.determinate
@@ -338,10 +346,10 @@ theorem Builds.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWe
   timers tr := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
     obtain ⟨p, q, marks, _, _, d, timers, mid, due, dest, next, call⟩ := ret.called
-    exact (no_timer _ _ _ (by simp [wire, call.ready, kind]) (by rw [call.result]; rfl) []).1
-  effects tr s _ _ _ _ := by
+    exact call.timer.2
+  effects tr s _ _ _ update := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
-    exact Builds.effects ret.called s
+    exact Builds.effects ret.called s update
 
 /-- **What the scheduling results need**: the choice names the new packet, and this packet goes into service. -/
 theorem Builds.starts {choice : Choice (family R)}
@@ -370,7 +378,7 @@ theorem Builds.lawful {choice : Choice (family R)}
     (once : ∀ {k input a d d'}, drafts k input a d → drafts k input a d' → d = d')
     (names : ∀ {n : NodeDescriptor} {input a d}, drafts n.kind input a d → choice n a input = some d.packet.id.val)
     (machine : MachineState (family R)) : Lawful image choice (Builds image drafts) :=
-  ⟨Builds.determinate (image := image) (drafts := drafts) fun one two => once one two, Builds.keys, fun call => (Builds.effects call machine).channels, Builds.starts names⟩
+  ⟨Builds.determinate (image := image) (drafts := drafts) fun one two => once one two, Builds.keys, Builds.channels, Builds.starts names⟩
 
 /-! ## What the arm owes the machine -/
 

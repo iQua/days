@@ -89,11 +89,11 @@ theorem rested_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p
   exact run
 
 theorem awake_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p ∈ s.generators.val.zip s.stages.val, ∀ stage, p.2 = some stage →
-    stage.activated = false → ((∃ r, p.1.kind = .Roce r) ∨ ∃ q, p.1.kind = .Hpcc q) → ∀ q ∈ im.initial_packets.val,
+    stage.activated = false → ((∃ r, p.1.kind = .Roce r) ∨ (∃ q, p.1.kind = .Hpcc q) ∨ ∃ h, p.1.kind = .Falcon h) → ∀ q ∈ im.initial_packets.val,
       (image.PacketKind.travels_forward q.kind = ok true ∨ image.PacketKind.is_feedback q.kind = ok true) → p.1.flow ≠ q.flow) : Awake im := by
   intro q mq moves s ms i g stage at' there flow
   unfold validate.senders.awake
-  have free (pair : (∃ r, g.kind = .Roce r) ∨ ∃ x, g.kind = .Hpcc x) : ∀ t, stage = some t → t.activated = true := fun t is => by
+  have free (pair : (∃ r, g.kind = .Roce r) ∨ (∃ x, g.kind = .Hpcc x) ∨ ∃ h, g.kind = .Falcon h) : ∀ t, stage = some t → t.activated = true := fun t is => by
     by_contra off
     exact each s ms _ (paired at' there) t is (by simpa using off) pair q mq moves flow
   obtain ⟨data, one⟩ : ∃ b, image.PacketKind.travels_forward q.kind = ok b := ⟨_, HostArm.travels_forward _⟩
@@ -106,7 +106,8 @@ theorem awake_of {im : Start.Image} (each : ∀ s ∈ im.host_states.val, ∀ p 
   · cases data <;> cases feedback <;> cases g.kind <;> simp [on]
   · cases kind : g.kind with
     | Roce r => exact absurd (free (.inl ⟨r, kind⟩) t rfl) on
-    | Hpcc r => exact absurd (free (.inr ⟨r, kind⟩) t rfl) on
+    | Hpcc r => exact absurd (free (.inr (.inl ⟨r, kind⟩)) t rfl) on
+    | Falcon h => exact absurd (free (.inr (.inr ⟨h, kind⟩)) t rfl) on
     | _ => cases data <;> cases feedback <;> simp
 
 /-- A loop that reads a list. -/
@@ -409,7 +410,9 @@ set_option hygiene false in
 /-- The returns of `sack::validate`, for an image without SACK. -/
 macro "unsacked_premise" : command => `(
 theorem sacked : Sacked compiled :=
-  .off (by look [PortRows.Sacks]) ⟨Unit, Unit, answers _ _ (.Ok ()), answers _ _ (.Ok ()), (), (), ⟨⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, by compute, by compute [answers, alloc.collections.btree.map.BTreeMap.is_empty]⟩⟩ (by compute)
+  .off (by look [PortRows.Sacks]) ⟨Unit, Unit, answers _ _ (.Ok ()), answers _ _ (.Ok ()), (), (),
+      ⟨by look [Options.AckSize], Unit, answers _ _ (.Ok ()), (), ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, by compute,
+        by compute [answers, alloc.collections.btree.map.BTreeMap.is_empty]⟩⟩ (by compute)
     ⟨⟨[]⟩, ⟨[]⟩, ⟨[]⟩, by compute⟩)
 
 set_option hygiene false in

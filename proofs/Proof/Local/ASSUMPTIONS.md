@@ -150,7 +150,7 @@ a whole run with HPCC.
     acknowledgments that answer them get one. This is a fact about the serial state alone.
   - `hears`, for an arrival at a host: the flows of the image are listed by their numbers, and a packet of a queue pair with go-back-N has no choice (`Hears.bare`). The
     handlers of go-back-N release a packet as in a run without spraying, so a choice would stay behind. A run can have such pairs beside flows that choose paths with PLB, but the
-    validator accepts PLB only for flows with a Swift sender. A queue pair with selective repeat may have choices. It answers with kinds of its own, and `Hears` says nothing about them.
+    validator accepts PLB only for flows with a Swift or Falcon sender. A queue pair with selective repeat may have choices. It answers with kinds of its own, and `Hears` says nothing about them.
     The validator checks the list of flows.
   - `starts`, for the first packet of a source: a data packet that starts at a host belongs to a flow of this host. The
     validator checks it for the packets of the image, and a source makes only packets of its own flow.
@@ -161,16 +161,16 @@ a whole run with HPCC.
   The packet reaches another worker only by a message after its start.
 - **What the worker does with the sprayer outside the handlers is not covered**: how a worker's tables are taken from the image,
   the choice that a message to another worker carries, and the list of departed choices (`departed`), which `Part` leaves free.
-- **What a run with Swift adds.** There are six more premises. The last one is for the theorem about another LP. A run with Swift may choose paths with PLB, so the premises for
+- **What a run with Swift or Falcon adds.** There are six more premises. The last one is for the theorem about another LP. A run with Swift may choose paths with PLB, so the premises for
   spraying stand in these theorems too.
   - `form`: the worker takes its dispatcher from its store (`swifted`). It does so at the start, and no call changes the form of the store (`Twin.same_form`).
-  - `idle`: a host whose worker has a store without Swift has no sender and no receiver of Swift. The worker is built this way
+  - `idle` means that a host using the ordinary dispatcher has no Swift or Falcon endpoint. The worker is built this way
     (`host_has_swift`), and no call adds one.
-  - `plain`, for a start: a packet that leaves a host without Swift is not one of Swift. If it were, only the serial engine would write the departure time into it. A
-    host sends such a packet only as a sender or receiver of Swift. This is a fact about the serial state alone, and `Shipped.plain` ([Leaving.lean](../Round/Leaving.lean)) proves it for a run.
-  - `known'`, for a timeout: the same as `Tokened`, for the token of a sender of Swift.
-  - `typed`, for a pacing timer at a host whose worker has no store for Swift: a timer packet of Swift is the token of no other queue pair. The Rust code finds the pair by its flow and its
-    token, and does not compare the kinds. The validator does: `Accepted.swift_typed` ([SenderKinds.lean](../Accept/SenderKinds.lean)) proves it for an accepted image, and no call changes
+  - `plain` excludes Swift and Falcon packets from a host using the ordinary dispatcher. Otherwise only the serial engine would write the departure time into the packet. A
+    host sends such a packet only as a sender or receiver of its protocol. This is a fact about the serial state alone, and `Shipped.plain` ([Leaving.lean](../Round/Leaving.lean)) proves it for a run.
+  - `known'` provides the `Tokened` fact at timeout for a Swift or Falcon sender.
+  - `typed` restricts the Swift and Falcon pacing tokens to those kinds of queue pairs. The Rust code finds the pair by its flow and its
+    token, and does not compare the kinds. `Accepted.swift_typed` and `Accepted.falcon_typed` ([SenderKinds.lean](../Accept/SenderKinds.lean)) prove it for an accepted image, and no call changes
     a token (`Shipped.typed` in [Swifts.lean](../Round/Swifts.lean)).
   - `alone`, for a start at another host: only the worker of that host has the packet that leaves, because the serial call changes its header. Either it waited there when the call
     began, so this is the same fact as `absent`, or the call built it, and then no table had it before. The serial half of the first case, that nobody transmits it, is `Shipped.alone` in the same file.
@@ -236,7 +236,21 @@ The serial engine moves a SACK reply to its next owner when the ACK starts trans
 * **Dispatch.** [RowsDispatch.lean](RowsDispatch.lean) and [RowsSwift.lean](RowsSwift.lean) take `O whole store own run`. The relation `O` comes from `During` and `Behind`. `whole` is `O.whole`, also obtained from `Part.whole` across the two filters. `Part.store` supplies `StoreInv payloadOf` because neither filter changes packets. `run` is the successful serial call from `Calls`. `Undue` follows from `Settled`, `Carried`, `Flying`, the pending parent before the horizon and handler selection. An arrival, a waiting packet (including a high trim header), and a payload absent from the packet store cannot be the packet of a row in flight. All other handlers have trivial `Undue`. Children and the ordinary dispatcher's returned telemetry are identical. The new states satisfy the same filter. No flag restriction or limit on the number of workers or replies is added.
 * **Sending and merging.** `Passed` supplies the source take, target membership and destination put for `Owing.leaves` and `Owing.fresh`. The image is unchanged by the row operations. A successful insertion in the filtered view shows its key was free of earlier mail. `Owing.unput` needs just the final put. `Part.takes` identifies the worker's reply and state from the acting part and the successful takes in `Passed` and `Takes.take`. `Part.take_aside` uses the other LP's part and `Apart` from distinct node ids and slots within each kind. `Carried.due`, the receiver's part and `Blocks.cons` give `Part.puts_row`. It restores this exact row, clears just its debt and preserves all other LPs' parts. `Owing.receive` is its whole-state operation. `Owing.join` and `Owing.add` compose existing filters. `Carried.over` and `Owing.over` recover the serial state when the messages have been merged.
 * **One start.** `Handing.passed` ([Handing.lean](Handing.lean)) and `Switched.passed` ([SwitchTxReady.lean](SwitchTxReady.lean)) say which packet took its blocks along: the only packet with blocks for another LP among the new events, or none. Their premise `away` says that no such packet comes back to its LP (`Shipped.away` in [Ports.lean](../Round/Ports.lean)). A switch moves no blocks if the engine runs without the flag for SACK, or if the port works with credits. The code refuses SACK with credits (`enable_sack` in `executor/src/image.rs`), and `Shipped.lacks` and `lacks_credited` prove that such a switch has no table for blocks.
-* **Starting.** `Owing.start sorted whole` uses a serial state with `local_node = none` and strict payload order of the live host and first-queue tables (`RowsSorted`). Newly enabled tables in `executor/src/image.rs` start empty. A preloaded Rust `SackReplies` is a `BTreeMap<PayloadId, SackReply>`, represented by its entries in increasing key order. The Lean external type stores a list, so the order of a preloaded image must be supplied at the representation boundary. The ownership checks in `validate/sack.rs` permit preloaded live ACKs. They do not force every table to be empty. `Owing.sorted` preserves the order for subsequent rounds. `Owing.unique` follows from equal filters on the same serial state. No additional axiom or validator exclusion is used.
+* **Starting.** `Owing.start sorted whole` uses a serial state with `local_node = none` and strict payload order of the live host and first-queue tables (`RowsSorted`). Newly enabled tables in `executor/src/image.rs` start empty. A preloaded Rust `SackReplies` is a `BTreeMap<PayloadId, SackReply>`, represented by its entries in increasing key order. The Lean external type stores a list, so `SackOrdered` supplies the TCP and switch order at the representation boundary. The validator also compares successive IDs in the Falcon host tables. The ownership checks in `validate/sack.rs` permit preloaded live ACKs. They do not force every table to be empty. `Owing.sorted` preserves the order for subsequent rounds. `Owing.unique` follows from equal filters on the same serial state. No additional axiom or validator exclusion is used.
+
+## Extended ACKs of Falcon
+
+The host keeps the bitmap of an extended ACK separately from TCP replies. The switch uses one map
+for both. A row with zero acknowledged bytes carries the two bitmap words. The TCP validator
+requires a positive length for a TCP reply. The handoff moves the row under the payload ID of
+the packet. The filters in `Owing` remove the row from the serial view until the worker receives it.
+[RowsFalconHost](RowsFalconHost.lean) and [RowsFalconReply](RowsFalconReply.lean) show that an
+unrelated change of the filtered view leaves the endpoints and the PLB operation intact.
+
+At startup the bitmap tables must have strictly increasing payload IDs. The accepted scan
+supplies this for every host. The representation of the shared switch map is the same as for
+TCP. A completed sender and a receiver with a pending ACK may coexist in a worker state.
+
 
 ## What `Part` leaves free
 

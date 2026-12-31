@@ -380,7 +380,7 @@ theorem first_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
       line := joined
       wake := head.2, busy := rfl, departed := rfl, pfc := rfl
       sends := ⟨rows, seq, batch, wires, ?_, fun j _ => ?_, fun r mem => ?_⟩
-      inv := invY, lengths := lengths, options := board
+      inv := invY, lengths := lengths, options := board, bitmaps := rfl
       distinct := by simpa [Born.ids] using distinct
       absent := fun p mem => by obtain ⟨d, inside, rfl⟩ := ids p mem; exact absentX d inside
       enters := fun p mem => by

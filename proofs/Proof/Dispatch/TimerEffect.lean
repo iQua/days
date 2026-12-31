@@ -33,21 +33,54 @@ inductive Swap (host now : Nat) (old : Option ArmedTimer) :
       (carries : (⟨.tcp attempt, child.key.timeNs⟩ : ArmedTimer).carries host child) (later : now < child.key.timeNs) :
       Swap host now old (some ⟨.tcp attempt, child.key.timeNs⟩) old [child]
 
+/-- Only a declared Falcon sender uses the clamped deadline on feedback.
+A paced TCP sender uses the ordinary rule for its replies too. -/
+def OrdinaryTimer (image : SimulationImage (family (Role Kept))) (flow : Nat) : Prop :=
+  ∀ token due, image.tickSenders.lookup flow ≠ some (.falcon token due)
+
+/-- Transfer the old rule one flow at a time, including in mixed images. -/
+theorem OrdinaryTimer.effect {image : SimulationImage (family (Role Kept))}
+    {n : NodeDescriptor} {e : Event} {st : RoleState (family (Role Kept)) n.kind}
+    {r : TransitionResult (family (Role Kept)) n.kind}
+    (ordinary : OrdinaryTimer image (image.packetIdentity e.payload).flow)
+    (host : n.kind = .host) (remote : e.kind = .remoteArrival)
+    (feedback : (image.packetIdentity e.payload).kind = .feedback)
+    (step :
+      let flow := (image.packetIdentity e.payload).flow
+      let old := image.armedTimer n st flow
+      let next := image.armedTimer n r.nextState flow
+      let emitted := r.children.filter fun child => child.kind == .retransmissionTimeout
+      (∀ child ∈ emitted, e.key.timeNs < child.key.timeNs) ∧
+        releasedTcpTimersMatch image n st r.nextState flow (if next.isSome then [] else emitted) = true ∧
+        if old = next ∧ emitted = [] then r.supersededTimer = none
+        else r.supersededTimer = old ∧
+          timerScheduleMatches n.id old next (if next.isSome then emitted else []) = true) :
+    FeedbackTimerEffect image n e st r := by
+  unfold FeedbackTimerEffect
+  dsimp only
+  rw [ite_eq_left ⟨host, remote, feedback⟩]
+  cases found : image.tickSenders.lookup (image.packetIdentity e.payload).flow with
+  | none => exact step
+  | some sender =>
+    cases sender with
+    | falcon token due => exact absurd found (ordinary token due)
+    | bbr => exact step
+
 /-- **A call that swaps the timer of its flow and keeps the others** has the effect that the
     model allows. -/
 theorem Swap.effect {image : SimulationImage (family (Role Kept))} (armed : image.armedTimers = armedTimers)
     {n : NodeDescriptor} {e : Event} {input : RoleState (family (Role Kept)) n.kind}
     {r : TransitionResult (family (Role Kept)) n.kind} (host : n.kind = .host) (remote : e.kind = .remoteArrival)
     (feedback : (image.packetIdentity e.payload).kind = .feedback)
+    (ordinary : OrdinaryTimer image (image.packetIdentity e.payload).flow)
     (others : (besides (image.packetIdentity e.payload).flow (armedAt r.nextState)).Perm
       (besides (image.packetIdentity e.payload).flow (armedAt input)))
     (own : Swap n.id e.key.timeNs ((armedAt input).lookup (image.packetIdentity e.payload).flow)
       ((armedAt r.nextState).lookup (image.packetIdentity e.payload).flow) r.supersededTimer
       (r.children.filter fun child => child.kind == .retransmissionTimeout)) :
     FeedbackTimerEffect image n e input r := by
-  unfold FeedbackTimerEffect
+  apply ordinary.effect host remote feedback
   dsimp only
-  rw [if_pos ⟨host, remote, feedback⟩]
   have old : image.armedTimer n input (image.packetIdentity e.payload).flow =
       (armedAt input).lookup (image.packetIdentity e.payload).flow := by
     unfold SimulationImage.armedTimer; rw [armed]; rfl
@@ -259,7 +292,8 @@ theorem brought_record {image : SimulationImage (family (Role Kept))} {SPRAY : B
     (call : a.kind = .RemoteArrival) (mem : descriptor n ∈ image.nodes) (owner : (descriptor n).id = a.target.val)
     (kindN : (descriptor n).kind = .host) (host : (states x.hosts)[n.state_slot.val]? = some s)
     (brings : recordIn (recordsOf s.pfc) a.payload.val = some hops) :
-    fix.carried a.payload.val a.target.val = (some hops, replyIn (optionsOf s.tcp_receivers) a.payload.val) := by
+    fix.carried a.payload.val a.target.val = ⟨some hops, replyIn (optionsOf s.tcp_receivers) a.payload.val,
+      replyIn (bitmapsOf s.swift_receivers) a.payload.val⟩ := by
   have flying := run.flying there _ pending (.inl (by change kind a.kind = _; rw [call]; rfl)) _ mem owner
   change HostArm.held x (descriptor n) a.payload.val = fix.carried a.payload.val (descriptor n).id at flying
   rw [← owner, ← flying]
@@ -267,7 +301,7 @@ theorem brought_record {image : SimulationImage (family (Role Kept))} {SPRAY : B
   rw [kindN]
   dsimp only
   rw [show (states x.hosts)[(descriptor n).stateSlot]? = some s from host]
-  exact congrArg (·, _) brings
+  exact SideRecords.ext brings rfl rfl
 
 /-- **The effect of feedback on the timers of its host**, from the step of the protocol. The
     state and the event fix the step (`once`), so the result of the call is the one of `plan`. -/
@@ -278,7 +312,7 @@ theorem feedback_effect {image : SimulationImage (family (Role Kept))} {replies 
     {input : RoleState (family (Role Kept)) m.kind} (host : m.kind = .host) (owner : m.id = a.target.val)
     (came : a.kind = .RemoteArrival) {flow : Nat}
     (feedback : (image.packetIdentity a.payload.val).kind = .feedback)
-    (named : (image.packetIdentity a.payload.val).flow = flow)
+    (named : (image.packetIdentity a.payload.val).flow = flow) (ordinary : OrdinaryTimer image flow)
     {R : RoleState (family (Role Kept)) .host} (here : HEq input R) {plan : Plan Kept} {timer : Option ArmedTimer}
     (does : replies .host R a plan timer)
     (others : besides flow (armedIn plan.rest.state.roce_selective plan.rest.state.generators.val) = besides flow (armedAt R))
@@ -294,7 +328,7 @@ theorem feedback_effect {image : SimulationImage (family (Role Kept))} {replies 
   obtain ⟨p, q, busy, marks, _, _, plan', timer', call⟩ := called
   obtain ⟨rfl, rfl⟩ := once does call.does
   obtain rfl := call.result
-  exact Swap.effect armed rfl (by change kind a.kind = _; rw [came]; rfl) feedback (.of_eq others)
+  exact Swap.effect armed rfl (by change kind a.kind = _; rw [came]; rfl) feedback ordinary (.of_eq others)
     (by change Swap id _ _ _ _ _; rw [show id = a.target.val from owner]; exact own seq.val)
 
 /-- **A call that writes one sender of the host** changes the timer of that sender alone, if

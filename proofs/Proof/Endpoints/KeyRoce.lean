@@ -84,6 +84,30 @@ theorem nscc_cmp (a b : nscc.NsccTrafficKey) :
   refine ⟨?_, fun _ _ => trivial⟩
   repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
 
+private theorem loss_cmp (a b : RustEndpoints.days_executor.falcon.FalconRecovery) :
+    RustEndpoints.days_executor.falcon.FalconRecovery.Insts.CoreCmpOrd.cmp a b =
+      ok (compare (lossWord a) (lossWord b)) := by
+  cases a <;> cases b <;> rfl
+
+theorem falcon_config_cmp (a b : RustEndpoints.days_executor.falcon.FalconConfig) :
+    Compares (RustEndpoints.days_executor.falcon.FalconConfig.Insts.CoreCmpOrd.cmp a b)
+      (falconConfigWords a) (falconConfigWords b) := by
+  simp only [Compares, RustEndpoints.days_executor.falcon.FalconConfig.Insts.CoreCmpOrd.cmp, loss_cmp, lift,
+    bind_ok, core.cmp.impls.OrdU64.cmp, core.cmp.impls.OrdU32.cmp, falconConfigWords, List.cons_append,
+    List.nil_append, List.compare_cons_cons, List.compare_nil_nil, Ordering.then_eq, Ordering.then_assoc]
+  refine ⟨?_, fun _ _ => trivial⟩
+  repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
+
+theorem falcon_cmp (a b : falcon.FalconTrafficKey) :
+    Compares (falcon.FalconTrafficKey.Insts.CoreCmpOrd.cmp a b) (falconWords a) (falconWords b) := by
+  have head := swift_cmp a.swift b.swift
+  have tail := falcon_config_cmp a.config b.config
+  simp only [Compares, falcon.FalconTrafficKey.Insts.CoreCmpOrd.cmp, falconWords, head.1, lift, bind_ok,
+    core.cmp.impls.OrdU64.cmp, List.append_assoc, List.cons_append, head.2, List.compare_cons_cons,
+    tail.1, tail.2, Ordering.then_assoc]
+  refine ⟨?_, fun _ _ => trivial⟩
+  repeat' split <;> simp_all only [Ordering.lt_then, Ordering.eq_then, Ordering.gt_then]
+
 private theorem recovery_cmp (a b : RoceRecoveryKey) :
     Compares (RoceRecoveryKey.Insts.CoreCmpOrd.cmp a b) (recoveryWords a) (recoveryWords b) := by
   cases a <;> cases b
@@ -121,6 +145,9 @@ private theorem control_cmp (a b : RoceControlKey) :
   case Nscc.Nscc a b =>
     simpa [Compares, RoceControlKey.Insts.CoreCmpOrd.cmp, controlWords,
       List.compare_cons_cons] using nscc_cmp a b
+  case Falcon.Falcon a b =>
+    simpa [Compares, RoceControlKey.Insts.CoreCmpOrd.cmp, FalconKey.Insts.CoreCmpOrd.cmp, controlWords,
+      List.compare_cons_cons] using falcon_cmp a b
   all_goals
     simp [Compares, RoceControlKey.Insts.CoreCmpOrd.cmp, controlWords,
       RoceControlKey.read_discriminant, List.compare_cons_cons, Nat.compare_eq_ite_lt]
@@ -198,10 +225,39 @@ theorem nscc_eq (a b : nscc.NsccTrafficKey) :
   apply Bool.eq_iff_iff.mpr
   simp
 
+private theorem loss_eq (a b : RustEndpoints.days_executor.falcon.FalconRecovery) :
+    RustEndpoints.days_executor.falcon.FalconRecovery.Insts.CoreCmpPartialEqFalconRecovery.eq a b =
+      ok (decide (a = b)) := by
+  cases a <;> cases b <;>
+    simp [RustEndpoints.days_executor.falcon.FalconRecovery.Insts.CoreCmpPartialEqFalconRecovery.eq,
+      RustEndpoints.days_executor.falcon.FalconRecovery.read_discriminant]
+
+theorem falcon_config_eq (a b : RustEndpoints.days_executor.falcon.FalconConfig) :
+    RustEndpoints.days_executor.falcon.FalconConfig.Insts.CoreCmpPartialEqFalconConfig.eq a b =
+      ok (decide (a = b)) := by
+  cases a
+  cases b
+  simp only [RustEndpoints.days_executor.falcon.FalconConfig.Insts.CoreCmpPartialEqFalconConfig.eq, loss_eq,
+    equalField]
+  congr 1
+  apply Bool.eq_iff_iff.mpr
+  simp [and_left_comm, and_comm]
+
+theorem falcon_eq (a b : falcon.FalconTrafficKey) :
+    falcon.FalconTrafficKey.Insts.CoreCmpPartialEqFalconTrafficKey.eq a b = ok (decide (a = b)) := by
+  cases a
+  cases b
+  simp only [falcon.FalconTrafficKey.Insts.CoreCmpPartialEqFalconTrafficKey.eq, swift_eq, falcon_config_eq,
+    bind_ok, decide_eq_true_eq, equalField]
+  congr 1
+  apply Bool.eq_iff_iff.mpr
+  simp [and_left_comm, and_comm]
+
 private theorem control_eq (a b : RoceControlKey) :
     RoceControlKey.Insts.CoreCmpPartialEqRoceControlKey.eq a b = ok (decide (a = b)) := by
   cases a <;> cases b <;> simp [RoceControlKey.Insts.CoreCmpPartialEqRoceControlKey.eq,
-    RoceControlKey.read_discriminant, dcqcn_eq, swift_eq, hpcc_eq, nscc_eq, lift, core.cmp.impls.PartialEqU8.eq]
+    RoceControlKey.read_discriminant, dcqcn_eq, swift_eq, hpcc_eq, nscc_eq,
+    FalconKey.Insts.CoreCmpPartialEqFalconKey.eq, falcon_eq, lift, core.cmp.impls.PartialEqU8.eq]
 
 private theorem recovery_eq (a b : RoceRecoveryKey) :
     RoceRecoveryKey.Insts.CoreCmpPartialEqRoceRecoveryKey.eq a b = ok (decide (a = b)) := by
@@ -253,8 +309,24 @@ theorem nscc_words (a b : nscc.NsccTrafficKey) : nsccWords a = nsccWords b ↔ a
   cases b
   simp [nsccWords, UScalar.eq_equiv]
 
+theorem falcon_config_words (a b : RustEndpoints.days_executor.falcon.FalconConfig) :
+    falconConfigWords a = falconConfigWords b ↔ a = b := by
+  have loss (a b : RustEndpoints.days_executor.falcon.FalconRecovery) :
+      lossWord a = lossWord b ↔ a = b := by
+    cases a <;> cases b <;> simp [lossWord]
+  cases a
+  cases b
+  simp [falconConfigWords, UScalar.eq_equiv, loss]
+
+theorem falcon_words (a b : falcon.FalconTrafficKey) : falconWords a = falconWords b ↔ a = b := by
+  rw [falconWords, falconWords, ← Std.compare_eq_iff_eq, (swift_cmp _ _).2]
+  cases a
+  cases b
+  simp [swift_words, falcon_config_words, UScalar.eq_equiv]
+
 private theorem control_words (a b : RoceControlKey) : controlWords a = controlWords b ↔ a = b := by
   cases a <;> cases b <;> simp [controlWords, dcqcn_words, swift_words, hpcc_words, nscc_words,
+    falcon_words,
     UScalar.eq_equiv]
 
 private theorem recovery_words (a b : RoceRecoveryKey) :

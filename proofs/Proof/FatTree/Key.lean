@@ -28,12 +28,23 @@ def hpccOf (h : HpccTrafficKey) : Hpcc :=
 def nsccOf (n : nscc.NsccTrafficKey) : Nscc :=
   ⟨n.base_rtt_ns.val, n.target_ns.val, n.qa_threshold_ns.val, n.feedback_priority.val⟩
 
+def falconOf (f : falcon.FalconTrafficKey) : Falcon :=
+  ⟨swiftOf f.swift, f.config.first_fcwnd_q16.val, f.config.first_ncwnd_q16.val,
+    match f.config.recovery with
+      | .Distance => true
+      | .RackTlp => false,
+    f.config.ooo_threshold.val, f.config.rack_factor_q16.val, f.config.tlp_factor_q16.val,
+    f.config.min_tlp_ns.val, f.config.tx_window.val, f.config.rx_window.val, f.config.ar_threshold_q16.val,
+    f.config.ar_rate.val, f.config.ack_timeout_ns.val, f.config.max_timeouts.val, f.config.max_early.val,
+    f.config.rx_packets.val, f.config.rx_bytes.val⟩
+
 def controlOf : RoceControlKey → Control
   | .Dcqcn d => .dcqcn (dcqcnOf d)
   | .LineRate p => .lineRate p.val
   | .Swift s => .swift (swiftOf s)
   | .Hpcc h => .hpcc (hpccOf h)
   | .Nscc n => .nscc (nsccOf n)
+  | .Falcon f => .falcon (falconOf f)
 
 def recoveryOf : RoceRecoveryKey → Recovery
   | .GoBackN => .goBackN

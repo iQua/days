@@ -228,8 +228,9 @@ fn host(h: &HostState) -> String {
         )
     });
     let swift = h.swift_receivers.as_ref().map_or("none".into(), |all| {
+        assert!(all.falcon.is_none());
         format!(
-            "some ⟨slice {}⟩",
+            "some ⟨slice {}, none⟩",
             list(all.receivers.iter(), |r| {
                 assert!(r.last_nack.is_none());
                 row(&[

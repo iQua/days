@@ -18,6 +18,7 @@ mod device_capacity;
 mod device_compaction;
 mod device_credit;
 mod device_event_record;
+mod device_falcon;
 mod device_hpcc;
 #[cfg(any(
     test,
@@ -40,6 +41,9 @@ mod device_spray;
 mod device_stage;
 pub mod ecn_ramp;
 pub mod event;
+pub mod falcon;
+pub mod falcon_cc;
+pub mod falcon_window;
 mod fel;
 pub mod image;
 // `build.rs` and each backend use a part of it.
@@ -171,17 +175,18 @@ pub use image::{
     CREDIT_RETURN_FRAME_BYTES, CollectiveAlgorithm, CollectiveChannelPolicy, CollectiveChunkPolicy,
     CollectivePhase, CollectiveStage, CollectiveStageIdentity, ComputeStage, ConstantGenerator,
     CreditEgressState, CreditIngressState, CreditQueueState, CreditReturnHeader, EcnCodepoint,
-    FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, GeneratorFeedbackState, GeneratorStatus,
-    GeneratorTermination, HostLinkExtra, HostPfcState, HostState, LinkDescriptor, NodeDescriptor,
-    PacketDescriptor, PacketKind, PfcHeader, PfcIngressState, PfcQueueState, RemoteChannel,
-    RendezvousStage, RendezvousTask, RoceAckHeader, RoceCongestionControl, RoceDataHeader,
-    RoceGenerator, RoceNackMark, RoceNackReason, RoceNsccAckHeader, RocePacer, RoceReceiverState,
-    RoceSelectiveNackHeader, RoceTrimmedHeader, SackHost, SackPort, SackReplies, SackReply,
-    ScheduledEmission, SeededCollective, SimulationImage, StageDependencies, StageOperation,
-    StagePredecessors, StageRole, StageStream, SwiftAckHeader, SwiftDataHeader, SwiftGenerator,
-    SwiftHostReceivers, SwiftReceiverState, SwiftRxReservation, SwitchLinkControl,
-    SwitchQueueState, SwitchState, TcpAckHeader, TcpDataHeader, TcpGenerator, TcpReceiveRange,
-    TcpReceiverState, TcpReceivers, TcpSackAckHeader, TcpTimerState, default_propagation_ns,
+    FalconHandle, FalconHost, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState,
+    GeneratorFeedbackState, GeneratorStatus, GeneratorTermination, HostLinkExtra, HostPfcState,
+    HostState, LinkDescriptor, NodeDescriptor, PacketDescriptor, PacketKind, PfcHeader,
+    PfcIngressState, PfcQueueState, RemoteChannel, RendezvousStage, RendezvousTask, RoceAckHeader,
+    RoceCongestionControl, RoceDataHeader, RoceGenerator, RoceNackMark, RoceNackReason,
+    RoceNsccAckHeader, RocePacer, RoceReceiverState, RoceSelectiveNackHeader, RoceTrimmedHeader,
+    SackHost, SackPort, SackReplies, SackReply, ScheduledEmission, SeededCollective,
+    SimulationImage, StageDependencies, StageOperation, StagePredecessors, StageRole, StageStream,
+    SwiftAckHeader, SwiftDataHeader, SwiftGenerator, SwiftHostReceivers, SwiftReceiverState,
+    SwiftRxReservation, SwitchLinkControl, SwitchQueueState, SwitchState, TcpAckHeader,
+    TcpDataHeader, TcpGenerator, TcpReceiveRange, TcpReceiverState, TcpReceivers, TcpSackAckHeader,
+    TcpTimerState, default_propagation_ns,
 };
 pub use mechanism_trace::{
     CollectiveActivationCause, CollectiveProgressRecord, CollectiveStageKind, CollectiveTraceError,

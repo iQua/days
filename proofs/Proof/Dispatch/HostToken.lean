@@ -20,6 +20,7 @@ def timerOf (g : image.FlowGeneratorState) : Option event.PayloadId :=
   | .Roce r => some r.pacing_timer_payload
   | .Hpcc q => some q.pacing_timer_payload
   | .Swift q => some q.pacing_timer_payload
+  | .Falcon h => some h.pacing_timer_payload
   | _ => none
 
 private theorem timer_read {g : image.FlowGeneratorState} {o : Option event.PayloadId} (run : card.token g = ok o) :

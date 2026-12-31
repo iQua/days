@@ -28,12 +28,14 @@ def tokenOf (g : image.FlowGeneratorState) : Option event.PayloadId := match g.k
   | .Roce r => some r.pacing_timer_payload
   | .Hpcc q => some q.pacing_timer_payload
   | .Swift q => some q.pacing_timer_payload
+  | .Falcon h => some h.pacing_timer_payload
   | _ => none
 
 /-- The image has the token of each queue pair, and it is no data packet. -/
 def Tokens (im : Image) : Prop :=
   ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, ∀ p, tokenOf g = some p →
-    ∃ d ∈ im.initial_packets.val, d.id = p ∧ d.flow = g.flow ∧ kindOf d.kind = .rocePacingTimer
+    ∃ d ∈ im.initial_packets.val, d.id = p ∧ d.flow = g.flow ∧ kindOf d.kind = .rocePacingTimer ∧
+      ∀ h, g.kind = .Falcon h → d.kind = .FalconPacingTimer
 
 /-- **The validator found the flow of each sender**, at the host with the sender. -/
 def Sends (im : Image) : Prop :=
@@ -215,11 +217,15 @@ theorem tokens {im : Image} (found : Tokened im) : Tokens im := by
     obtain ⟨q, eq, good⟩ := (RoceProof.token_refines ..).mp check
     cases eq
     simp only [RoceProof.tokenOk, RoceSpec.token, Bool.and_eq_true, decide_eq_true_eq, and_assoc] at good
-    refine ⟨UScalar.eq_of_val_eq good.1, ?_⟩
+    refine ⟨UScalar.eq_of_val_eq good.1, ?_, fun _ is => by cases is⟩
     cases k : d.kind <;> simp [k] at good
     rfl
-  | Hpcc q => simp only [kind] at check; exact timer_token check
-  | Swift q => simp only [kind] at check; exact timer_token check
+  | Hpcc q | Swift q => simp only [kind] at check; exact ⟨(timer_token check).1, (timer_token check).2, fun _ is => by cases is⟩
+  | Falcon h =>
+    simp only [kind] at check
+    refine ⟨(timer_token check).1, (timer_token check).2, fun _ _ => ?_⟩
+    unfold validate.senders.timer_token at check
+    cases k : d.kind <;> simp [kind, k] at check ⊢
   | _ => simp [tokenOf, kind] at token
 
 /-- `new` stores each token, because it is no TCP segment. -/
@@ -233,7 +239,7 @@ theorem token_known {bits : SentBits} {im : Image} {c : Caches} {net : Simulatio
     (h : Imports bits im c net) (tokens : Tokens im) {s : image.HostState} (host : s ∈ im.host_states.val)
     {g : image.FlowGeneratorState} (mem : g ∈ s.generators.val) {p : event.PayloadId} (token : tokenOf g = some p) :
     (net.packetIdentity p.val).kind = .rocePacingTimer ∧ (net.packetIdentity p.val).flow = g.flow.val := by
-  obtain ⟨d, declared, id, flow, kind⟩ := tokens s host g mem p token
+  obtain ⟨d, declared, id, flow, kind, _⟩ := tokens s host g mem p token
   rw [← id, h.packets d (token_imported declared kind), ← flow]
   exact ⟨by rw [originalOf_intact (by rw [kind]; decide)]; exact kind, rfl⟩
 

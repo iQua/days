@@ -292,17 +292,17 @@ theorem after_starts {y : Rust} {slot : Nat} {s1 : image.HostState} {i1 : stage_
     (port : c.port = TcpBurst.portOf (sends s1) y (c.host s1 q last)) :
     let N := row sentBits marks y.tcp_sent_segments net slot (c.host s1 q last)
     let R1 := row sentBits marks1 segs1 net slot s1
-    N.rest.records = R1.rest.records → N.rest.options = R1.rest.options → N.rest = R1.rest.after i1 c := by
-  intro N R1 records options
+    N.rest.records = R1.rest.records → N.rest.options = R1.rest.options → N.rest.bitmaps = R1.rest.bitmaps → N.rest = R1.rest.after i1 c := by
+  intro N R1 records options bitmaps
   have flows : TcpTimeout.sends (c.host s1 q last) = TcpTimeout.sends s1 := sends_same fixed
   have segments : N.rest.segments = c.port.sent.entries := by
     rw [port]
     change y.tcp_sent_segments.entries.filter (fun e => TcpTimeout.sends (c.host s1 q last) e.1) = _
     rw [flows]; rfl
-  have all : N.rest = ⟨erase (c.host s1 q last), marks[slot]?, N.rest.segments, net, N.rest.records, N.rest.options⟩ := rfl
+  have all : N.rest = ⟨erase (c.host s1 q last), marks[slot]?, N.rest.segments, net, N.rest.records, N.rest.options, N.rest.bitmaps⟩ := rfl
   have table : withoutOptions (rescored c.port.boards s1.tcp_receivers) = rescored c.port.boards (withoutOptions s1.tcp_receivers) :=
     withoutOptions_rescored _ _
-  rw [all, mark, segments, records, options]
+  rw [all, mark, segments, records, options, bitmaps]
   unfold erase Board.host
   rw [table]
   rfl

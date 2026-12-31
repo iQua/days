@@ -35,25 +35,8 @@ include c
 theorem home {t : DispatchProof.Tables run.d run.image} (machine : Machine run) (mapped : Mapped run t)
     (arrival' : a.kind = .PacketArrival) {time d} (brought : run.brings a = some (time, d)) (named : d.flow = p.flow) :
     (⟨id, .host, slot⟩ : NodeDescriptor) = p.source := by
-  obtain ⟨x, sync⟩ := c.step.source
-  have live : wire a mark ∈ m.pending := c.step.live
-  have during : run.During x m := sync.valid.2.2.2.2.2.2.2.2.2
-  have arrival : (wire a mark).kind = .packetArrival := by change kind a.kind = _; rw [arrival']; rfl
-  obtain ⟨_, e, there, stored, is⟩ := content_stored during live (.inr arrival)
-  unfold Setting.brings at brought
-  rw [there] at brought
-  have flow : d.flow = e.descriptor.flow := by cases brought; rw [is]
-  obtain ⟨data, head⟩ := (during.begins _ live).source arrival
-  obtain ⟨s₀, g₀, first, at₀, own, _⟩ := c.position.slot
-  obtain ⟨fd, inside, eq, src⟩ := mapped.placed _ c.position.member c.position.host s₀ first g₀ (List.mem_of_getElem? at₀)
-  have known := known_of during stored
-  have kind : ((factsOf e.descriptor).original run.net).kind = .data := by
-    have is := congrArg PacketIdentity.kind (c.listed.packet known)
-    exact is.symm.trans data
-  have path := mapped.head c.listed known kind inside
-    ((eq.trans (own.trans (named.symm.trans flow))).trans (Facts.original_flow run.net (factsOf e.descriptor)).symm)
-  have target : p.source.id = id := src.symm.trans ((Option.some.inj (head.symm.trans path)).symm.trans c.step.owner)
-  exact List.inj_on_of_nodup_map machine.ids c.step.member c.position.member target.symm
+  obtain ⟨_, _, first, at₀, own, _⟩ := c.position.slot
+  exact c.step.source_host machine c.listed mapped c.position.member c.position.host first at₀ arrival' brought (named.trans own.symm)
 
 /-- The source arm cannot manufacture a network copy of this pair.
     Preloaded packets are ruled out by the index. Both kinds of TCP

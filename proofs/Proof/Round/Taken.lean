@@ -17,7 +17,7 @@ variable {m : Mark} {HPCC : Bool} {left : Nat → Prop} {pin : Node → Nat → 
 
 /-! ## The list of replaced timers does not matter -/
 
-theorem live_untimed {r b} (run : live_sack z n = ok (r, b)) : ∃ b', live_sack (untimed z) n = ok (r, b') ∧ ∀ v, b' v = untimed (b v) := by
+theorem live_untimed {r b bit} (run : live_sack z n bit = ok (r, b)) : ∃ b', live_sack (untimed z) n bit = ok (r, b') ∧ ∀ v, b' v = untimed (b v) := by
   unfold live_sack at run ⊢
   obtain ⟨slot, place, run⟩ := bound run
   rw [show scalar.TransitionState.local_state_slot (untimed z) n = _ from place, bind_ok]
@@ -35,15 +35,17 @@ theorem live_untimed {r b} (run : live_sack z n = ok (r, b)) : ∃ b', live_sack
       rw [bad, bind_ok]; exact ⟨_, rfl, fun _ => rfl⟩
     | some p =>
     opens at run
-    obtain ⟨⟨u, back'⟩, lend, run⟩ := bound run
-    rw [lend, bind_ok]
-    cases u with
-    | none =>
-      obtain ⟨_, bad, run⟩ := bound run
-      cases same run
-      opens at bad
-      rw [bad, bind_ok]; exact ⟨_, rfl, fun _ => rfl⟩
-    | some table => cases same run; exact ⟨_, rfl, fun _ => rfl⟩
+    cases bit <;> simp only [Bool.false_eq_true, ite_false, ite_true] at run ⊢
+    all_goals
+      obtain ⟨⟨u, back'⟩, lend, run⟩ := bound run
+      rw [lend, bind_ok]
+      cases u with
+      | none =>
+        obtain ⟨_, bad, run⟩ := bound run
+        cases same run
+        opens at bad
+        rw [bad, bind_ok]; exact ⟨_, rfl, fun _ => rfl⟩
+      | some table => cases same run; exact ⟨_, rfl, fun _ => rfl⟩
   · obtain ⟨⟨s, back⟩, enter, run⟩ := bound run
     rw [show alloc.vec.Vec.index_mut _ (untimed z).switch_states slot = _ from enter, bind_ok]
     opens at run
@@ -63,7 +65,7 @@ theorem live_untimed {r b} (run : live_sack z n = ok (r, b)) : ∃ b', live_sack
       opens at bad
       rw [bad, bind_ok]; exact ⟨_, rfl, fun _ => rfl⟩
 
-theorem take_untimed (run : take_sack z n q = ok (.Ok row, z₁)) : take_sack (untimed z) n q = ok (.Ok row, untimed z₁) := by
+theorem take_untimed {bit} (run : take_sack z n q bit = ok (.Ok row, z₁)) : take_sack (untimed z) n q bit = ok (.Ok row, untimed z₁) := by
   unfold take_sack at run ⊢
   obtain ⟨⟨r, b⟩, live, run⟩ := bound run
   obtain ⟨b', live', eq⟩ := live_untimed live
@@ -81,7 +83,7 @@ theorem take_untimed (run : take_sack z n q = ok (.Ok row, z₁)) : take_sack (u
   rw [found, bind_ok, eq]
 
 theorem put_untimed (run : put_sack z n q row = ok (.Ok (), z₁)) : put_sack (untimed z) n q row = ok (.Ok (), untimed z₁) := by
-  unfold put_sack at run ⊢
+  simp only [put_sack, image.SackReply.is_bitmap, bind_ok] at run ⊢
   obtain ⟨⟨r, b⟩, live, run⟩ := bound run
   obtain ⟨b', live', eq⟩ := live_untimed live
   rw [live', bind_ok]
@@ -104,38 +106,17 @@ theorem Passed.untimed (P : Passed n cs z y) : Passed n cs (untimed z) (untimed 
 /-! ## The new row is on its way -/
 
 /-- A row that is on its way is not in the table of the LP that gets it. So the row of a put is new. -/
-theorem row_fresh (O : Owing R g y) (whole : g.local_node = none) (put : put_sack z₁ t q row = ok (.Ok (), y)) : R.at t q.val = none := by
+theorem row_fresh (O : Owing R g y) (whole : g.local_node = none) (put : put_sack z₁ t q row = ok (.Ok (), y)) : R.table t (HostArm.SackTable.tagged row) q.val = none := by
   obtain ⟨a, back, b, live, insert, rfl⟩ := put_parts put
   have unchanged := (Rowed.live live b).rest
   have slots : z₁.local_node = none := by
     have h : (back (.Ok b)).local_node = none := by rw [O.rest]; exact whole
     rwa [unchanged] at h
-  obtain ⟨u, held⟩ : ∃ u, lessRows (R.at t) u = b := by
-    cases (live_write slots live b).symm with
-    | host kind _ _ here _ =>
-      rw [O.hosts, List.getElem?_mapIdx] at here
-      obtain ⟨s, _, eq⟩ := Option.map_eq_some_iff.mp here
-      exact ⟨hostRows s, by simp only [Owed.at, kind]; rw [← hostRows_less, eq]; rfl⟩
-    | port kind _ here first _ _ =>
-      obtain ⟨s, was⟩ : ∃ s, g.switch_states.val[(home t).val]? = some s :=
-        ⟨_, List.getElem?_eq_getElem (O.size ▸ (List.getElem?_eq_some_iff.mp here).1)⟩
-      obtain ⟨v, eq, mapped⟩ := O.ports _ _ _ was here
-      have aligned := congrArg image.SwitchState.queues eq
-      dsimp only at aligned
-      subst v
-      rw [mapped, List.getElem?_mapIdx] at first
-      obtain ⟨u, _, same'⟩ := Option.map_eq_some_iff.mp first
-      rw [ite_eq_left rfl] at same'
-      exact ⟨portRows u, by simp only [Owed.at, kind]; rw [← portRows_less, same']; rfl⟩
-  have found := (HostArm.SackTable.inserted insert).now
-  rw [← held, less_lookup] at found
-  split at found
-  · assumption
-  · cases found
+  exact O.visible (live_write slots live b).symm q.val (by rw [(HostArm.SackTable.inserted insert).now]; nofun)
 
 /-- **The row of a packet that leaves `n` for `t` is on its way from then on.** -/
-theorem Reported.leaves {g₁ : State} (T : Reported HPCC V g₁ recs y) (O : Owing R g g₁) (whole : g.local_node = none) (take : take_sack z n q = ok (.Ok row, z₁))
-    (put : put_sack z₁ t q row = ok (.Ok (), y)) : R.at t q.val = none ∧ ∃ g₂, Owing (R.set t q.val (some row)) g g₂ ∧ Reported HPCC V g₂ recs z₁ := by
+theorem Reported.leaves {bit} {g₁ : State} (T : Reported HPCC V g₁ recs y) (O : Owing R g g₁) (whole : g.local_node = none) (take : take_sack z n q bit = ok (.Ok row, z₁))
+    (put : put_sack z₁ t q row = ok (.Ok (), y)) : R.table t (HostArm.SackTable.tagged row) q.val = none ∧ ∃ g₂, Owing (R.add t q.val row) g g₂ ∧ Reported HPCC V g₂ recs z₁ := by
   cases HPCC with
   | false =>
     obtain ⟨rfl, bare⟩ := T
@@ -149,13 +130,13 @@ theorem Reported.leaves {g₁ : State} (T : Reported HPCC V g₁ recs y) (O : Ow
 
 open Classical in
 /-- If at most the ACK of event `e` has blocks, then its row is the only one that leaves the table. -/
-theorem Takes.single {e : Raw} (T : Takes n l fs l₁) (once : (fs.map Mail.event).Nodup) (other : ∀ f ∈ fs, f.event ≠ e → HostArm.SackTable.carries f.packet.kind = false)
-    (is : ∀ f ∈ fs, f.event = e → HostArm.SackTable.carries f.packet.kind = true) (mem : e ∈ fs.map Mail.event) :
-    ∃ row, take_sack l n e.payload = ok (.Ok row, l₁) ∧ fs.filterMap Mail.row = [(e.target, e.payload, row)] ∧ ∀ f ∈ fs, f.option = if f.event = e then some row else none := by
+theorem Takes.single {e : Raw} (bit : Bool) (T : Takes n l fs l₁) (once : (fs.map Mail.event).Nodup) (other : ∀ f ∈ fs, f.event ≠ e → HostArm.SackTable.carries f.packet.kind = false)
+    (is : ∀ f ∈ fs, f.event = e → HostArm.SackTable.carries f.packet.kind = true ∧ HostArm.SackTable.bitmap f.packet.kind = bit) (mem : e ∈ fs.map Mail.event) :
+    ∃ row, take_sack l n e.payload bit = ok (.Ok row, l₁) ∧ fs.filterMap Mail.row = [(e.target, e.payload, row)] ∧ ∀ f ∈ fs, f.option = if f.event = e then some row else none := by
   induction T with
   | nil => cases mem
   | @keep l f fs l' plain bare rest ih =>
-    have ne : f.event ≠ e := fun eq => by rw [is f (.head _) eq] at plain; cases plain
+    have ne : f.event ≠ e := fun eq => by rw [(is f (.head _) eq).1] at plain; cases plain
     obtain ⟨row, run, rows, all⟩ := ih (List.nodup_cons.mp once).2 (fun f mem => other f (.tail _ mem)) (fun f mem => is f (.tail _ mem)) ((List.mem_cons.mp mem).resolve_left (Ne.symm ne))
     refine ⟨row, run, by rw [List.filterMap_cons, Mail.row_none bare]; exact rows, fun f' mem => ?_⟩
     rcases List.mem_cons.mp mem with rfl | mem
@@ -165,6 +146,7 @@ theorem Takes.single {e : Raw} (T : Takes n l fs l₁) (once : (fs.map Mail.even
     obtain rfl : f.event = e := by by_contra ne; rw [other f (.head _) ne] at has; cases has
     have away : ∀ f' ∈ fs, f'.event ≠ f.event := fun f' mem eq => (List.nodup_cons.mp once).1 (eq ▸ List.mem_map_of_mem mem)
     obtain ⟨rfl, bare⟩ := rest.plain fun f' mem => other f' (.tail _ mem) (away f' mem)
+    rw [(is f (.head _) rfl).2] at run
     refine ⟨v, run, ?_, fun f' mem => ?_⟩
     · rw [List.filterMap_cons, List.filterMap_eq_nil_iff.mpr fun f' mem => Mail.row_none (bare f' mem)]
       unfold Mail.row; rw [own]; rfl
@@ -190,7 +172,7 @@ theorem Behind.takes (B : Behind HPCC V R g flight recs y) (pass : Passed n cs z
       · exact takes.plain fun f mem => by
           obtain ⟨v, here, eq⟩ := shown mem
           exact eq ▸ plain _ (inside mem).1 (inside mem).2 v here
-      · refine takes.lacking fun q row l₁ take => ?_
+      · refine takes.lacking fun q bit row l₁ take => ?_
         have image : y.image = g.image := by rw [T.alike.image, O.image]
         obtain ⟨z₁, take, _⟩ := (W.part n (image ▸ member)).take_row take
         exact lacks.refuses (W.part n (image ▸ member)).whole take
@@ -199,12 +181,12 @@ theorem Behind.takes (B : Behind HPCC V R g flight recs y) (pass : Passed n cs z
   · have image : z.image = g.image := by
       have := ((Rowed.took take).trans (.put put)).alike.image
       rw [← this, T.alike.image, O.image]
-    obtain ⟨row', took, rows, _⟩ := takes.single (e := e) once (fun f mem ne => by
+    obtain ⟨row', took, rows, _⟩ := takes.single (e := e) (HostArm.SackTable.bitmap v.descriptor.kind) once (fun f mem ne => by
         obtain ⟨v, here, eq⟩ := shown mem
         exact eq ▸ others _ (inside mem).1 (inside mem).2 ne v here) (fun f mem eq => by
         obtain ⟨v', here', eq'⟩ := shown mem
         rw [eq] at here'; cases here.symm.trans here'
-        exact eq' ▸ is) (sends ▸ List.mem_filter.mpr ⟨mem, by simpa using away⟩)
+        rw [← eq']; exact ⟨is, rfl⟩) (sends ▸ List.mem_filter.mpr ⟨mem, by simpa using away⟩)
     obtain ⟨rfl, P⟩ := (W.part n (image ▸ member)).takes take took
     have whole : g.local_node = none := by
       have away : z₁.local_node = none := P.whole

@@ -38,7 +38,7 @@ the coordinator has these processes. Its premises about the code between the loa
 - It has each packet that one of its pending events brings.
 - Each pinned packet is there, equals the packet of the serial engine, and has no path choice.
 - Each message carries a pending arrival and an exact copy of its packet with its path choice. No event is in two messages.
-- "The serial state" in this list is the serial state without what is still in a message: the SACK blocks of a reply, and in a run with HPCC the telemetry records
+- "The serial state" in this list is the serial state without what is still in a message: the SACK blocks or Falcon bitmap of a reply, and in a run with HPCC the telemetry records
   (`Behind`, [Behind.lean](Behind.lean)). When no message is on the way, it is the serial state itself.
 - The records of all workers together are those of the serial engine: the totals, the observed packets, the departures and the arrivals. Each
   worker made the entries of its LPs, in the same order.
@@ -53,7 +53,7 @@ The main theorem joins these parts:
 | For Swift and NSCC, no other LP transmits a packet that waits at a host and starts service there. The departure stamp changes no other copy ([Leaving.lean](Leaving.lean)) | `Shipped.alone`, `Shipped.plain`, `Shipped.selective` |
 | Each of the nine event handlers does on the worker's state what it does on the serial state | `Shipped.agree` |
 | With HPCC, the messages of a round carry exactly the telemetry records that the serial engine has already installed at another LP, and no call of the round reads one of them | `Behind`, `Ferried.mails`, `Settled.unsent` |
-| The messages of a round carry exactly the SACK blocks that the serial engine has already moved to another LP, and no call of the round reads one of them | `Behind`, `Behind.takes`, `Behind.notes`, `Settled.undue` |
+| The messages of a round carry exactly the SACK blocks and Falcon bitmaps that the serial engine has already moved to another LP, and no call of the round reads one of them | `Behind`, `Behind.takes`, `Behind.notes`, `Settled.undue` |
 | One event, one round and one merge keep `Whole` | `Once.turn`, `Whole.round`, `Whole.merge`, `Merged.whole` |
 
 ## Cases
@@ -89,9 +89,11 @@ The main theorem joins these parts:
 
 1. **The serial run is one of the shipped driver on an accepted image** (`Shipped`, `Point`). `accepted_shipped` ([Accepted.lean](Accepted.lean)) proves both from the
    premises of `accepted_run`, the theorem about the serial engine ([Accept](../Accept/ASSUMPTIONS.md)). They include that the serial run returns without an error.
+   `Shipped.proves` says what each handler does from the model states that this run reaches from its start (`Prior`), and this is so for every image. Before Falcon
+   was added, it said so for every model state that agrees with the Rust state (`Synced`). It changed because the proofs of Falcon's steps need the earlier calls of the run.
 2. **Each table that messages add to is in the order of the packets, with one record for a packet** (`clear`, `Clear` in [Behind.lean](Behind.lean)). The searches of the code need this. The
-   tables are those of SACK blocks and, in a run with HPCC, those of telemetry records. `accepted_ahead` ([Ahead.lean](Ahead.lean)) proves it for the telemetry records at the start of a run
-   on an accepted image. For the SACK blocks it is a fact about a type, see the next section. Each round keeps it.
+   tables are those of SACK blocks or Falcon bitmaps and, in a run with HPCC, those of telemetry records. `accepted_ahead` ([Ahead.lean](Ahead.lean)) proves it for the telemetry records at the start of a run
+   on an accepted image. For the SACK blocks it is a fact about the Rust map. For Falcon host tables it follows from `Accepted.bitmap_order`. Each round keeps it.
 3. **The run goes to the stop time of the image** (`full`). A caller that stops it earlier is not covered.
 4. **The workers start with the state of the image** (`P`, `W`, `form`). Each worker has the states, packets and events of its LPs and nothing else.
    `Opening.opens` proves this from what the loader gives to each LP, see the next section.
@@ -104,8 +106,10 @@ The main theorem joins these parts:
    before the horizon, in the order of their keys, and returns without an error (`Turns`). Then each message is merged once, by the worker of its LP
    (`Merged`). `ThreadCode.threads`
    proves `Rounds` for a run of the threads, see [The loop of a worker, and the threads](#the-loop-of-a-worker-and-the-threads).
-8. **Only for a run with Swift** (`pairs`, `SwiftPairs` in [Swifts.lean](Swifts.lean)): both ends of a flow of Swift have a state of Swift, and a timer packet of Swift is the token of no other queue
-   pair. `Accepted.swift_ends` and `Accepted.swift_typed` ([SwiftEnds.lean](../Accept/SwiftEnds.lean), [SenderKinds.lean](../Accept/SenderKinds.lean)) prove it for an accepted image (`swift_pairs`), so `accepted_multicore` does not have this premise.
+8. **For the Swift dispatcher** (`pairs`, `SwiftPairs` in [Swifts.lean](Swifts.lean)) each Swift flow has Swift state
+   at both ends. Each Falcon flow reaches a Falcon receiver. Each pacing token belongs to a generator of the
+   corresponding kind. [`swift_pairs`](Multicore.lean) derives these facts and the startup conditions for the
+   Falcon handlers from the accepted image and loader.
 
 ## Premises at the start of a run
 
@@ -131,6 +135,24 @@ There is no premise on the number of packets. A packet store takes at most 2^30 
 
 In a run with spraying, the proof also needs that a packet in transmission has its arrival among the events of the image (`Arriving`). This is not a premise: the validator refuses a completion
 without the arrival of its packet, and `arrives` ([Opens.lean](Opens.lean)) proves it for each accepted image.
+
+### Falcon at a cut
+
+The source pins the pacing token. The second pass of the loader reads the flow targets and pins each
+ACK token at the receiver ([Setup/Ack.lean](Setup/Ack.lean) and [Setup/Timers.lean](Setup/Timers.lean)).
+These tokens stay at their owners even when no such timer is armed. The handler choice for the
+destination follows from the receiver table. `falcon_targets` obtains the row both for a generator
+and for a saved packet.
+
+The old `SackOrdered` condition covers the TCP host tables and the shared switch tables. At a host
+the Falcon bitmap table is separate. `Accepted.bitmap_order` proves its order from the validator.
+`accepted_clear` uses the two facts to start the filters on the mail.
+
+`Shipped.initial_prior` derives an empty prefix at startup. `Shipped.steps` and `Shipped.course` carry
+the prefix up to the next horizon. The induction in `Shipped.multicore` uses it to justify the next
+serial calls, even if the run began from a saved image. `accepted_multicore` and `accepted_threads`
+supply the base case. The caller supplies no earlier protocol history for these results.
+
 
 ## The serial engine
 
@@ -217,24 +239,24 @@ The first LP on the return route is that host. HPCC excludes selective tables at
 A worker always runs the variant for ports that trim, mark at departure or carry SACK, and the serial engine runs it only if the image has such a port (`TRIM`). Without such a port both variants give the same (`Calls.lower`). That the
 image has none then is `Shipped.untuned`, and `Shipped.unsacked` for SACK, from the validator.
 
-A worker calls the handlers of Swift only if the store of its LP has a table of Swift, while the serial engine calls them for each event of a run with Swift. These are the additional premises of
+A worker calls the Swift dispatcher only when its LP has a Swift table. The serial engine uses it throughout a run with Swift or Falcon. These are the additional premises of
 [Local/SwiftCall.lean](../Local/SwiftCall.lean), for the four handlers of a host that Swift changes:
 
 | Handler | Premise of the theorem in `Local` | Where it comes from |
 |---|---|---|
-| all four | a host whose worker has no table of Swift has no sender and no receiver of Swift | `Formed.idle` and `Backed.without` |
-| start of a transmission | such a host sends no packet of Swift | `Shipped.plain`, premise 8 |
+| all four | a host whose worker has no table of Swift has no Swift or Falcon endpoint | `Formed.idle` and `Backed.without` |
+| start of a transmission | such a host sends no Swift or Falcon packet | `Shipped.plain`, premise 8 |
 | | nobody transmits a packet that waits at a host | `Shipped.alone` |
 | pacing timer | the packet has no path choice yet, with PLB | `Shipped.unsent_swift` |
-| pacing timer | such a host has no queue pair with a timer packet of Swift | `Shipped.typed`, premise 8 |
-| timeout | the host has the sender of the packet's flow | `swift_timeout_sends`, from the serial call |
+| pacing timer | such a host has no queue pair with a Swift or Falcon pacing token | `Shipped.typed`, premise 8 |
+| timeout | the host has the sender of the packet's flow | `swift_timeout_sends` or `falcon_timeout_sends` from the serial call |
 
 In a run with HPCC, `Shipped.agree_hpcc` ([Hpccs.lean](Hpccs.lean)) uses the one theorem `call_hpcc` for all handlers. It has the premises of the first table, and these:
 
 | Handler | Premise of the theorem in `Local` | Where it comes from |
 |---|---|---|
 | all nine | the worker's state is a part of the serial state without the records in the messages | `During`, from `Behind` |
-| all nine | the run has no spraying, no Swift and no selective repeat | `Shipped.single`, from the validator |
+| all nine | the run has no spraying, no Swift or Falcon and no selective repeat | `Shipped.single`, from the validator |
 | all nine | the call reads no record that is still in a message | `Settled.unsent` |
 | pacing timer, timeout | the host has the sender of the packet's flow | `paced_sends`, `hpcc_timeout_sends`, from the serial call |
 

@@ -62,21 +62,25 @@ inductive Source where
   | tcp (mss suffix ack : Nat) (outstanding resident : Bool)
   | roce (mtu unacked reply : Nat) (outstanding resident : Bool)
   | hpcc (mtu unacked intWire reply : Nat) (outstanding resident : Bool)
+  | falcon (mtu total reply : Nat) (outstanding resident : Bool)
   deriving Repr
 
 /-- `executable` includes a restartable source. The TCP suffix is the
 largest retransmittable segment after trimming acknowledged bytes.
 A TCP reply may carry fewer than the maximum four SACK blocks (RFC 2018 §3).
-For RoCE, unacknowledged bytes include unsent bytes. -/
+For RoCE, unacknowledged bytes include unsent bytes. A Falcon sender can repeat any packet of its
+flow, and an extended ACK is longer than an ACK. -/
 def offers (s : Source) (executable reply : Bool) (bytes : Nat) : Bool :=
   match s, reply with
   | .constant packet, false => executable && decide (bytes ≤ packet)
   | .roce packet rest .., false => executable && decide (bytes ≤ packet ∧ bytes ≤ rest)
   | .hpcc packet rest intWire .., false =>
       executable && decide (bytes ≤ min (min packet rest + intWire) (2 ^ 64 - 1))
+  | .falcon packet total .., false => executable && decide (bytes ≤ packet ∧ bytes ≤ total)
   | .tcp mss suffix _ issued _, false =>
       (executable && decide (bytes ≤ mss)) || (issued && decide (bytes ≤ suffix))
-  | .tcp _ _ ack issued resident, true =>
+  | .tcp _ _ ack issued resident, true
+  | .falcon _ _ ack issued resident, true =>
       (executable || issued || resident) && decide (bytes ≤ ack)
   | .roce _ _ ack issued resident, true
   | .hpcc _ _ _ ack issued resident, true =>

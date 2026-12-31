@@ -12,7 +12,7 @@ namespace RoundProof
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live DispatchProof LocalProof
 open DispatchProof.Assembly
-open DispatchProof.SwitchArm (packets)
+open DispatchProof.SwitchArm (packets dated)
 open DispatchProof.Start hiding State
 open Model
 
@@ -41,6 +41,15 @@ theorem now_at {net : image.SimulationImage} {x : State} (still : HostArm.Still 
   exact ⟨h, rfl, (Option.some.inj gens).symm, (Option.some.inj replies).symm⟩
 
 section
+/-- The target of every Falcon flow has a receiver. The witness may come
+from a sender or from an initial packet, including a saved reply. -/
+def FalconTargets (net : image.SimulationImage) : Prop :=
+  ∀ flow, ((∃ s ∈ net.host_states.val, ∃ g ∈ s.generators.val,
+      g.flow = flow ∧ (HostArm.fixedOf g).2.isFalcon = true) ∨
+    ∃ q ∈ net.initial_packets.val, q.flow = flow ∧ SwitchArm.falconPacket q.kind = true) →
+  ∃ f ∈ net.flows.val, f.id = flow ∧ ∃ d ∈ net.nodes.val, d.id = f.target ∧
+    ∃ s, net.host_states.val[d.state_slot.val]? = some s ∧ (HostArm.receiversOf s).falcon ≠ []
+
 variable (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f) (member : n ∈ s.before.image.nodes.val) (owner : n.id = s.parent.target)
 include E T member owner
 
@@ -105,7 +114,7 @@ theorem Shipped.selective (host : n.kind = .Host) (due : s.parent.kind = .TxRead
   have now : r.facts.identity s.called q = some (SwitchArm.factsOf e.descriptor) :=
     SwitchArm.identity_whole stored (by change (SwitchArm.factsOf e.descriptor).kind ≠ _; rw [kind]; decide)
   have known : r.values.identity q = some (SwitchArm.factsOf e.descriptor) :=
-    identified_iff.mpr ⟨during.known _ _ now, (during.fits _ _ now).imp And.left _root_.id⟩
+    during.known _ _ now
   obtain ⟨fd, mem, flow, d, inside, target, enabled⟩ := E.acknowledgments e.descriptor.flow (by
     rcases during.fits _ _ now with ⟨_, ⟨p, mem, same⟩, _⟩ | fresh
     · have whole := SwitchArm.original_eq_of_not_data (by rw [same, kind]; decide :
@@ -125,7 +134,7 @@ theorem Shipped.selective (host : n.kind = .Host) (due : s.parent.kind = .TxRead
   exact descriptor_injective eq ▸ enabled
 
 /-- **A packet that leaves a host without Swift is not one of Swift.** `SwiftEnds` says that both ends of a flow of Swift have a state of Swift. -/
-theorem Shipped.plain (first : First r) (ended : HostArm.SwiftEnds r.net) (host : n.kind = .Host) (due : s.parent.kind = .TxReady) (without : Without n s.before)
+theorem Shipped.no_swift (first : First r) (ended : HostArm.SwiftEnds r.net) (host : n.kind = .Host) (due : s.parent.kind = .TxReady) (without : Without n s.before)
     {q : event.PayloadId} (leaves : serves s.called n q.val ≠ 0) {e : StoreSpec.Entry image.PacketDescriptor} (stored : SwitchArm.packets s.called q.val = some e) :
     dated e.descriptor.kind = false := by
   have start := E.leaving T member owner first host due leaves
@@ -139,7 +148,7 @@ theorem Shipped.plain (first : First r) (ended : HostArm.SwiftEnds r.net) (host 
     change HostArm.kindOf e.descriptor.kind ≠ _
     cases kind : e.descriptor.kind <;> rw [kind] at swift <;> first | (cases swift; done) | nofun
   have known : r.values.identity q.val = some (SwitchArm.factsOf e.descriptor) :=
-    identified_iff.mpr ⟨during.known _ _ now, (during.fits _ _ now).imp And.left _root_.id⟩
+    during.known _ _ now
   -- Its flow has a state of Swift at both ends.
   have swifted : Edges.Swifted r.net e.descriptor.flow := by
     rcases during.fits _ _ now with ⟨_, ⟨q, mem, same⟩, _⟩ | fits
@@ -165,7 +174,7 @@ theorem Shipped.plain (first : First r) (ended : HostArm.SwiftEnds r.net) (host 
     obtain rfl := named inside ((congrArg UScalar.val id).trans own.symm)
     obtain ⟨h, here, gens, _⟩ := now_at still first
     obtain ⟨g, mem, same⟩ := List.mem_map.mp (gens ▸ List.mem_map_of_mem (f := HostArm.fixedOf) mem₀)
-    have none' := (without h here).2 g mem
+    have none' := (without.1 h here).2 g mem
     have same := congrArg Prod.snd same
     unfold HostArm.fixedOf at same
     cases is : g.kind <;> simp only [is, kind, reduceCtorEq] at same
@@ -173,11 +182,56 @@ theorem Shipped.plain (first : First r) (ended : HostArm.SwiftEnds r.net) (host 
   · obtain ⟨d, inside, id, _, s₀, first, some'⟩ := target
     obtain rfl := named inside ((congrArg UScalar.val id).trans own.symm)
     obtain ⟨h, here, _, replies⟩ := now_at still first
-    have none' := (without h here).1
-    have same := congrArg Prod.snd replies
+    have none' := (without.1 h here).1
+    have same := congrArg (fun x => x.2.1) replies
     unfold HostArm.Receivers.fixed at same
+    dsimp only at same
     rw [none'] at same
     exact some' (List.map_eq_nil_iff.mp same)
+
+/-- Every departure that writes a Falcon reply header is at the receiver.
+This includes a duplicate acknowledged after sender completion. -/
+theorem Shipped.plain (first : First r) (ended : HostArm.SwiftEnds r.net) (targets : FalconTargets r.net)
+    (host : n.kind = .Host) (due : s.parent.kind = .TxReady) (without : Without n s.before)
+    {q : event.PayloadId} (leaves : serves s.called n q.val ≠ 0) {e : StoreSpec.Entry image.PacketDescriptor}
+    (stored : SwitchArm.packets s.called q.val = some e) : departureStamp e.descriptor.kind = false := by
+  have no := E.no_swift T member owner first ended host due without leaves stored
+  by_contra on
+  obtain ⟨kind, ack⟩ : (SwitchArm.factsOf e.descriptor).kind = .feedback ∧
+      (SwitchArm.factsOf e.descriptor).falcon = true := by
+    change HostArm.kindOf e.descriptor.kind = _ ∧ SwitchArm.falconPacket e.descriptor.kind = _
+    cases eq : e.descriptor.kind <;> rw [eq] at no on <;> first | exact ⟨rfl, rfl⟩ | (cases no; done) | exact (on rfl).elim
+  have start := E.leaving T member owner first host due leaves
+  have during := during_of T.after
+  have now : r.facts.identity s.called q.val = some (SwitchArm.factsOf e.descriptor) :=
+    SwitchArm.identity_whole stored (by change (SwitchArm.factsOf e.descriptor).kind ≠ _; rw [kind]; decide)
+  have known : r.values.identity q.val = some (SwitchArm.factsOf e.descriptor) :=
+    during.known _ _ now
+  obtain ⟨fd, mem, flow, d, inside, target, s₀, here, active⟩ := targets e.descriptor.flow (by
+    rcases during.fits _ _ now with ⟨_, ⟨p, mem, same⟩, _⟩ | fresh
+    · have whole := SwitchArm.original_eq_of_not_data (by rw [same, kind]; decide :
+          ((SwitchArm.factsOf p).original r.net).kind ≠ .data)
+      rw [whole] at same
+      exact .inr ⟨p, mem, congrArg SwitchArm.Facts.flow same, (congrArg SwitchArm.Facts.falcon same).trans ack⟩
+    · have reply := ((E.shared.remoteArrival.sized _).1 fresh).2.2
+      simp only [kind] at reply
+      rcases reply.1 with ⟨s, ini, g, gen, key, _, tag⟩ | ⟨p, ini, key, _, tag⟩
+      · exact .inl ⟨s, ini, g, gen, key, tag.trans ack⟩
+      · exact .inr ⟨p, ini, key, tag.trans ack⟩)
+  have is := E.shared.listed.packet known
+  have back : (r.image.packetIdentity q.val).kind = .feedback := by rw [is]; exact kind
+  have origin := Wiring.origin E.shared.mapped.tabled E.shared.mapped.decoded (p := q.val) (f := fd)
+    (by rwa [deref_val]) (by rw [is, flow]; rfl) (by rw [back]; rfl)
+  rw [← E.shared.mapped.course, start, ite_eq_right (by rw [back]; decide)] at origin
+  have own := (Option.some.inj origin).trans (congrArg UScalar.val target.symm)
+  obtain rfl := descriptor_injective (List.inj_on_of_nodup_map E.machine.ids
+    (E.declared T.sync member) (E.shared.declared d inside) own)
+  obtain ⟨h, present, _, replies⟩ := now_at (still_of T.sync) here
+  have eq := congrArg (fun x => x.2.2) replies
+  unfold HostArm.Receivers.fixed at eq
+  dsimp only at eq
+  rw [(without.2 h present).1] at eq
+  exact active (List.map_eq_nil_iff.mp eq)
 
 end
 

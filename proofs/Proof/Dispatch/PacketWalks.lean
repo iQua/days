@@ -720,6 +720,7 @@ theorem least_fixed {g : image.FlowGeneratorState} {least : U64} (run : validate
   case Tcp q => cases same run; simp [fixedOf, is, Transport.least]
   case Roce q => simpa [fixedOf, is, Transport.least] using (plain run).le
   case Swift q => simpa [fixedOf, is, Transport.least] using (plain run).le
+  case Falcon h => simpa [fixedOf, is, Transport.least] using (plain run).le
   case Hpcc q =>
     obtain ⟨lo, eq, run⟩ := bound run
     cases same run
@@ -835,7 +836,9 @@ theorem walks_of (one : Edges.Single im) (notes : n.Notes note) (reads : Noting 
     (first : validate.packets.check compute owned frame way note im.links.deref im.flows.deref im.initial_packets.deref
       c o f w a = ok (.Ok (), b))
     (second : validate.packets.senders hops reply data note im.links.deref im.flows.deref im.host_states.deref im.spray.isSome p r d b =
-      ok (.Ok (), last)) :
+      ok (.Ok (), last))
+    (held : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Idle g →
+      (fixedOf g).2.isFalcon = true → Edges.AckOwed im g.flow → data.call d g.flow = ok true) :
     Walks n last im := by
   generalize on : im.spray.isSome = spread at second
   have packets := packets_run first
@@ -977,7 +980,10 @@ theorem walks_of (one : Edges.Single im) (notes : n.Notes note) (reads : Noting 
     obtain rfl : live = true := by
       rcases cause with ⟨u, inU, g', inG', own', busy'⟩ | ⟨q, mem, own', kind⟩
       · cases one u inU g' inG' t inT g inG (own'.trans own.symm)
-        exact busy busy'
+        by_cases done : Idle g
+        · have owing := busy'.resolve_left (not_not.mpr done)
+          exact resident (by rw [(flow_known flow).2, ← own]; exact held t inT g inG done owing.1 owing.2)
+        · exact busy done
       · exact resident (by rw [(flow_known flow).2, ← own']; exact reads.resident q mem kind)
     have tail := (forth.later notes).trans later
     have id := (flow_known flow).2

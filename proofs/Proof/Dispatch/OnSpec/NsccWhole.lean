@@ -74,7 +74,8 @@ theorem whole_on_spec [Ord M] (a : Admissible HPCC SPRAY SWIFT im) (checks : Che
     (valid.passed start o) start inner Start.first_whole
   have linking := valid.linking watching
   have mapped := Start.Decoding.mapped (l := Start.first HPCC SPRAY TRIM c d sides im x log) inner valid.toPassed.placed
-  refine FollowsSpec.whole (follow (swift := SWIFT) valid.toPassed valid.bound checks.toHostsStart rfl rfl rfl rfl machine
+  refine FollowsSpec.whole (follow (swift := SWIFT) (by
+    rintro rfl; obtain ⟨rfl, a⟩ := a; exact a.sources) valid.toPassed valid.bound checks.toHostsStart rfl rfl rfl rfl machine
     Start.Launch.listed mapped start init exec ?_ position on early initial) ?_
   · cases SWIFT with
     | false =>
@@ -83,7 +84,7 @@ theorem whole_on_spec [Ord M] (a : Admissible HPCC SPRAY SWIFT im) (checks : Che
     | true =>
       obtain ⟨rfl, a⟩ := a
       have arms := a.arms start o ops ledger walks options short linking channels staging machine
-      exact Assembly.through machine (arms.proves before) exec
+      exact Assembly.Guarded.through (arms.proves before) init exec
   · cases SWIFT with
     | false => exact run_on_spec a checks start o init exec
     | true => obtain ⟨rfl, a⟩ := a; exact swift_run_on_spec a checks start o init exec

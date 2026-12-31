@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec.NsccHost
+import Proof.Dispatch.OnSpec.NsccFalcon
 
 /-! # NSCC in the presence of Swift receivers -/
 
@@ -43,7 +43,7 @@ variable (c : AtCall run p m u h id slot a mark input res)
 include c
 
 theorem withSwift (remote : a.kind = .RemoteArrival)
-    (does : swiftReplies run.values.content run.values.carried .host input a plan timer)
+    (does : arrivalsOf run .host input a plan timer)
     (loc : Located p ⟨id, .host, slot⟩ plan.rest.state.generators.val) :
     MovedTo run p u h id slot a plan.rest plan.waiting := by
   obtain ⟨packet, _, does⟩ := does
@@ -61,7 +61,7 @@ theorem withSwift (remote : a.kind = .RemoteArrival)
       (.inr ∘ .inr ∘ .inr) d) loc
   have rest : hostReplies false run.values.content run.values.carried .host input a plan timer →
       MovedTo run p u h id slot a plan.rest plan.waiting := fun d => c.replies remote d loc
-  cases kind : packet.kind <;> rw [kind] at does <;> first | exact data does | exact pairs does | exact rest does
+  cases kind : packet.kind <;> rw [kind] at does <;> first | exact data does | exact pairs does | exact rest does | exact c.falcon_replies does loc
 
 theorem swift {t : DispatchProof.Tables run.d run.image} (machine : Machine run) (mapped : Mapped run t)
     (covers : AllFound input.privateState.rest) (on : selectiveOn run.net = true)
@@ -71,6 +71,8 @@ theorem swift {t : DispatchProof.Tables run.d run.image} (machine : Machine run)
   cases arm with
   | HostTxReady => exact c.wakes stamped_writes preserves_swift on early call
   | HostRetransmissionTimeout =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · exact c.falcon_alarm call
     rcases call with ⟨_, call⟩ | ⟨_, pr, q, busy, marks, _, _, plan, call⟩
     · exact c.alarms (.inr call)
     · exact c.follows (.joins call.joins (by rw [call.result, call.wires]; rfl)) (queued_follows call) (c.tcpTimeout call.does)
@@ -78,6 +80,10 @@ theorem swift {t : DispatchProof.Tables run.d run.image} (machine : Machine run)
     obtain ⟨⟨pr, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     exact c.follows (.joins call.joins (by rw [call.result, call.wires]; rfl)) (answered_follows call) (c.withSwift call.remote call.does)
   | HostPacingTimer =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
+      · exact c.falcon_alarm call
+      · exact c.follows (.joins call.joins (by rw [call.result, call.wires]; rfl)) (queued_follows call) fun _ => c.falcon_ack call.does
     rcases call with ⟨_, call⟩ | ⟨_, pr, q, busy, marks, _, _, plan, call⟩
     · exact c.alarms (.inl call)
     · refine c.follows (.joins call.joins (by rw [call.result, call.wires]; rfl)) (queued_follows call) fun loc => ?_

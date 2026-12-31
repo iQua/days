@@ -1,7 +1,7 @@
 import Proof.Local.RowsPause
 import Proof.Dispatch.SwitchDrop
 
-/-! # A dropped switch arrival consumes its own SACK reply at port zero -/
+/-! # A dropped switch arrival consumes its own reply row at port zero -/
 
 namespace LocalProof.Rows
 open Aeneas Aeneas.Std Result RustTime DispatchProof
@@ -30,10 +30,10 @@ set_option maxHeartbeats 900000 in
       (drop_arrival HPCC S g i c p) (drop_arrival HPCC S k i c p) := by
   rintro ⟨_, x⟩ run ⟨⟨⟩, rfl⟩
   unfold drop_arrival at run ⊢
-  obtain ⟨⟨kind, acks⟩, copied, run⟩ := bound run
+  obtain ⟨acks, copied, run⟩ := bound run
   rw [copied, bind_ok]
-  have next {u v : State} (E : Owing R u v) (go : dropRest HPCC S u i c { p with kind := kind } = ok (.Ok (), x)) :=
-    drop_rest (HPCC := HPCC) (S := S) (i := i) (c := c) (p := { p with kind := kind }) E _ go ⟨(), rfl⟩
+  have next {u v : State} (E : Owing R u v) (go : dropRest HPCC S u i c p = ok (.Ok (), x)) :=
+    drop_rest (HPCC := HPCC) (S := S) (i := i) (c := c) (p := p) E _ go ⟨(), rfl⟩
   cases acks with
   | false => exact next O run
   | true =>

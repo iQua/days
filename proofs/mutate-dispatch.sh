@@ -188,10 +188,12 @@ mutate timers-taken executor/src/scalar.rs Into.take \
 # The serial dispatcher transfers a crossing ACK's option immediately.
 mutate sack-no-handoff executor/src/scalar/sack.rs SackTable.forwarded \
   '            if let Ok(next) = target {
-                let row = self.take_sack(node, id)?;' \
+                let bitmap = matches!(packet.kind, PacketKind::FalconExtendedAck(_));
+                let row = self.take_sack(node, packet.id, bitmap)?;' \
   '            if let Ok(next) = target {
                 if *next != node.id { return Ok(()); }
-                let row = self.take_sack(node, id)?;' 'Unknown identifier `r`'
+                let bitmap = matches!(packet.kind, PacketKind::FalconExtendedAck(_));
+                let row = self.take_sack(node, packet.id, bitmap)?;' 'Tactic `rewrite` failed'
 # A constant source injects the packet that arrives.
 mutate spray-arrival executor/src/scalar/host.rs Arrival.constant_stored \
   '        let next = self.constant_departure(node, parent, packet, position, children)?;
@@ -216,11 +218,11 @@ mutate pause-pending executor/src/scalar/card.rs HostAsk.ask_spec \
 # The wake-up for a sender names the token of this sender.
 mutate card-token executor/src/scalar/card.rs HostToken.ask_at \
   '        Some(Choice::Sender { place, .. }) => token(&generators[place]),' \
-  '        Some(Choice::Sender { place: _, .. }) => token(&generators[0]),' ''
+  '        Some(Choice::Sender { place: _, .. }) => token(&generators[0]),' ''\''change'\'' tactic failed'
 # A host wakes after a service only if somebody may send next.
 mutate host-control executor/src/scalar/host.rs HostComplete.effect \
   '        Ok(choice.is_some())' \
-  '        Ok(true)' ''
+  '        Ok(true)' 'Application type mismatch'
 # The records of a completion have the CE bit of the packet.
 mutate host-departure-mark executor/src/scalar/host.rs HostComplete.effect \
   '        record::departure(self, node, packet, parent.key)' \
@@ -256,7 +258,7 @@ mutate timeout-stale executor/src/scalar/host/timeout.rs RoceTimeout.roce_rung \
 # A Swift timeout belongs to the pair that its token names.
 mutate timeout-token executor/src/scalar/host/timeout.rs SwiftTimeout.swift_rung \
   '
-            || sender.pacing_timer_payload != parent.payload' '' ''
+            || sender.pacing_timer_payload != parent.payload' '' 'Tactic `rewrite` failed'
 # An HPCC timeout arms the next one.
 mutate timeout-rearm executor/src/scalar/host/timeout.rs HpccTimeout.hpcc_rung \
   '        let (deadline, tick_ns) = hpcc::timeout(generator, &mut sender, flow, now, stop_time_ns)?;
@@ -295,11 +297,11 @@ mutate timers-kept executor/src/scalar.rs Routed.takes \
 # A drain timer goes to the receiver and not to a sender.
 mutate swift-drain-route executor/src/scalar.rs SwiftRoutes.swift_drain \
   'return self.host_swift_drain_timer(node, parent, packet, children);' \
-  'return self.host_pair_tick(node, parent, packet.flow, children);' ''
+  'return self.host_pair_tick(node, parent, packet.flow, children);' 'Type mismatch'
 # The time stamp of Swift adds the CE bit of the packet table to the record.
 mutate swift-stamp-mark executor/src/scalar/host.rs SwiftStamp.stamp_left \
   '                observed.ecn_marked |= ecn;' \
-  '                observed.ecn_marked = ecn;' ''
+  '                observed.ecn_marked = ecn;' 'Application type mismatch'
 # Each hop has the delay of its own link.
 mutate hop-walk executor/src/validate/route.rs Covered.walk_notes \
   '        let link = link_at(links, path[step]).expect("route links were resolved before validation");' \
@@ -310,11 +312,11 @@ mutate switch-ready-record executor/src/scalar/switch.rs SwitchLeave.arm_served 
         if TRIM_OR_DEPARTURE' \
   '        self.observe_service(node, parent, queue_slot, &packet, pfc_transition, row)?;
         record::departure(self, node.id, packet, parent.key)?;
-        if TRIM_OR_DEPARTURE' ''
+        if TRIM_OR_DEPARTURE' 'Application type mismatch'
 # The SACK blocks of an acknowledgment go to the next LP with the packet.
 mutate sack-forward executor/src/scalar/switch.rs SwitchLeave.arm_served \
-  'if TRIM_OR_DEPARTURE && matches!(packet.kind, PacketKind::TcpSackAck(_)) {' \
-  'if TRIM_OR_DEPARTURE && matches!(packet.kind, PacketKind::TcpAck(_)) {' 'Application type mismatch'
+  'if TRIM_OR_DEPARTURE && sack::carries_option(packet.kind) {' \
+  'if TRIM_OR_DEPARTURE && matches!(packet.kind, PacketKind::TcpAck(_)) {' '`simp` made no progress'
 # A port that trims marks only data at departure.
 mutate departure-control executor/src/scalar/switch.rs SwitchLeave.arm_served \
   'if queue.trim_state().is_none() || packet.kind.is_data() {' \
@@ -351,7 +353,7 @@ mutate spray-choice-packet executor/src/scalar.rs Injection.injected \
             value: choice,' \
   '        runtime.packets.insert(SprayPacketEntry {
             payload: PayloadId(0),
-            value: choice,' ''
+            value: choice,' 'Application type mismatch'
 # A segment of a TCP sender gets a path for its own id.
 mutate spray-tcp-segment executor/src/scalar/host.rs TcpSend.segment \
   '            self.spray_commit_injection(packet.flow, packet.id, now_ns)?;' \
@@ -389,7 +391,7 @@ mutate sack-start executor/src/scalar/host.rs TcpSend.begun \
   'if now == 0 { sack::Input::Start } else { sack::Input::Expiry })?.plan' 'Application type mismatch'
 # The round robin state moves on when a packet leaves a port with credits.
 mutate switch-credit-round executor/src/scalar/switch.rs SwitchCreditArm.credited_took \
-  '                queue.scheduler = updated;' '                let _ = updated;' ''
+  '                queue.scheduler = updated;' '                let _ = updated;' 'Application type mismatch'
 # Use the trimming rule to decide whether a NACK blames this path (dispatch_moves).
 mutate trim-blame executor/src/scalar/host.rs OnSpec.SprayCalls.host_remote_arrival_maybe_selective \
   'if SPRAY && self.image.trim_config().is_some() {' \
@@ -428,7 +430,7 @@ mutate switch-rank-rate executor/src/scalar/switch.rs SwitchGate.place_joins \
   'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.propagation_ns)),' ''
 # An idle port with a paused class does not wake for a packet of that class.
 mutate switch-pause-held executor/src/scalar/switch.rs SwitchWeighed.weighed_at \
-  '                    sets: Some(&pfc.paused_by_controller),' '                    sets: None::<&[BTreeSet<NodeId>; 8]>,' ''
+  '                    sets: Some(&pfc.paused_by_controller),' '                    sets: None::<&[BTreeSet<NodeId>; 8]>,' 'Application type mismatch'
 # A port with PFC finds the incoming link of a sprayed packet on the path of that packet.
 mutate switch-spray-ingress executor/src/scalar/switch.rs SwitchWeighed.weighed_at \
   'pfc_in::<HPCC>(&queue.pfc).is_some() {
@@ -490,19 +492,19 @@ mutate record-plain executor/src/scalar/host.rs FeedbackArrival.feedback_does \
 # The time stamp goes into the packet that starts service.
 mutate swift-stamp-packet executor/src/scalar/host.rs SwiftReady.swift_ready_routes \
   '        let in_service = state.in_service;' \
-  '        let in_service = state.queue.front().copied();' ''
+  '        let in_service = state.queue.front().copied();' 'Tactic `rewrite` failed'
 # The sender that the card has chosen builds the packet.
 mutate card-place executor/src/scalar/host/pair.rs HostFrame.placement \
   '        let generator = &mut state.generators[place];' \
-  '        let generator = &mut state.generators[0];' ''
+  '        let generator = &mut state.generators[0];' 'Application type mismatch'
 # A queue pair injects its new packet, not the one that the wake-up names.
 mutate spray-pair executor/src/scalar/host/pair.rs HostFrame.frame_left \
   '            self.spray_commit_injection(data.flow, data.id, now)?;' \
-  '            self.spray_commit_injection(data.flow, parent.payload, now)?;' ''
+  '            self.spray_commit_injection(data.flow, parent.payload, now)?;' 'unsolved goals'
 # A queue pair records the packet that it sends.
 mutate record-pair executor/src/scalar/host/pair.rs HostFrame.frame_left \
   '        record::sourced(self, node.id, data)' \
-  '        record::sourced(self, node.id, PacketDescriptor { ecn_marked: true, ..data })' ''
+  '        record::sourced(self, node.id, PacketDescriptor { ecn_marked: true, ..data })' 'Type mismatch'
 # The class of a flow's replies is below 8.
 mutate reply-class executor/src/validate/flows.rs TableChecks.flows_classed \
   '    if flow.feedback_priority > 7 {' '    if flow.feedback_priority > 8 {' ''
@@ -690,10 +692,10 @@ mutate record-tcp-data executor/src/scalar/host.rs TcpData.tcp_received \
   '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
         self.send_reply::<SPRAY>(node, parent, &ack, echoed, ready, children)?;' \
   '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
-        self.send_reply::<SPRAY>(node, parent, &ack, echoed, ready, children)?;' ''
+        self.send_reply::<SPRAY>(node, parent, &ack, echoed, ready, children)?;' 'invalid projection'
 # The stages at a TCP receiver count the bytes that the frontier passed.
 mutate tcp-stage-bytes executor/src/scalar/host.rs TcpData.tcp_received \
-  '                    advance: advanced,' '                    advance: packet.size_bytes,' ''
+  '                    advance: advanced,' '                    advance: packet.size_bytes,' 'Type mismatch'
 # The timer that an acknowledgment replaces at a SACK sender is withdrawn.
 mutate sack-timer executor/src/scalar/host.rs SackCalled.sack_called \
   '            self.superseded_timers.push(timer);' \
@@ -703,7 +705,7 @@ mutate swift-feedback-token executor/src/scalar/host.rs SwiftFeedback.swift_hear
   '                token,
                 out.tick_ns,' \
   '                packet.id,
-                out.tick_ns,' ''
+                out.tick_ns,' 'Application type mismatch'
 # The timer that a selective ACK replaces is withdrawn.
 mutate selective-timer executor/src/scalar/host.rs SelectiveFeedback.heard_settled \
   '        self.supersede(node.id, token, outcome.timers.superseded_ns);' \
@@ -776,7 +778,7 @@ mutate record-selective-data executor/src/scalar/host.rs SelectiveData.selective
         if let Some(record) = record {' 'invalid projection'
 # The drain timer of a receiver names its token and is a pacing timer.
 mutate swift-drain-token executor/src/scalar/host.rs SwiftData.swift_data_does \
-  'payload: out.drain_token,' 'payload: packet.id,' ''
+  'payload: out.drain_token,' 'payload: packet.id,' 'Application type mismatch'
 # The drain timer is a pacing event.
 mutate swift-drain-kind executor/src/scalar/host.rs SwiftDrain.drain_does \
   '        let tick = ChildEmission {
@@ -784,7 +786,7 @@ mutate swift-drain-kind executor/src/scalar/host.rs SwiftDrain.drain_does \
             kind: EventKind::PacingTimer,' \
   '        let tick = ChildEmission {
             target: node.id,
-            kind: EventKind::TxReady,' ''
+            kind: EventKind::TxReady,' 'Type mismatch'
 # The header of a cut packet is no delivery.
 mutate header-delivered executor/src/scalar/host.rs HeaderArrival.header_does \
   'packet, ArrivalDisposition::Trimmed)?;' \
@@ -806,4 +808,36 @@ mutate first-step executor/src/validate/placement.rs StartSpray.Offered \
         if leaves(' \
   '    let mut step = 1;
     while step < path.len() {
-        if leaves(' ''
+        if leaves(' 'unsolved goals'
+# A saved deadline may move forward only as far as the next pending time.
+mutate falcon-late-deadline executor/src/validate/falcon.rs FalconDeadline.checked \
+  '&& (due_ns == timer_ns || timer_ns <= first_ns)' \
+  '&& (due_ns == timer_ns || first_ns <= timer_ns)' 'Application type mismatch'
+# A pending reply still needs a reverse path when there are no more sends.
+mutate falcon-finished-reply executor/src/validate/packets.rs PacketWalks.sent_of \
+  'let live = live || caused || data(flow.id);' \
+  'let live = live || caused || (data(flow.id) && live);' 'Application type mismatch'
+# An extended ACK owns its bitmap under the new packet number.
+mutate falcon-wrong-reply-id executor/src/scalar/host/falcon.rs FalconAnswerCall.falcon_answer_call \
+  'self.put_sack(node, answer.packet.id, row)?;' \
+  'self.put_sack(node, parent.payload, row)?;' 'Type mismatch'
+# Pass the PLB event the actual number of packets acknowledged.
+mutate falcon-plb-count executor/src/scalar/host/falcon.rs FalconReplyCall.falcon_reply_call \
+  'packets_acked: event.packets_acked,' \
+  'packets_acked: 0,' 'Type mismatch'
+# The driver must retire the superseded timeout at the time the sender returned.
+mutate falcon-old-timeout executor/src/scalar/host/falcon.rs FalconReplyCall.falcon_reply_call \
+  'self.supersede(node.id, out.token, out.superseded_ns);' \
+  'self.supersede(node.id, out.token, None);' 'Application type mismatch'
+# Complete the pair with the last packet's byte count.
+# Not run in batch 41: two other new errors at this theorem ran.
+mutate falcon-completion executor/src/scalar/host/falcon.rs FalconReplyCall.falcon_reply_call \
+  '            out.last_bytes,
+            &mut causes,' \
+  '            out.total_bytes,
+            &mut causes,' ''
+# The timeout handler accounts for a stale event when it pops it.
+mutate falcon-stale-timeout executor/src/scalar/host/falcon.rs FalconExpiry.falcon_expiry_rung \
+  '            self.retire_stale_timeout(parent);
+            return Ok(());' \
+  '            return Ok(());' 'Application type mismatch'

@@ -1,10 +1,12 @@
 import Proof.Dispatch.Complete
 import Proof.Dispatch.SwiftOpen
+import Proof.Dispatch.StartAttempts
+import Proof.Dispatch.OnSpec.FalconOrdinary
 
 /-! # A run of the shipped Scalar engine with Swift
 
 `first_swift_run` is `first_run` for an image with Swift. The driver uses the dispatcher of Swift
-(`image_has_swift`). The image may also have RoCE, TCP, constant sources and collectives, all
+(`image_has_swift`). The image may also have Falcon, RoCE, TCP, constant sources and collectives, all
 five disciplines, PFC, credits, packet trimming and a spray plan with labelled flows (PLB). It has no HPCC. The bodies of the nine arms are
 `swiftBodies`, and F1 to F5 hold for the run as for a run without Swift. -/
 
@@ -29,6 +31,12 @@ structure SwiftApproved (SPRAY : Bool) (im : Image) : Prop extends Screened fals
   sided : HostArm.OneSided im
   /-- The packet of each drain timer is in the image. -/
   drained : Drained im
+  /-- Each Falcon timer token belongs to its declared endpoint. -/
+  acked : Acked im
+  pacing : OnSpec.Falcon.Pacing im
+  sources : OnSpec.FalconSources im
+  /-- Sender shape, coverage, timer and host rows when Falcon is in use. -/
+  boot : OnSpec.Falcon.Active im → OnSpec.Falcon.Boot im
 
 variable {SPRAY TRIM : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
   {log : List (Visit HeapT M State)} {mode : scalar.ObservationMode}
@@ -45,6 +53,25 @@ theorem Relays.relayed {l : Launch HeapT M A Y} (relays : Relays l.im) : HostArm
   change EventProof.role e.kind = _
   rw [this]; rfl
 
+theorem SwiftApproved.falcon (p : SwiftApproved SPRAY im) (start : Starts im mode x)
+    {t : Tables d (first false SPRAY TRIM c d sides im x log).setting.image}
+    (o : Driven (first false SPRAY TRIM c d sides im x log).setting t)
+    (options : Optioned TRIM im) (m : Machine (first false SPRAY TRIM c d sides im x log).setting) :
+    FalconReady (first false SPRAY TRIM c d sides im x log).setting := by
+  let l := first false SPRAY TRIM c d sides im x log
+  by_cases has : OnSpec.Falcon.Active im
+  swap
+  · exact OnSpec.Falcon.ordinary_ready has p.pacing p.sources ⟨_, start⟩ p.toPassed.single
+  have boot := p.boot has
+  have inner := p.toScreened.decoding start o
+  have accepted := Passed.accepted (l := l) p.toPassed start first_whole p.toPassed.single
+  have rows : OnSpec.Falcon.Premises l.setting :=
+    ⟨m, Launch.listed, ⟨t, Decoding.mapped (l := l) inner p.toPassed.placed⟩, rfl, rfl,
+      rfl, rfl, rfl, ⟨_, start⟩, accepted.one, p.bound, boot.hosts, p.separatePackets, p.sources⟩
+  have B := Passed.attempts (l := l) (p.toScreened.passed start o) start inner first_whole boot.checked
+  exact OnSpec.Falcon.ready_of rows B (Launch.falcon_pins (l := l) start p.tokens) p.pacing
+    accepted.small boot.limit (OnSpec.Falcon.Standing.initial rows B boot options.cutting.own)
+
 /-- **The premises of the nine arms** of a run with Swift. -/
 theorem SwiftApproved.arms (p : SwiftApproved SPRAY im) (start : Starts im mode x)
     {t : Tables d (first false SPRAY TRIM c d sides im x log).setting.image}
@@ -58,13 +85,18 @@ theorem SwiftApproved.arms (p : SwiftApproved SPRAY im) (start : Starts im mode 
   { p.toScreened.shared start o ledger walks options short linking channels staging m with
     enters := Into.enters_swift ops
     hpcc := rfl
+    stop := rfl
+    acks := Passed.ack_tokens (l := first false SPRAY TRIM c d sides im x log) p.toPassed start p.acked first_whole fun stage => stage.still
+    falcon := p.falcon start o options m
+    pins := Launch.falcon_pins (l := first false SPRAY TRIM c d sides im x log) start p.tokens
     tokens := fun q token => by
       obtain ⟨u, loaded, kind⟩ := Launch.swift_loaded (l := first false SPRAY TRIM c d sides im x log) start rfl p.unpaced q token
       refine ⟨u, loaded, ?_⟩
-      rcases kind with kind | kind | kind
-      · exact .inr (.inr (.inl kind))
+      rcases kind with kind | kind | kind | kind
+      · exact .inr (.inr (.inl (.inl kind)))
       · exact .inl kind
       · exact .inr (.inl kind)
+      · exact .inr (.inr (.inr kind))
     drains := Passed.drain_tokens (l := first false SPRAY TRIM c d sides im x log) p.toPassed start p.drained first_whole fun stage => stage.still
     relayed := Relays.relayed (l := first false SPRAY TRIM c d sides im x log) p.relays
     steers := p.steers }
@@ -96,7 +128,7 @@ theorem first_swift_run (p : SwiftApproved SPRAY im) (start : Starts im mode x)
   obtain ⟨init, whole⟩ := Passed.whole (l := first false SPRAY TRIM c d sides im x log) passed start inner first_whole
     (options.cutting.along (l := first false SPRAY TRIM c d sides im x log) p.moded p.spraying p.toPassed start) p.once p.toScreened.steers options.choosing.mix p.paced p.flowing
     (Passed.ported (l := first false SPRAY TRIM c d sides im x log) passed start inner first_whole options.choosing linking channels) fallback startup calls memory
-  obtain ⟨lawful, frames, after, run⟩ := (p.arms start o ops ledger walks options short linking channels staging machine).assembled whole
+  obtain ⟨lawful, frames, after, run⟩ := (p.arms start o ops ledger walks options short linking channels staging machine).assembled init whole
   exact ⟨_, init, lawful, frames, after, run, Passed.recorded (l := first false SPRAY TRIM c d sides im x log) p.toPassed start first_whole init run⟩
 
 end DispatchProof.Start

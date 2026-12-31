@@ -48,8 +48,32 @@ pub struct SackReply {
     pub ranges: [crate::sack::Range; 4],
 }
 
+impl SackReply {
+    /// The row beside an extended ACK of Falcon: the two words of its bitmap. A TCP ACK answers at
+    /// least one byte, so zero bytes tell the two apart.
+    pub fn of_bitmap(bitmap: [u64; 2]) -> Self {
+        let none = crate::sack::Range { start: 0, end: 0 };
+        let words = crate::sack::Range {
+            start: bitmap[0],
+            end: bitmap[1],
+        };
+        Self {
+            acknowledged_bytes: 0,
+            ranges: [words, none, none, none],
+        }
+    }
+
+    pub fn is_bitmap(&self) -> bool {
+        self.acknowledged_bytes == 0
+    }
+
+    pub fn bitmap(&self) -> [u64; 2] {
+        [self.ranges[0].start, self.ranges[0].end]
+    }
+}
+
 pub type SackReplies = BTreeMap<PayloadId, SackReply>;
-/// Only reverse-path ports of a SACK flow own a block table. Keep independent
+/// Only reverse-path ports of a SACK or Falcon flow own a table of rows. Keep independent
 /// queue mechanisms in the same box so the ordinary port keeps its size.
 #[derive(Clone, Default, Debug, Eq, PartialEq)]
 pub struct SackPort {
@@ -176,9 +200,20 @@ impl fmt::Debug for TcpReceivers {
 
 /// Target-owned Swift queue-pair receivers in canonical `FlowId` order, boxed behind a single
 /// pointer so non-Swift hosts pay 8 bytes and zero allocations.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SwiftHostReceivers {
     pub receivers: Box<[SwiftReceiverState]>,
+    /// The ends of Falcon flows on this host, or `None` on a host without one.
+    pub falcon: Option<Box<FalconHost>>,
+}
+
+/// The ends of Falcon flows on one host. Each belongs to this host alone.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FalconHost {
+    pub senders: BTreeMap<FlowId, crate::falcon::FalconSender>,
+    pub receivers: BTreeMap<FlowId, crate::falcon::FalconReceiver>,
+    /// The bitmaps of the extended ACKs that this host holds.
+    pub live: SackReplies,
 }
 
 /// Host-owned semantic state.
@@ -211,8 +246,8 @@ pub struct HostState {
     /// RoCE sender or receiver, or `None` otherwise (8 B, zero allocation when unused).
     pub roce_selective: Option<Box<crate::HostSelectiveRoceState>>,
     /// Target-owned Swift queue-pair receivers in canonical `FlowId` order, or `None` on a host
-    /// that receives no Swift flow (8 B, zero allocation when unused). `validate` refuses `Some`
-    /// of an empty slice.
+    /// that receives no Swift flow (8 B, zero allocation when unused). A host with Falcon flows
+    /// has its ends here too. `validate` refuses `Some` of an empty slice without them.
     pub swift_receivers: Option<Box<SwiftHostReceivers>>,
     /// Host egress state for PFC (`[link.pfc] host_links`), hop-by-hop credits or the card that
     /// serves RoCE senders. A host with none of them pays for the 8-byte pointer only.
@@ -226,6 +261,24 @@ pub struct HostState {
 }
 
 impl HostState {
+    /// The Falcon ends of this host.
+    pub fn falcon(&self) -> Option<&FalconHost> {
+        match &self.swift_receivers {
+            Some(swift) => swift.falcon.as_deref(),
+            None => None,
+        }
+    }
+
+    pub fn falcon_mut(&mut self) -> Option<&mut FalconHost> {
+        match &mut self.swift_receivers {
+            Some(swift) => match &mut swift.falcon {
+                Some(falcon) => Some(falcon),
+                None => None,
+            },
+            None => None,
+        }
+    }
+
     /// The stage record of the generator at `position`, or `None` for an ungated generator.
     pub fn stage(&self, position: usize) -> Option<CollectiveStage> {
         self.stages.get(position).copied().flatten()
@@ -432,7 +485,12 @@ impl fmt::Debug for HostState {
         }
         // Omit absent Swift receivers to preserve the frozen image bytes.
         if let Some(swift) = &self.swift_receivers {
-            debug.field("swift_receivers", &swift.receivers);
+            if !swift.receivers.is_empty() || swift.falcon.is_none() {
+                debug.field("swift_receivers", &swift.receivers);
+            }
+            if let Some(falcon) = &swift.falcon {
+                debug.field("falcon", falcon);
+            }
         }
         // Omitting the absent host-link PFC state preserves every image byte without it.
         if let Some(pfc) = &self.pfc {
@@ -1034,7 +1092,10 @@ impl FlowDescriptor {
             | PacketKind::SwiftNack(_)
             | PacketKind::SwiftResourceNack(_)
             | PacketKind::HpccAck(_)
-            | PacketKind::HpccNack(_) => self.feedback_priority,
+            | PacketKind::HpccNack(_)
+            | PacketKind::FalconAck(_)
+            | PacketKind::FalconExtendedAck(_)
+            | PacketKind::FalconNack(_) => self.feedback_priority,
             _ => self.priority,
         }
     }
@@ -1411,6 +1472,21 @@ pub enum FlowGeneratorKind {
     Roce(RoceGenerator) = 4,
     Swift(SwiftGenerator) = 5,
     Hpcc(HpccGenerator) = 6,
+    Falcon(FalconHandle) = 7,
+}
+
+/// The place of a Falcon sender among the generators of its host. Its state is in [`FalconHost`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FalconHandle {
+    pub mtu_bytes: u64,
+    pub total_bytes: u64,
+    /// Stable zero-byte token of the sender's pacing timer and retransmission timeout
+    /// (`PacketKind::FalconPacingTimer`).
+    pub pacing_timer_payload: PayloadId,
+    /// When the sender's one pending retransmission timeout comes.
+    pub timer_ns: Option<u64>,
+    pub pacer_armed: bool,
 }
 
 /// Source-owned Swift delay-based congestion controller and Go-Back-N sender state (200 B).
@@ -1985,6 +2061,18 @@ pub enum PacketKind {
     RoceNsccAck(RoceNsccAckHeader) = 26,
     /// TCP cumulative ACK with selective acknowledgment blocks.
     TcpSackAck(TcpSackAckHeader) = 27,
+    /// Falcon data packet with its number, the bits AR and ER, and the departure time `T1`.
+    FalconData(crate::falcon::FalconDataHeader) = 28,
+    /// Falcon ACK. The first word of a Falcon reply is a `falcon::reply_word`.
+    FalconAck(SwiftAckHeader) = 29,
+    /// Falcon extended ACK. Its bitmap travels in a table beside it ([`SackReply::of_bitmap`]).
+    FalconExtendedAck(SwiftAckHeader) = 30,
+    /// Falcon NACK of a packet that found no place in the receive buffer.
+    FalconNack(SwiftAckHeader) = 31,
+    /// Source-local zero-byte token of a Falcon sender's tick and timeout.
+    FalconPacingTimer = 32,
+    /// Target-local zero-byte token of a Falcon receiver's coalesced ACK.
+    FalconAckTimer = 33,
 }
 
 impl PartialEq for PacketKind {
@@ -1997,7 +2085,9 @@ impl PartialEq for PacketKind {
             | (Self::StageNotify, Self::StageNotify)
             | (Self::SwiftPacingTimer, Self::SwiftPacingTimer)
             | (Self::SwiftDrainTimer, Self::SwiftDrainTimer)
-            | (Self::HpccPacingTimer, Self::HpccPacingTimer) => true,
+            | (Self::HpccPacingTimer, Self::HpccPacingTimer)
+            | (Self::FalconPacingTimer, Self::FalconPacingTimer)
+            | (Self::FalconAckTimer, Self::FalconAckTimer) => true,
             (Self::TcpData(a), Self::TcpData(b)) => a == b,
             (Self::TcpAck(a), Self::TcpAck(b)) => a == b,
             (Self::Pfc(a), Self::Pfc(b)) => a == b,
@@ -2012,7 +2102,11 @@ impl PartialEq for PacketKind {
             (Self::SwiftData(a), Self::SwiftData(b)) => a == b,
             (Self::SwiftAck(a), Self::SwiftAck(b))
             | (Self::SwiftNack(a), Self::SwiftNack(b))
-            | (Self::SwiftResourceNack(a), Self::SwiftResourceNack(b)) => a == b,
+            | (Self::SwiftResourceNack(a), Self::SwiftResourceNack(b))
+            | (Self::FalconAck(a), Self::FalconAck(b))
+            | (Self::FalconExtendedAck(a), Self::FalconExtendedAck(b))
+            | (Self::FalconNack(a), Self::FalconNack(b)) => a == b,
+            (Self::FalconData(a), Self::FalconData(b)) => a == b,
             (Self::HpccData(a), Self::HpccData(b)) => a == b,
             (Self::RoceTrimmed(a), Self::RoceTrimmed(b)) => a == b,
             (Self::RoceNsccAck(a), Self::RoceNsccAck(b)) => a == b,
@@ -2038,6 +2132,7 @@ impl PacketKind {
                 | Self::RoceData(_)
                 | Self::SwiftData(_)
                 | Self::HpccData(_)
+                | Self::FalconData(_)
         )
     }
 
@@ -2067,6 +2162,9 @@ impl PacketKind {
                 | Self::HpccNack(_)
                 | Self::RoceNsccAck(_)
                 | Self::TcpSackAck(_)
+                | Self::FalconAck(_)
+                | Self::FalconExtendedAck(_)
+                | Self::FalconNack(_)
         )
     }
 
@@ -2088,6 +2186,9 @@ impl PacketKind {
                 | Self::SwiftAck(_)
                 | Self::SwiftNack(_)
                 | Self::SwiftResourceNack(_)
+                | Self::FalconAck(_)
+                | Self::FalconExtendedAck(_)
+                | Self::FalconNack(_)
         )
     }
 
@@ -2100,6 +2201,8 @@ impl PacketKind {
                 | Self::SwiftPacingTimer
                 | Self::SwiftDrainTimer
                 | Self::HpccPacingTimer
+                | Self::FalconPacingTimer
+                | Self::FalconAckTimer
         )
     }
 
@@ -2131,6 +2234,12 @@ impl PacketKind {
             Self::RoceTrimmed(_) => 25,
             Self::RoceNsccAck(_) => 26,
             Self::TcpSackAck(_) => 27,
+            Self::FalconData(_) => 28,
+            Self::FalconAck(_) => 29,
+            Self::FalconExtendedAck(_) => 30,
+            Self::FalconNack(_) => 31,
+            Self::FalconPacingTimer => 32,
+            Self::FalconAckTimer => 33,
         }
     }
 }
@@ -2373,6 +2482,40 @@ impl SimulationImage {
                 table.receivers.entry(id).or_default();
             }
         }
+        self.open_reply_rows(id)
+    }
+
+    /// Set up one Falcon flow whose generator, receiving token and reverse routes are known.
+    pub fn enable_falcon(
+        &mut self,
+        id: FlowId,
+        sender: crate::falcon::FalconSender,
+        receiver: crate::falcon::FalconReceiver,
+    ) -> Result<(), &'static str> {
+        let flow = self.flows.get(id.0 as usize).ok_or("unknown Falcon flow")?;
+        let (source, target) = (flow.source, flow.target);
+        self.falcon_host(source)?.senders.insert(id, sender);
+        self.falcon_host(target)?.receivers.insert(id, receiver);
+        self.open_reply_rows(id)
+    }
+
+    fn falcon_host(&mut self, node: NodeId) -> Result<&mut FalconHost, &'static str> {
+        let host = self
+            .nodes
+            .get(node.0 as usize)
+            .filter(|n| n.kind == NodeKind::Host)
+            .and_then(|n| self.host_states.get_mut(n.state_slot as usize))
+            .ok_or("missing Falcon endpoint")?;
+        Ok(host
+            .swift_receivers
+            .get_or_insert_default()
+            .falcon
+            .get_or_insert_default())
+    }
+
+    /// Every switch port that a reply of the flow can pass gets a table for the rows beside it.
+    fn open_reply_rows(&mut self, id: FlowId) -> Result<(), &'static str> {
+        let flow = &self.flows[id.0 as usize];
         for &link in self.link_union(flow, true).as_ref() {
             let node = self
                 .links
@@ -2431,6 +2574,32 @@ impl SimulationImage {
             i += 1;
         }
         false
+    }
+
+    /// Whether a reply can have a row beside it, see [`SackPort::live`].
+    pub(crate) fn has_reply_rows(&self) -> bool {
+        self.has_sack() || self.has_falcon()
+    }
+
+    pub fn has_falcon(&self) -> bool {
+        let mut i = 0;
+        while i < self.host_states.len() {
+            if self.host_states[i].falcon().is_some() {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    pub fn falcon_sender(&self, flow: FlowId) -> Option<&crate::falcon::FalconSender> {
+        let descriptor = self.flows.get(flow.0 as usize)?;
+        let node = self.nodes.get(descriptor.source.0 as usize)?;
+        self.host_states
+            .get(node.state_slot as usize)?
+            .falcon()?
+            .senders
+            .get(&flow)
     }
 
     pub fn sack_sender(&self, flow: FlowId) -> Option<&crate::sack::SackSender> {

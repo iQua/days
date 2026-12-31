@@ -151,7 +151,7 @@ theorem Backed.chosen (R : Rowed s.before k) (host : n.kind = .Host) : LocalProo
     · rw [show (home n).val = n.state_slot.val by simp [home], at₀] at none'
       have none' : h₀.roce_selective = none := by simpa using none'
       rw [none'] at eq
-      simpa [HostArm.recorded] using eq.symm
+      simpa [HostArm.recorded, reblock] using eq.symm
 
 omit T member in
 /-- A flow starts at a host if and only if this host has its sender in the image. -/
@@ -342,7 +342,7 @@ theorem Shipped.unchosen (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f
 
 /-- **What step 3 needs of a step in a run with spraying**, from the state of the run and from what the worker's store shows. -/
 theorem Shipped.steering (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f) (member : n ∈ s.before.image.nodes.val)
-    (owner : n.id = s.parent.target) (R : Rowed s.before k) (P : Part n k l) (form : Formed SWIFT n l)
+    (owner : n.id = s.parent.target) (R : Rowed s.before k) (P : Part n k l) (_form : Formed SWIFT n l)
     (idle : s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) :
     Steering n s k l := by
   have table' : packets k = packets s.before := by rw [R.rest]
@@ -352,24 +352,15 @@ theorem Shipped.steering (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f
   have exact' : ∀ {q y}, packets l q = some y → y.resident.transmitters = 0 → ∃ x, packets s.before q = some x ∧ x.descriptor = y.descriptor := fun {q y} here zero => by
     obtain ⟨x, there, C⟩ := (P.held q).copy y here
     exact ⟨x, table' ▸ there, (C.exact zero).1⟩
-  have table : ∀ A, n.kind = .Switch → Ready n A (k, l) := fun A switch p y here _ =>
-    (Decided.part P (by simp [show packets l p = _ from here])).mp (form.routed switch p y here)
-  refine ⟨fun _ p y here read => ?_, fun _ switch => table _ switch, fun kind' y here control' => ?_, fun kind' y here => ⟨net ▸ E.densely T.sync, fun pair => ?_⟩, fun kind' host _ y here => ?_⟩
-  · rcases read with switch | ⟨_, waits, z, there, zero⟩
-    · exact table nothing.has switch p y here (.inl switch)
-    · cases there.symm.trans here
-      obtain ⟨x, at', eq⟩ := exact' here zero
-      cases h : n.kind with
-      | Switch => exact table nothing.has h p y here (.inl h)
-      | Host =>
-        cases on : r.SPRAY with
-        | false =>
-          intro sprays'
-          simp [net, HostArm.sprays, (E.sprayless T on).2] at sprays'
-        | true =>
-          show Decided k.image k.spray p y.descriptor
-          rw [← eq, net, choices]
-          exact E.lined T.sync on member (R.alike.lines n ▸ Part.lined P (.inl waits)) at'
+  have current : ∀ A, Ready n A (k, l) := by
+    intro A p y here _ _ _ recorded
+    obtain ⟨x, there, _⟩ := (P.held p).copy y here
+    rw [choices] at recorded
+    rw [table'] at there
+    have gone : (packets s.before p).map _ = none := ((during_of T.sync).spent p recorded).2
+    rw [there] at gone
+    cases gone
+  refine ⟨fun _ => current _, fun _ _ => current _, fun kind' y here control' => ?_, fun kind' y here => ⟨net ▸ E.densely T.sync, fun pair => ?_⟩, fun kind' host _ y here => ?_⟩
   · obtain ⟨x, at', eq⟩ := exact' here (idle (.inl kind') y here)
     rw [choices]
     exact E.plainly T.sync at' (eq ▸ control')

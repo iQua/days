@@ -498,18 +498,21 @@ def SafeHorizonRound
       CompleteCanonicalExchange image afterDrain finish ∧
       PostExchangeStart image finish
 
-/--
-Evidence for an event excluded from the live prefix. The responsible event is earlier
-feedback to the same host. The removed event carries that sender's armed timer
-(`commit` in `executor/src/scalar/tcp.rs`, `supersede` in `executor/src/scalar/host.rs`).
--/
+/-- Evidence for an event excluded from the live prefix. The historical
+name is retained for `SafeHorizonRound.omitted_seed`. With no tick senders
+the parent must be feedback. Otherwise a host transmission may also retire
+its own arm, with the same checks as at dispatch. -/
 def SupersededByFeedback (image : SimulationImage State) (parent stale : Event) : Prop :=
-  parent.kind = .remoteArrival ∧ (image.packetIdentity parent.payload).kind = .feedback ∧
-    parent.key < stale.key ∧
+  let feedback := parent.kind = .remoteArrival ∧
+    (image.packetIdentity parent.payload).kind = .feedback ∧ parent.key < stale.key ∧
     ∃ node ∈ image.nodes, node.id = parent.target ∧ node.kind = .host ∧
       ∃ sender timer, image.armedTimer node sender
           (image.packetIdentity parent.payload).flow = some timer ∧
         timer.carries parent.target stale
+  if image.tickSenders.isEmpty then feedback else feedback ∨
+    (parent.key < stale.key ∧ ∃ node ∈ image.nodes, ∃ sender result timer,
+      TickTimerEffect image node parent sender result ∧
+      result.supersededTimer = some timer ∧ timer.carries parent.target stale)
 
 private def CancellationHistory (image : SimulationImage State)
     (start finish : RoundState State) (drained : List Event) : Prop :=
@@ -542,16 +545,31 @@ private theorem LocalRoundStep.cancellationHistory
   intro stale hmem
   obtain ⟨_, timer, hrequest, hcarrier⟩ := cancelledTimer_spec (Option.mem_toList.mp hmem)
   have hvalid := happly.2.2.2.2.2.2.1
-  have heffect := hvalid.1
+  have hearlier := hvalid.2.2 stale hmem
+  refine ⟨event, by simp, ?_⟩
+  suffices reply : FeedbackTimerEffect image node event (start.machine.localState node) result →
+      SupersededByFeedback image event stale by
+    have heffect := hvalid.1
+    split at heffect
+    · exact reply heffect
+    next enabled =>
+      rcases heffect with feedback | tick
+      · exact reply feedback
+      · simp only [SupersededByFeedback, ite_eq_right enabled]
+        exact Or.inr ⟨hearlier, node, hnode, start.machine.localState node, result, timer,
+          tick, hrequest, hcarrier⟩
+  intro heffect
   simp only [FeedbackTimerEffect, hrequest] at heffect
   split at heffect
   next hfeedback =>
     obtain ⟨_, _, hretire⟩ := heffect
     split at hretire
     · contradiction
-    · exact ⟨event, by simp, hfeedback.2.1, hfeedback.2.2, hvalid.2.2 stale hmem,
-        node, hnode, hleast.2.1.1.symm, hfeedback.1, start.machine.localState node,
-        timer, hretire.1.symm, hcarrier⟩
+    · simp only [SupersededByFeedback]
+      split
+      case' isFalse => left
+      all_goals exact ⟨hfeedback.2.1, hfeedback.2.2, hearlier, node, hnode, hleast.2.1.1.symm,
+        hfeedback.1, start.machine.localState node, timer, hretire.1.symm, hcarrier⟩
   next => contradiction
 
 private theorem DrainLPsInOrder.cancellationHistory

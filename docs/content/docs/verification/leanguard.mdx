@@ -287,7 +287,7 @@ the low queue. This trace alone cannot establish room in the separate high FIFO.
   ([the switch configuration](/docs/configuration/switches#days-the-ecn-ramp)), and applies the
   ramp in integer arithmetic. It also checks that the policy is well formed, that each queue's
   policy, mark point and the run's seed stay constant, and that only a mark can set the ECN bit.
-- Days marks only data packets (`data`, `tcp_data`, `roce_data`, `swift_data`, `hpcc_data`).
+- Days marks only data packets (`data`, `tcp_data`, `roce_data`, `swift_data`, `hpcc_data`, `falcon_data`).
   An ACK that fits in the data queue must show `enqueue` and an unchanged ECN bit.
   With trimming, ACKs and headers bypass the ramp in the high FIFO and have no AQM row.
 - A packet's kind is the same on every row of its payload (one row per queue it crosses); a kind
@@ -410,7 +410,7 @@ Distinct flows may share an event key in increasing `flow_id` order.
 
 Run `leanguard-run` with `--config configs/roce/plb.toml` and a fresh log directory. It emits `plb_events.csv` alongside the FIFO and TailDrop certificates. The PLB checker takes the old windows, the old fabric target and the updated smoothed delay from Swift. It replays the acknowledgment frontier, round counts and label changes, then compares all four final counters. This check covers the PLB decision. It relies on Swift for the delay measurements and window updates.
 
-For every data send the checker derives the exact label, even if other labels would give the same path. It pairs a reply to its triggering data packet by flow and transmit timestamp and checks the label again at the sender. It hashes in the direction of travel and compares the physical switches reached, allowing a path to stop at a drop or an exclusive cut. A PLB run cannot export the fixed-route ECMP manifest or its replay witnesses. With `FatTreeEcmp` or `SimAiEcmp` the runner reports that limitation and checks the PLB flows separately.
+For every data send the checker derives the exact label, even if other labels would give the same path. It pairs a reply to its triggering data packet by flow and transmit timestamp and checks the label again at the sender. It hashes in the direction of travel and compares the physical switches reached, allowing a path to stop at a drop or an exclusive cut. A PLB run cannot export the fixed-route ECMP manifest or its replay witnesses. With `FatTreeEcmp` or `SimAiEcmp` the runner reports that limitation and checks the PLB flows separately. The certificate has no Falcon senders. `leanguard-run` refuses a scenario with `[flow.traffic.falcon.plb]`, and checks other scenarios with Falcon flows without the ECMP manifest.
 
 ## Days TailDrop and ECMP certificates
 
@@ -608,6 +608,11 @@ Limits of witness replay:
   such a run. All four commands can reject a run with Swift, for example with `invalid bit: 4`. A
   rejection of this kind does not mean that the run is wrong. The trace files of these runs have no
   rows of the HPCC or Swift transport, and their checks accept the runs.
+- **No Falcon transport.** `leanguard-run --witness-checker` accepts no run with Falcon flows. It
+  stops when it compiles the run, with `ECMP manifest export does not support Falcon flows`, whatever
+  the routing policy. The trace files of a Falcon run have no rows of the Falcon transport, and
+  `collective_events.csv` is left out if a collective stage uses Falcon. The queue certificates still
+  check its packets.
 - **History.** A suffix without its prefix cannot establish earlier sends or credits; keep the
   prefix from time zero.
 

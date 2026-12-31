@@ -1,0 +1,6 @@
+--include=days_executor::falcon::FalconConfig
+--include=days_executor::falcon::FalconRecovery
+--include=days_executor::falcon::_::clone
+--include=days_executor::falcon::_::cmp
+--include=days_executor::falcon::_::partial_cmp
+--include=days_executor::falcon::_::eq

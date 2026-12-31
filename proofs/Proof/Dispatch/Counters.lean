@@ -40,7 +40,7 @@ def Asked (selective : Option roce_selective.HostSelectiveRoceState) (g : image.
   | .Hpcc q => (∃ hops history, validate.hpcc.validate_generator_state g q hops history = ok none) ∧
       StatusFits g (scalar.hpcc.need q) q.pacer_armed
   | .Swift q => validate.swift.validate_sender_state g q = ok (.Ok ()) ∧ StatusFits g (swift.need q) q.pacer_armed
-  | .Constant _ => True
+  | .Constant _ | .Falcon _ => True
 
 /-- **The calls of the validator for a RoCE receiver and the sender of its flow
     returned without a refusal.** Only a RoCE or HPCC sender has such a receiver. -/
@@ -460,7 +460,7 @@ theorem Asked.counted {selective : Option roce_selective.HostSelectiveRoceState}
   unfold Asked at asked
   unfold Counted
   cases kind : g.kind with
-  | Constant _ => trivial
+  | Constant _ | Falcon _ => trivial
   | Tcp t =>
     simp only [kind] at asked ⊢
     obtain ⟨left, timeouts, emitted, consistent, status, armed, mss, control⟩ := asked

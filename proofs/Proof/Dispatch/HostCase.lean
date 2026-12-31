@@ -281,14 +281,15 @@ theorem rest_of {indices : List stage_index.HostStageSlot} {ledger : Ledger} {ne
     {slot : Nat} {s s' : image.HostState} (queue : s'.queue = s.queue) (records : recordsOf s'.pfc = recordsOf s.pfc)
     (flows : ∀ id, (s'.generators.val.any fun g => decide (g.flow = id)) =
       s.generators.val.any fun g => decide (g.flow = id))
-    (options : optionsOf s'.tcp_receivers = optionsOf s.tcp_receivers := by rfl) :
+    (options : optionsOf s'.tcp_receivers = optionsOf s.tcp_receivers := by rfl)
+    (bitmaps : bitmapsOf s'.swift_receivers = bitmapsOf s.swift_receivers := by rfl) :
     (row sentBits indices ledger net slot s').rest =
       { (row sentBits indices ledger net slot s).rest with state := erase s' } := by
-  simp only [row, queue, records, flows, options]
+  simp only [row, queue, records, flows, options, bitmaps]
 
 /-- The receivers of a host do not depend on what the row leaves out. -/
 @[simp] theorem receivers_erased (s : image.HostState) : receiversOf (erase s) = receiversOf s := by
-  simp only [receiversOf, erase, tcpRows_withoutOptions]
+  simp only [receiversOf, erase, tcpRows_withoutOptions, swiftRows_withoutBitmaps, falconReceivers_withoutBitmaps]
 
 /-- **A call that rewrites one sender of the host.** -/
 theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.HostStageSlot} {ledger ledger' : Ledger}
@@ -471,6 +472,7 @@ structure Alone (sentBits : SentBits) (x y : Rust) (slot : Nat) (a : Raw) (s s' 
   records : recordsOf s'.pfc = recordsOf s.pfc
   /-- The call may take the SACK blocks of the packet that arrives. -/
   options : ∀ p, p ≠ a.payload.val → replyIn (optionsOf s'.tcp_receivers) p = replyIn (optionsOf s.tcp_receivers) p
+  bitmaps : ∀ p, p ≠ a.payload.val → replyIn (bitmapsOf s'.swift_receivers) p = replyIn (bitmapsOf s.swift_receivers) p
   grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val
   waits : s'.queue.contents = s.queue.contents
   busy : s'.in_service = s.in_service
@@ -895,7 +897,7 @@ theorem answering {image : SimulationImage (family (Role Kept))} {arm : model.Tr
     apart (given.filled (run.still there)) owned ids distinct run.quiet buf held rest' sync wf live mem owner
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows single ?counted
     ?echo ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch wires does request
-    (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there) F.paths
+    (fun same call => pending same (.feedback (releases same call))) rfl rfl waiting released (run.still there) (.kept F.paths F.store)
     (fun p now => (noted_kept F.paths (run.still there).choosing now).imp_right fun ⟨id, eq, r, is, who⟩ =>
       order.mem_iff.mpr (List.mem_append_right _ (mine.mpr ⟨r, is, who.1 ▸ eq⟩))) renewed F.flag (congrArg Prod.snd F.slots)
     (F.ledger ▸ (run.still there).sent) ?shows ?fit ?laters ?queued ?records now finished
@@ -1081,8 +1083,10 @@ theorem alone {image : SimulationImage (family (Role Kept))} {arm : model.Transi
     · refine .inr ⟨eq.2, .inr ⟨.inl ?_, eq.1.symm⟩⟩
       change kind a.kind = _
       exact (congrArg Prod.snd (shape.symm.trans role)).symm
-    · refine .inl (held_host F.host F.hosts F.switches.1 (fun _ _ => by rw [F.records]) fun k at' => F.options p fun is => eq ⟨is, ?_⟩)
-      exact sole owned declared mem ⟨k.trans (congrArg Prod.fst (shape.symm.trans role)), at'⟩
+    · have different : m.kind = .host → m.stateSlot = n.state_slot.val → p ≠ a.payload.val :=
+        fun k at' is => eq ⟨is, sole owned declared mem ⟨k.trans (congrArg Prod.fst (shape.symm.trans role)), at'⟩⟩
+      exact .inl (held_host F.host F.hosts F.switches.1 (fun _ _ => by rw [F.records])
+        (fun k sl => F.options p (different k sl)) (fun k sl => F.bitmaps p (different k sl)))
   intro R N l new
   have wake : N.wake = R.wake := by have := congrArg Row.wake port; exact this
   rw [wake]

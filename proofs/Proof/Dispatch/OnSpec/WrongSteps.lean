@@ -529,6 +529,7 @@ theorem PairFrames.flow {sel : Option roce_selective.HostSelectiveRoceState} {g 
     exact congrArg image.PacketDescriptor.flow (same made).symm
   | hpcc _ _ step => obtain ⟨_, _, _, _, step⟩ := step []; obtain ⟨_, _, data⟩ := step.data; exact congrArg (·.flow) data
   | swift _ _ step => exact congrArg (·.flow) step.data
+  | falcon _ flow => exact flow
 
 /-- **P3. A host sends a packet of its queue, or the next one of a sender.** If a wake-up starts a packet that did not wait in the queue (allowing for the departure stamp), and
     no sender of the host has its flow, the step has no row. -/
@@ -596,7 +597,7 @@ theorem recorded_not_go_back_n {sel : Option roce_selective.HostSelectiveRoceSta
   split <;> rename_i table <;> refine ⟨fun does => ?_, fun does => ?_, fun does => ?_⟩
   · cases does with
     | goBackN _ no => cases recorded.symm.trans no
-    | hpcc other | swift other => cases kind.symm.trans other
+    | hpcc other | swift other | falcon other => cases kind.symm.trans other
     | nscc _ _ control => cases table.symm.trans control
     | selective kind' record _ step =>
       cases kind.symm.trans kind'; cases recorded.symm.trans record
@@ -617,7 +618,7 @@ theorem recorded_not_go_back_n {sel : Option roce_selective.HostSelectiveRoceSta
       exact ⟨_, _, _, _, _, _, step⟩
   · cases does with
     | goBackN _ no => cases recorded.symm.trans no
-    | hpcc other | swift other => cases kind.symm.trans other
+    | hpcc other | swift other | falcon other => cases kind.symm.trans other
     | selective _ _ _ _ plain => cases table.symm.trans plain
     | nscc kind' record control _ call =>
       cases kind.symm.trans kind'; cases recorded.symm.trans record; cases table.symm.trans control

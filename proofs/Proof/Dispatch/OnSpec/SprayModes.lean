@@ -121,7 +121,7 @@ theorem spraying_on_spec (on : r.SPRAY = true) {HPCC SWIFT TRIM : Bool} (ops : d
   have calls := calls_stepped ops woven has run.calls (spray_start woven has valid few made least) (times_from run early) (times_sorted run)
   have calls : ∀ i visit, log[i]? = some visit → ∃ z node handler frame, frames[i]? = some frame ∧ StartsAt d x log i z ∧
       SprayCall SWIFT d r.net plan z visit node handler frame ∧ ∀ p value, Held visit.shown p value → Held z p value ∨
-        DrawnBy r.net plan visit.parent.key.time_ns p value ∨ ∃ packet reply, reply.id = p ∧ CopyFor z node visit.parent.payload packet reply value := by
+        DrawnBy r.net plan visit.parent.key.time_ns p value ∨ ∃ packet reply, reply.id = p ∧ ReplyChoice z node visit.parent.payload packet reply value := by
     intro i visit at'
     obtain ⟨z, node, handler, entry, call, made⟩ := calls i visit at'
     obtain ⟨frame, there, event, order⟩ := run_in_order ops woven has run at' entry
@@ -160,11 +160,12 @@ theorem unissued_unchosen {x : Rust} {s : MachineState Rows} (sync : Synced r.im
     where the choice comes from. -/
 theorem waiting_chosen (on : r.SPRAY = true) {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s) {m : NodeDescriptor}
     (mem : m ∈ r.image.nodes) {e : StoreSpec.Entry image.PacketDescriptor} (waits : e.descriptor.id.val ∈ (s.localState m).serviceQueue)
-    (stored : SwitchArm.packets x e.descriptor.id.val = some e) (sprayed : sprays x.image e.descriptor = true) :
+    (stored : SwitchArm.packets x e.descriptor.id.val = some e) (sprayed : sprays x.image e.descriptor = true)
+    (required : ordinaryReply x.image e.descriptor = false) :
     drawnFor x e.descriptor.id ≠ none := by
   have stage := during_of_sync sync
   have still := stage.still
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, chose, _, _, waited⟩ := stage.here
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, chose, _, _, _, waited⟩ := stage.here
   obtain ⟨z, inside, is⟩ := waited m mem _ waits
   obtain ⟨w, eq⟩ := Option.ne_none_iff_exists'.mp is
   have now := chose z inside _ w eq (by rw [show r.facts.identity x _ = _ from rfl]; simp [Setting.facts, SwitchArm.reads, stored])
@@ -174,7 +175,7 @@ theorem waiting_chosen (on : r.SPRAY = true) {x : Rust} {s : MachineState Rows} 
   cases run : (decodes true x e.descriptor).match with
   | ok o =>
     cases o with
-    | none => simp [run, sprayed] at now
+    | none => simp [run, sprayed, required] at now
     | some path => exact undrawn still.choosing none' (show decodes true x e.descriptor = ok (some path) by
         cases d : decodes true x e.descriptor <;> simp_all)
   | _ => simp [run] at now

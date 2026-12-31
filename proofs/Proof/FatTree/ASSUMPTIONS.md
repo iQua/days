@@ -42,10 +42,11 @@ produced.
   its table (`seed_fail`). This covers all five traffic variants, the
   conditional priority, pairing, channel and window words, and the
   duplicate, member, endpoint, phase, rank and step numbers.
-  The TCP SACK tag, the optional Swift PLB tag and settings, and the NSCC
-  tag with its four settings are included for enabled flows. Without them
+  The TCP SACK tag, the optional PLB tag and settings of Swift and Falcon, the
+  NSCC tag with its four settings, and the Falcon tag with its 31 settings are
+  included for enabled flows. Without them
   the original sequence of words is unchanged. These hash results apply
-  independently of the fixed-route manifest, which excludes the three.
+  independently of the fixed-route manifest, which excludes the four.
   [Position](../Collective/Position.lean) supplies the phase and three
   coordinate words. Grants and data use phase 6 or 7, channel zero, the
   connection number and the chunk index. Copies use phase 8 and stay local.

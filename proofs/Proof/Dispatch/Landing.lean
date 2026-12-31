@@ -174,14 +174,16 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     (echo : echoes = true → ∀ r ∈ rs, (image.packetIdentity a.payload.val).kind = .data ∧
       (image.packetIdentity r.id.val).kind = .feedback ∧
       (image.packetIdentity r.id.val).flow = (image.packetIdentity a.payload.val).flow)
-    (records : s'.pfc = s.pfc ∧ optionsOf s'.tcp_receivers = optionsOf s.tcp_receivers ∨ ∀ m ∈ image.nodes, ∀ p, HostArm.held shown m p = HostArm.held x m p ∨
+    (records : s'.pfc = s.pfc ∧ optionsOf s'.tcp_receivers = optionsOf s.tcp_receivers ∧
+      bitmapsOf s'.swift_receivers = bitmapsOf s.swift_receivers ∨ ∀ m ∈ image.nodes, ∀ p, HostArm.held shown m p = HostArm.held x m p ∨
       m = descriptor n ∧ (p ∈ s'.queue.contents.map (·.val) ++
         (s.in_service.map (·.val)).toList ∨ Arrives (wire a (fix.marks a)) ∧ a.payload.val = p))
     (does : let R := row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s
       let N := row sentBits (reindexed x.hosts n.state_slot.val mark) shown.tcp_sent_segments x.image n.state_slot.val s'
       let l := landedLine (sentBits := sentBits) x n.state_slot.val a s ps
       (s'.pfc = s.pfc → N.rest.records = R.rest.records) →
-        (optionsOf s'.tcp_receivers = optionsOf s.tcp_receivers → N.rest.options = R.rest.options) → replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
+        (optionsOf s'.tcp_receivers = optionsOf s.tcp_receivers → N.rest.options = R.rest.options) →
+        (bitmapsOf s'.swift_receivers = bitmapsOf s.swift_receivers → N.rest.bitmaps = R.rest.bitmaps) → replies .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a
         { rest := N.rest, wake := N.wake, waiting := l.2
           join := ⟨false, ps.map (·.id.val), qs.map (·.id.val), if echoes then rs.map (·.id.val) else [], l.1⟩, ops := ops, ends := ends } timer)
     (logged : Logged x shown a ends ps)
@@ -417,13 +419,14 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
         obtain ⟨r, is, rfl⟩ := List.mem_map.mp ((List.mem_append.mp (perm.mem_iff.mp now)).resolve_left was)
         exact blank r is
       · rfl
-  have blank' : ∀ r ∈ ps, recordIn (recordsOf s.pfc) r.id.val = none ∧ replyIn (optionsOf s.tcp_receivers) r.id.val = none := fun r is => by
+  have blank' : ∀ r ∈ ps, recordIn (recordsOf s.pfc) r.id.val = none ∧ replyIn (optionsOf s.tcp_receivers) r.id.val = none ∧
+      replyIn (bitmapsOf s.swift_receivers) r.id.val = none := fun r is => by
     have none' := run.blank there _ (unissued r (List.mem_append_left _ is)) _ mem
-    change HostArm.held x mid r.id.val = (none, none) at none'
+    change HostArm.held x mid r.id.val = SideRecords.empty at none'
     unfold HostArm.held at none'
     dsimp only [mid] at none'
     rw [show (states x.hosts)[n.state_slot.val]? = some s from F.host] at none'
-    exact Prod.mk.inj none'
+    simpa only [SideRecords.empty, SideRecords.mk.injEq, Option.bind_some] using none'
   have same_records : s'.pfc = s.pfc → N.rest.records = R.rest.records := fun pfc => by
     change SwitchArm.shown _ (recordsOf s'.pfc) = SwitchArm.shown _ (recordsOf s.pfc)
     rw [pfc]
@@ -431,8 +434,12 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
   have same_options : optionsOf s'.tcp_receivers = optionsOf s.tcp_receivers → N.rest.options = R.rest.options := fun live => by
     change SwitchArm.visible _ (optionsOf s'.tcp_receivers) = SwitchArm.visible _ (optionsOf s.tcp_receivers)
     rw [live]
-    exact quiet_side (replyIn (optionsOf s.tcp_receivers)) fun r is => (blank' r is).2
-  have does : replies .host (before.localState mid) a plan timer := by rw [here]; exact does same_records same_options
+    exact quiet_side (replyIn (optionsOf s.tcp_receivers)) fun r is => (blank' r is).2.1
+  have same_bitmaps : bitmapsOf s'.swift_receivers = bitmapsOf s.swift_receivers → N.rest.bitmaps = R.rest.bitmaps := fun live => by
+    change SwitchArm.visible _ (bitmapsOf s'.swift_receivers) = SwitchArm.visible _ (bitmapsOf s.swift_receivers)
+    rw [live]
+    exact quiet_side (replyIn (bitmapsOf s.swift_receivers)) fun r is => (blank' r is).2.2
+  have does : replies .host (before.localState mid) a plan timer := by rw [here]; exact does same_records same_options same_bitmaps
   -- The identity that the run fixed for a new packet.
   have identity : ∀ p ∈ both, fix.identity p.id.val = some (factsOf p) := fun p inside =>
     run.made there called _ _
@@ -441,8 +448,10 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     apart (filled there) owned ids distinct run.quiet buf held rest' sync wf live mem owner
     (by rw [shape, kindA]; rfl) (run.valid there _ live.1) kindA rfl ?soon ?order F.grows
     (by rw [exact_new]; exact F.distinct) ?counted ?echo ?brought ?own ?again ?starts (run.booked there) (run.carried there) empty batch
-    wires does request (fun same call => pending same (releases same call)) rfl rfl waiting released (run.still there)
-    drawn.adds (fun p now => (drawn.noted p now).imp_right fun is => order.mem_iff.mpr (List.mem_append_right _ is)) renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit ?laters ?queued ?records now finished
+    wires does request (fun same call => pending same (.feedback (releases same call))) rfl rfl waiting released (run.still there)
+    (drawn.preserves F.store fun p mem => by
+      obtain ⟨q, is, rfl⟩ := List.mem_map.mp mem
+      exact .inl (fresh q (List.mem_append_left _ is))) (fun p now => (drawn.noted p now).imp_right fun is => order.mem_iff.mpr (List.mem_append_right _ is)) renewed F.flag (congrArg Prod.snd F.slots) segments ?shows ?fit ?laters ?queued ?records now finished
     (E.logs (fun p inside => by obtain ⟨q, is, rfl⟩ := mine.mp ((onlyNew p).mp inside); exact unissued q is) adds
       fun p is => ⟨⟨_, entry p (List.mem_append_left _ is), rfl⟩, order.mem_iff.mpr (List.mem_append_right _ (List.mem_map_of_mem is))⟩) next cuts ?names ?trimmed ?silent run.mode ?books
   case names =>
@@ -558,8 +567,8 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
     · simp [Facts.travels, factsOf, data, PacketKind.deliveryLane]
   case records =>
     intro m declared p
-    rcases records with ⟨pfc, live⟩ | records
-    · exact .inl (held_host F.host F.hosts F.switches.1 (fun _ _ => by rw [pfc]) fun _ _ => by rw [live])
+    rcases records with ⟨pfc, live, bits⟩ | records
+    · exact .inl (held_host F.host F.hosts F.switches.1 (fun _ _ => by rw [pfc]) (fun _ _ => by rw [live]) fun _ _ => by rw [bits])
     rcases records m declared p with same' | ⟨eq, waits' | came'⟩
     · exact .inl same'
     · refine .inr ⟨eq, .inl ?_⟩

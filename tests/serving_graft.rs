@@ -297,6 +297,45 @@ fn kv_over(flow_type: &str, tables: &str, src: u64, stream: u32) -> Workload {
     w
 }
 
+/// A transfer whose endpoints the graft would lose must leave the live run intact.
+#[test]
+fn a_protocol_whose_host_state_a_graft_does_not_carry_is_refused() {
+    let falcon = r#"
+[roce]
+congestion_control = "falcon"
+retransmit_timeout_ns = 100000
+[falcon]
+base_target_ns = 9000
+hop_ns = 0
+"#;
+    let started = || {
+        let mut run = Graft::new(MINI, None, &[], 9000, 1000).unwrap();
+        run.graft(1000, &kv(2, 4, 90_000, 1)).unwrap();
+        advance(&mut run);
+        run
+    };
+    let mut run = started();
+    let w = kv_over("RoCE", falcon, 0, 2);
+    for error in [
+        run.lower_fragment(&w).unwrap_err(),
+        run.graft(1000, &w).unwrap_err(),
+    ] {
+        assert!(
+            error
+                .to_string()
+                .contains("serving grafts do not support Falcon"),
+            "{error}"
+        );
+    }
+    let mut fresh = started();
+    assert_eq!(run.image(), fresh.image());
+    // The refusals have used no ID and no port either.
+    for run in [&mut run, &mut fresh] {
+        run.graft(1000, &kv(0, 4, 90_000, 2)).unwrap();
+    }
+    assert_eq!(run.image(), fresh.image());
+}
+
 /// Graft a transfer to host 4 while an earlier one to the same host is under way. `rows` renders
 /// the host's per-flow tables, one entry per flow.
 fn receivers_survive_a_graft(

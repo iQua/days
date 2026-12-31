@@ -185,7 +185,7 @@ theorem known_of {x : Rust} {s : MachineState Rows} (during : r.During x s) {p :
     {e : StoreSpec.Entry image.PacketDescriptor} (stored : packets x p = some e) :
     r.values.identity p = some ((factsOf e.descriptor).original r.net) := by
   have now : r.facts.identity x p = some ((factsOf e.descriptor).original r.net) := SwitchArm.identity_of stored
-  exact identified_iff.mpr ⟨during.known _ _ now, (during.fits _ _ now).imp And.left _root_.id⟩
+  exact during.known _ _ now
 
 /-- A header travels like the packet that it was cut from. -/
 theorem carrying_original {net : image.SimulationImage} {t : SwitchArm.Facts} : Carrying (t.original net).kind ↔ Carrying t.kind := by
@@ -306,6 +306,15 @@ theorem switch_away {r : Setting HeapT M A Y} {n : NodeDescriptor} {h : model.Tr
     · have := first.kind
       rw [is] at this; cases this
 
+/-- The flows kept back by the stage proof have a non-Falcon sender.
+    This excludes a delayed Falcon ACK posted without a data arrival. -/
+def WaitingPairs (net : image.SimulationImage) (W : event.FlowId → Prop) : Prop :=
+  ∀ f, W f → ∃ s ∈ net.host_states.val, ∃ g ∈ s.generators.val, g.flow = f ∧ QueuePair g
+
+theorem Slept.pairs (r : Setting HeapT M A Y) (s : MachineState Rows) : WaitingPairs r.net (Slept r s) := by
+  rintro f ⟨_, _, h, _, g, _, host, gen, flow, pair, _⟩
+  exact ⟨h, List.mem_of_getElem? host, g, List.mem_of_getElem? gen, flow, pair⟩
+
 /-- **What a kind of run has to say of its calls** `B`, so that each step keeps `Resting`: which packets a step sends and queues, and that it
     keeps the state of a host. `walks` has it for the calls of a run without Swift. -/
 structure Walks (r : Setting HeapT M A Y) (B : model.TransitionHandler → Body Rows) : Prop where
@@ -324,7 +333,7 @@ structure Walks (r : Setting HeapT M A Y) (B : model.TransitionHandler → Body 
   adds : ∀ {W : event.FlowId → Prop} {h id slot a mark} {input : RoleState Rows .host} {seq rows req} {res : TransitionResult Rows .host},
     OccursAt r.net slot input.privateState.rest → OneSender r.net → Joined r.net → Controlled r.net → Staffed r.net →
     Heeds r a input.privateState.rest → HostStands r.net input.privateState.rest →
-    Awake W input.privateState.rest → AllFound input.privateState.rest →
+    WaitingPairs r.net W → Awake W input.privateState.rest → AllFound input.privateState.rest →
     (a.kind = .RemoteArrival → ∀ packet, Brings r.values.content a packet → Carrying (kindOf packet.kind) → ¬W packet.flow) →
     (a.kind = .PacketArrival → ∀ t d, r.brings a = some (t, d) → W d.flow → ∃ (i : Nat) (g : image.FlowGeneratorState),
       input.privateState.rest.state.generators.val[i]? = some g ∧ g.flow = d.flow) →
@@ -338,7 +347,7 @@ theorem walks (r : Setting HeapT M A Y) : Walks r (bodies r) where
   away := switch_away
   owner := owned
   keeps := host_steps
-  adds := Adds.step
+  adds := fun now one joined all staffed heeds old _ => Adds.step now one joined all staffed heeds old
 
 /-- The content of an arriving packet is of the packet with this id. -/
 theorem content_stored {x : Rust} {s : MachineState Rows} (during : r.During x s) {a : Raw} {mark : Bool} (pending : wire a mark ∈ s.pending)
@@ -471,7 +480,7 @@ theorem Resting.step {B : model.TransitionHandler → Body Rows} (W : Walks r B)
       exact ⟨i', g, at', same.trans flow'⟩
     have ⟨_, heeds⟩ := old.heeds listed one check uncut silent fits member sync live pending input eq time owner
     have K := W.keeps now one joined all staffed heeds stands called
-    have A := W.adds (W := Slept r s) now one joined all staffed heeds stands
+    have A := W.adds (W := Slept r s) now one joined all staffed heeds stands (Slept.pairs r s)
       (fun i g at' awake slept => by obtain ⟨pair, off⟩ := alone slept at' rfl; exact awake pair off)
       (fun l is i g at' => by obtain ⟨g₀, at₀, same, _⟩ := now.before first at'; exact same ▸ finds l is g₀ (List.mem_of_getElem? at₀))
       (old.came listed sync live pending) home tame called
@@ -502,7 +511,9 @@ theorem Resting.step {B : model.TransitionHandler → Body Rows} (W : Walks r B)
       obtain ⟨pair, off⟩ := alone slept at' (UScalar.eq_of_val_eq (flow.symm.trans is.symm))
       have seats := now.attended
       rw [← now.occurs.image] at seats
-      exact stands.senders.awake at' (taken_waits seats taken at') off
+      refine stands.senders.awake at' (taken_waits seats taken at') ?_ off
+      intro _ is
+      exact (Sourced.falcon (g := g) is).other pair
     · intro carries f slept is
       rw [eq] at queued waits
       obtain ⟨flow, kind⟩ := waiting_of listed sync member queued waits
@@ -572,14 +583,11 @@ theorem HostsStart.receivers_valid {im : image.SimulationImage} (start : HostsSt
   exact (SelectiveProof.validate_selective_receiver_admits inv.facts.mtu inv.facts.total inv.facts.reorder inv.facts.reorderMax check).1
 
 /-- **It holds at the start of the run.** -/
-theorem Resting.start {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y}
+theorem Resting.initial {mode : scalar.ObservationMode}
     (first' : HostsStart r.net) (ordered : ∀ s ∈ r.net.host_states.val, Gates s.pfc) (nodes : r.image.nodes = r.net.nodes.val.map descriptor)
     (events : r.image.initialEvents = r.net.initial_events.val.map (project (Start.bitOf r.net))) (listed : Listed r.image r.values.identity)
-    {B : model.TransitionHandler → Body Rows} {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y}
-    {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts r.net mode x)
-    (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after)
+    {before : MachineState Rows} {x : Rust} (start : Start.Starts r.net mode x) (sync : Synced r.image r.shape x before)
     (init : InitialMachine r.image before) : Resting r before := by
-  have sync := run.began
   have during : r.During x before := by obtain ⟨_, _, _, _, inv⟩ := sync; exact inv.2.2.2.2.2.2.2
   -- The host of the start is the one of the image.
   have whole : ∀ {id slot : Nat}, (⟨id, .host, slot⟩ : NodeDescriptor) ∈ r.image.nodes → ∀ {s₀}, r.net.host_states.val[slot]? = some s₀ →
@@ -666,6 +674,15 @@ theorem Resting.start {mode : scalar.ObservationMode} {c : Containers HeapT M A}
     exact free here
   · obtain ⟨u, here, _⟩ := during.comes b mem (.inl remote)
     exact free here
+
+theorem Resting.start {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y}
+    (first' : HostsStart r.net) (ordered : ∀ s ∈ r.net.host_states.val, Gates s.pfc) (nodes : r.image.nodes = r.net.nodes.val.map descriptor)
+    (events : r.image.initialEvents = r.net.initial_events.val.map (project (Start.bitOf r.net))) (listed : Listed r.image r.values.identity)
+    {B : model.TransitionHandler → Body Rows} {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y}
+    {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts r.net mode x)
+    (run : Execution c d r.image (pinned (Dispatched B) origin) r.shape q before x y last final log frames after)
+    (init : InitialMachine r.image before) : Resting r before :=
+  Resting.initial first' ordered nodes events listed start run.began init
 
 /-- **In each state of the run no packet of a pair that sleeps waits or is on a link.** -/
 theorem resting {B : model.TransitionHandler → Body Rows} (W : Walks r B) {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A} {d : Driver A Rust Y}

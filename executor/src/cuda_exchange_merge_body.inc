@@ -16,7 +16,7 @@
     uint part = threadIdx.x;
     uint lane = (threadIdx.y * width + part) % 32;
     uint mask = (0xffffffffu >> (32 - width)) << (lane - part);
-#if DAYS_SACK
+#if DAYS_SACK || DAYS_FALCON
     bool failed = part == 0 && !sack_merge(target, params, inbound_meta, inbound_producers, tcp_state);
     if (failed) set_semantic_error(lp_state + target * LP_STATE_WORDS, 96, target);
     if (__any_sync(mask, failed)) return;

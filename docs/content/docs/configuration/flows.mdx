@@ -278,8 +278,8 @@ window_bytes = 250_000
 
 | `[flow.traffic.roce]` key | Required | Meaning |
 | --- | --- | --- |
-| `congestion_control` | no | `"dcqcn"` (the default), `"none"`, `"swift"`, `"hpcc"` or `"nscc"`, in lowercase. Include the table named after the controller, such as `[flow.traffic.nscc]`. With `"none"`, omit all controller tables. |
-| `retransmit_timeout_ns` | yes | The initial retransmission timeout in nanoseconds. Selective recovery doubles it after each expiry. Swift adjusts it to the measured round trip. Other Go-back-N pairs keep it fixed. Only Go-back-N accepts `0` to turn it off. |
+| `congestion_control` | no | `"dcqcn"` (the default), `"none"`, `"swift"`, `"hpcc"`, `"nscc"` or `"falcon"`, in lowercase. Include the table named after the controller, such as `[flow.traffic.nscc]`. With `"none"`, omit all controller tables. |
+| `retransmit_timeout_ns` | yes | The initial retransmission timeout in nanoseconds. Selective recovery doubles it after each expiry. Swift and [Falcon](#falcon) adjust it to the measured round trip. Other Go-back-N pairs keep it fixed. Only Go-back-N accepts `0` to turn it off. |
 | `recovery` | no | `"go_back_n"` (the default) or `"selective"`; see [Selective recovery](#selective-recovery). |
 | `reorder_packets` | with `"selective"` | Reorder window in packets, in `1..=32640`. A new packet is sent only inside this window above the first unacknowledged packet. Refused with `"go_back_n"`. |
 | `retry_limit` | with `"selective"` | The number of consecutive timeouts that may request repairs, in `1..=4294967295`. The next expiry stops the pair. Go-back-N refuses this key. |
@@ -296,6 +296,8 @@ The PSN is the byte offset of a packet's first byte. Every packet is `pkt_size_d
 **When a packet leaves.** A pair can send its next packet once the time of a full packet at its present rate has passed since its last packet. From then on it waits for the network card of its host. When the card is free, it takes the waiting pairs in turn, and only then does the pair build its packet. So no packet of a queue pair waits in the queue of its host, and the retransmission timeout starts when the packet leaves. The packets of other flow types, such as TCP and UDP, still go into that queue, and the queue takes one place in the turn. ACKs and NACKs go before all data. Days gives each pair a fixed place in the host’s list of senders. For explicit flows this order depends on the endpoints, priority and traffic settings. The HPCC simulator appends pairs as they start, so the senders can take their turns in a different order. Several pairs of one host share its link equally, as long as each of them has packets to send and its own rate allows its share.
 
 A packet in transmission is never interrupted. A pair that waits keeps its place when its rate falls, and the new rate counts from its next packet on. A pair with a closed window waits for its next ACK, NACK or timeout. Each other pair still wakes at its own pacing time. In the HPCC simulator a closed window can suppress the port’s next wakeup and delay another pair until an ACK arrives.
+
+[Falcon](#falcon) has its own ACKs, windows and repairs. The next two rules are for the other controllers.
 
 On a NACK or a timeout, the sender rewinds to the first unacknowledged byte and resends everything from there (Go-back-N). With `recovery = "selective"` it resends only the packets that are missing; see [Selective recovery](#selective-recovery). Retransmissions are paced like first transmissions. A Go-back-N pair repeats this without a limit; only selective recovery has a `retry_limit`. Except with Swift, the timer starts again at the timeout and not when the packet is sent again. If the repeated packet waits longer than the timeout, because of a low rate, other senders of the host or a paused link, another timeout is counted before it has left. So choose a timeout that is longer than such a wait; at least longer than the time of one packet at `min_rate_gbps`.
 
@@ -419,7 +421,7 @@ An HPCC pair waits for the card of its host as [every queue pair](#roce-queue-pa
 
 A sender has at most one pacing tick, which never moves once it is set. The tick is due when the next packet is due, but at most `base_rtt_ns` ahead, because a reply can raise the rate in the meantime. A tick that finds the time of the packet not yet reached sends nothing and sets the next tick. A packet can therefore leave up to one base RTT later than the new rate allows. The last packet of a flow can be short; if a NACK or a timeout sends the flow back, the next packet still waits the time of a full one.
 
-HPCC sets its own window, so `window_bytes` and `variable_window` are refused. It runs over Go-back-N: `recovery = "selective"` and `[routing] policy = "Spray"` are refused, and one scenario cannot hold both HPCC pairs and pairs with selective recovery, or both HPCC pairs and [Swift](#swift) pairs. It works with host-link PFC and with link credits, on Scalar, CPU, Metal and CUDA. Partitioned CUDA runs refuse it.
+HPCC sets its own window, so `window_bytes` and `variable_window` are refused. It runs over Go-back-N: `recovery = "selective"` and `[routing] policy = "Spray"` are refused, and one scenario cannot hold both HPCC pairs and pairs with selective recovery, [Swift](#swift) or [Falcon](#falcon). It works with host-link PFC and with link credits, on Scalar, CPU, Metal and CUDA. Partitioned CUDA runs refuse it.
 
 ### Swift
 
@@ -446,9 +448,50 @@ A data packet that finds the receive buffer full is dropped, and the receiver an
 
 Swift runs over Go-back-N and requires `ack_every_packets = 1`. A window of one packet could otherwise leave the sender waiting for an ACK while the receiver waits for another packet. A Swift pair refuses `recovery = "selective"`, a nonzero `window_bytes`, `variable_window = true` and the tables of the other controllers. Collective stages cannot use it. Swift cannot share an image with HPCC. Under `[routing] policy = "Spray"`, every Swift pair must enable [PLB](#protective-load-balancing). Swift can run alongside TCP and pairs using DCQCN, fixed-rate service or selective recovery. Times must fit in 56 bits, so a stop time above `2^56 - 1` ns is refused. Swift works with PFC and with link credits, on Scalar, CPU, Metal and CUDA. Partitioned CUDA runs refuse it.
 
+### Falcon
+
+`congestion_control = "falcon"` runs a queue pair with the transport of the Falcon specification (Open Compute Project, version 1.2.0). The controller is that of [Swift](#swift). The sender repeats only the packets that it takes for lost. The receiver can hold an ACK back for a short time. If a packet is missing, its ACK shows with a bitmap which of the next 128 packets have arrived. Use these tables in a flow. For a flow set, collective or collective set, replace the `flow` prefix with `flow_set`, `collective` or `collective_set`. `configs/roce/falcon.toml` is a complete example.
+
+```toml
+[flow.traffic.roce]
+congestion_control = "falcon"
+retransmit_timeout_ns = 100_000
+
+[flow.traffic.falcon]
+base_target_ns = 10_000
+```
+
+In `[flow.traffic.roce]`, Falcon takes only `retransmit_timeout_ns` and `feedback_priority`. The timeout is required and positive. It is the first timeout and the smallest one, so choose it above the round trip under load. The table `[flow.traffic.falcon]` is required too, but all of its keys have defaults. It has the keys of [Swift](#swift) with their defaults and ranges, except `initial_cwnd_packets`, and these:
+
+| Key in `traffic.falcon` | Default | Meaning and range |
+| --- | --- | --- |
+| `initial_fcwnd_packets` | `32` | First window for the network, from `min_cwnd_packets` to `max_cwnd_packets`. |
+| `initial_ncwnd_packets` | `64` | First window for the receive buffer, from `1` to `max_cwnd_packets`. |
+| `recovery` | `"rack_tlp"` | How the sender finds a loss: by time with a probe for the last packets, or by `"distance"`. |
+| `rack_rtt_factor` | `0.25` | A packet is lost if one that left later has arrived, and this part of a round trip has passed as well. Above 0 and below 65536. |
+| `tlp_rtt_factor`, `min_tlp_ns` | `2`, `50000` | Without an answer, the sender probes after this many round trips, but not before `min_tlp_ns`. The factor is above 0 and below 65536, the time positive. |
+| `ooo_threshold` | `2` | With `"distance"`, a packet is lost if one more than this many places behind it has arrived. In `0..=127`. |
+| `tx_window_packets`, `rx_window_packets` | `512`, `512` | Packets that each end keeps track of, in `1..=1024` and `1..=512`. |
+| `ack_request_cwnd_packets` | `2` | While the network window is at most this many packets, each packet asks for an ACK at once. The default is lower if `max_cwnd_packets` is lower. |
+| `ack_request_log2` | `4` | With `n`, each `2^n`-th packet asks for an ACK at once. In `0..=15`. |
+| `ack_timeout_ns` | `8000` | The receiver holds an ACK back for at most this time. |
+| `max_timeouts`, `max_early_retransmissions` | `4294967295` | How often one packet may be repeated after a timeout, and how often before one (found lost early, or as a probe). A sender that would exceed either limit stops for good. Both are positive. |
+
+An ACK has 94 bytes on the wire, an ACK with a bitmap 134 and a NACK 102. Data packets have the bytes of `pkt_size_dist`, as for every queue pair. A full receive buffer drops the packet, and the NACK lowers the window for the buffer. `packets.csv` shows the kinds `falcon_data`, `falcon_ack`, `falcon_eack` and `falcon_nack`.
+
+**Combinations.** Falcon runs on Scalar, CPU, Metal and CUDA. It works in collectives, with and without clear-to-send, with PFC and beside TCP, DCQCN, fixed-rate and Swift pairs. A `[flow.traffic.falcon.plb]` table turns on [Protective Load Balancing](#protective-load-balancing). Scalar and CPU also run it beside NSCC, selective recovery and TCP SACK, which Metal and CUDA refuse. HPCC, link credits, partitioned runs, ECMP manifests, the viewer and the policies `"Spray"` and `"Adaptive"` are unsupported.
+
+#### Differences from Falcon 1.2.0
+
+- **Scope.** A connection has one path and carries one flow. There are no transactions, no CSIG and no resynchronization: a sender that has used up its repetitions stops.
+- **Counting.** The number of repetitions belongs to a packet and not to the connection, so a burst of losses cuts the network window once. Early repetitions and probes count too.
+- **Receive buffer.** A NACK for a full buffer does not itself repeat the packet. A later ACK, the probe or the timeout does.
+- **Bytes.** Data packets carry no extra bytes for the headers of Falcon, so the rate is slightly too high.
+- **Values.** The specification prints no defaults for most of its parameters. The ones above mostly follow Isekai, the simulator of its authors.
+
 ### Protective Load Balancing
 
-A Swift sender with PLB keeps one 20-bit flow label across packets until it sees several congested rounds in a row. Add an empty `[flow.traffic.swift.plb]` table for the defaults, or set any of the three keys below. The same keys work in `[flow_set.traffic.swift.plb]`. Omitting the table disables PLB.
+A Swift or [Falcon](#falcon) sender with PLB keeps one 20-bit flow label across packets until it sees several congested rounds in a row. Add an empty `[flow.traffic.swift.plb]` table for the defaults, or set any of the three keys below. The same keys work in `[flow_set.traffic.swift.plb]`. For Falcon, put the table below `traffic.falcon`. Omitting the table disables PLB.
 
 ```toml
 [flow.traffic.roce]
@@ -482,7 +525,7 @@ Run `cargo run --release --bin days -- configs/roce/plb.toml --engine scalar --o
 
 ### Without congestion control
 
-`congestion_control = "none"` gives a queue pair no rate controller. Use this setting in the `traffic.roce` table of a flow, flow set, collective or collective set. All four also support the default `"dcqcn"`, [HPCC](#hpcc) and [NSCC](#nscc). Only flows and flow sets support [Swift](#swift). The AICB adapter requires `CC_MODE 1` and writes a DCQCN table for every queue pair (see [Workloads](/docs/configuration/workloads)).
+`congestion_control = "none"` gives a queue pair no rate controller. Use this setting in the `traffic.roce` table of a flow, flow set, collective or collective set. All four also support the default `"dcqcn"`, [HPCC](#hpcc), [NSCC](#nscc) and [Falcon](#falcon). Only flows and flow sets support [Swift](#swift). The AICB adapter requires `CC_MODE 1` and writes a DCQCN table for every queue pair (see [Workloads](/docs/configuration/workloads)).
 
 A pair without congestion control has no `[flow.traffic.dcqcn]` table. It sends at the rate of its source host's link, which is `switch.port_rate`, or the NIC rate on the [Spectrum-X](/docs/configuration/topology#spectrum-x) topology.
 
@@ -580,7 +623,7 @@ The sender certificate, `roce_sender_transitions_csv`, names each pair's mode in
 
 Lowering refuses `[flow.traffic.roce]` on other flow types, `[flow.traffic.tcp]` on a queue pair, `pacing_interval_ns` on a queue pair, `variable_window = true` without `window_bytes`, a `traffic.dcqcn` table or `variable_window = true` with `congestion_control = "none"`, duration-bounded queue pairs, an MTU above `4294967295` bytes, and a timeout-free pair whose window cannot reach its next ACK ([above](#roce-queue-pairs)). A scenario whose stop time is so close to the largest representable time, `2^64 - 1` ns, that its remaining work might not fit is refused at validation by the resource and time bounds of [Internals](/docs/internals#checkpoints-and-admission). The message names the bound; the two-pair example above with `duration = 18446744000.0` fails with `conservative service-time bound overflows for flow FlowId(0) generator on link LinkId(10)`.
 
-Queue pairs also carry collective stages (see [Collectives](/docs/configuration/collectives#roce-stages)). Queue pairs run on Scalar, CPU, Metal, and CUDA, byte-identically, with each congestion control. So do collective stages with DCQCN, with HPCC or without congestion control. They cannot use Swift.
+Queue pairs also carry collective stages (see [Collectives](/docs/configuration/collectives#roce-stages)). Queue pairs run on Scalar, CPU, Metal, and CUDA, byte-identically, with each congestion control. So do collective stages with DCQCN, HPCC, NSCC or Falcon, or without congestion control. They cannot use Swift.
 
 ## Days field limits
 

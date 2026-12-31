@@ -71,7 +71,7 @@ The scenario does not choose a backend; the caller does, for example with `days 
 
 ## Backend capabilities
 
-Scalar and CPU execute the full lowered mechanism set. Metal and CUDA accept deterministic packet traffic, exact TCP Reno/CUBIC/DCTCP, RoCE queue pairs, per-packet spraying, PFC, link credits, collective and compute stages, FIFO/SP/DRR/WRR, TailDrop, and the ECN ramp, subject to device capacity checks. Go-back-N supports DCQCN, Swift, HPCC or no congestion control. [Selective recovery](/docs/configuration/flows#selective-recovery) supports DCQCN or no congestion control. Both GPU backends reject WFQ at validation and direct you to Scalar or CPU. Partitioned runs refuse per-packet spraying, and partitioned CUDA runs also refuse link credits, Swift and HPCC.
+Scalar and CPU execute the full lowered mechanism set. Metal and CUDA accept deterministic packet traffic, exact TCP Reno/CUBIC/DCTCP, RoCE queue pairs, per-packet spraying, PFC, link credits, collective and compute stages, FIFO/SP/DRR/WRR, TailDrop, and the ECN ramp, subject to device capacity checks. Go-back-N supports DCQCN, Swift, HPCC or no congestion control. [Selective recovery](/docs/configuration/flows#selective-recovery) supports DCQCN or no congestion control. [Falcon](/docs/configuration/flows#falcon) has its own recovery. Both GPU backends reject WFQ at validation and direct you to Scalar or CPU. Partitioned runs refuse per-packet spraying, and partitioned CUDA runs also refuse link credits, Swift and HPCC. No partitioned run accepts Falcon.
 
 ## Reference pages
 

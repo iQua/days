@@ -68,7 +68,7 @@ theorem calls_stepped {HPCC SWIFT TRIM : Bool} (ops : d.ops = scalar.ScalarRun.I
         (∀ {S : StateFamily} (frame : Frame S), (frame.parent.payload = visit.parent.payload.val ∧ frame.parent.kind = EventProof.kind visit.parent.kind) →
           InOrder im plan z visit.shown frame.parent frame.result.observedPackets → SprayCall SWIFT d im plan z visit node handler frame) ∧
         ∀ p value, Held visit.shown p value → Held z p value ∨ DrawnBy im plan visit.parent.key.time_ns p value ∨
-          ∃ packet reply, reply.id = p ∧ CopyFor z node visit.parent.payload packet reply value := by
+          ∃ packet reply, reply.id = p ∧ ReplyChoice z node visit.parent.payload packet reply value := by
   induction calls with
   | done => exact fun _ _ _ i visit at' => by simp at at'
   | @step q x y old timers a popped node h shown children y' next requests mid out rest last final _ _ target dispatch _ take _ _ _ ih =>
@@ -79,7 +79,8 @@ theorem calls_stepped {HPCC SWIFT TRIM : Bool} (ops : d.ops = scalar.ScalarRun.I
     have take' := take
     rw [ops] at dispatch' take'
     have weaker : (Echo x node a.payload).Weaker (Permits x node a.payload) :=
-      ⟨fun _ _ ⟨packet, there, data, had, answers, number⟩ => ⟨packet, there, data, here.reads had, answers, number⟩,
+      ⟨fun _ _ ⟨packet, there, origin⟩ => ⟨packet, origin.imp
+          (fun ⟨data, had, answers, number⟩ => ⟨there, data, here.reads had, answers, number⟩) (fun held => ⟨there, held⟩)⟩,
         fun _ _ ⟨packet, there, tells, had, flow⟩ => ⟨packet, there, tells, here.reads had, flow⟩, fun _ _ => id, id⟩
     have moved : SprayMoves a.key.time_ns (Permits x node a.payload) x shown := (dispatch_moves dispatch').mono weaker
     obtain ⟨net, same'⟩ := taken_still take'
@@ -96,7 +97,7 @@ theorem calls_stepped {HPCC SWIFT TRIM : Bool} (ops : d.ops = scalar.ScalarRun.I
           ⟨packet, there, heeds.congested, had, rfl⟩
       · rintro rfl packet value there replies had
         exact (dispatch_copies (asks := Permits x node a.payload) trivial ((target_kind target).2 rfl) there replies (here.reads_iff.mpr had) dispatch').replied here woven has
-          fun reply answers number => ⟨packet, there, replies.data, had, answers, number⟩
+          fun reply answers number => ⟨packet, .inl ⟨there, replies.data, had, answers, number⟩⟩
       · rintro ⟨reply, is, packet, answers⟩; exact ⟨packet, reply, is, answers⟩
     | succ i =>
       obtain ⟨z, node, handler, entry, call, held⟩ := ih after first sorted i visit at'
@@ -106,12 +107,15 @@ theorem calls_stepped {HPCC SWIFT TRIM : Bool} (ops : d.ops = scalar.ScalarRun.I
       | succ i => exact entry
 
 /-- **Where the choice of a packet comes from**, for the choices that the sprayer holds after the first `n` calls of the log. A chain of copies ends
-    at a draw or at a choice of the image, because each copy takes the choice that a packet had before the call. -/
+    at a draw, at a choice of the image or at a Falcon label supplied by the receiver of a labelled flow. -/
 inductive ChoiceOf (d : Driver A Rust Y) (im : image.SimulationImage) (plan : spray.SprayImage) (x : Rust) (log : List (Visit HeapT M Rust)) :
     Nat → event.PayloadId → U32 → Prop
   | image {n p value} (mem : ⟨p, value⟩ ∈ plan.packet_choices.val) : ChoiceOf d im plan x log n p value
   | drawn {n j u p value} (before : j < n) (at' : log[j]? = some u) (drawn : DrawnBy im plan u.parent.key.time_ns p value) :
       ChoiceOf d im plan x log n p value
+  | labelled {n j u z node handler packet reply value} (before : j < n) (at' : log[j]? = some u) (entry : StartsAt d x log j z)
+      (target : scalar.dispatch_target d.nodes u.parent = ok (.Ok (node, handler)))
+      (source : LabelledReply z node u.parent.payload packet reply value) : ChoiceOf d im plan x log n reply.id value
   | copied {n j u z node handler packet reply value} (before : j < n) (at' : log[j]? = some u) (entry : StartsAt d x log j z)
       (target : scalar.dispatch_target d.nodes u.parent = ok (.Ok (node, handler))) (answers : CopyFor z node u.parent.payload packet reply value)
       (origin : ChoiceOf d im plan x log j packet.id value) : ChoiceOf d im plan x log n reply.id value
@@ -121,23 +125,25 @@ theorem ChoiceOf.later {x : Rust} {log : List (Visit HeapT M Rust)} {n m : Nat} 
   cases h with
   | image mem => exact .image mem
   | drawn before at' drawn => exact .drawn (by omega) at' drawn
+  | labelled before at' entry target source => exact .labelled (by omega) at' entry target source
   | copied before at' entry target answers origin => exact .copied (by omega) at' entry target answers origin
 
 theorem choices_traced {S : StateFamily} {HPCC SPRAY SWIFT TRIM : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM) {x : Rust}
     {log : List (Visit HeapT M Rust)} (start : ∀ p value, Held x p value → ⟨p, value⟩ ∈ plan.packet_choices.val)
     (calls : ∀ i visit, log[i]? = some visit → ∃ z node handler, ∃ frame : Frame S, StartsAt d x log i z ∧ SprayCall SWIFT d im plan z visit node handler frame ∧
       ∀ p value, Held visit.shown p value → Held z p value ∨ DrawnBy im plan visit.parent.key.time_ns p value ∨
-        ∃ packet reply, reply.id = p ∧ CopyFor z node visit.parent.payload packet reply value) :
+        ∃ packet reply, reply.id = p ∧ ReplyChoice z node visit.parent.payload packet reply value) :
     ∀ i visit, log[i]? = some visit → ∀ p value, Held visit.shown p value → ChoiceOf d im plan x log (i + 1) p value := by
   intro i
   induction i with
   | zero =>
     intro visit at' p value held
     obtain ⟨z, node, handler, _, rfl, call, made⟩ := calls 0 visit at'
-    rcases made p value held with old | drawn | ⟨packet, reply, rfl, answers⟩
+    rcases made p value held with old | drawn | ⟨packet, reply, rfl, answers | source⟩
     · exact .image (start p value old)
     · exact .drawn Nat.zero_lt_one at' drawn
     · exact .copied Nat.zero_lt_one at' rfl call.target answers (.image (start _ _ (.inl answers.had)))
+    · exact .labelled Nat.zero_lt_one at' rfl call.target source
   | succ i ih =>
     intro visit at' p value held
     obtain ⟨z, node, handler, _, entry, call, made⟩ := calls (i + 1) visit at'
@@ -146,10 +152,11 @@ theorem choices_traced {S : StateFamily} {HPCC SPRAY SWIFT TRIM : Bool} (ops : d
     have same' := (taken_still take).2
     have back : ∀ p value, Held z p value → ChoiceOf d im plan x log (i + 1) p value := fun p value h =>
       ih u there p value (by unfold Held choiceNow at h ⊢; rw [← same']; exact h)
-    rcases made p value held with old | drawn | ⟨packet, reply, rfl, answers⟩
+    rcases made p value held with old | drawn | ⟨packet, reply, rfl, answers | source⟩
     · exact (back p value old).later (Nat.le_succ _)
     · exact .drawn (Nat.lt_succ_self _) at' drawn
     · exact .copied (Nat.lt_succ_self _) at' ⟨u, ts, ts', there, by rw [ops]; exact take⟩ call.target answers (back _ _ (.inl answers.had))
+    · exact .labelled (Nat.lt_succ_self _) at' ⟨u, ts, ts', there, by rw [ops]; exact take⟩ call.target source
 
 /-- The state from which a call starts is the same but for the timers that the driver took. -/
 theorem starts_same {HPCC SPRAY SWIFT TRIM : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM) {x : Rust}

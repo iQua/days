@@ -47,17 +47,17 @@ in service at the checkpoint. No intended class is supplied. -/
 def TrafficAt (f : FlowDescriptor) (slots : Slots) (starts : List Nat) (d : PacketDescriptor)
     (link : LinkId) : Prop :=
   match d.kind with
-  | .Data | .RoceData _ | .SwiftData _ | .TcpData _ | .HpccData _ | .RoceTrimmed _ => link ∈ f.route.val
+  | .Data | .RoceData _ | .SwiftData _ | .TcpData _ | .HpccData _ | .RoceTrimmed _ | .FalconData _ => link ∈ f.route.val
   | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _ | .RoceSelectiveNack _ | .RoceNsccAck _
   | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _
-  | .HpccAck _ | .HpccNack _ =>
+  | .HpccAck _ | .HpccNack _ | .FalconAck _ | .FalconExtendedAck _ | .FalconNack _ =>
     link ∈ f.reverse_route.val
   | .TcpAck _ | .TcpSackAck _ => f.feedback_priority = f.priority
   | .Feedback =>
     (∃ j, 1 ≤ j ∧ f.reverse_route.val[j]? = some link ∧ ∃ k ∈ starts, k ≤ j) ∨
       (link ∈ f.reverse_route.val ∧ slots link = some (some d))
   | .StageNotify | .Pfc _ | .CreditReturn _ | .RocePacingTimer | .SwiftPacingTimer
-  | .SwiftDrainTimer | .HpccPacingTimer => False
+  | .SwiftDrainTimer | .HpccPacingTimer | .FalconPacingTimer | .FalconAckTimer => False
 
 variable {f : FlowDescriptor} {slots : Slots} {starts : List Nat} {link : LinkId}
   {d : PacketDescriptor}

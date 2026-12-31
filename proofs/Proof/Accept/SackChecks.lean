@@ -86,10 +86,11 @@ theorem gathers : validate.sack.gather compiled.nodes.deref compiled.host_states
 /-- A closure that finds nothing wrong. -/
 def fine (T : Type) : core.ops.function.Fn Unit T (core.result.Result Unit Str) := ⟨⟨⟨fun _ _ => ok (.Ok ())⟩, fun s _ => ok (.Ok (), s)⟩, fun _ _ => ok (.Ok ())⟩
 
-theorem settles : validate.sack.settle (fine _) (fine _) compiled.initial_packets.deref ⟨[]⟩ () () = ok (.Ok ()) := by
+theorem settles : validate.sack.settle (fine _) (fine _) (fine _) compiled.initial_packets.deref ⟨[]⟩ () () () = ok (.Ok ()) := by
   compute [fine, alloc.collections.btree.map.BTreeMap.is_empty]
 
-theorem checked : Options.Checked (fine _) (fine _) compiled () () := ⟨_, _, _, _, gathers, settles⟩
+theorem checked : Options.Checked (fine _) (fine _) compiled () () :=
+  ⟨by look [Options.AckSize], Unit, fine _, (), _, _, _, _, gathers, settles⟩
 
 /-- The ports that carry options are not those of an image with trimming, but the driver sets the same flag. -/
 theorem raises_flag : scalar.port_options compiled = ok true := by compute [core.slice.Slice.first, core.option.Option.Insts.CoreOpsTry_traitTry.branch,

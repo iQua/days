@@ -311,8 +311,10 @@ theorem Left.frame (E : Left SPRAY x y t slot.val a e h h' b before out) (table 
 /-- The private rest of the new row is what the plan says. -/
 theorem Left.rest (E : Left SPRAY x y t slot.val a e h h' b before out)
     (inv : SourceTick.Inv x.packets) (stored : packets x a.payload.val = some e)
-    (record : (recordIn (recordsOf h.pfc) a.payload.val, replyIn (optionsOf h.tcp_receivers) a.payload.val) = carried)
-    (clear : ∀ p ∈ b.ids, recordIn (recordsOf h.pfc) p = none ∧ replyIn (optionsOf h.tcp_receivers) p = none) :
+    (record : (⟨recordIn (recordsOf h.pfc) a.payload.val, replyIn (optionsOf h.tcp_receivers) a.payload.val,
+        replyIn (bitmapsOf h.swift_receivers) a.payload.val⟩ : SideRecords) = carried)
+    (clear : ∀ p ∈ b.ids, recordIn (recordsOf h.pfc) p = none ∧ replyIn (optionsOf h.tcp_receivers) p = none ∧
+      replyIn (bitmapsOf h.swift_receivers) p = none) :
     (rowTo sentBits x y slot.val h').rest = (planOf sentBits x slot.val h a e.descriptor carried b).rest := by
   have named : e.descriptor.id.val = a.payload.val := stored_id inv stored
   have flows : TcpTimeout.sends h' = TcpTimeout.sends h := by
@@ -340,18 +342,25 @@ theorem Left.rest (E : Left SPRAY x y t slot.val a e h h' b before out)
     funext q
     unfold shown
     rw [E.pfc]
-    exact joins (inside := recordIn (recordsOf h.pfc)) (congrArg Prod.fst record) (fun p new => (clear p new).1) q
+    exact joins (inside := recordIn (recordsOf h.pfc)) (congrArg SideRecords.hops record) (fun p new => (clear p new).1) q
   have options : visible (h'.queue.contents.map (·.val)) (optionsOf h'.tcp_receivers) = fun q =>
       if q = a.payload.val then carried.2 else visible (h.queue.contents.map (·.val)) (optionsOf h.tcp_receivers) q := by
     funext q
     unfold visible
     rw [E.options]
-    exact joins (inside := replyIn (optionsOf h.tcp_receivers)) (congrArg Prod.snd record) (fun p new => (clear p new).2) q
+    exact joins (inside := replyIn (optionsOf h.tcp_receivers)) (congrArg SideRecords.sack record) (fun p new => (clear p new).2.1) q
+  have bitmaps : visible (h'.queue.contents.map (·.val)) (bitmapsOf h'.swift_receivers) = fun q =>
+      if q = a.payload.val then carried.3 else visible (h.queue.contents.map (·.val)) (bitmapsOf h.swift_receivers) q := by
+    funext q
+    unfold visible
+    rw [E.bitmaps]
+    exact joins (inside := replyIn (bitmapsOf h.swift_receivers)) (congrArg SideRecords.bitmap record) (fun p new => (clear p new).2.2) q
   have ledger : (y.tcp_sent_segments.entries.filter fun s => TcpTimeout.sends h' s.1) = b.segments := by rw [flows]; exact E.ledger
   have all : (rowTo sentBits x y slot.val h').rest = ⟨erase h', (indices x.hosts)[slot.val]?,
       y.tcp_sent_segments.entries.filter fun s => TcpTimeout.sends h' s.1, x.image,
-      shown (h'.queue.contents.map (·.val)) (recordsOf h'.pfc), visible (h'.queue.contents.map (·.val)) (optionsOf h'.tcp_receivers)⟩ := rfl
-  rw [all, E.erased, ledger, records, options]
+      shown (h'.queue.contents.map (·.val)) (recordsOf h'.pfc), visible (h'.queue.contents.map (·.val)) (optionsOf h'.tcp_receivers),
+      visible (h'.queue.contents.map (·.val)) (bitmapsOf h'.swift_receivers)⟩ := rfl
+  rw [all, E.erased, ledger, records, options, bitmaps]
   rfl
 
 /-- **The call in rows.** -/
@@ -552,10 +561,12 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
         (fun position header found kind => tcp ⟨position, header, found, kind⟩) came.data ran
       obtain rfl := Option.some.inj (hostAt.symm.trans E.old)
       exact ⟨hN, b, E⟩
-  have record : (recordIn (recordsOf h.pfc) a.payload.val, replyIn (optionsOf h.tcp_receivers) a.payload.val) = fix.carried a.payload.val a.target.val := by
+  have record : (⟨recordIn (recordsOf h.pfc) a.payload.val, replyIn (optionsOf h.tcp_receivers) a.payload.val,
+        replyIn (bitmapsOf h.swift_receivers) a.payload.val⟩ : SideRecords) = fix.carried a.payload.val a.target.val := by
     have := run.flying there _ live.1 arrives _ mem owner
     have at' : HostArm.held x ⟨id, .host, slotU.val⟩ a.payload.val =
-        (recordIn (recordsOf h.pfc) a.payload.val, replyIn (optionsOf h.tcp_receivers) a.payload.val) := by
+        (⟨recordIn (recordsOf h.pfc) a.payload.val, replyIn (optionsOf h.tcp_receivers) a.payload.val,
+        replyIn (bitmapsOf h.swift_receivers) a.payload.val⟩ : SideRecords) := by
       simp only [HostArm.held, stateAt, Option.bind_some]
     rw [← at', ← owner]; exact this
   have others : ∀ i s, i ≠ slotU.val → t.states.val[i]? = some s → TcpTimeout.sends h e.descriptor.flow = true →
@@ -588,10 +599,11 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
       · exact run.unnoted there _ (.inl (unissued _ (List.mem_append_left _ (List.mem_map_of_mem inside))))
     · rw [List.map_cons, List.nodup_cons, named]
       exact ⟨fun inside => (E.absent _ (List.mem_append_left _ inside)).2 rfl, (List.nodup_append.mp E.distinct).1⟩
-  have blankAt : ∀ p ∈ b.ids, recordIn (recordsOf h.pfc) p = none ∧ replyIn (optionsOf h.tcp_receivers) p = none := by
+  have blankAt : ∀ p ∈ b.ids, recordIn (recordsOf h.pfc) p = none ∧ replyIn (optionsOf h.tcp_receivers) p = none ∧
+      replyIn (bitmapsOf h.swift_receivers) p = none := by
     intro p inside
-    have none' : HostArm.held x ⟨id, .host, slotU.val⟩ p = (none, none) := run.blank there p (unissued p inside) _ mem
-    simpa only [HostArm.held, stateAt, Option.bind_some, Prod.mk.injEq] using none'
+    have none' : HostArm.held x ⟨id, .host, slotU.val⟩ p = SideRecords.empty := run.blank there p (unissued p inside) _ mem
+    simpa only [HostArm.held, stateAt, Option.bind_some, SideRecords.empty, SideRecords.mk.injEq] using none'
   have rest := E.rest (sentBits := sentBits) real.store came.stored record blankAt
   have logs := E.logs
     (fun _ _ g inside flow u tcp => by
@@ -664,7 +676,15 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner role ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) (fun _ => .inl kindA) ?arrives ?order ?grows E.distinct
     ?counted rfl (brought _ rfl) ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there) empty batch wires ?does ?wake rest ?waiting
-    timers still drawn.adds
+    timers still (drawn.preserves seats.store fun p inside => by
+      rw [List.map_cons, named] at inside
+      rcases List.mem_cons.mp inside with rfl | new
+      · right
+        intro f stored
+        obtain rfl := Option.some.inj (stored.symm.trans entryA)
+        change kindOf e.descriptor.kind ≠ _
+        rw [came.data]; decide
+      · exact .inl (E.absent p (List.mem_append_left _ new)).1)
     (fun p now => (drawn.noted p now).imp_right fun is => by
       exact (List.Perm.of_eq (E.queue (sentBits := sentBits) (fix.carried a.payload.val a.target.val)).symm).mem_iff.mpr
         (E.order.mem_iff.mpr (List.mem_append_right _ is))) renewed E.flag (by obtain ⟨_, hostsY, _⟩ := E.rows; rw [hostsY]; exact tabled_retable table) segments ?shows ?fit ?laters ?queued ?records
@@ -832,7 +852,8 @@ theorem spray_arrival_arm {SPRAY : Bool} {image : SimulationImage (family (Role 
   case records =>
     intro m _ p
     left
-    exact held_host (slot := slotU.val) (t := h) (t' := hN) stateAt own' switches (fun _ _ => by rw [E.pfc]) fun _ _ => by rw [E.options]
+    exact held_host (slot := slotU.val) (t := h) (t' := hN) stateAt own' switches (fun _ _ => by rw [E.pfc])
+      (fun _ _ => by rw [E.options]) (fun _ _ => by rw [E.bitmaps])
 
 /-- The arm for a run without per-packet spraying. -/
 theorem arrival_arm {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}

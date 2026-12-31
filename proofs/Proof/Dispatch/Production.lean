@@ -64,7 +64,7 @@ theorem Called.effects {a : Raw} {b : Reply} {f : Frame S} {cut : Option Nat}
   change Request b.request (project c.marks a) f.result.supersededTimer at request
   rw [← call.parent] at request
   have pending := released c ⟨_, view, good⟩ (head ▸ initial.machine.1) request
-    (feedback_only update) removed
+    update.not_expiry removed
   rw [← head] at pending
   exact protocol.effects tr before initial.machine live.1 call.input ⟨update, pending⟩
 

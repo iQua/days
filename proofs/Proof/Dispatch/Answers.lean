@@ -209,7 +209,7 @@ theorem Answers.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleW
   emit := Answers.returned
   timers tr := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
-    exact ret.called.2
+    exact .feedback ret.called.2
   effects tr s _ _ _ update := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
     exact Answers.effects ret.called s update

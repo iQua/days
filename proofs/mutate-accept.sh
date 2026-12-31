@@ -13,8 +13,9 @@ mutate nscc-unbounded-budget executor/src/validate/selective.rs NsccInitial.cont
 mutate nscc-wrong-start executor/src/validate/selective.rs NsccInitial.controlled \
   '*s != NsccState::new(c, p.first_pacing_time_ns)' '*s != *s' 'Application type mismatch'
 # An unfinished PLB round must fit below the maximum window.
-mutate plb-window executor/src/validate/spray.rs PlbRows.labelled \
-  '        && (row.state.acked as u64) < sender.max_cwnd_packets
+# PlbRows.labelled restates this theorem for a Swift sender.
+mutate plb-window executor/src/validate/spray.rs PlbRows.limits \
+  '        && (row.state.acked as u64) < max_cwnd_packets
         && row.state.moves as u128' \
   '        && row.state.moves as u128' 'Tactic `split` failed'
 # Check the scheduler of each queue (admitted).
@@ -56,17 +57,18 @@ mutate departure-credit executor/src/validate.rs PortRows.departure \
         || crate::device_pfc::hosts_have_credit(&network.host_states)' \
   'if crate::device_pfc::hosts_have_credit(&network.host_states)' 'Application type mismatch'
 # Marking at departure alone must enable the port handler.
-mutate departure-flag executor/src/scalar.rs PortRows.flag \
-  'network.trim_config().is_some() || network.marks_at_departure() || network.has_sack()' \
-  'network.trim_config().is_some() || network.has_sack()' 'Application type mismatch'
+# PortRows.flag knows the function only through this theorem.
+mutate departure-flag executor/src/scalar.rs PortRows.plain \
+  'network.trim_config().is_some() || network.marks_at_departure() || network.has_reply_rows()' \
+  'network.trim_config().is_some() || network.has_reply_rows()' 'Tactic `unfold` failed'
 # Only the first queue can own the switch's options (known).
-mutate second-table executor/src/validate/sack.rs SackOptions.seated_run \
+mutate second-table executor/src/validate/sack.rs SackGather.seated_run \
   'if i != 0
                 || !ports.remove(&node)' \
   'if i > 1
-                || !ports.remove(&node)' 'Invalid rewrite argument: Expected an equality or iff proof or definition name, but `e` is a value of type'
+                || !ports.remove(&node)' 'Invalid rewrite argument'
 # A trimming port cannot also use PFC (compatible).
-mutate trim-with-pfc executor/src/validate/sack.rs SackOptions.seated_run \
+mutate trim-with-pfc executor/src/validate/sack.rs SackGather.seated_run \
   '(port.trim.is_some() && (port.int.is_some() || port.pfc.is_some()))' \
   '(port.trim.is_some() && port.int.is_some())' 'Tactic `split` failed'
 # Every option has a live acknowledgment (known).
@@ -79,3 +81,22 @@ mutate cut-path-start executor/src/validate/packets.rs CutDelays.senders_noted \
     while step < path.len() {' \
   'let mut step = 1;
     while step < path.len() {' 'Application type mismatch'
+# Generic feedback may not name a Falcon sender.
+# FalconRows unfolds the same rule first. FalconPackets.separate_packets fails too (checked by hand on Dec 30).
+mutate falcon-generic-feedback executor/src/validate/senders.rs FalconRows.off \
+  '!matches!(kind, FlowGeneratorKind::Falcon(_))' \
+  'true' 'No goals to be solved'
+# A reply requires at least one send by this pair.
+mutate falcon-early-reply executor/src/validate/falcon.rs FalconFresh.quiet \
+  '            sender.window.next > 0
+        }' \
+  '            true
+        }' 'unsolved goals'
+# The fabric window must fit the ring allocated from the configured maximum.
+mutate falcon-window executor/src/validate/falcon.rs WindowBound.stream \
+  'sender.control.fcwnd_q16 <= sender.control.max_cwnd_packets * crate::swift::SWIFT_Q16' \
+  'sender.control.fcwnd_q16 <= u64::MAX' 'Application type mismatch'
+# A list with distinct keys can still be out of order.
+mutate falcon-bitmap-order executor/src/validate/sack.rs SackLive.take_run \
+  'matches!(previous, Some(last) if last >= id.0)' \
+  'matches!(previous, Some(last) if last == id.0)' 'unsolved goals'

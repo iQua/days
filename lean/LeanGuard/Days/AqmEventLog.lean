@@ -58,14 +58,15 @@ def parseBit (value : String) : Except String Bool :=
 /-- The executor's packet kinds (`aqm_trace.rs`), and whether each is a data packet, the only
 kind Days marks. -/
 def dataKind : String → Except String Bool
-  | "data" | "tcp_data" | "roce_data" | "swift_data" | "hpcc_data" => pure true
+  | "data" | "tcp_data" | "roce_data" | "swift_data" | "hpcc_data" | "falcon_data" => pure true
   | "roce_trimmed"
   | "feedback" | "tcp_ack" | "pfc" | "roce_ack" | "roce_nack"
   | "roce_selective_ack" | "roce_selective_nack"
   | "roce_pacing_timer" | "hpcc_ack" | "hpcc_nack" | "hpcc_pacing_timer"
   | "stage_notify" | "swift_ack" | "swift_nack"
   | "swift_resource_nack" | "swift_pacing_timer" | "swift_drain_timer"
-  | "roce_nscc_ack" | "tcp_sack_ack" => pure false
+  | "roce_nscc_ack" | "tcp_sack_ack" | "falcon_ack" | "falcon_eack" | "falcon_nack"
+  | "falcon_pacing_timer" | "falcon_ack_timer" => pure false
   | other => throw s!"invalid packet kind: '{other}'"
 
 def parsePacketKind (value : String) : Except String String := do

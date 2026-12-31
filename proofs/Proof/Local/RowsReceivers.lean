@@ -17,12 +17,12 @@ open image.TcpReceivers.Insts.CoreOpsDerefDerefMutSliceTcpReceiverState in
   cases t <;> simp only [deref_mut] at run <;> cases Completion.same run <;>
     exact ⟨_, rfl, _, _, rfl, rfl, fun _ => held⟩
 
-inductive ReadHost (F : Rows) : Option image.HostState → Option image.HostState → Prop
+inductive ReadHost (F : ReplyDebts) : Option image.HostState → Option image.HostState → Prop
   | empty : ReadHost F none none
-  | found {s : image.HostState} : Holding F (optionsOf s.tcp_receivers) →
-      ReadHost F (some s) (some { s with tcp_receivers := lessReceivers F s.tcp_receivers })
+  | found {s : image.HostState} : Holding (F false) (optionsOf s.tcp_receivers) → Holding (F true) (HostArm.bitmapsOf s.swift_receivers) →
+      ReadHost F (some s) (some { s with tcp_receivers := lessReceivers (F false) s.tcp_receivers, swift_receivers := lessEnds (F true) s.swift_receivers })
 
-@[agree] theorem state {hs ks} {i : Usize} {f : Nat → Rows} (H : FilterHosts f hs ks) :
+@[agree] theorem state {hs ks} {i : Usize} {f : Nat → ReplyDebts} (H : FilterHosts f hs ks) :
     Follow (Calls (ReadHost (f i.val))) (scalar.HostStore.state hs i) (scalar.HostStore.state ks i) := by
   rintro x run -
   rw [read_host] at run
@@ -31,11 +31,11 @@ inductive ReadHost (F : Rows) : Option image.HostState → Option image.HostStat
   rw [H.rows, List.getElem?_mapIdx]
   cases h : (states hs)[i.val]? with
   | none => exact .empty
-  | some s => exact .found (H.has _ _ h)
+  | some s => exact .found (H.has _ _ h false) (H.has _ _ h true)
 
 @[agree] theorem host_state (O : Owing R g k) :
-    Follow (Tries fun s t => t = { s with tcp_receivers := lessReceivers (R.host (home n).val) s.tcp_receivers } ∧
-      Holding (R.host (home n).val) (optionsOf s.tcp_receivers))
+    Follow (Tries fun s t => t = { s with tcp_receivers := lessReceivers (R.host (home n).val false) s.tcp_receivers, swift_receivers := lessEnds (R.host (home n).val true) s.swift_receivers } ∧
+      Holding (R.host (home n).val false) (optionsOf s.tcp_receivers) ∧ Holding (R.host (home n).val true) (HostArm.bitmapsOf s.swift_receivers))
       (scalar.TransitionState.host_state g n) (scalar.TransitionState.host_state k n) := by
   unfold scalar.TransitionState.host_state
   walk

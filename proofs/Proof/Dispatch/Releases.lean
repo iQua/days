@@ -320,6 +320,13 @@ theorem opened_kept {net : image.SimulationImage} {node : event.NodeId} {flow : 
     · rename_i child g2 eq
       cases eq
       cases run
+      by_cases falcon : ∃ h, g.kind = .Falcon h
+      · obtain ⟨h, kind⟩ := falcon
+        unfold startTick scalar.stage.start_roce at start
+        simp only [kind, bind_ok, uncurry] at start
+        cases same start
+        exact ⟨by simp [fixedOf, kind], by simp [armedOf, kind], by simp [Counted],
+          .pace rfl (by simp [tokenIn, fixedOf, kind]) rfl⟩
       -- What the start wrote.
       have wrote : g1.flow = g.flow ∧ g1.bytes_emitted = g.bytes_emitted ∧ ¬Idle g1 ∧
           (∃ token time, child = ⟨node, .PacingTimer, token, time⟩ ∧ tokenIn (fixedOf g) = some token) ∧
@@ -327,6 +334,7 @@ theorem opened_kept {net : image.SimulationImage} {node : event.NodeId} {flow : 
             ∃ q, g.kind = .Hpcc q ∧ ∃ t, g1.kind = .Hpcc { q with pacer := { q.pacer with first_pacing_time_ns := t }, pacer_armed := true }) := by
         unfold startTick scalar.stage.start_roce at start
         cases kind : g.kind <;> simp only [kind, scalar.selective.find_sender_mut, bind_ok, uncurry] at start
+        case Falcon h => exact absurd ⟨h, kind⟩ falcon
         case Roce r =>
           cases same start
           exact ⟨rfl, rfl, by simp [Idle], ⟨_, _, rfl, by simp [tokenIn, fixedOf, kind]⟩, .inl ⟨r, rfl, _, rfl⟩⟩

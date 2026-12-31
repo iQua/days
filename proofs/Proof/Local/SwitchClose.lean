@@ -98,7 +98,7 @@ theorem retouch_quiet {k q t} : PortQuiet (retouch k q t) := by
 
 theorem ports_still : PortQuiet fun _ s => s := fun _ _ q b p lent is => ⟨q, b, p, lent, is, rfl, fun _ => rfl⟩
 theorem hosts_still : states x.hosts = (states x.hosts).mapIdx fun _ s => s := by apply List.ext_getElem?; simp
-theorem all_still : HostQuiet fun _ s => s := fun _ _ => ⟨rfl, fun _ => rfl⟩
+theorem all_still : HostQuiet fun _ s => s := fun _ _ => ⟨rfl, fun _ => rfl, rfl, fun _ => rfl⟩
 
 
 /-- A write of telemetry at one port. -/
@@ -141,15 +141,16 @@ theorem unwritten {k q : Usize} {s bs u bq} (one' : alloc.vec.Vec.index_mut one 
 theorem reply_meters {at' int waiting now first v int'} (kind : carries packet.kind = true) (run : scalar.hpcc.switch_int_dequeue at' int packet waiting now first = ok (.Ok v, int')) : v = none := by
   obtain ⟨id, flow, size, ecn, k⟩ := packet
   cases k <;> try cases kind
-  unfold scalar.hpcc.switch_int_dequeue at run
-  dsimp only at run
-  split at run
-  · obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨r, _, run⟩ := bound run
-    cases r with
-    | Err => stopped run
-    | Ok => kept run; cases same run; rfl
-  · cases same run; rfl
+  all_goals
+    unfold scalar.hpcc.switch_int_dequeue at run
+    dsimp only at run
+    split at run
+    · obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨r, _, run⟩ := bound run
+      cases r with
+      | Err => stopped run
+      | Ok => kept run; cases same run; rfl
+    · cases same run; rfl
 
 /-- **A start of the wire time goes the same way with other tables of blocks.** -/
 theorem dequeue_over {at' target now} (R : Rowed x₂ x₃) (kind : carries packet.kind = true)
@@ -158,54 +159,55 @@ theorem dequeue_over {at' target now} (R : Rowed x₂ x₃) (kind : carries pack
       Later (fun _ s => s) w x₂.packets x₂.observed_packets x₂ z₄ ∧ Later (fun _ s => s) w x₃.packets x₃.observed_packets x₃ x₄ := by
   obtain ⟨id, flow, size, ecn, k⟩ := packet
   cases k <;> try cases kind
-  unfold scalar.switch.TransitionState.switch_hpcc_dequeue at run ⊢
-  dsimp only at run ⊢
-  simp only [bind_ok, Bool.false_eq_true, if_false, uncurry] at run ⊢
-  have bytes : x₃.switch_queue_bytes = x₂.switch_queue_bytes := by rw [R.rest]
-  obtain ⟨v, one₁, run⟩ := bound run
-  obtain ⟨waiting, two₁, run⟩ := bound run
-  rw [bytes] at one₁
-  rw [one₁, bind_ok, two₁, bind_ok]
-  obtain ⟨⟨s', bs'⟩, lent', run⟩ := bound run
-  obtain ⟨s, here, same', many, all⟩ := R.ports _ _ (SwitchArm.taken lent').1
-  obtain ⟨bs, lent⟩ := mut_of here
-  rw [show alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice image.SwitchState) x₂.switch_states port.state_slot = _ from lent, bind_ok]
-  opens at run
-  obtain ⟨⟨u', bq'⟩, taken', run⟩ := bound run
-  obtain ⟨u, c, here₂, same₂, link⟩ := all _ _ (SwitchArm.taken taken').1
-  obtain ⟨bq, taken₂⟩ := mut_of here₂
-  rw [show alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice image.SwitchQueueState) s.queues port.queue_slot = _ from taken₂, bind_ok]
-  opens at run
-  obtain ⟨⟨o, b'⟩, mut', run⟩ := bound run
-  have ⟨b, lends⟩ : ∃ b, image.SwitchQueueState.int_state_mut u = ok (o, b) := by
-    rcases link with rfl | ⟨p, t, is, rfl⟩
-    · subst same₂; exact ⟨_, mut'⟩
-    · subst same₂
-      unfold image.SwitchQueueState.int_state_mut at mut' ⊢
-      rw [is]
-      obtain ⟨live, control, int, trim⟩ := p
-      cases int <;> cases same mut' <;> exact ⟨_, rfl⟩
-  rw [lends, bind_ok]
-  opens at run
-  cases o with
-  | none =>
+  all_goals
+    unfold scalar.switch.TransitionState.switch_hpcc_dequeue at run ⊢
+    dsimp only at run ⊢
+    simp only [bind_ok, Bool.false_eq_true, if_false, uncurry] at run ⊢
+    have bytes : x₃.switch_queue_bytes = x₂.switch_queue_bytes := by rw [R.rest]
+    obtain ⟨v, one₁, run⟩ := bound run
+    obtain ⟨waiting, two₁, run⟩ := bound run
+    rw [bytes] at one₁
+    rw [one₁, bind_ok, two₁, bind_ok]
+    obtain ⟨⟨s', bs'⟩, lent', run⟩ := bound run
+    obtain ⟨s, here, same', many, all⟩ := R.ports _ _ (SwitchArm.taken lent').1
+    obtain ⟨bs, lent⟩ := mut_of here
+    rw [show alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice image.SwitchState) x₂.switch_states port.state_slot = _ from lent, bind_ok]
+    opens at run
+    obtain ⟨⟨u', bq'⟩, taken', run⟩ := bound run
+    obtain ⟨u, c, here₂, same₂, link⟩ := all _ _ (SwitchArm.taken taken').1
+    obtain ⟨bq, taken₂⟩ := mut_of here₂
+    rw [show alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice image.SwitchQueueState) s.queues port.queue_slot = _ from taken₂, bind_ok]
+    opens at run
+    obtain ⟨⟨o, b'⟩, mut', run⟩ := bound run
+    have ⟨b, lends⟩ : ∃ b, image.SwitchQueueState.int_state_mut u = ok (o, b) := by
+      rcases link with rfl | ⟨p, t, is, rfl⟩
+      · subst same₂; exact ⟨_, mut'⟩
+      · subst same₂
+        unfold image.SwitchQueueState.int_state_mut at mut' ⊢
+        rw [is]
+        obtain ⟨live, control, int, trim⟩ := p
+        cases int <;> cases same mut' <;> exact ⟨_, rfl⟩
+    rw [lends, bind_ok]
+    opens at run
+    cases o with
+    | none =>
+      cases same run
+      refine ⟨_, _, ports_still, rfl, ?_, ?_⟩
+      · rw [unwired lends, unwritten lent taken₂]; exact untouched
+      · rw [unwired mut', unwritten lent' taken']; exact untouched
+    | some int =>
+    dsimp only at run ⊢
+    obtain ⟨⟨r, int'⟩, meter, run⟩ := bound run
+    rw [meter, bind_ok]
+    opens at run
+    cases r with
+    | Err => stopped run
+    | Ok v =>
+    cases reply_meters rfl meter
+    kept run
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok]
     cases same run
-    refine ⟨_, _, ports_still, rfl, ?_, ?_⟩
-    · rw [unwired lends, unwritten lent taken₂]; exact untouched
-    · rw [unwired mut', unwritten lent' taken']; exact untouched
-  | some int =>
-  dsimp only at run ⊢
-  obtain ⟨⟨r, int'⟩, meter, run⟩ := bound run
-  rw [meter, bind_ok]
-  opens at run
-  cases r with
-  | Err => stopped run
-  | Ok v =>
-  cases reply_meters rfl meter
-  kept run
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok]
-  cases same run
-  exact ⟨_, _, retouch_quiet, rfl, retouched lent taken₂ (rewired_is lends), retouched lent' taken' (rewired_is mut')⟩
+    exact ⟨_, _, retouch_quiet, rfl, retouched lent taken₂ (rewired_is lends), retouched lent' taken' (rewired_is mut')⟩
 
 theorem launch_over {target s} (R : Rowed x₂ x₃) (kind : carries packet.kind = true) (run : scalar.switch.TransitionState.launch H x₃ n parent port packet target out = ok (.Ok s, x₄, out')) :
     (∃ d a, s = .Service packet.id d a target) ∧ ∃ w z₄, PortQuiet w ∧ scalar.switch.TransitionState.launch H x₂ n parent port packet target out = ok (.Ok s, z₄, out') ∧
@@ -416,7 +418,7 @@ theorem closes_over {target plan transition row bit b} (there : Stored x.packets
     exact .after adds (.sent emit whole there'.2 rfl (by unfold Pass; rw [if_neg (by rw [kind]; nofun)]))
   | true =>
   unfold closes at run
-  simp only [kind_sort] at run
+  simp only [HostArm.SackTable.carries_eq] at run
   unfold closing
   obtain ⟨⟨r, x₂⟩, note, run⟩ := bound run
   rw [note, bind_ok]

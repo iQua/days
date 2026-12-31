@@ -39,6 +39,7 @@ pub(super) fn describe(cli: &Cli, image: &SimulationImage, lookahead: Option<u64
                 RoceCongestionControl::Nscc => "RoCE with NSCC",
             },
             FlowGeneratorKind::Swift(_) => "RoCE with Swift",
+            FlowGeneratorKind::Falcon(_) => "RoCE with Falcon",
             FlowGeneratorKind::Hpcc(_) => "RoCE with HPCC",
         });
     }

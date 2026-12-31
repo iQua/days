@@ -34,13 +34,14 @@ structure Frames (context : scalar.host.pair.Context) (link : LinkDescriptor) (g
 theorem allocate_same : scalar.swift.allocate = scalar.qp.allocate := rfl
 
 /-- **`host::pair::frame` is `SwiftSpec.onFrame`** for a Swift sender, and the sender stands. `chosen`: the card chooses only a sender
-that waits (`CardProof.choose_spec`). -/
+that waits (`CardProof.choose_spec`). A timeout that the frame sets replaces none. -/
 theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} {next sourced next' sourced' : U64}
-    {selective selective' : Option roce_selective.HostSelectiveRoceState} {rows rows' : scalar.host.RoceRows}
+    {ends ends' : Option roce_selective.HostSelectiveRoceState × Option SwiftHostReceivers}
+    {rows rows' : scalar.host.RoceRows}
     {frame : scalar.host.pair.Frame} (stands : Stands g q) (chosen : (senderOf g q).pacer = .waiting)
-    (run : scalar.host.pair.frame context g selective next sourced link rows =
-      ok (.Ok frame, g', selective', next', sourced', rows')) :
-    selective' = selective ∧ ∃ q' end_ packet, Stands g' q' ∧
+    (run : scalar.host.pair.frame context g ends next sourced link rows =
+      ok (.Ok frame, g', ends', next', sourced', rows')) :
+    ends' = ends ∧ frame.superseded_ns = none ∧ ∃ q' end_ packet, Stands g' q' ∧
       Frames context link g q next sourced frame g' q' next' sourced' end_ packet ∧
       Traced context rows (scalar.swift.sender_row context.parent.key context.node context.flow .Frame q q' (some frame.data.id))
         rows' := by
@@ -78,7 +79,7 @@ theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} 
     (q₁ := { q₁ with pacer_armed := false }) { changed.bounds with } changed.sent (by simp) decided
   have does : Frames context link g q next sourced
       ⟨⟨id, context.flow, packet.bytes, false, .SwiftData ⟨packet.psn, context.parent.key.time_ns, packet.retransmission, false⟩⟩,
-        timer, found⟩ g₂ q₂ n₁ s₁ end_ packet := by
+        timer, none, found⟩ g₂ q₂ n₁ s₁ end_ packet := by
     refine ⟨filled, RoceProof.end_ns_spec ends, ?_, rfl, fresh, tick, ⟨?_, ?_, ?_⟩, ?_⟩
     · rw [SwiftSpec.onFrame, sends, after]
       show Except.ok (SwiftSpec.settle _ _ _ _, _, _) = Except.ok (SwiftSpec.settle (senderConfigOf q₁) _ _ _, _, _)
@@ -92,9 +93,9 @@ theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} 
   · rename_i full
     obtain ⟨row, made, last⟩ := ran last
     cases CardProof.same last
-    exact ⟨rfl, q₂, end_, packet, stands', does, by rw [Traced, ite_eq_left full]; exact ⟨row, made, rfl⟩⟩
+    exact ⟨rfl, rfl, q₂, end_, packet, stands', does, by rw [Traced, ite_eq_left full]; exact ⟨row, made, rfl⟩⟩
   · rename_i off
     cases CardProof.same last
-    exact ⟨rfl, q₂, end_, packet, stands', does, by rw [Traced, ite_eq_right off]⟩
+    exact ⟨rfl, rfl, q₂, end_, packet, stands', does, by rw [Traced, ite_eq_right off]⟩
 
 end SwiftProof

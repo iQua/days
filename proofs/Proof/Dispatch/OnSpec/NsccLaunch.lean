@@ -41,6 +41,7 @@ theorem previous (start : Launches net host now sel g s next port b port') :
     b.sender.flow = g.flow ∧ (QueuePair b.sender → QueuePair g) := by
   cases start with
   | timer => exact ⟨rfl, id⟩
+  | falcon => exact ⟨rfl, fun pair => by rcases pair with ⟨_, k⟩ | ⟨_, k⟩ | ⟨_, k⟩ <;> cases k⟩
   | pair starts _ flow =>
     refine ⟨flow, fun _ => ?_⟩
     cases starts with
@@ -86,6 +87,7 @@ theorem launch_roce (start : Launches net host now sel g s next port b port') {r
   refine ⟨(previous start).1, ?_⟩
   cases start with
   | timer is => simp [StageProof.classify, kind] at is
+  | falcon h => cases kind.symm.trans h
   | window tcp => cases kind.symm.trans tcp
   | sack _ _ began => cases kind.symm.trans began.kind
   | pair _ _ _ _ tick =>

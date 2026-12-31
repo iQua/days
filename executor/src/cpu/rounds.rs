@@ -379,8 +379,9 @@ fn send_child<const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
     };
     let packet = lp.transitions.hand_over(child.payload, kept)?;
     let (owner, _) = owner_of(placement, child.target)?;
-    if matches!(packet.kind, crate::PacketKind::TcpSackAck(_)) {
-        let row = lp.transitions.take_sack(lp.node, child.payload)?;
+    if crate::scalar::sack::carries_option(packet.kind) {
+        let bitmap = matches!(packet.kind, crate::PacketKind::FalconExtendedAck(_));
+        let row = lp.transitions.take_sack(lp.node, child.payload, bitmap)?;
         outgoing
             .side(owner)
             .feedback

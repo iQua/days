@@ -20,6 +20,10 @@ theorem begun_saved {id : event.NodeId} {p : event.PayloadId} {packet : image.Pa
   cases same run
   exact start_saved inv step
 
+/-- The packet kind chooses the source table. The row tag selects the destination. -/
+def Kept.replyAt (k : Kept) (kind : image.PacketKind) (p : Nat) : Option image.SackReply :=
+  if SackTable.bitmap kind then k.bitmaps p else k.options p
+
 namespace SackTable
 
 abbrev Outbound := Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)
@@ -32,7 +36,7 @@ abbrev hand (x : Rust) (node : image.NodeDescriptor)
     (before : Children) (pending : Outbound) (finish : Rust → Return) : Return := do
   let b ← scalar.sack.carries_option packet.kind
   if b then
-    let (r, z) ← scalar.sack.TransitionState.forward_sack x node target packet.id
+    let (r, z) ← scalar.sack.TransitionState.forward_sack x node target packet
     let cf ← core.result.Result.Insts.CoreOpsTry.branch r
     match cf with
     | .Continue _ => finish z
@@ -45,7 +49,7 @@ abbrev hand (x : Rust) (node : image.NodeDescriptor)
 def Pass (x z : Rust) (node : image.NodeDescriptor)
     (target : core.result.Result event.NodeId scalar.ExecutionError) (packet : image.PacketDescriptor) : Prop :=
   if carries packet.kind then
-    scalar.sack.TransitionState.forward_sack x node target packet.id = ok (.Ok (), z)
+    scalar.sack.TransitionState.forward_sack x node target packet = ok (.Ok (), z)
   else z = x
 
 theorem hand_ok {target : core.result.Result event.NodeId scalar.ExecutionError} {packet : image.PacketDescriptor}
@@ -67,15 +71,16 @@ theorem hand_ok {target : core.result.Result event.NodeId scalar.ExecutionError}
 
 /-- After a host pops the ACK, the reply table can change without
 changing its row. The old lookup is exactly the one in the host state. -/
-theorem host {p : event.PayloadId} {s : image.HostState} (kind : node.kind = .Host)
+theorem host (bit : Bool) {p : event.PayloadId} {s : image.HostState} (kind : node.kind = .Host)
     (here : (states x.hosts)[node.state_slot.val]? = some s)
     (gone : p.val ∉ s.queue.contents.map (·.val)) :
     Absent sentBits x (descriptor node) p.val ∧
-      (held x (descriptor node) p.val).2 = replyIn (optionsOf s.tcp_receivers) p.val := by
+      (held x (descriptor node) p.val).read bit =
+        if bit then replyIn (bitmapsOf s.swift_receivers) p.val else replyIn (optionsOf s.tcp_receivers) p.val := by
   obtain ⟨id, k, slot⟩ := node
   dsimp only at kind here
   subst k
-  refine ⟨?_, by simp only [held, descriptor, role, here, Option.bind_some]⟩
+  refine ⟨?_, by simp only [held, descriptor, role, here, Option.bind_some, SideRecords.read]⟩
   intro r atRow
   change (hosts sentBits x)[slot.val]? = some r at atRow
   rw [hosts, List.getElem?_mapIdx, here] at atRow

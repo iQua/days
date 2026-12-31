@@ -7,11 +7,12 @@ namespace SourceProof
 
 open Aeneas Aeneas.Std Result RustTime RustTime.event RustTime.image RustTime.scalar
 
-/-- RoCE, Swift and HPCC ACKs and NACKs (including selective and resource NACKs, and the ACK of NSCC) rank first. -/
+/-- RoCE, Swift, HPCC and Falcon ACKs and NACKs (including selective and resource NACKs, and the ACK of NSCC) rank first. -/
 def control : PacketKind → Bool
   | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _ | .RoceSelectiveNack _ | .RoceNsccAck _
   | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _
-  | .HpccAck _ | .HpccNack _ => true
+  | .HpccAck _ | .HpccNack _
+  | .FalconAck _ | .FalconExtendedAck _ | .FalconNack _ => true
   | _ => false
 
 theorem is_roce_control_eq (k : PacketKind) : PacketKind.is_roce_control k = ok (control k) := by

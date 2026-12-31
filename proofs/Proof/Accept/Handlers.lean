@@ -50,7 +50,9 @@ theorem plan_checked {plan : spray.SprayImage} (run : validate.spray.plan im pla
     simp only [Bool.false_eq_true, ↓reduceIte] at run
     obtain ⟨swift, one, run⟩ := bound run
     cases swift with
-    | true => simp at run
+    | true =>
+      obtain ⟨falcon, _, run⟩ := bound run
+      cases falcon <;> simp at run
     | false =>
     obtain ⟨hpcc, two, run⟩ := bound run
     cases hpcc with

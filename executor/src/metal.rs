@@ -1024,7 +1024,9 @@ impl MetalExecutor {
         let flags = mechanism_flags(image);
         // Report the conflicting mechanisms before selecting a library.
         if flags
-            & (crate::kernel_modules::MECHANISM_TCP_SACK | crate::kernel_modules::MECHANISM_NSCC)
+            & (crate::kernel_modules::MECHANISM_TCP_SACK
+                | crate::kernel_modules::MECHANISM_NSCC
+                | crate::kernel_modules::MECHANISM_FALCON)
             != 0
             && kernel_module(flags).is_none()
         {
@@ -2395,7 +2397,7 @@ impl MetalPlan {
                 || image.has_nscc()
             {
                 PARAM_SPRAY_OFFSET + 4
-            } else if image.has_sack() {
+            } else if image.has_reply_rows() {
                 PARAM_SPRAY_OFFSET + 2
             } else if image.has_spray() || hpcc_region_plan.is_some() {
                 PARAM_SPRAY_OFFSET + 1
@@ -2545,6 +2547,17 @@ impl MetalPlan {
                                     &mut generators[offset..offset + GENERATOR_WORDS],
                                 );
                             }
+                            FlowGeneratorKind::Falcon(falcon) => {
+                                let sender = state
+                                    .falcon()
+                                    .and_then(|host| host.senders.get(&generator.flow))
+                                    .expect("validate pairs a Falcon generator with its sender");
+                                crate::device_mechanism::encode_falcon_generator(
+                                    falcon,
+                                    sender,
+                                    &mut generators[offset..offset + GENERATOR_WORDS],
+                                );
+                            }
                         }
                     }
                 }
@@ -2616,6 +2629,7 @@ impl MetalPlan {
                         PacketKind::RocePacingTimer
                             | PacketKind::SwiftPacingTimer
                             | PacketKind::HpccPacingTimer
+                            | PacketKind::FalconPacingTimer
                     )
                 })
                 .copied();
@@ -3631,7 +3645,7 @@ fn prepare_tcp_state(
         ),
         None => None,
     };
-    if let Some(start) = hpcc_offset.filter(|_| image.has_sack()) {
+    if let Some(start) = hpcc_offset.filter(|_| image.has_reply_rows()) {
         crate::device_sack::append(image, start, &mut words, tcp_capacity_floors);
     }
     debug_assert_eq!(words.len(), storage.total_words);
@@ -3772,6 +3786,14 @@ fn encode_packet_metadata(kind: PacketKind, words: &mut [u64]) {
         }
         PacketKind::TcpSackAck(header) => {
             words.copy_from_slice(&crate::packet_words::tcp_sack_ack_words(header));
+        }
+        PacketKind::FalconData(_)
+        | PacketKind::FalconAck(_)
+        | PacketKind::FalconExtendedAck(_)
+        | PacketKind::FalconNack(_)
+        | PacketKind::FalconPacingTimer
+        | PacketKind::FalconAckTimer => {
+            words.copy_from_slice(&crate::packet_words::falcon_words(kind));
         }
     }
 }
@@ -4789,6 +4811,25 @@ impl MetalBuffers {
                                     }
                                 })?;
                             }
+                            crate::device_mechanism::GENERATOR_KIND_FALCON => {
+                                let FlowGeneratorKind::Falcon(falcon) = &mut generator.kind else {
+                                    return Err(MetalError::DeviceExecution {
+                                        code: 96,
+                                        node: Some(node.id),
+                                    }
+                                    .into());
+                                };
+                                crate::device_mechanism::decode_falcon_generator(
+                                    &generators[offset..offset + GENERATOR_WORDS],
+                                    falcon,
+                                )
+                                .map_err(|_| {
+                                    MetalError::DeviceExecution {
+                                        code: 96,
+                                        node: Some(node.id),
+                                    }
+                                })?;
+                            }
                             crate::device_hpcc::GENERATOR_KIND_HPCC => {
                                 let FlowGeneratorKind::Hpcc(hpcc) = &mut generator.kind else {
                                     return Err(MetalError::DeviceExecution {
@@ -5547,6 +5588,12 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, MetalE
                 code: 93,
                 node: None,
             }),
+        code @ 28..=33 => crate::packet_words::falcon_of_words(code, metadata).ok_or(
+            MetalError::DeviceExecution {
+                code: 93,
+                node: None,
+            },
+        ),
         _ => Err(MetalError::DeviceExecution {
             code: 93,
             node: None,
@@ -6259,6 +6306,8 @@ fn compile_library(
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
     let kernel_source = if flags & crate::kernel_modules::MECHANISM_NSCC != 0 {
         include_str!(concat!(env!("OUT_DIR"), "/metal_nscc.metal"))
+    } else if flags & crate::kernel_modules::MECHANISM_FALCON != 0 {
+        include_str!(concat!(env!("OUT_DIR"), "/metal_falcon.metal"))
     } else if flags & crate::kernel_modules::MECHANISM_TCP_SACK != 0 {
         include_str!(concat!(env!("OUT_DIR"), "/metal_sack.metal"))
     } else if flags & crate::kernel_modules::MECHANISM_PLB != 0 {

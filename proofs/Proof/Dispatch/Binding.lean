@@ -42,7 +42,7 @@ structure Protocol (image : SimulationImage S) (body : Body S) : Prop where
       {handler := h, start := seq, initial := blank, records := rows, last := last,
        output := out, request := req}
   /-- Which timer a call releases. This does not speak of the queue. -/
-  timers : ∀ {n e input r}, graph body n e input r → FeedbackTimerEffect image n e input r
+  timers : ∀ {n e input r}, graph body n e input r → TimerAction image n e input r
   /-- That a released timer is pending comes from the run (`Called.effects`). -/
   effects : ∀ {n e input r}, graph body n e input r → ∀ s : MachineState S,
     MachineWellFormed image s → e ∈ s.pending → input = s.localState n →

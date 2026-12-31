@@ -27,7 +27,7 @@ def HostSends (r : Setting HeapT M A Y) (port : Model.Port (Role HostArm.Kept)) 
     Departs r.image port a seq input i (k.leave link (some (stamp, packet))) res ∧
     ∃ child ∈ res.children, child.kind = .remoteArrival ∧ res.nextState.committedService = [child.payload] ∧
       (r.HPCC = true → reply packet.kind = true → (r.values.carried child.payload child.target).1 = k.records child.payload) ∧
-      (SackTable.carries packet.kind = true → (r.values.carried child.payload child.target).2 = k.options child.payload)
+      (SackTable.carries packet.kind = true → SackTable.Delivered (r.values.carried child.payload child.target) (k.replyAt packet.kind child.payload))
 
 /-- **The steps of a host that do no protocol work.** -/
 inductive Rests (r : Setting HeapT M A Y) (a : Raw) (mark : Bool) (seq : U64) (input : RoleState Rows .host)

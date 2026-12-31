@@ -66,7 +66,7 @@ theorem HeaderWrites.service (on : Bool) (h : HeaderWrites write) : HeaderWrites
   have a := h.alike t (nsccWrite on t d)
   have b := nscc_alike on t d
   exact ⟨a.id.trans b.id, a.size.trans b.size, a.flow.trans b.flow, a.kind.trans b.kind, a.edge.trans b.edge,
-    a.dated.trans b.dated, a.choice.trans b.choice, a.nscc.trans b.nscc⟩
+    a.dated.trans b.dated, a.choice.trans b.choice, a.nscc.trans b.nscc, a.falcon.trans b.falcon⟩
 
 /-- Keep the observation of the common handler with the first state. Both packet writes
     are to the same slot. Only the second write can still affect the retained descriptor. -/

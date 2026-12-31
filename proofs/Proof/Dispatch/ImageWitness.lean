@@ -105,6 +105,9 @@ theorem tables : Tabled compiled := by
   · intro s ms p some'
     look [] at ms
     rcases ms with rfl | rfl <;> simp [replyIn, HostArm.optionsOf] at some'
+  · intro s ms p some'
+    look [] at ms
+    rcases ms with rfl | rfl <;> simp [replyIn, HostArm.bitmapsOf] at some'
   · intro s ms q mq p some'
     look [] at ms
     rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> simp [replyIn, SwitchArm.optionsOf] at some'
@@ -492,7 +495,7 @@ theorem walks : Wiring.Walks notebook walkedHops compiled := by
   · intro s _ g _ _ on; cases on
   · intro s ms row mr _
     look [] at ms
-    rcases ms with rfl | rfl <;> look [Edges.replies, HostArm.receiversOf, HostArm.tcpRows, HostArm.Receivers.fixed, HostArm.recorded] at mr
+    rcases ms with rfl | rfl <;> look [Edges.replies, HostArm.receiversOf, HostArm.tcpRows, HostArm.Receivers.fixed, HostArm.recorded, HostArm.falconReceivers] at mr
     rcases mr with rfl | rfl
     · exact reverse_walked _ _ (.inl rfl)
     · exact reverse_walked _ _ (.inr rfl)
@@ -619,6 +622,15 @@ theorem approved : Approved false false compiled where
   moded := rfl
   spraying := .off rfl
   alone _ := rfl
+  separatePackets := by
+    intro _ _ _ s ms g mg _ h kind
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mg
+    rcases mg with rfl | rfl <;> cases kind
+  plainPackets := by
+    intro p mp
+    look [] at mp
+    rcases mp with rfl | rfl <;> rfl
   ticks := ticks _
   apart := fun _ => apart
 

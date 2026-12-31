@@ -76,11 +76,8 @@ theorem kept_out {s s' : image.HostState} {i i' : stage_index.HostStageSlot} {b 
 
 @[agree] theorem put_sack_agree {id row} (T : Twin n A o g l) :
     Agree (Step fun _ _ x y => Twin n A o x y ∧ ∀ q, q ∉ waiting l → q ∉ waiting y) (scalar.sack.TransitionState.put_sack g n id row) (scalar.sack.TransitionState.put_sack l n id row) := by
-  unfold scalar.sack.TransitionState.put_sack scalar.sack.TransitionState.live_sack
-  walk
-  · exact kept_out (by assumption) ‹_› rfl (by rfl)
-  rotate_left
-  · exact ‹_ ∉ waiting _›
+  unfold scalar.sack.TransitionState.put_sack scalar.sack.TransitionState.live_sack image.HostState.falcon_mut
+  walk <;> try first | exact kept_out (by assumption) (by assumption) rfl (by rfl) | exact ‹_ ∉ waiting _›
   refine .put (u := ?_) (c := ?_) (i := ?_) (u' := ?_) ?_ ?_ ?_
   pick_goal 6; assumption
   pick_goal 2; rfl

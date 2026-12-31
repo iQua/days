@@ -474,6 +474,21 @@ fn needs_lowering_witnesses(
         .and_then(|p| p.as_str())
         .is_some_and(|p| matches!(p, "FatTreeEcmp" | "SimAiEcmp"))
     {
+        let traffic = ["flow", "flow_set", "collective", "collective_set"];
+        if traffic
+            .iter()
+            .filter_map(|key| config_toml.get(key)?.as_array())
+            .flatten()
+            .any(|flow| {
+                flow.get("traffic")
+                    .is_some_and(|t| t.get("falcon").is_some())
+            })
+        {
+            eprintln!(
+                "The fixed ECMP manifest does not describe Falcon flows. Running without it."
+            );
+            return false;
+        }
         if ["flow", "flow_set"].iter().any(|key| {
             config_toml
                 .get(key)
@@ -740,18 +755,30 @@ fn emit_days_outputs(
         &roce_receiver_csv,
     )?;
 
-    match collective_transitions_csv(records, image) {
-        Ok(csv) => {
-            emit_primary(log_path, &mut primary, "collective_events.csv", &csv)?;
+    if image.host_states.iter().any(|host| {
+        host.generators.iter().zip(&host.stages).any(|(g, stage)| {
+            stage.is_some()
+                && (matches!(g.kind, days_executor::FlowGeneratorKind::Falcon(_))
+                    || host.selective_sender(g.flow).is_some())
+        })
+    }) {
+        eprintln!(
+            "The collective certificate does not describe Falcon or selective RoCE recovery. Skipping collective_events.csv."
+        );
+    } else {
+        match collective_transitions_csv(records, image) {
+            Ok(csv) => {
+                emit_primary(log_path, &mut primary, "collective_events.csv", &csv)?;
+            }
+            Err(CollectiveTraceError::MixedInboundTransports { .. })
+                if has_collective_witness_checker => {}
+            Err(e @ CollectiveTraceError::MixedInboundTransports { .. }) => {
+                return Err(format!(
+                    "Failed to format collective certificate: {e} (pass --witness-checker collective for mixed inbound transports)"
+                ));
+            }
+            Err(e) => return Err(format!("Failed to format collective certificate: {e}")),
         }
-        Err(CollectiveTraceError::MixedInboundTransports { .. })
-            if has_collective_witness_checker => {}
-        Err(e @ CollectiveTraceError::MixedInboundTransports { .. }) => {
-            return Err(format!(
-                "Failed to format collective certificate: {e} (pass --witness-checker collective for mixed inbound transports)"
-            ));
-        }
-        Err(e) => return Err(format!("Failed to format collective certificate: {e}")),
     }
 
     trace_manifest::write_manifest_v1(log_path, primary)?;
@@ -1483,4 +1510,25 @@ fn tcp_certificate_requires_the_cumulative_ack_rule() {
     );
     run(&example.replace("sack = true", "")).unwrap();
     assert!(dir.path().join("tcp_events.csv").exists());
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_plb_certificate_refuses_falcon() {
+    let run = |text: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.toml");
+        fs::write(&path, text).unwrap();
+        let config = toml::from_str(text).unwrap();
+        run_days_and_emit(&path, &config, dir.path(), None, &[])?;
+        assert!(dir.path().join("taildrop_events.csv").exists());
+        Ok::<_, String>(dir.path().join("plb_events.csv").exists())
+    };
+    let message = run(include_str!("../../tests/falcon/plb.toml")).unwrap_err();
+    assert!(
+        message.contains("PLB") && message.contains("Falcon"),
+        "{message}"
+    );
+    assert!(!run(include_str!("../../configs/roce/falcon.toml")).unwrap());
+    assert!(run(include_str!("../../configs/roce/plb.toml")).unwrap());
 }

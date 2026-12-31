@@ -49,13 +49,15 @@ theorem data_spec {flow : FlowId} {now wire : U64} {e : roce.RoceEmission} {data
     exact Nat.mod_eq_of_lt (by simp only [UScalarTy.U32_numBits_eq]; omega)
 
 /-- **`host::pair::frame` is `Sender.frame`** for an HPCC sender, and the sender stands. `chosen`: the card chooses only a sender that
-waits (`CardProof.choose_spec`). The step writes no row of the trace. -/
+waits (`CardProof.choose_spec`). The step writes no row of the trace. A timeout that the frame sets
+replaces none. -/
 theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} {next sourced next' sourced' : U64}
-    {selective selective' : Option roce_selective.HostSelectiveRoceState} {rows rows' : scalar.host.RoceRows}
+    {ends ends' : Option roce_selective.HostSelectiveRoceState × Option SwiftHostReceivers}
+    {rows rows' : scalar.host.RoceRows}
     {frame : scalar.host.pair.Frame} (stands : Stands hops g q history) (chosen : (senderOf g q history).pacer = .waiting)
-    (run : scalar.host.pair.frame context g selective next sourced link rows =
-      ok (.Ok frame, g', selective', next', sourced', rows')) :
-    selective' = selective ∧ rows' = rows ∧ ∃ q' end_ packet wire, Stands hops g' q' history ∧
+    (run : scalar.host.pair.frame context g ends next sourced link rows =
+      ok (.Ok frame, g', ends', next', sourced', rows')) :
+    ends' = ends ∧ rows' = rows ∧ frame.superseded_ns = none ∧ ∃ q' end_ packet wire, Stands hops g' q' history ∧
       Frames context link g q history next sourced frame g' q' next' sourced' end_ packet wire := by
   unfold scalar.host.pair.frame scalar.card.release at run
   rw [stands.kind] at run
@@ -83,7 +85,7 @@ theorem frame_spec {context : scalar.host.pair.Context} {link : LinkDescriptor} 
     (by rw [state, cfg₂]; exact stands.valid.sends stands.flow left)
     (by simp) decided
   obtain ⟨bytes, small, what⟩ := data_spec made
-  refine ⟨rfl, rfl, q₂, end_, packet, wire, stands', ⟨filled, ?_, ?_, ⟨bytes, small, what⟩, fresh, ?_, starts, ⟨?_, ?_, ?_, fun quiet => ?_⟩⟩⟩
+  refine ⟨rfl, rfl, rfl, q₂, end_, packet, wire, stands', ⟨filled, ?_, ?_, ⟨bytes, small, what⟩, fresh, ?_, starts, ⟨?_, ?_, ?_, fun quiet => ?_⟩⟩⟩
   · have := RoceProof.end_ns_spec ends
     rw [what] at this
     exact this

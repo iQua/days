@@ -81,6 +81,10 @@ fn sender(
             (pair.pacer.mtu_bytes.min(pair.pacer.total_bytes), 0)
         }
         FlowGeneratorKind::Swift(pair) => (pair.mtu_bytes.min(pair.total_bytes), 0),
+        FlowGeneratorKind::Falcon(pair) => (
+            pair.mtu_bytes.min(pair.total_bytes),
+            super::falcon::MAX_REPLY_BYTES,
+        ),
         FlowGeneratorKind::Hpcc(pair) => (
             (pair.pacer.mtu_bytes.min(pair.pacer.total_bytes)).saturating_add(pair.int_wire_bytes),
             0,

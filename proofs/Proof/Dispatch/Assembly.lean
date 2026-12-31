@@ -100,7 +100,7 @@ theorem keeps_emptied (m : Machine r) (y : Rust) (s : MachineState Rows) :
     constructor <;> rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22⟩ <;>
       exact ⟨h1, ⟨h2.table, h2.steered⟩, h3, h4, ⟨h5.at'⟩, ⟨h6.at'⟩, h7, h8, h9, h10, ⟨h11.at'⟩, ⟨h12.at'⟩, ⟨h13.at'⟩, ⟨h14.at'⟩, h15, h16, h17, h18, h19, ⟨h20.at'⟩, ⟨h21.at'⟩, ⟨h22.at'⟩⟩
   have stage := Stage.clear_iff (c := r.c) (d := r.d) (image := r.image) (course := r.course) (x₀ := r.x₀)
-    (events := r.events) (log := r.log) (x := y) (s := s) m.reuse (fun _ => rfl) (fun _ => Iff.rfl) (fun _ => rfl) still
+    (events := r.events) (log := r.log) (x := y) (s := s) m.reuse (fun _ => rfl) (fun _ => Iff.rfl) rfl (fun _ => rfl) still
     (fun _ _ => rfl) (fun _ => rfl) (fun _ => Iff.rfl) (fun _ => Iff.rfl)
     ⟨fun h => ⟨h.own, h.one, h.stored⟩, fun h => ⟨h.own, h.one, h.stored⟩⟩ (fun _ => Iff.rfl)
   have copies : SavedCopies r.image (Into.emptied y) s ↔ SavedCopies r.image y s :=
@@ -136,12 +136,22 @@ theorem Proves.of_arm {m : Machine r} {choice : Choice Rows} {arm : model.Transi
       Arm m.buffer r.image body r.values.marks arm) : Proves m choice arm body :=
   ⟨protocol, lawful, fun run => (arm' run).handles⟩
 
+/-- An image for the common dispatcher has no Falcon endpoints sending
+    packets, and no Falcon traffic at the cut. -/
+structure OrdinaryImage (net : RustTime.image.SimulationImage) : Prop where
+  senders : ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ handle, g.kind ≠ .Falcon handle
+  initial : ∀ d ∈ net.initial_packets.val, falconPacket d.kind = false
+
 /-- **A driver that runs the common handlers of this run**, with the timer buffer of the run. The
     driver of a run without Swift is one, and so is the driver of a run with Swift on the calls that
     Swift leaves alone. -/
 structure Worker (r : Setting HeapT M A Y) where
   d : Driver A Rust Y
   routed : Into.Routed d r.HPCC r.SPRAY r.TRIM
+  common : OrdinaryImage r.net ∨ ∀ {x n a old y out} {e : StoreSpec.Entry RustTime.image.PacketDescriptor},
+    handler .HostRemoteArrival = ((descriptor n).kind, kind a.kind) →
+    d.ops.dispatch_into x n .HostRemoteArrival a old = ok (.Ok (), y, out) → packets x a.payload.val = some e →
+    falconPacket e.descriptor.kind = false ∨ kindOf e.descriptor.kind = .rocePacingTimer
   buffer : TimerBuffer d r.shape
   held : buffer.held = (hostStorage r.values.sent).timers
   rest : buffer.rest = Rest (hostStorage r.values.sent) r.image r.Keeps
@@ -163,8 +173,9 @@ theorem Shares.of_arm {choice : Choice Rows} {arm : model.TransitionHandler} {bo
 
 /-- **In a run without Swift** the driver itself is the worker. -/
 theorem Shares.proves {m : Machine r} {choice : Choice Rows} {arm : model.TransitionHandler} {body : Body Rows}
-    (one : Shares r choice arm body) (enters : Into.Enters r.d (Into.shipped r.HPCC r.SPRAY r.TRIM)) : Proves m choice arm body :=
-  ⟨one.protocol, one.lawful, one.handles ⟨r.d, fun without => without enters, m.buffer, rfl, rfl⟩⟩
+    (one : Shares r choice arm body) (enters : Into.Enters r.d (Into.shipped r.HPCC r.SPRAY r.TRIM))
+    (ordinary : OrdinaryImage r.net) : Proves m choice arm body :=
+  ⟨one.protocol, one.lawful, one.handles ⟨r.d, fun without => without enters, .inl ordinary, m.buffer, rfl, rfl⟩⟩
 
 /-- What holds at the start, and for the containers of the queue. -/
 structure Whole (r : Setting HeapT M A Y) (q last : Queue HeapT M) (y : Y) (final : Rust)

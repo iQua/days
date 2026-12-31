@@ -23,6 +23,12 @@ def departedAt (now : U64) : image.PacketKind → image.PacketKind
   | .SwiftNack h => match (swift.stamp_feedback_departure h now).match with | .ok (.Ok h') => .SwiftNack h' | _ => .SwiftNack h
   | .SwiftResourceNack h =>
     match (swift.stamp_feedback_departure h now).match with | .ok (.Ok h') => .SwiftResourceNack h' | _ => .SwiftResourceNack h
+  | .FalconAck h =>
+    match (swift.stamp_feedback_departure h now).match with | .ok (.Ok h') => .FalconAck h' | _ => .FalconAck h
+  | .FalconExtendedAck h =>
+    match (swift.stamp_feedback_departure h now).match with | .ok (.Ok h') => .FalconExtendedAck h' | _ => .FalconExtendedAck h
+  | .FalconNack h =>
+    match (swift.stamp_feedback_departure h now).match with | .ok (.Ok h') => .FalconNack h' | _ => .FalconNack h
   | k => k
 
 /-- **The packet with its departure time.** -/
@@ -30,14 +36,14 @@ def stamped (now : U64) (d : image.PacketDescriptor) : image.PacketDescriptor :=
 
 theorem stamped_alike (now : U64) (d : image.PacketDescriptor) : Alike (stamped now d) d := by
   obtain ⟨id, flow, size, ecn, kind⟩ := d
-  refine ⟨rfl, rfl, rfl, ?_, ?_, ?_, ?_, ?_⟩ <;> cases kind <;> simp only [stamped, departedAt] <;> split <;> rfl
+  refine ⟨rfl, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> cases kind <;> simp only [stamped, departedAt] <;> split <;> rfl
 
 theorem stamp_header {d d' : image.PacketDescriptor} {node : event.NodeId} {now : U64}
     (run : scalar.swift.stamp_tx_ready d node now = ok (.Ok (), d')) : d' = stamped now d := by
   obtain ⟨id, flow, size, ecn, kind⟩ := d
   unfold scalar.swift.stamp_tx_ready at run
   cases kind <;> dsimp only at run
-  case SwiftData h | SwiftAck h | SwiftNack h | SwiftResourceNack h =>
+  case SwiftData h | SwiftAck h | SwiftNack h | SwiftResourceNack h | FalconAck h | FalconExtendedAck h | FalconNack h =>
     obtain ⟨r, ran, run⟩ := bound run
     cases r with
     | Ok h' =>

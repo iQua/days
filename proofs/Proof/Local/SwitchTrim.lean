@@ -161,11 +161,11 @@ theorem loaned_stays {ps : Packets} (inv : StoreInv payloadOf ps) {p : event.Pay
   · rw [entry'] at h
     split at h
     · subst q; cases h
-      refine .inl ⟨_, has', ?_⟩
       have kind : r'.descriptor.kind = .RoceData data := kind
+      refine .inl ⟨_, has', ?_, by unfold SwitchArm.ordinaryReply; rw [show (StoreProof.entryOf r').descriptor.kind = .RoceData data from kind]; rfl⟩
       change (HostArm.needsChoice (.RoceTrimmed _) && _) = (HostArm.needsChoice r'.descriptor.kind && _)
       rw [kind]; rfl
-    · exact .inl ⟨z, h, rfl⟩
+    · exact .inl ⟨z, h, rfl, rfl⟩
   · rw [entry] at h; split at h <;> first | exact h | cases h
   · rw [entry'] at h; split at h <;> first | exact h | cases h
 
@@ -319,7 +319,8 @@ theorem trim_uncut {im : image.SimulationImage} {q u : image.SwitchQueueState} {
     | _ => cases same run; rfl
 
 /-- **A port that trims decides the same in both engines**, and it cuts the same packet. -/
-@[agree] theorem trim_agree {im q e p bytes slot} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps')
+@[agree]
+theorem trim_agree {im q e p bytes slot} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps')
     (mine : A p.id.val) (at' : n.kind = .Switch) (out : p.id.val ∉ queued l) (came : Came l p.id p) (small : Small im p) (idle : Idle l p.id.val) :
     Agree (Step fun a b x y => a = b ∧ x.1 = y.1 ∧ Asks' q p.id b y.1 ∧ Twin n A o { g with packets := x.2 } { l with packets := y.2 } ∧ Idle { l with packets := y.2 } p.id.val)
       (scalar.queue.trim im q e p bytes slot ps) (scalar.queue.trim im q e p bytes slot ps') := by

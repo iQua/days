@@ -20,11 +20,13 @@ theorem Settled.undue {left : Nat → Prop} {g : State} {pending : List Event} {
     cases eq
     obtain ⟨is, kind', time⟩ := F f mem
     exact ⟨_, is, by rw [show (f.shown m).kind = kind f.event.kind from rfl, kind']; rfl, rfl, time⟩
-  have host {i q} (no : ¬Late q) : R.host i q = none := by
+  have host {i q} (no : ¬Late q) (bit : Bool) : R.host i bit q = none := by
     by_contra some'
     obtain ⟨row, here⟩ := Option.ne_none_iff_exists'.mp some'
-    obtain ⟨_, _, _, _, _, rfl, inside⟩ := C.host _ _ _ here
+    obtain ⟨_, _, _, _, _, _, rfl, inside⟩ := C.host _ _ _ _ here
     exact no (late inside)
+  have clear {i q} (no : ¬Late q) : (R.host i false q).or (R.host i true q) = none := by
+    rw [host no, host no]; rfl
   have port {i q} (no : ¬Late q) : R.port i q = none := by
     by_contra some'
     obtain ⟨row, here⟩ := Option.ne_none_iff_exists'.mp some'
@@ -41,7 +43,7 @@ theorem Settled.undue {left : Nat → Prop} {g : State} {pending : List Event} {
   | HostTxReady =>
     have k : n.kind = .Host := serves
     simp only [Undue, Owed.at, k]
-    refine ⟨fun s here q inside => host (waits ?_), fun q absent => host ?_⟩
+    refine ⟨fun s here q inside => clear (waits ?_), fun q absent => clear ?_⟩
     · simp only [lines, k, here, Option.elim_some]
       exact List.mem_map_of_mem inside
     · rintro ⟨e, mem, kind', payload, _⟩

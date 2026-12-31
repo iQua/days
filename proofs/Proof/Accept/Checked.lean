@@ -1,4 +1,4 @@
-import Proof.Accept.Accepted
+import Proof.Accept.Validated
 import Proof.Accept.SenderStates
 import Proof.Accept.StagesOnSpec
 import Proof.Dispatch.OnSpec.Checked

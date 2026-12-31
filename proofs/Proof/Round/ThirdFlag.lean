@@ -223,9 +223,9 @@ theorem ready_lower {children} {out} (U : Untuned l) :
     | Break => exact .refl _
     | Continue _ =>
     dsimp only
-    simp only [kind_sort, bind_ok, uncurry]
+    simp only [HostArm.SackTable.carries_eq, bind_ok, uncurry]
     split
-    · have still : scalar.sack.TransitionState.forward_sack y n ‹_› (‹Packet›).id = ok (.Ok (), y) := by
+    · have still : scalar.sack.TransitionState.forward_sack y n ‹_› ‹Packet› = ok (.Ok (), y) := by
         unfold scalar.sack.TransitionState.forward_sack
         simp only [core.option.Option.is_none, away, Bool.false_eq_true, if_false]
       rw [still]
@@ -480,13 +480,21 @@ theorem swift_lower {h children} (U : Untuned l) :
       | Break => exact .refl _
       | Continue d =>
       dsimp only
-      cases d.kind <;> first | exact .bind base fun _ _ => .refl _ | exact .refl _
+      cases d.kind <;> first
+        | exact .refl _
+        | (refine .then fun o _ => ?_
+           cases o with
+           | none => exact .bind base fun _ _ => .refl _
+           | some => exact .refl _)
     all_goals first
       | exact .bind base fun _ _ => .refl _
       | (refine .then fun o _ => .bind (.of (by cases o <;> rfl)) fun b _ => ?_
          split
          · exact .refl _
-         · exact .bind base fun _ _ => .refl _)
+         · refine .bind (.of (by cases o <;> rfl)) fun b _ => ?_
+           split
+           · exact .refl _
+           · exact .bind base fun _ _ => .refl _)
       | (refine .then fun r _ => .then fun cf _ => ?_
          cases cf with
          | Break => exact .refl _

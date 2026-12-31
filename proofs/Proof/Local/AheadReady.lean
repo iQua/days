@@ -57,9 +57,9 @@ theorem next_round_follow {p : event.PayloadId} (A : Ahead W g k) (whole : g.loc
 
 theorem build_frame_follow {parent : event.Event} {place kind : Usize} {rows : scalar.host.RoceRows} {children : alloc.vec.Vec event.Event} (A : Ahead W g k)
     (whole : g.local_node = none) (same' : g.image = net) (I : Lies W n g.hosts) :
-    Follow (Steps fun a b x y => a = b ∧ ∃ hs k' r, x = ({ g with hosts := hs }, r) ∧ y = (k', r) ∧ Beside W net { g with hosts := hs } k' ∧ (W.host (home n).val a.id.val = none → Lies W n hs))
+    Follow (Steps fun a b x y => a = b ∧ ∃ hs timers k' r, x = ({ g with hosts := hs, superseded_timers := timers }, r) ∧ y = (k', r) ∧ Beside W net { g with hosts := hs, superseded_timers := timers } k' ∧ (W.host (home n).val a.id.val = none → Lies W n hs))
       (scalar.host.pair.TransitionState.build_frame g n parent place kind rows children) (scalar.host.pair.TransitionState.build_frame k n parent place kind rows children) := by
-  unfold scalar.host.pair.TransitionState.build_frame
+  unfold scalar.host.pair.TransitionState.build_frame scalar.host.TransitionState.supersede
   walk <;> (
     have G := ‹Given _ _ _ _ _ _ _ _›
     have new := ‹W.host _ _ = none›

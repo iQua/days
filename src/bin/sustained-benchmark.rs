@@ -141,6 +141,7 @@ fn benchmark_workload(image: &days_executor::SimulationImage) -> BenchmarkWorklo
             days_executor::FlowGeneratorKind::Tcp(_)
             | days_executor::FlowGeneratorKind::Roce(_)
             | days_executor::FlowGeneratorKind::Swift(_)
+            | days_executor::FlowGeneratorKind::Falcon(_)
             | days_executor::FlowGeneratorKind::Hpcc(_) => {
                 has_tcp = true;
             }

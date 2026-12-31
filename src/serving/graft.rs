@@ -99,7 +99,9 @@ impl Graft {
     /// counters. Its physical declarations and initial routing state match the next graft.
     pub fn lower_fragment(&self, workload: &Workload) -> Result<SimulationImage, CompileError> {
         refuse_hpcc(workload)?;
-        self.compiler.preview(workload)
+        let image = self.compiler.preview(workload)?;
+        refuse_uncarried(&image)?;
+        Ok(image)
     }
 
     /// Schedule compute roots at their exact absolute release time (observation + D).
@@ -112,6 +114,7 @@ impl Graft {
         }
         refuse_hpcc(workload)?;
         let mut fragment = self.compiler.lower(workload)?;
+        refuse_uncarried(&fragment.image)?;
         let first = self.image.flows.len();
         // Reinstall each fresh table under its final flow ID on the live ports.
         let sack: Vec<_> = fragment
@@ -176,7 +179,8 @@ impl Graft {
 }
 
 /// HPCC keeps INT state at every switch port on its routes. The live switches have none for a
-/// flow that was not in the base scenario. An HPCC transport always names its `hpcc` table.
+/// flow that was not in the base scenario, so an HPCC fragment cannot even be lowered. An HPCC
+/// transport always names its `hpcc` table.
 fn refuse_hpcc(workload: &Workload) -> Result<(), CompileError> {
     if workload
         .transports
@@ -188,6 +192,18 @@ fn refuse_hpcc(workload: &Workload) -> Result<(), CompileError> {
         ));
     }
     Ok(())
+}
+
+/// `append_host` does not move the Falcon endpoints.
+fn refuse_uncarried(fragment: &SimulationImage) -> Result<(), CompileError> {
+    let protocol = if fragment.has_falcon() {
+        "Falcon"
+    } else {
+        return Ok(());
+    };
+    Err(CompileError::Unsupported(format!(
+        "serving grafts do not support {protocol}"
+    )))
 }
 
 fn rewrite(

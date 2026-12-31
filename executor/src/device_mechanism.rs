@@ -9,8 +9,9 @@
 //! pair's receiver state. Words `4..=6` stay zero for the TCP receive-range compaction pass.
 
 pub(crate) use crate::kernel_modules::{
-    MECHANISM_CREDIT, MECHANISM_HPCC, MECHANISM_MARK_AT_DEPARTURE, MECHANISM_NSCC, MECHANISM_PLB,
-    MECHANISM_ROCE_SELECTIVE, MECHANISM_SPRAY, MECHANISM_SWIFT, MECHANISM_TCP_SACK, MECHANISM_TRIM,
+    MECHANISM_CREDIT, MECHANISM_FALCON, MECHANISM_HPCC, MECHANISM_MARK_AT_DEPARTURE,
+    MECHANISM_NSCC, MECHANISM_PLB, MECHANISM_ROCE_SELECTIVE, MECHANISM_SPRAY, MECHANISM_SWIFT,
+    MECHANISM_TCP_SACK, MECHANISM_TRIM,
 };
 use crate::tcp::{TcpCubic, TcpReno};
 use crate::{FlowGeneratorKind, PacketKind, SimulationImage, TcpCongestionControl, TcpPhase};
@@ -86,13 +87,19 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
                 flags |= MECHANISM_NSCC;
             }
         }
-        if state.swift_receivers.is_some() {
-            flags |= MECHANISM_SWIFT;
+        if let Some(swift) = &state.swift_receivers {
+            if swift.falcon.is_none() || !swift.receivers.is_empty() {
+                flags |= MECHANISM_SWIFT;
+            }
+            if swift.falcon.is_some() {
+                flags |= MECHANISM_FALCON;
+            }
         }
         for generator in &state.generators {
             match generator.kind {
                 FlowGeneratorKind::Roce(_) => flags |= MECHANISM_ROCE,
                 FlowGeneratorKind::Swift(_) => flags |= MECHANISM_SWIFT,
+                FlowGeneratorKind::Falcon(_) => flags |= MECHANISM_FALCON,
                 FlowGeneratorKind::Hpcc(_) => flags |= MECHANISM_ROCE | MECHANISM_HPCC,
                 FlowGeneratorKind::Tcp(crate::TcpGenerator {
                     control: TcpCongestionControl::Dctcp(..),
@@ -130,6 +137,12 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
                 MECHANISM_ROCE | MECHANISM_ROCE_SELECTIVE | MECHANISM_NSCC
             }
             PacketKind::TcpSackAck(_) => MECHANISM_TCP_SACK,
+            PacketKind::FalconData(_)
+            | PacketKind::FalconAck(_)
+            | PacketKind::FalconExtendedAck(_)
+            | PacketKind::FalconNack(_)
+            | PacketKind::FalconPacingTimer
+            | PacketKind::FalconAckTimer => MECHANISM_FALCON,
             // The host's stage table already sets `MECHANISM_STAGES` for a stage notification.
             PacketKind::StageNotify => 0,
             PacketKind::Data
@@ -140,9 +153,9 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
     }
     for queue in image.switch_states.iter().flat_map(|state| &state.queues) {
         flags |= match &queue.pfc {
+            // The hosts say whose rows the port holds: those of TCP or of Falcon.
             Some(crate::SwitchLinkControl::Sack(port)) => {
-                MECHANISM_TCP_SACK
-                    | if port.pfc.is_some() { MECHANISM_PFC } else { 0 }
+                (if port.pfc.is_some() { MECHANISM_PFC } else { 0 })
                     | if port.int.is_some() {
                         MECHANISM_HPCC
                     } else {
@@ -1408,9 +1421,9 @@ pub(crate) fn decode_roce_receiver_rows<'a>(
     Ok(())
 }
 
-/// Collects each queue pair's stable pacing and drain tokens for readback. A parked or finished
-/// pair may have no live event carrying the token, but Scalar keeps it resident for the pair's
-/// lifetime. Both device backends pin these descriptors in the restored packet set.
+/// Collects each queue pair's stable pacing, drain and ACK timer tokens for readback. A parked or
+/// finished pair may have no live event carrying the token, but Scalar keeps it resident for the
+/// pair's lifetime. Both device backends pin these descriptors in the restored packet set.
 pub(crate) fn queue_pair_tokens(
     image: &SimulationImage,
     initial_by_payload: &std::collections::BTreeMap<crate::PayloadId, crate::PacketDescriptor>,
@@ -1423,6 +1436,7 @@ pub(crate) fn queue_pair_tokens(
             FlowGeneratorKind::Roce(roce) => Some(roce.pacing_timer_payload),
             FlowGeneratorKind::Swift(swift) => Some(swift.pacing_timer_payload),
             FlowGeneratorKind::Hpcc(hpcc) => Some(hpcc.pacing_timer_payload),
+            FlowGeneratorKind::Falcon(falcon) => Some(falcon.pacing_timer_payload),
             _ => None,
         })
         .filter_map(|payload| initial_by_payload.get(&payload).copied())
@@ -1438,6 +1452,15 @@ pub(crate) fn queue_pair_tokens(
                     .get(&receiver.drain_timer_payload)
                     .copied()
             }),
+    );
+    let falcon = image
+        .host_states
+        .iter()
+        .filter_map(crate::HostState::falcon);
+    tokens.extend(
+        falcon
+            .flat_map(|host| host.receivers.values())
+            .filter_map(|receiver| initial_by_payload.get(&receiver.ack_timer_payload).copied()),
     );
     tokens
 }
@@ -1543,14 +1566,17 @@ pub(crate) const fn swift_ack_header_of_words(metadata: &[u64]) -> Option<crate:
     })
 }
 
-/// Whether a packet descriptor carries a wire-stamped Swift header (`departed == true`).
+/// Whether a packet descriptor carries a wire-stamped header of Swift or Falcon (`departed == true`).
 #[inline(always)]
 const fn swift_packet_is_stamped(kind: &PacketKind) -> bool {
     match kind {
         PacketKind::SwiftData(header) => header.departed,
         PacketKind::SwiftAck(header)
         | PacketKind::SwiftNack(header)
-        | PacketKind::SwiftResourceNack(header) => crate::swift::ack_meta_departed(header.meta),
+        | PacketKind::SwiftResourceNack(header)
+        | PacketKind::FalconAck(header)
+        | PacketKind::FalconExtendedAck(header)
+        | PacketKind::FalconNack(header) => crate::swift::ack_meta_departed(header.meta),
         _ => false,
     }
 }
@@ -1792,6 +1818,7 @@ pub(crate) struct SwiftRegionLayout {
 /// offset in `scale_offsets` (indexed by flow id, or `PLAN_NONE` when `flow_scale_ns == 0`).
 pub(crate) fn append_swift_region_filtered<'a>(
     receivers: impl Iterator<Item = (&'a crate::SwiftReceiverState, usize)>,
+    falcon: &[crate::HostState],
     generators: impl Iterator<Item = (usize, &'a crate::SwiftGenerator)>,
     receiver_offset: usize,
     tcp_state: &mut Vec<u64>,
@@ -1809,6 +1836,7 @@ pub(crate) fn append_swift_region_filtered<'a>(
             &mut tcp_state[row..row + PLAN_TCP_RECEIVER_WORDS],
         );
     }
+    crate::device_falcon::append(falcon, receiver_offset, tcp_state);
     let receiver_words = tcp_state.len() - start;
     let mut dedup = std::collections::BTreeMap::<(u64, u64, u64), u64>::new();
     for (flow_index, swift) in generators {
@@ -1857,13 +1885,21 @@ pub(crate) fn append_swift_region(
     let generators = image
         .host_states
         .iter()
-        .flat_map(|state| &state.generators)
-        .filter_map(|generator| match &generator.kind {
-            FlowGeneratorKind::Swift(swift) => Some((generator.flow.0 as usize, swift)),
-            _ => None,
+        .flat_map(|state| {
+            state
+                .generators
+                .iter()
+                .map(move |generator| (state, generator))
+        })
+        .filter_map(|(state, generator)| {
+            Some((
+                generator.flow.0 as usize,
+                crate::scalar::swift_control(state, generator)?,
+            ))
         });
     append_swift_region_filtered(
         receivers,
+        &image.host_states,
         generators,
         receiver_offset,
         tcp_state,
@@ -1871,16 +1907,24 @@ pub(crate) fn append_swift_region(
     )
 }
 
-/// Restores every Swift receiver from the Swift region's receiver prefix in host order.
+/// Restores every Swift receiver and both ends of every Falcon flow from the receiver prefix of the
+/// Swift region in host order.
 pub(crate) fn decode_swift_receivers(
     region: &[u64],
     host_states: &mut [crate::HostState],
 ) -> Result<(), &'static str> {
+    let swift_words = host_states
+        .iter()
+        .filter_map(|state| state.swift_receivers.as_deref())
+        .flat_map(|swift| &swift.receivers)
+        .map(swift_receiver_record_words)
+        .sum::<usize>();
     let receivers = host_states
         .iter_mut()
         .filter_map(|state| state.swift_receivers.as_deref_mut())
         .flat_map(|swift| swift.receivers.iter_mut());
-    decode_swift_receiver_rows(region, receivers)
+    decode_swift_receiver_rows(region, receivers)?;
+    crate::device_falcon::decode(&region[swift_words..], host_states)
 }
 
 /// Restores Swift receivers in the same host order the plan used to encode them.
@@ -1900,11 +1944,74 @@ pub(crate) fn decode_swift_receiver_rows<'a>(
     Ok(())
 }
 
+pub(crate) const GENERATOR_KIND_FALCON: u64 = 7;
+
+/// The words of a Falcon sender's row from the kind on: those of every sender at a card, and what
+/// the card needs of the record. The first step of the sender writes its gap.
+pub(crate) fn encode_falcon_generator(
+    handle: crate::FalconHandle,
+    sender: &crate::falcon::FalconSender,
+    row: &mut [u64],
+) {
+    row[11..43].fill(0);
+    row[11] = GENERATOR_KIND_FALCON;
+    row[G_SWIFT_LAST_SEND] = sender.control.last_send_ns;
+    row[G_SWIFT_MTU] = handle.mtu_bytes;
+    row[G_SWIFT_TOTAL] = handle.total_bytes;
+    row[G_SWIFT_SND_UNA] = crate::falcon::acknowledged_bytes(sender);
+    row[G_PACER_ARMED] = u64::from(handle.pacer_armed);
+    row[G_SWIFT_RTO_DEADLINE] = handle.timer_ns.unwrap_or(u64::MAX);
+}
+
+pub(crate) fn decode_falcon_generator(
+    row: &[u64],
+    handle: &mut crate::FalconHandle,
+) -> Result<(), &'static str> {
+    let timer_ns = row[G_SWIFT_RTO_DEADLINE];
+    if row[11] != GENERATOR_KIND_FALCON
+        || row[6] != handle.pacing_timer_payload.0
+        || (row[G_SWIFT_MTU], row[G_SWIFT_TOTAL]) != (handle.mtu_bytes, handle.total_bytes)
+        || row[G_PACER_ARMED] > 1
+    {
+        return Err("Falcon generator row changed immutable configuration");
+    }
+    handle.pacer_armed = row[G_PACER_ARMED] == 1;
+    handle.timer_ns = (timer_ns != u64::MAX).then_some(timer_ns);
+    Ok(())
+}
+
 /// Conservative bound on execution transitions for one Swift flow (round and dispatch bounds only).
 pub(crate) fn swift_transition_bound(
     image: &SimulationImage,
     generator: &crate::FlowGeneratorState,
     swift: crate::SwiftGenerator,
+) -> usize {
+    window_transition_bound(
+        image,
+        generator,
+        swift.mtu_bytes,
+        swift.total_bytes,
+        swift.min_rto_ns,
+    )
+}
+
+/// The bound of [`swift_transition_bound`] for one Falcon flow. Every timeout that is due lets a
+/// packet leave again.
+pub(crate) fn falcon_transition_bound(
+    image: &SimulationImage,
+    generator: &crate::FlowGeneratorState,
+    falcon: crate::FalconHandle,
+) -> usize {
+    window_transition_bound(image, generator, falcon.mtu_bytes, falcon.total_bytes, 0)
+        .saturating_mul(2)
+}
+
+fn window_transition_bound(
+    image: &SimulationImage,
+    generator: &crate::FlowGeneratorState,
+    mtu_bytes: u64,
+    total_bytes: u64,
+    min_rto_ns: u64,
 ) -> usize {
     let stop = image.stop_time_ns;
     let flow = image.flows.get(generator.flow.0 as usize);
@@ -1912,20 +2019,16 @@ pub(crate) fn swift_transition_bound(
         .and_then(|flow| flow.route.first().copied())
         .and_then(|link_id| image.links.get(link_id.0 as usize))
         .and_then(|link| {
-            crate::serialization_time_ns(
-                swift.mtu_bytes.min(swift.total_bytes).max(1),
-                link.rate_bps,
-            )
-            .ok()
+            crate::serialization_time_ns(mtu_bytes.min(total_bytes).max(1), link.rate_bps).ok()
         })
         .unwrap_or(1)
         .max(1);
     let span = u128::from(stop.saturating_sub(generator.next_emission.departure_time_ns)) + 1;
     let line_packets = span.div_ceil(u128::from(first_link_ser)).saturating_add(16);
-    let total_packets = u128::from(swift.total_bytes.div_ceil(swift.mtu_bytes.max(1)));
+    let total_packets = u128::from(total_bytes.div_ceil(mtu_bytes.max(1)));
     let max_packets = line_packets.min(total_packets.saturating_mul(8).saturating_add(64));
-    let timeouts = if swift.min_rto_ns > 0 {
-        crate::validate::ticks_from(0, stop, swift.min_rto_ns)
+    let timeouts = if min_rto_ns > 0 {
+        crate::validate::ticks_from(0, stop, min_rto_ns)
     } else {
         0
     };
@@ -3619,6 +3722,7 @@ mod tests {
         );
         let mut receiver_host = host(Vec::new());
         receiver_host.swift_receivers = Some(Box::new(crate::SwiftHostReceivers {
+            falcon: None,
             receivers: Vec::new().into(),
         }));
         assert_eq!(
@@ -3694,6 +3798,52 @@ mod tests {
     }
 
     #[test]
+    fn a_falcon_row_keeps_the_state_of_the_card() {
+        let config = crate::falcon::FalconConfig::default_for(1000);
+        let mut sender = crate::falcon::new_sender(swift_generator(), config);
+        sender.control.last_send_ns = 15_000;
+        let original = crate::FalconHandle {
+            mtu_bytes: 1000,
+            total_bytes: 10_000,
+            pacing_timer_payload: PayloadId(41),
+            timer_ns: Some(95_000),
+            pacer_armed: true,
+        };
+        for (timer_ns, pacer_armed) in [(Some(95_000), true), (None, false)] {
+            let expected = crate::FalconHandle {
+                timer_ns,
+                pacer_armed,
+                ..original
+            };
+            let mut row = [7_u64; 43];
+            row[6] = 41;
+            encode_falcon_generator(expected, &sender, &mut row);
+            assert_eq!(row[G_SWIFT_SND_UNA], 0);
+            assert_eq!(row[G_SWIFT_LAST_SEND], 15_000);
+            let mut handle = original;
+            decode_falcon_generator(&row, &mut handle).unwrap();
+            assert_eq!(handle, expected);
+            for (word, value) in [(6, 40), (11, 5), (G_SWIFT_TOTAL, 9_999), (G_PACER_ARMED, 2)] {
+                let mut wrong = row;
+                wrong[word] = value;
+                assert!(decode_falcon_generator(&wrong, &mut handle).is_err());
+            }
+        }
+
+        // The device may take twice the steps of Swift's bound without its own timer's part.
+        let generator = generator_state(FlowGeneratorKind::Falcon(original));
+        let img = image(vec![host(vec![generator])], Vec::new());
+        let swift = crate::SwiftGenerator {
+            min_rto_ns: 0,
+            ..swift_generator()
+        };
+        assert_eq!(
+            falcon_transition_bound(&img, &generator, original),
+            2 * swift_transition_bound(&img, &generator, swift)
+        );
+    }
+
+    #[test]
     fn swift_generator_and_receiver_region_round_trip() {
         let original = swift_generator();
         let mut row = [0_u64; 43];
@@ -3758,6 +3908,7 @@ mod tests {
         };
         let mut receiving = host(Vec::new());
         receiving.swift_receivers = Some(Box::new(crate::SwiftHostReceivers {
+            falcon: None,
             receivers: vec![receiver.clone()].into(),
         }));
         let mut sender = host(vec![generator_state(FlowGeneratorKind::Swift(original))]);

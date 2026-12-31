@@ -15,7 +15,7 @@ abbrev Counts := Slice U64
 def units (s : Counts) (key : ℕ) : ℕ := (s.val[key]?.getD 0#u64).val
 
 def data : PacketKind → Bool
-  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ | .RoceTrimmed _ => true
+  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ | .FalconData _ | .RoceTrimmed _ => true
   | _ => false
 
 theorem data_eq (k : PacketKind) : k.travels_forward = ok (data k) := by

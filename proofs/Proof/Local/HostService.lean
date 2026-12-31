@@ -85,7 +85,7 @@ theorem served_out {s i b v j} (once : (waiting l).Nodup) (F : HostArm.Entered l
     exact gone (UScalar.eq_of_val_eq e ▸ h)
 
 @[agree] theorem host_service_agree {position} (T : Twin n A o g l) (own : ∀ p, ¬A p) (dry : Dry o) (once : (waiting l).Nodup) :
-    Agree (Step fun a b x y => a = b ∧ Twin n A o x y ∧ (b.2.val ∈ waiting l ∧ b.2.val ∉ waiting y) ∧ Serves y.hosts (some b.2) ∧ packets y = packets l ∧ y.image = l.image ∧ y.spray = l.spray)
+    Agree (Step fun a b x y => a = b ∧ Twin n A o x y ∧ (b.2.val ∈ waiting l ∧ b.2.val ∉ waiting y) ∧ Serves y.hosts (some b.2) ∧ packets y = packets l ∧ y.image = l.image ∧ y.spray = l.spray ∧ x.spray = g.spray)
       (scalar.host.TransitionState.host_service g n (home n) position) (scalar.host.TransitionState.host_service l n 0#usize position) := by
   unfold scalar.host.TransitionState.host_service
   have reads := fun (p : event.PayloadId) => read_near (p := p) T rfl rfl (T.dry dry own p.val)
@@ -132,8 +132,8 @@ theorem send_host_int_agree {H : Bool} {s : core.result.Result event.NodeId scal
 
 /-- After the start both tables have the packet, with the path choice that it had. -/
 theorem begins_held {S : Bool} {at' : event.NodeId} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps')
-    (out : p.val ∉ waiting l) (settled : S = true → Settled l p.val) (host : n.kind = .Host) (own : ∀ p, ¬A p) (dry : Dry o) :
-    Agree (Step fun a b x y => (Near a b ∧ b.id = p ∧ specOf storeView y b.id.val ≠ none ∧ (S = true → sprays l.image b = true → l.spray.isSome = true → picked l.spray b.id.val ≠ none)) ∧
+    (out : p.val ∉ waiting l) (settled : S = true → Settled g.spray l p.val) (host : n.kind = .Host) (own : ∀ p, ¬A p) (dry : Dry o) :
+    Agree (Step fun a b x y => (Near a b ∧ b.id = p ∧ specOf storeView y b.id.val ≠ none ∧ (S = true → sprays l.image b = true → l.spray.isSome = true → Matching g.spray l.spray b.id.val)) ∧
       Twin n A o { g with packets := x } { l with packets := y })
       (scalar.residency.start shippedStore ps at' p) (scalar.residency.start shippedStore ps' at' p) := by
   rintro ⟨_, x⟩ ⟨_, y⟩ one two _ _ rfl rfl
@@ -148,8 +148,8 @@ theorem begins_held {S : Bool} {at' : event.NodeId} {ps ps' : Packets} (T : Twin
 def OnWay (g l y : State) : Prop :=
   ∃ r, Serves y.hosts r ∧ ∀ p, r = some p → packets y p.val ≠ none ∧ (p.val ∈ waiting l ∨ packets g p.val = none ∧ packets l p.val = none)
 
-theorem Settled.same {p : Nat} (S : Settled l p) (table : packets y = packets l) (net : y.image = l.image) (spray : y.spray = l.spray) : Settled y p := by
-  unfold Settled; rw [table, net, spray]; exact S
+theorem Settled.same {s t : Sprayer} {p : Nat} (S : Settled s l p) (table : packets y = packets l) (net : y.image = l.image) (spray : y.spray = l.spray) (serial : t = s) : Settled t y p := by
+  unfold Settled; rw [table, net, spray, serial]; exact S
 
 /-- The part of `host_tx_ready` that serves a packet of the queue, without the step that hands the SACK blocks of the packet to the next LP. Only the
 serial engine has this step here: a worker sends the blocks with the event. [Handover.lean](Handover.lean) shows that the step can also come last. -/
@@ -268,7 +268,7 @@ abbrev serves := servesWith (fun x node payload _ => scalar.TransitionState.star
 abbrev signs := servesWith scalar.host.TransitionState.start_host_transmission
 
 theorem host_serve_agree {H S : Bool} {out out'} {position} (T : Twin n A o x y) (host : n.kind = .Host) (own : ∀ p, ¬A p) (dry : Dry o) (line : InLine g l y)
-    (ripe : S = true → ∀ p ∈ waiting y, Settled y p) (boxes : Boxes H out out') :
+    (ripe : S = true → ∀ p ∈ waiting y, Settled x.spray y p) (boxes : Boxes H out out') :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2.1 = y.2.1 ∧ Boxed H out out' x.2.2 y.2.2 ∧ OnWay g l y.1)
       (serves H S x n parent (home n) position children out) (serves H S y n parent 0#usize position children out') := by
   have once := line.1
@@ -282,8 +282,8 @@ theorem host_serve_agree {H S : Bool} {out out'} {position} (T : Twin n A o x y)
        have there := ‹specOf storeView _ _ ≠ none›
        exact ⟨_, F.serves rfl (kept _ ‹_›), fun _ h => by
          cases h; exact ⟨there, line.2 _ ‹_›⟩⟩)
-    | exact ‹S = true → sprays _ _ = true → _ = true → picked _ _ ≠ none› ‹_› ‹_› ‹_›
-    | exact (ripe ‹_› _ ‹_›).same ‹_› ‹_› ‹_›
+    | exact ‹S = true → sprays _ _ = true → _ = true → Matching _ _ _› ‹_› ‹_› ‹_›
+    | exact (ripe ‹_› _ ‹_›).same ‹_› ‹_› ‹_› ‹_›
 
 /-! ## The start -/
 
@@ -351,7 +351,7 @@ section handover
 variable {H S : Bool} {slot position : Usize} {out out' : Option Outgoing} {c : alloc.vec.Vec event.Event}
 
 theorem stamp_quiet {k : Nat} {i : U64} : HostQuiet fun j (s : image.HostState) => if j = k then { s with next_origin_seq := i } else s := fun j s => by
-  dsimp only; split <;> exact ⟨rfl, fun _ => rfl⟩
+  dsimp only; split <;> exact ⟨rfl, fun _ => rfl, rfl, fun _ => rfl⟩
 
 theorem still_quiet : PortQuiet fun _ s => s := fun _ _ q b p lent at' => ⟨q, b, p, lent, at', rfl, fun _ => rfl⟩
 
@@ -421,7 +421,7 @@ theorem frame_adds {place k r} (store : StoreProof.StoreInv StoreProof.payloadOf
     StoreProof.StoreInv StoreProof.payloadOf y.packets ∧ y.has_selective_roce = x.has_selective_roce ∧ ∀ z, Adds n parent z children c := by
   have built : ∀ rows, Agree (fun a _ => a.2.1.packets = x.packets ∧ a.2.1.has_selective_roce = x.has_selective_roce ∧ ∀ d, a.1 = .Ok d → ∀ z, Adds n parent z children a.2.2.2) (scalar.host.pair.TransitionState.build_frame x n parent place k rows children)
       (scalar.host.pair.TransitionState.build_frame x n parent place k rows children) := fun rows => by
-    unfold scalar.host.pair.TransitionState.build_frame
+    unfold scalar.host.pair.TransitionState.build_frame scalar.host.TransitionState.supersede
     walk <;> first
       | exact .refl
       | exact timers_adds ‹_›
@@ -526,7 +526,7 @@ theorem served_over (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     refine .sent emit whole ?_ id (none' _)
     show ∃ e, specOf storeView x₄.packets _ = some e ∧ _
     rw [record_table record]; exact there
-  have forward : scalar.sack.TransitionState.forward_sack x₂ n target packet.id = ok (.Ok (), x₃) := by simpa [HostArm.SackTable.Pass, free] using pass
+  have forward : scalar.sack.TransitionState.forward_sack x₂ n target packet = ok (.Ok (), x₃) := by simpa [HostArm.SackTable.Pass, free] using pass
   have silent : ∀ w, scalar.host.TransitionState.send_host_int H w n target packet out = ok (.Ok (), w, out) := fun w => by
     unfold scalar.host.TransitionState.send_host_int
     cases H <;> cases target <;> cases kind : packet.kind <;> rw [kind] at free <;> first | rfl | cases free
@@ -546,6 +546,7 @@ theorem served_over (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
   rw [lent', bind_ok]
   opens at final
   obtain ⟨⟨r, v, c'⟩, emit, final⟩ := bound final
+  dsimp only [reblock] at emit
   rw [emit, bind_ok]
   cases same final
   obtain ⟨z', forward', L⟩ := (stamped_later (v := v) lent').forward stamp_quiet still_quiet forward
@@ -609,15 +610,17 @@ end handover
 
 /-- The packets of the queue have their path choice when the host starts to send. -/
 theorem ripe {S : Bool} (T : Twin n A o g l) (T' : Twin n A o x y) (own : ∀ p, ¬A p) (first : l.hosts = o.2.hosts ∧ l.packets = o.2.packets) (ready : Ready n A o)
-    (steered : S = true → DispatchProof.Completion.Steered g) (R : Ripens S g l y) : S = true → ∀ p ∈ waiting y, Settled y p := fun yes p mem => by
+    (steered : S = true → DispatchProof.Completion.Steered g) (R : Ripens S g l y) : S = true → ∀ p ∈ waiting y, Settled x.spray y p := fun yes p mem => by
   rcases R yes (steered yes) p mem with ⟨old, table⟩ | done
   swap
-  · exact done
+  · intro z here needs on
+    have same := T'.pick (by rw [here]; nofun)
+    exact ⟨same, fun gone => absurd (same.trans gone) (done z here needs on)⟩
   intro z here needs on
   obtain ⟨_, e, _, at', idle, _⟩ := (T.held p).waits old
   have was : packets o.2 p = some e := by rw [← at']; exact congrArg (specOf storeView · p) first.2.symm
   have read : Read n A o p := .inr ⟨own p, by unfold waiting at old ⊢; rw [← first.1]; exact old, e, was, idle⟩
-  rw [T'.pick (by rw [here]; nofun)]
+  refine ⟨T'.pick (by rw [here]; nofun), ?_⟩
   exact T'.steered.ready ready p z here read (T'.still.1 ▸ T'.net ▸ needs)
 
 theorem Ripens.refl {S : Bool} (waits : waiting y = waiting l) (table : packets y = packets l) : Ripens S g l y := fun _ _ _ mem => .inl ⟨waits ▸ mem, by rw [table]⟩

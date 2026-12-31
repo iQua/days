@@ -581,6 +581,8 @@ fn planners_account_for_reply_paths_and_selective_joins() {
         "tests/accept/SprayTcp.toml",
         "tests/fixtures/spray_feedback.toml",
         "tests/fixtures/tree-selective-8.toml",
+        "tests/falcon/alltoall.toml",
+        "tests/falcon/plb.toml",
     ] {
         let image = compile_fixture(file);
         for streams in [false, true] {

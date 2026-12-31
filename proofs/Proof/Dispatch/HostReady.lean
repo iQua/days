@@ -340,7 +340,7 @@ def reply : image.PacketKind → Bool
 /-- What a packet leaves behind at its host: the state of the link after it is `port`, and its record goes. -/
 def Kept.leave (kept : Kept) (port : Option image.HostPfcState) (packet : Seen) : Kept :=
   { kept with state := { kept.state with pfc := port }, records := without kept.records packet,
-              options := without kept.options packet }
+              options := without kept.options packet, bitmaps := without kept.bitmaps packet }
 
 /-- What a packet of the queue leaves behind: the host pays for it, and the round of the card starts again. -/
 def spend (kept : Kept) (packet : Seen) : Kept :=
@@ -380,8 +380,8 @@ structure Served (sentBits : SentBits) (HPCC SPRAY : Bool) (x y : Rust) (node : 
     ∃ n ∈ x.image.nodes.val, n.id = target ∧ ∃ hops, R.rest.records payload.val = some hops ∧
       (held y (descriptor n) payload.val).1 = some hops
   sacked : SackTable.carries e.descriptor.kind = true →
-    ∃ n ∈ x.image.nodes.val, n.id = target ∧ ∃ v, R.rest.options payload.val = some v ∧
-      (held y (descriptor n) payload.val).2 = some v
+    ∃ n ∈ x.image.nodes.val, n.id = target ∧ ∃ v, R.rest.replyAt e.descriptor.kind payload.val = some v ∧
+      (held y (descriptor n) payload.val).read (SackTable.tagged v) = some v
   records : ∀ m p, HostArm.held y m p = HostArm.held x m p ∨ p = payload.val ∧
     (At m .host node.state_slot.val ∨
       ∃ n ∈ x.image.nodes.val, n.id = target ∧ At m (descriptor n).kind (descriptor n).stateSlot)
@@ -540,7 +540,7 @@ private theorem sent_int {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor
   obtain ⟨hs', ss, rfl, form'⟩ := D.fields
   refine ⟨⟨_, _, rfl, form'.trans form⟩, D.rows.trans rows, D.switches, D.single, fun _ _ =>
     ⟨n, mem, aim, record.hops, mine, ?_⟩, fun m p => ?_, fun off => (by cases off)⟩
-  · rw [← named]; exact congrArg Prod.fst D.held
+  · rw [← named]; exact congrArg SideRecords.hops D.held
   · rcases D.others m p with same | ⟨same, there⟩
     · rcases taken m p with same' | ⟨same', there⟩
       · exact .inl (same.trans same')
@@ -565,8 +565,9 @@ private theorem sent_side {HPCC : Bool} {x z y : Rust} {node : image.NodeDescrip
         ∃ hops, recordIn (recordsOf s.pfc) packet.id.val = some hops ∧
           (held y (descriptor n) packet.id.val).1 = some hops) ∧
       (SackTable.carries packet.kind = true → ∃ n ∈ x.image.nodes.val, n.id = t ∧
-        ∃ v, replyIn (optionsOf s.tcp_receivers) packet.id.val = some v ∧
-          (held y (descriptor n) packet.id.val).2 = some v) ∧
+        ∃ v, (if SackTable.bitmap packet.kind then replyIn (bitmapsOf s.swift_receivers) packet.id.val
+          else replyIn (optionsOf s.tcp_receivers) packet.id.val) = some v ∧
+          (held y (descriptor n) packet.id.val).read (SackTable.tagged v) = some v) ∧
       (∀ m p, held y m p = held x m p ∨ p = packet.id.val ∧ (At m .host node.state_slot.val ∨
         ∃ n ∈ x.image.nodes.val, n.id = t ∧ At m (descriptor n).kind (descriptor n).stateSlot)) ∧
       (reply packet.kind = false → SackTable.carries packet.kind = false → held y = held x) := by
@@ -579,13 +580,13 @@ private theorem sent_side {HPCC : Bool} {x z y : Rust} {node : image.NodeDescrip
         simp only [k, SackTable.carries, Bool.false_eq_true] at sack run <;>
         exact ⟨(Prod.mk.inj (Prod.mk.inj (same run)).2).1.symm, rfl⟩
     obtain ⟨rfl, noInt⟩ := plain
-    obtain ⟨gone, read⟩ := SackTable.host (sentBits := sentBits) (p := packet.id) (host sack) here away
+    obtain ⟨gone, read⟩ := SackTable.host (sentBits := sentBits) (p := packet.id) (SackTable.bitmap packet.kind) (host sack) here away
     obtain ⟨n, mem, aim, z, v, src, dst⟩ := SackTable.forwarded whole single gone (absent (.inr sack)) pass
     obtain ⟨_, _, rfl, form⟩ := src.fields
     obtain ⟨_, _, rfl, form'⟩ := dst.fields
     refine ⟨⟨_, _, rfl, form'.trans form⟩, dst.rows.trans src.rows, dst.switches.trans src.switches,
       dst.single, fun _ on => absurd (on.symm.trans noInt) (by decide),
-      fun _ => ⟨n, mem, aim, v, read.symm.trans src.was, congrArg Prod.snd dst.now⟩, ?_,
+      fun _ => ⟨n, mem, aim, v, read.symm.trans src.was, dst.now⟩, ?_,
       fun _ off => absurd (off.symm.trans sack) (by decide)⟩
     intro m p
     rcases dst.others m p with same | ⟨eq, loc⟩
@@ -903,7 +904,12 @@ theorem served {HPCC SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescriptor}
     (by change (states x1.hosts)[_]? = _; rw [read1, List.getElem?_set_self fits]) gone
     (fun sack => by rw [tags.2] at sack; exact (clear (.inr sack)).1 sack) absent pass int
   rw [tags.1] at handed
-  rw [tags.2] at sacked
+  have bit : SackTable.bitmap wire.kind = SackTable.bitmap e.descriptor.kind := by
+    simp only [wire, nsccWrite]
+    cases e.descriptor.kind <;> try rfl
+    simp only [nsccKind]
+    split <;> first | rfl | (split <;> rfl)
+  rw [tags.2, bit] at sacked
   rw [tags.1, tags.2] at calmed
   -- The last write stamps the cursor.
   have E := entered enter
@@ -947,8 +953,12 @@ theorem served {HPCC SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescriptor}
         without R.rest.options (some (resident e).seen) := by
       rw [tail, ← List.eraseIdx_map]
       exact visible_erase (waits.trans (congrArg some here.symm)) distinct fun _ _ => rfl
-    simp only [row, erase, Kept.leave, R] at records options ⊢
-    rw [records, options, packetI]
+    have bitmaps : visible (q.contents.map (·.val)) (bitmapsOf s.swift_receivers) =
+        without R.rest.bitmaps (some (resident e).seen) := by
+      rw [tail, ← List.eraseIdx_map]
+      exact visible_erase (waits.trans (congrArg some here.symm)) distinct fun _ _ => rfl
+    simp only [row, erase, Kept.leave, R] at records options bitmaps ⊢
+    rw [records, options, bitmaps, packetI]
     simp only [tail, List.eraseIdx_map]
     rfl
   · intro on feedback
@@ -961,16 +971,18 @@ theorem served {HPCC SPRAY : Bool} {x x0 y : Rust} {node : image.NodeDescriptor}
       change (if payload.val ∈ R.queue then _ else none) = _
       rw [ite_eq_left (List.mem_of_getElem? waits)]; exact mine
     · rw [alike.id, here] at theirs
-      exact (congrArg Prod.fst (stamped' _ _)).trans theirs
+      exact (congrArg SideRecords.hops (stamped' _ _)).trans theirs
   · intro sack
     obtain ⟨n, mem, eq, v, mine, theirs⟩ := sacked sack
     rw [net] at mem
     refine ⟨n, mem, eq, v, ?_, ?_⟩
     · rw [alike.id, here] at mine
-      change (if payload.val ∈ R.queue then _ else none) = _
-      rw [ite_eq_left (List.mem_of_getElem? waits)]; exact mine
+      unfold Kept.replyAt
+      split <;> rename_i pick <;> simp only [pick, ite_true, ite_false] at mine <;>
+        change (if payload.val ∈ R.queue then _ else none) = _ <;>
+        rw [ite_eq_left (List.mem_of_getElem? waits)] <;> exact mine
     · rw [alike.id, here] at theirs
-      exact (congrArg Prod.snd (stamped' _ _)).trans theirs
+      exact (congrArg (·.read (SackTable.tagged v)) (stamped' _ _)).trans theirs
   · intro m p
     rw [stamped' m p]
     have served : held { x1 with packets := ps } m p = held x m p :=

@@ -47,52 +47,110 @@ theorem swift_timeout_sends {parent : Raw} {children c : alloc.vec.Vec event.Eve
   · exact ⟨p, v, back, lend⟩
   · cases same expire
 
-/-- **What a run with Swift needs of its image**, beside what each run needs. -/
+/-- **A timeout of a Falcon pair finds the sender at its host**, if it returns without an error. -/
+theorem falcon_timeout_sends {parent : Raw} {children c : alloc.vec.Vec event.Event} {e : StoreSpec.Entry image.PacketDescriptor} (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (here : packets x parent.payload.val = some e) (run : scalar.host.falcon.TransitionState.host_falcon_timeout x n parent children = ok (.Ok (), y, c)) : Sends x n e.descriptor.flow := by
+  unfold scalar.host.falcon.TransitionState.host_falcon_timeout at run
+  obtain ⟨⟨done, _, _⟩, expire, run⟩ := Completion.bound run
+  cases done with
+  | Err => simp at run
+  | Ok _ =>
+  clear run
+  unfold scalar.host.falcon.TransitionState.falcon_expire at expire
+  obtain ⟨d, read, expire⟩ := Completion.bound expire
+  cases d with
+  | Err => simp at expire
+  | Ok d =>
+  obtain ⟨e', at', rfl⟩ := HostArm.packet_read inv read
+  cases here.symm.trans at'
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at expire
+  obtain ⟨class', _, expire⟩ := Completion.bound expire
+  cases class' with
+  | Err => simp at expire
+  | Ok _ =>
+  simp only [bind_ok] at expire
+  obtain ⟨⟨found, back⟩, lend, expire⟩ := Completion.bound expire
+  rcases found with (_ | ⟨p, v⟩) | _
+  · cases same expire
+  · exact ⟨p, v, back, lend⟩
+  · cases same expire
+
+/-- **What a run with the shared dispatcher needs of its image.** -/
 structure SwiftPairs (r : Setting HeapT M A Y) : Prop where
   /-- Both ends of a flow of Swift have a state of Swift. -/
   ends : HostArm.SwiftEnds r.net
+  targets : FalconTargets r.net
+  boot : OnSpec.Falcon.Active r.net → OnSpec.Falcon.Boot r.net
   /-- The timer packet of a queue pair is one of Swift only if the pair is. -/
   typed : ∀ h ∈ r.net.host_states.val, ∀ g ∈ h.generators.val, ∀ p, tokenOf g = some p → ∀ u, SwitchArm.content r.x₀ p.val = some u →
-    u.2.kind = .SwiftPacingTimer → ∃ q, g.kind = .Swift q
+    (u.2.kind = .SwiftPacingTimer ∨ u.2.kind = .FalconPacingTimer) →
+      (∃ q, g.kind = .Swift q) ∨ ∃ h, g.kind = .Falcon h
 
 section
 variable (E : Shipped r t true) (T : Taken r true s before b f) (member : n ∈ s.before.image.nodes.val)
 include E T member
 
-omit E member in
-/-- **A host whose store has no table of Swift has no state of Swift** in this state of the run either. -/
-theorem Backed.without (R : Rowed s.before k) (P : Part n k l) (form : Formed true n l) (host : n.kind = .Host) (off : swifted l = false) : Without n k := by
+omit E T member in
+/-- A row move only changes the live reply map, leaving the endpoints in place. -/
+private theorem reblock_fixed (h : image.HostState) (t : ReplyRows) :
+    (HostArm.receiversOf (reblock h t)).swift = (HostArm.receiversOf h).swift ∧
+    (HostArm.receiversOf (reblock h t)).falcon = (HostArm.receiversOf h).falcon := by
+  unfold reblock HostArm.receiversOf HostArm.falconReceivers
+  rcases t with ⟨_, _ | b⟩ <;> rcases is : h.swift_receivers with _ | ⟨_, _ | r⟩ <;> simp [is]
+
+omit E in
+/-- A host without a worker table has neither Swift nor Falcon state. -/
+theorem Backed.without (pairs : SwiftPairs r) (R : Rowed s.before k) (P : Part n k l) (form : Formed true n l)
+    (host : n.kind = .Host) (off : swifted l = false) : Without n k := by
   have still := still_of T.sync
   have idle := form.idle rfl host off
   rw [P.net, R.alike.image, still.image] at idle
-  intro _ here
-  obtain ⟨h, _, now, rfl⟩ := R.rows _ _ here
-  have gens := congrArg (·[n.state_slot.val]?) still.fixed
-  have replies := congrArg (·[n.state_slot.val]?) still.replies
-  simp only [HostArm.senders, HostArm.others, List.getElem?_map, List.getElem?_mapIdx, now, Option.map_some] at gens replies
-  cases first : r.net.host_states.val[n.state_slot.val]? with
-  | none => rw [first] at gens; cases gens
-  | some h₀ =>
-  rw [first] at gens replies
-  obtain ⟨no, none'⟩ := idle h₀ (by simpa [home] using first)
-  refine ⟨?_, fun g mem q kind => ?_⟩
-  · have same := congrArg Prod.snd (Option.some.inj replies)
-    unfold HostArm.Receivers.fixed at same
-    dsimp only at same
-    rw [show (HostArm.receiversOf h₀).swift = [] by simp [HostArm.receiversOf, no]] at same
-    simpa [HostArm.receiversOf] using same
-  · obtain ⟨g₀, mem₀, same⟩ := List.mem_map.mp ((Option.some.inj gens) ▸ List.mem_map_of_mem (f := HostArm.fixedOf) mem)
-    have same := congrArg Prod.snd same
-    unfold HostArm.fixedOf at same
-    cases is : g₀.kind <;> simp only [is, kind, reduceCtorEq] at same
-    exact none' g₀ mem₀ _ is
+  have atHost {h} (here : (HostArm.states k.hosts)[n.state_slot.val]? = some h) :
+      (HostArm.receiversOf h).swift = [] ∧ (HostArm.receiversOf h).falcon = [] ∧
+      ∀ g ∈ h.generators.val, (∀ q, g.kind ≠ .Swift q) ∧ ∀ handle, g.kind ≠ .Falcon handle := by
+    obtain ⟨h, t, now, rfl⟩ := R.rows _ _ here
+    have gens := congrArg (·[n.state_slot.val]?) still.fixed
+    have replies := congrArg (·[n.state_slot.val]?) still.replies
+    simp only [HostArm.senders, HostArm.others, List.getElem?_map, List.getElem?_mapIdx, now, Option.map_some] at gens replies
+    cases first : r.net.host_states.val[n.state_slot.val]? with
+    | none => rw [first] at gens; cases gens
+    | some h₀ =>
+    rw [first] at gens replies
+    obtain ⟨no, none'⟩ := idle h₀ (by simpa [home] using first)
+    rw [(reblock_fixed h t).1, (reblock_fixed h t).2]
+    have same := congrArg Prod.snd (Option.some.inj replies)
+    simp only [HostArm.Receivers.fixed, Prod.mk.injEq] at same
+    refine ⟨?_, ?_, fun g mem => ?_⟩
+    · have empty : (HostArm.receiversOf h₀).swift = [] := by simp [HostArm.receiversOf, no]
+      exact List.map_eq_nil_iff.mp (same.1.trans (by rw [empty]; rfl))
+    · have empty : (HostArm.receiversOf h₀).falcon = [] := by simp [HostArm.receiversOf, HostArm.falconReceivers, no]
+      exact List.map_eq_nil_iff.mp (same.2.trans (by rw [empty]; rfl))
+    · obtain ⟨g₀, mem₀, eq⟩ := List.mem_map.mp ((Option.some.inj gens) ▸ List.mem_map_of_mem (f := HostArm.fixedOf) mem)
+      have eq := congrArg Prod.snd eq
+      unfold HostArm.fixedOf at eq
+      constructor
+      · intro q kind
+        cases is : g₀.kind <;> simp only [is, kind, reduceCtorEq] at eq
+        exact none' g₀ mem₀ _ is
+      · intro h kind
+        cases is : g₀.kind <;> simp only [is, kind, reduceCtorEq] at eq
+        have active : OnSpec.Falcon.Active r.net := ⟨h₀, List.mem_of_getElem? first, g₀, mem₀, _, is⟩
+        obtain ⟨tx, found, _⟩ := (pairs.boot active).sends n (still.image ▸ member) host first mem₀ is
+        rw [no] at found; cases found
+  constructor
+  · exact fun _ here => ⟨(atHost here).1, fun g mem => ((atHost here).2.2 g mem).1⟩
+  · exact fun _ here => ⟨(atHost here).2.1, fun g mem => ((atHost here).2.2 g mem).2⟩
 
 omit E T member in
-/-- The state with other tables of blocks has the same senders and receivers of Swift. -/
-theorem _root_.LocalProof.Without.alike (W : Without n k) (R : Rowed s.before k) : Without n s.before := fun h here => by
-  obtain ⟨_, there⟩ := R.host here
-  have out := W _ there
-  exact ⟨by simpa [HostArm.receiversOf] using out.1, out.2⟩
+/-- The same absence holds before the reply rows move. -/
+theorem _root_.LocalProof.Without.alike (W : Without n k) (R : Rowed s.before k) : Without n s.before := by
+  constructor
+  · intro h here
+    obtain ⟨t, there⟩ := R.host here
+    exact ⟨(reblock_fixed h t).1.symm.trans (W.1 _ there).1, (W.1 _ there).2⟩
+  · intro h here
+    obtain ⟨t, there⟩ := R.host here
+    exact ⟨(reblock_fixed h t).2.symm.trans (W.2 _ there).1, (W.2 _ there).2⟩
 
 omit member in
 /-- The timer packet of a queue pair is still of the transport of the pair. -/
@@ -104,7 +162,9 @@ theorem Shipped.typed (pairs : SwiftPairs r) (R : Rowed s.before k) (p : event.P
   have host := List.mem_of_getElem? was
   have still := still_of T.sync
   obtain ⟨h₀, mem₀, v₀, inside₀, eq⟩ := HostArm.from_image still host inside
-  have same : tokenOf v₀ = tokenOf v ∧ ∀ q, v₀.kind = .Swift q → ∃ q', v.kind = .Swift q' := by
+  have same : tokenOf v₀ = tokenOf v ∧
+      (((∃ q, v₀.kind = .Swift q) ∨ ∃ h, v₀.kind = .Falcon h) →
+        (∃ q, v.kind = .Swift q) ∨ ∃ h, v.kind = .Falcon h) := by
     have eq := congrArg Prod.snd eq
     unfold HostArm.fixedOf at eq
     unfold tokenOf
@@ -122,8 +182,7 @@ theorem Shipped.typed (pairs : SwiftPairs r) (R : Rowed s.before k) (p : event.P
   split at eq
   · cases eq
   cases eq
-  obtain ⟨q, kind⟩ := pairs.typed h₀ mem₀ v₀ inside₀ p token _ first is
-  exact same.2 q kind
+  exact same.2 (pairs.typed h₀ mem₀ v₀ inside₀ p token _ first is)
 
 omit member in
 /-- The packet of a pacing timer is a token, of RoCE or of Swift, or the timer brings it. -/
@@ -146,11 +205,13 @@ theorem Shipped.timed_swift (kind' : s.parent.kind = .PacingTimer) (q : Nat) :
       split at eq
       · cases eq
       · cases eq; cases here.symm.trans here'
-        rcases token with token | token | token | token
+        rcases token with token | token | (token | token) | token | token
         · rw [show x.descriptor.kind = _ from token] at apart; cases apart
         · rw [show x.descriptor.kind = _ from token] at apart; cases apart
         · rw [show x.descriptor.kind = _ from token] at plain; cases plain
         · cases token.1
+        · rw [show x.descriptor.kind = _ from token] at apart; cases apart
+        · rw [show x.descriptor.kind = _ from token] at apart; cases apart
     · rcases brings with no | no | ⟨_, no⟩
       · cases timer.symm.trans no
       · cases timer.symm.trans no
@@ -187,12 +248,12 @@ theorem Shipped.keeps_token (E : Shipped r t SWIFT) (T : Taken r SWIFT s before 
   obtain ⟨h, i, g', L, -⟩ := HostArm.lent T.sync.valid.2.2.1.whole lend
   have flow := HostArm.found_flow still L.state L.index L.first L.generator
   obtain ⟨h₀, there, v₀, mem, own⟩ := source_of still L.state (List.mem_of_getElem? L.generator)
-  have known := E.shared.listed.packet (during.identified (p := s.parent.payload.val) (t := SwitchArm.factsOf x.descriptor)
+  have known := E.shared.listed.packet (during.known s.parent.payload.val (SwitchArm.factsOf x.descriptor)
     (show (packets s.before s.parent.payload.val).map _ = _ by
       rw [here, Option.map_some, SwitchArm.Facts.intact]
       change HostArm.kindOf x.descriptor.kind ≠ _
-      rcases token with token | token | token <;> rw [token] <;> nofun))
-  have kind' : (r.image.packetIdentity s.parent.payload.val).kind = .rocePacingTimer := by rw [known]; rcases token with token | token | token <;> simp only [SwitchArm.factsOf, token] <;> rfl
+      rcases token with token | token | token | token <;> rw [token] <;> nofun))
+  have kind' : (r.image.packetIdentity s.parent.payload.val).kind = .rocePacingTimer := by rw [known]; rcases token with token | token | token | token <;> simp only [SwitchArm.factsOf, token] <;> rfl
   obtain ⟨-, away, u, first, -⟩ := E.tokens _ kind'
   have now : SwitchArm.content s.before s.parent.payload.val = some u := during.tokens _ u first away fun no => by
     rw [kind'] at no; rcases no with no | no <;> cases no
@@ -254,8 +315,8 @@ theorem Shipped.agree_swift (E : Shipped r t true) (pinned : Pinned r pin) (pair
   have once := (waits_once R P (E.once T member)).1 host
   have ids := E.out T member
   have chosen := Backed.chosen T R host
-  have without := fun off => Backed.without T R P form host off
-  have bare₀ := fun off => (Backed.without T R P form host off).alike R
+  have without := fun off => Backed.without T member pairs R P form host off
+  have bare₀ := fun off => (Backed.without T member pairs R P form host off).alike R
   have quiet := fun no => kids ▸ E.quietly T member owner R' no
   cases h₀ <;> simp only [handler, Prod.mk.injEq] at branch
   case SwitchTxReady | SwitchTxComplete | SwitchRemoteArrival => rw [show (descriptor n).kind = .host by simp [descriptor, host, role]] at branch; cases branch.1
@@ -268,7 +329,7 @@ theorem Shipped.agree_swift (E : Shipped r t true) (pinned : Pinned r pin) (pair
       rw [R.alike.image, R.alike.spray]; exact (still_of T.sync).choosing.steered plan rt
     obtain ⟨eq, z, W, twin, leaves⟩ := swift_ready_same P host kind' once (E.roots T member R host P) (steering.wakes kind') dry steered (fun off _ _ at' is x stored => by
       obtain ⟨u, _, was, rfl⟩ := R'.rows _ _ at'
-      exact E.plain T member owner first pairs.ends host kind' (bare₀ off) (serving_at host was is) (R'.table ▸ stored))
+      exact E.plain T member owner first pairs.ends pairs.targets host kind' (bare₀ off) (serving_at host was is) (R'.table ▸ stored))
       (E.flags T member owner R R' P host kind') serial local'
     refine ⟨by rw [eq], z, eq ▸ E.handing T member owner R' kind' kids twin.whole W, _, twin, fun _ h => h, fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩, fun _ h => h.elim, fun _ h => h.elim, fun q stamped => ?_⟩
     · rcases h with h | h | ⟨h, _⟩ <;> cases branch.2.trans h
@@ -285,7 +346,7 @@ theorem Shipped.agree_swift (E : Shipped r t true) (pinned : Pinned r pin) (pair
     have kind' : s.parent.kind = .RetransmissionTimeout := kind_injective branch.2.symm
     have known : Tokened s.parent.payload k l := fun x here token => by
       rw [R.table] at here
-      have one := LocalProof.Handles.common (h := .HostRetransmissionTimeout) (.timeout kind' store fun x' h is => by cases here.symm.trans h; rw [token] at is; cases is) nofun zero
+      have one := LocalProof.Handles.common (h := .HostRetransmissionTimeout) (.timeout kind' store fun x' h => by cases here.symm.trans h; rw [token]; exact ⟨nofun, nofun⟩) nofun zero
       simp only [scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, bind_ok] at one
       obtain ⟨⟨_, _, _⟩, one, eq⟩ := Completion.bound one
       cases same eq
@@ -293,7 +354,11 @@ theorem Shipped.agree_swift (E : Shipped r t true) (pinned : Pinned r pin) (pair
     refine handled (swift_timeout_same P host kind' without chosen known (fun x here token => ?_) serial local') (quiet (by rw [kind']; nofun)) (fun _ h => h)
       (fun q => ⟨fun h => h.elim, fun ⟨h, _⟩ => ?_⟩) (fun _ h => h.elim) (fun _ h => h.elim) fun _ h => h
     · rw [R.table] at here
-      exact E.keeps_token T member pinned host keeps here (.inr (.inl token)) (swift_timeout_sends store here (Into.swift_timeout enters host kind' store here token zero.driven))
+      rcases token with token | token
+      · exact E.keeps_token T member pinned host keeps here (.inr (.inl token))
+          (swift_timeout_sends store here (Into.swift_timeout enters host kind' store here token zero.driven))
+      · exact E.keeps_token T member pinned host keeps here (.inr (.inr (.inr token)))
+          (falcon_timeout_sends store here (Into.falcon_timeout enters host kind' store here token zero.driven))
     · rcases h with h | h | ⟨h, _⟩ <;> cases branch.2.trans h
   case HostPacingTimer =>
     have kind' : s.parent.kind = .PacingTimer := kind_injective branch.2.symm

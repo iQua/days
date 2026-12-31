@@ -292,7 +292,7 @@ impl TransitionState<'_> {
         queue_slot: usize,
         packet: PacketDescriptor,
     ) -> Result<(), ExecutionError> {
-        if matches!(packet.kind, PacketKind::TcpSackAck(_)) {
+        if sack::carries_option(packet.kind) {
             if let Some(SwitchLinkControl::Sack(port)) =
                 &mut self.switch_states[state_slot].queues[0].pfc
             {
@@ -651,8 +651,8 @@ impl TransitionState<'_> {
             }
         }
         self.observe_service(node, parent, queue_slot, &packet, pfc_transition, row)?;
-        if TRIM_OR_DEPARTURE && matches!(packet.kind, PacketKind::TcpSackAck(_)) {
-            self.forward_sack(node, &target, packet.id)?;
+        if TRIM_OR_DEPARTURE && sack::carries_option(packet.kind) {
+            self.forward_sack(node, &target, &packet)?;
         }
         let suffix = self.launch::<HPCC>(node, parent, port, packet, target, hpcc_outbound)?;
         self.publish_switch_children(state_slot, parent, pfc_plan, suffix, children)?;

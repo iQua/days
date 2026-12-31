@@ -45,6 +45,7 @@ def needsChoice (k : image.PacketKind) : Bool :=
   match k with
   | .Feedback | .TcpAck _ | .TcpSackAck _ | .RoceSelectiveAck _ | .RoceSelectiveNack _ | .RoceNsccAck _ => true
   | .RoceTrimmed _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ => true
+  | .FalconAck _ | .FalconExtendedAck _ | .FalconNack _ => true
   | _ => forward k
 
 theorem needs_choice (k : image.PacketKind) :
@@ -188,6 +189,11 @@ inductive Transport where
   | roce (token : event.PayloadId) (mtu total : U64)
   | hpcc (token : event.PayloadId) (mtu wire total : U64)
   | swift (token : event.PayloadId) (mtu total least most scale : U64)
+  | falcon (token : event.PayloadId) (mtu total : U64)
+
+def Transport.isFalcon : Transport → Bool
+  | .falcon .. => true
+  | _ => false
 
 /-- **What no call changes of a sender.** -/
 def fixedOf (g : image.FlowGeneratorState) : event.FlowId × Transport :=
@@ -196,7 +202,8 @@ def fixedOf (g : image.FlowGeneratorState) : event.FlowId × Transport :=
     | .Tcp t => .tcp (TcpProof.mode t.control) t.mss_bytes t.total_bytes
     | .Roce r => .roce r.pacing_timer_payload r.pacer.mtu_bytes r.pacer.total_bytes
     | .Hpcc q => .hpcc q.pacing_timer_payload q.pacer.mtu_bytes q.int_wire_bytes q.pacer.total_bytes
-    | .Swift q => .swift q.pacing_timer_payload q.mtu_bytes q.total_bytes q.min_cwnd_q16 q.max_cwnd_packets q.flow_scale_ns)
+    | .Swift q => .swift q.pacing_timer_payload q.mtu_bytes q.total_bytes q.min_cwnd_q16 q.max_cwnd_packets q.flow_scale_ns
+    | .Falcon h => .falcon h.pacing_timer_payload h.mtu_bytes h.total_bytes)
 
 /-- What no call changes of the selective records: the flows of the senders, and the
     flow and the ACK size of each receiver. `none` for a host without the table. -/
@@ -210,18 +217,36 @@ structure Receivers where
   tcp : List image.TcpReceiverState
   roce : List image.RoceReceiverState
   swift : List image.SwiftReceiverState
+  falcon : List (event.FlowId × RustTime.falcon.FalconReceiver)
+
+def falconReceivers (s : Option image.SwiftHostReceivers) : List (event.FlowId × falcon.FalconReceiver) :=
+  ((s.bind (·.falcon)).map (·.receivers.entries)).getD []
+
+@[simp] theorem falconReceivers_withoutBitmaps (s : Option image.SwiftHostReceivers) :
+    falconReceivers (withoutBitmaps s) = falconReceivers s := by
+  rcases s with _ | ⟨_, _ | _⟩ <;> rfl
+
+@[simp] theorem swiftRows_withoutBitmaps (s : Option image.SwiftHostReceivers) :
+    (withoutBitmaps s).map (·.receivers.val) = s.map (·.receivers.val) := by
+  rcases s with _ | ⟨_, _ | _⟩ <;> rfl
 
 def receiversOf (s : image.HostState) : Receivers where
   tcp := (tcpRows s.tcp_receivers).val
   roce := (s.roce_receivers.map (·.val)).getD []
   swift := (s.swift_receivers.map (·.receivers.val)).getD []
+  falcon := falconReceivers s.swift_receivers
+
+/-- The three wire sizes, including the lower layers, at a Falcon receiver. -/
+def falconReplies (flow : event.FlowId) : List (event.FlowId × U64) :=
+  [(flow, 94#u64), (flow, 102#u64), (flow, 134#u64)]
 
 /-- **What no call changes of the receivers**: their flows, the sizes of their replies, and the
-    packets of the drain timers. -/
-def Receivers.fixed (r : Receivers) : List (List (event.FlowId × U64)) × List event.PayloadId :=
+    packets of the drain and delayed ACK timers. -/
+def Receivers.fixed (r : Receivers) : List (List (event.FlowId × U64)) × List event.PayloadId × List event.PayloadId :=
   ([r.tcp.map fun r => (r.flow, r.ack_size_bytes),
-    r.roce.map fun r => (r.flow, r.ack_size_bytes), r.swift.map fun r => (r.flow, r.ack_size_bytes)],
-    r.swift.map (·.drain_timer_payload))
+    r.roce.map fun r => (r.flow, r.ack_size_bytes), r.swift.map fun r => (r.flow, r.ack_size_bytes),
+    r.falcon.flatMap fun r => falconReplies r.1],
+    r.swift.map (·.drain_timer_payload), r.falcon.map (·.2.ack_timer_payload))
 
 /-- What a host has besides its senders: the selective records, the table that finds
     a sender by its flow, the receivers, the stage records and the state of its card. -/
@@ -348,6 +373,7 @@ def grid (g : image.FlowGeneratorState) : Option (Nat × Nat) :=
   | .Roce r => some (r.pacer.mtu_bytes.val, r.pacer.total_bytes.val)
   | .Hpcc q => some (q.pacer.mtu_bytes.val, q.pacer.total_bytes.val)
   | .Swift q => some (q.mtu_bytes.val, q.total_bytes.val)
+  | .Falcon h => some (h.mtu_bytes.val, h.total_bytes.val)
   | _ => none
 
 /-- The first `n` bytes of the flow are whole packets, by the image. A TCP sender may cut
@@ -375,7 +401,8 @@ def Timed (r : image.RoceGenerator) (s : roce_selective.RoceSelectiveSenderState
     left to send. -/
 def Counted (selective : Option roce_selective.HostSelectiveRoceState) (g : image.FlowGeneratorState) : Prop :=
   match g.kind with
-  | .Constant _ => True
+  -- Falcon counts packets in its separate window, related by FalconProof.Stands.
+  | .Constant _ | .Falcon _ => True
   | .Tcp t => Counts (Idle g) t.next_sequence.val t.highest_ack.val t.total_bytes.val ∧
       g.bytes_emitted = t.next_sequence ∧ t.highest_ack.val + t.bytes_in_flight.val = t.next_sequence.val ∧
       0 < t.rto_ns.val ∧
@@ -575,7 +602,7 @@ theorem others_rows (bits : SentBits) (x : Rust) : others x = (hosts bits x).map
   simp only [List.getElem?_map, List.getElem?_mapIdx, Option.map_map]
   refine congrFun (congrArg Option.map (funext fun s => ?_)) _
   simp only [Function.comp, othersOf, row, erase, waiting_unrecorded, turns_unrecorded, scores_withoutOptions,
-    receiversOf, tcpRows_withoutOptions]
+    receiversOf, tcpRows_withoutOptions, swiftRows_withoutBitmaps, falconReceivers_withoutBitmaps]
 
 /-- The fact for one host row. -/
 theorem Each.row {P} {bits : SentBits} {x : Rust} (each : Each P x) {slot : Nat} {R : Row Kept}
@@ -975,11 +1002,12 @@ def held (x : Rust) (n : NodeDescriptor) (p : Nat) : SideRecords :=
   match n.kind with
   | .host =>
     let state := (states x.hosts)[n.stateSlot]?
-    (state.bind fun s => recordIn (HostArm.recordsOf s.pfc) p,
-     state.bind fun s => replyIn (HostArm.optionsOf s.tcp_receivers) p)
+    ⟨state.bind fun s => recordIn (HostArm.recordsOf s.pfc) p,
+     state.bind fun s => replyIn (HostArm.optionsOf s.tcp_receivers) p,
+     state.bind fun s => replyIn (bitmapsOf s.swift_receivers) p⟩
   | .switch =>
     let port := x.switch_states.val[n.stateSlot]?.bind fun s => s.queues.val.head?.bind (·.pfc)
-    (recordIn (SwitchArm.recordsOf port) p, replyIn (SwitchArm.optionsOf port) p)
+    .port (recordIn (SwitchArm.recordsOf port) p) (replyIn (SwitchArm.optionsOf port) p)
 
 /-- A call that writes one host changes the records there only. -/
 theorem held_host {x y : Rust} {slot : Nat} {t t' : image.HostState} {n : NodeDescriptor} {p : Nat}
@@ -988,7 +1016,9 @@ theorem held_host {x y : Rust} {slot : Nat} {t t' : image.HostState} {n : NodeDe
     (same : n.kind = .host → n.stateSlot = slot →
       recordIn (recordsOf t'.pfc) p = recordIn (recordsOf t.pfc) p)
     (options : n.kind = .host → n.stateSlot = slot →
-      replyIn (optionsOf t'.tcp_receivers) p = replyIn (optionsOf t.tcp_receivers) p) :
+      replyIn (optionsOf t'.tcp_receivers) p = replyIn (optionsOf t.tcp_receivers) p)
+    (bitmaps : n.kind = .host → n.stateSlot = slot →
+      replyIn (bitmapsOf t'.swift_receivers) p = replyIn (bitmapsOf t.swift_receivers) p := by intros; rfl) :
     held y n p = held x n p := by
   unfold held
   split
@@ -997,7 +1027,8 @@ theorem held_host {x y : Rust} {slot : Nat} {t t' : image.HostState} {n : NodeDe
     split
     · rename_i eq
       subst eq
-      simp only [(List.getElem?_eq_some_iff.mp old).1, ite_true, Option.bind_some, old, same kind rfl, options kind rfl]
+      simp only [(List.getElem?_eq_some_iff.mp old).1, ite_true, Option.bind_some, old,
+        same kind rfl, options kind rfl, bitmaps kind rfl]
     · rfl
   · rw [switches]
 
@@ -1057,6 +1088,12 @@ structure Facts where
   dated : Bool
   /-- An NSCC reply needs the selective table at the origin of its return path. -/
   nscc : Bool
+  /-- A Falcon packet and its reply are handled by the same transport. -/
+  falcon : Bool
+
+def falconPacket : RustTime.image.PacketKind → Bool
+  | .FalconData _ | .FalconAck _ | .FalconExtendedAck _ | .FalconNack _ | .FalconPacingTimer | .FalconAckTimer => true
+  | _ => false
 
 /-- A packet of Swift. It carries the time of its departure. -/
 def dated : RustTime.image.PacketKind → Bool
@@ -1085,7 +1122,7 @@ theorem undated {packet : RustTime.image.PacketDescriptor} {n : Nat} (ends : edg
 def Facts.travels (t : Facts) : Prop := t.kind.deliveryLane = some .service
 
 def factsOf (packet : RustTime.image.PacketDescriptor) : Facts :=
-  ⟨packet.size_bytes, packet.flow, kindOf packet.kind, edgeOf packet, dated packet.kind, nsccAck true packet.kind⟩
+  ⟨packet.size_bytes, packet.flow, kindOf packet.kind, edgeOf packet, dated packet.kind, nsccAck true packet.kind, falconPacket packet.kind⟩
 
 /-- A selective RoCE sender sends the data of the flow. -/
 def Paired (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
@@ -1129,8 +1166,8 @@ theorem original_header (net : image.SimulationImage) (p : image.PacketDescripto
     (h : image.RoceTrimmedHeader) :
     (factsOf { p with kind := .RoceTrimmed h }).original net =
       ⟨originalBytes net p.flow h.psn.val, p.flow, .data,
-        some (h.psn.val + (originalBytes net p.flow h.psn.val).val), false, false⟩ := by
-  simp [Facts.original, factsOf, kindOf, edgeOf, dated, nsccAck]
+        some (h.psn.val + (originalBytes net p.flow h.psn.val).val), false, false, false⟩ := by
+  simp [Facts.original, factsOf, kindOf, edgeOf, dated, nsccAck, falconPacket]
 
 theorem original_cut {net : image.SimulationImage} {p : image.PacketDescriptor}
     {h : image.RoceDataHeader} (data : p.kind = .RoceData h)
@@ -1139,17 +1176,29 @@ theorem original_cut {net : image.SimulationImage} {p : image.PacketDescriptor}
     (factsOf { p with
       kind := .RoceTrimmed ⟨h.psn, h.sent_time_ns, h.retransmission, last⟩
       size_bytes := size }).original net = factsOf p := by
-  simp [Facts.original, factsOf, data, kindOf, edgeOf, dated, nsccAck, bytes]
+  simp [Facts.original, factsOf, data, kindOf, edgeOf, dated, nsccAck, falconPacket, bytes]
 
 def IsHeader (x : Rust) (p : Nat) : Prop :=
   ∃ e, packets x p = some e ∧ kindOf e.descriptor.kind = .roceTrimmed
 
-/-- The path of a stored packet, `some none` if it needs none. A packet of a
-    sprayed flow has no choice until it is injected. -/
+/-- On an image with mixed routing, Falcon echoes a label only on a PLB
+    flow. An ACK of a different Falcon flow can take the ordinary reverse
+    route. A choice already present in the image still takes precedence. -/
+def ordinaryReply (net : image.SimulationImage) (d : image.PacketDescriptor) : Bool :=
+  falconPacket d.kind && needsChoice d.kind && !forward d.kind &&
+    !(net.spray.any fun plan => (plan.flows.val[(UScalar.cast .Usize d.flow).val]?).any fun f => f.plb.isSome)
+
+theorem ordinaryReply.feedback {net : image.SimulationImage} {d : image.PacketDescriptor} (plain : ordinaryReply net d = true) :
+    kindOf d.kind = .feedback := by
+  simp only [ordinaryReply, Bool.and_eq_true] at plain
+  cases k : d.kind <;> first | rfl | simp [k, falconPacket, needsChoice, forward, kindOf] at plain
+
+/-- The path of a stored packet. A data packet of a sprayed flow must
+    still wait for injection. `some none` means the ordinary route. -/
 def chosenPath (SPRAY : Bool) (x : Rust) (p : Nat) : Option (Option spray.DecodedPath) :=
   (packets x p).bind fun e => match (decodes SPRAY x e.descriptor).match with
     | .ok (some path) => some (some path)
-    | .ok none => if SPRAY && sprays x.image e.descriptor then none else some none
+    | .ok none => if (SPRAY && sprays x.image e.descriptor) && !ordinaryReply x.image e.descriptor then none else some none
     | _ => none
 
 /-- A choice agrees with what the engine decodes. -/
@@ -1228,9 +1277,11 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
     (payloads : RoleState (family (Role H)) .host → Nat) :
     Reads (family (Role H)) Rust Facts SideRecords (Option spray.DecodedPath) where
   mode := net.spray.isSome = true → SPRAY = true
+  reserved p := ∃ d ∈ net.initial_packets.val, d.id.val = p
   timers x := x.superseded_timers.val
   still := Still net
   mark y p := (packets y p).any fun e => e.descriptor.ecn_marked
+  label y p := if SPRAY then drawnFor y p else none
   identity y p := (packets y p).map fun e => (factsOf e.descriptor).original net
   header := IsHeader
   recorded {x p} h := by
@@ -1247,7 +1298,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   noted := Noted
   spent := Spent
   record := held
-  blank := (none, none)
+  blank := .empty
   content := content
   bare := ForLater
   present {x p c} at' := by
@@ -1272,8 +1323,9 @@ structure Alike (d d' : RustTime.image.PacketDescriptor) : Prop where
   dated : dated d.kind = dated d'.kind
   choice : needsChoice d.kind = needsChoice d'.kind
   nscc : nsccAck true d.kind = nsccAck true d'.kind
+  falcon : falconPacket d.kind = falconPacket d'.kind
 
-theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem Alike.refl (d : RustTime.image.PacketDescriptor) : Alike d d := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem Alike.data {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') :
     RustTime.image.PacketKind.is_data d.kind = RustTime.image.PacketKind.is_data d'.kind := by
@@ -1284,7 +1336,7 @@ theorem Alike.forward {d d' : RustTime.image.PacketDescriptor} (alike : Alike d 
   simp only [forward_kind, alike.kind]
 
 theorem Alike.facts {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') : factsOf d = factsOf d' := by
-  unfold factsOf; rw [alike.size, alike.flow, alike.kind, alike.edge, alike.dated, alike.nscc]
+  unfold factsOf; rw [alike.size, alike.flow, alike.kind, alike.edge, alike.dated, alike.nscc, alike.falcon]
 
 theorem Alike.path {d d' : RustTime.image.PacketDescriptor} (alike : Alike d d') (z : Rust) :
     scalar.TransitionState.spray_decoded_path z d = scalar.TransitionState.spray_decoded_path z d' := by
@@ -1305,7 +1357,8 @@ theorem chosen_same {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosin
     {p : Nat} {e e' : StoreSpec.Entry RustTime.image.PacketDescriptor} (old : packets x p = some e)
     (now : packets y p = some e') (id : e'.descriptor.id = e.descriptor.id) (flow : e'.descriptor.flow = e.descriptor.flow)
     (choice : needsChoice e'.descriptor.kind = needsChoice e.descriptor.kind)
-    (way : HostArm.forward e'.descriptor.kind = HostArm.forward e.descriptor.kind) :
+    (way : HostArm.forward e'.descriptor.kind = HostArm.forward e.descriptor.kind)
+    (fal : falconPacket e'.descriptor.kind = falconPacket e.descriptor.kind) :
     chosenPath SPRAY y p = chosenPath SPRAY x p := by
   have here := stored_id inv now
   have there : StoreProof.storeMap StoreProof.payloadOf y.packets e'.descriptor.id.val ≠ none := by
@@ -1321,7 +1374,9 @@ theorem chosen_same {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosin
     unfold decodes; rw [paths.path choosing _ there was, path]
   have static : sprays y.image e'.descriptor = sprays x.image e.descriptor := by
     unfold sprays; rw [net, choice, flow]
-  unfold chosenPath; rw [now, old, Option.bind_some, Option.bind_some, same, static]
+  have plain : ordinaryReply y.image e'.descriptor = ordinaryReply x.image e.descriptor := by
+    unfold ordinaryReply; rw [net, fal, choice, way, flow]
+  unfold chosenPath; rw [now, old, Option.bind_some, Option.bind_some, same, static, plain]
 
 /-- **A stored packet keeps its chosen path**, if the call keeps the paths and
     the descriptors. -/
@@ -1330,10 +1385,31 @@ theorem chosen_kept {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosin
     {p : Nat} {e e' : StoreSpec.Entry RustTime.image.PacketDescriptor} (old : packets x p = some e)
     (now : packets y p = some e') (alike : Alike e'.descriptor e.descriptor) :
     chosenPath SPRAY y p = chosenPath SPRAY x p :=
-  chosen_same net choosing paths inv old now alike.id alike.flow alike.choice alike.forward
+  chosen_same net choosing paths inv old now alike.id alike.flow alike.choice alike.forward alike.falcon
+
+/-- Injections can only add choices to new packets or to data. In
+    particular they cannot reroute a stored reply with no label. -/
+structure PreservesPaths (x y : Rust) extends AddsPaths x y where
+  reply : Choosing x → ∀ {p e e'}, packets x p = some e → packets y p = some e' →
+    kindOf e'.descriptor.kind = .feedback →
+    scalar.TransitionState.spray_decoded_path y e'.descriptor = scalar.TransitionState.spray_decoded_path x e'.descriptor
+
+theorem PreservesPaths.of (net : y.image = x.image) (spray : y.spray = x.spray) : PreservesPaths x y :=
+  ⟨.of net spray, fun choice {_ _ _} _ _ _ => path_congr net choice (choice.of net spray) (by rw [spray])⟩
+
+theorem PreservesPaths.kept {answer : U64 → Prop} (paths : KeepsPaths x y answer)
+    (inv : StoreProof.StoreInv StoreProof.payloadOf y.packets) : PreservesPaths x y := by
+  refine ⟨paths.adds, ?_⟩
+  intro choice p e e' old now _
+  have here := stored_id inv now
+  apply paths.path choice
+  · obtain ⟨r, look, _⟩ := Option.map_eq_some_iff.mp now
+    rw [here, ← StoreProof.storeView_eq, look]; simp
+  · obtain ⟨r, look, _⟩ := Option.map_eq_some_iff.mp old
+    rw [here, ← StoreProof.storeView_eq, look]; simp
 
 /-- **A stored packet that has its path keeps it**, also if the call gives other packets theirs. -/
-theorem chosen_stays {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosing x) (paths : AddsPaths x y)
+theorem chosen_stays {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosing x) (paths : PreservesPaths x y)
     (inv : StoreProof.StoreInv StoreProof.payloadOf y.packets)
     {p : Nat} {e e' : StoreSpec.Entry RustTime.image.PacketDescriptor} (old : packets x p = some e)
     (now : packets y p = some e') (alike : Alike e'.descriptor e.descriptor) {w : Option spray.DecodedPath}
@@ -1347,13 +1423,15 @@ theorem chosen_stays {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosi
     rw [here, ← StoreProof.storeView_eq, look]; simp
   have static : sprays y.image e'.descriptor = sprays x.image e.descriptor := by
     unfold sprays; rw [net, alike.choice, alike.flow]
+  have reverse : ordinaryReply y.image e'.descriptor = ordinaryReply x.image e.descriptor := by
+    unfold ordinaryReply; rw [net, alike.falcon, alike.choice, alike.forward, alike.flow]
   cases plain : SPRAY && sprays x.image e.descriptor with
   | false =>
     have plainY : (SPRAY && sprays y.image e'.descriptor) = false := by rw [static]; exact plain
-    simp only [chosenPath, old, now, Option.bind_some, decoded_plain plain, decoded_plain plainY, plainY, plain, Result.match.ok, Bool.false_eq_true, ite_false] at chose ⊢
+    simp only [chosenPath, old, now, Option.bind_some, decoded_plain plain, decoded_plain plainY, plainY, plain, Bool.false_and, Result.match.ok, Bool.false_eq_true, ite_false] at chose ⊢
     exact chose
   | true =>
-    simp only [chosenPath, old, now, Option.bind_some, static, plain, ite_true] at chose ⊢
+    simp only [chosenPath, old, now, Option.bind_some, static, plain, reverse, ite_true] at chose ⊢
     have on : SPRAY = true := (Bool.and_eq_true_iff.mp plain).1
     subst on
     simp only [decodes, ite_true] at chose ⊢
@@ -1363,7 +1441,12 @@ theorem chosen_stays {SPRAY : Bool} (net : y.image = x.image) (choosing : Choosi
     | ret v =>
       rw [run] at chose
       cases v with
-      | none => simp at chose
+      | none =>
+        have reply : ordinaryReply x.image e.descriptor = true := by
+          by_contra off
+          simp [off] at chose
+        rw [paths.reply choosing old now (alike.kind.trans (ordinaryReply.feedback reply)), alike.path, run]
+        exact chose
       | some path =>
         rw [paths.stays choosing _ path there was ((alike.path x).trans run)]
         exact chose

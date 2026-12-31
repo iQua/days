@@ -77,6 +77,28 @@ theorem tcp_data_called {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescr
   · exact ⟨flow, true, route, fun s host => sacked_probe whole host hit, sack_data kind route run⟩
   · exact ⟨flow, false, route, fun s host => sacked_probe whole host miss, run⟩
 
+/-- A data packet addressed to a TCP receiver has positive size. Supplied by
+    the validator's ownership check and the sender's minimum segment size. -/
+def NonemptySegments (net : image.SimulationImage) (fits : SwitchArm.Facts → Prop) : Prop :=
+  ∀ t, Given net t ∨ fits t → t.kind = .data →
+    ∀ s ∈ net.host_states.val, ∀ r ∈ (tcpRows s.tcp_receivers).val, r.flow = t.flow → 1 ≤ t.size.val
+
+/-- A reached receiver has the flow of a receiver in the first image. -/
+theorem NonemptySegments.here {net : image.SimulationImage} {fits : SwitchArm.Facts → Prop} (segments : NonemptySegments net fits)
+    {x : Rust} (still : Still net x) {t : SwitchArm.Facts} (known : Given net t ∨ fits t) (data : t.kind = .data)
+    {slot : Nat} {s : image.HostState} (host : (states x.hosts)[slot]? = some s) {r : image.TcpReceiverState}
+    (inside : r ∈ (tcpRows s.tcp_receivers).val) (flow : r.flow = t.flow) : t.size ≠ 0#u64 := by
+  have replies := congrArg (·[slot]?) still.replies
+  simp only [others, List.getElem?_map, List.getElem?_mapIdx, host, Option.map_some] at replies
+  obtain ⟨s0, first, fixed⟩ := Option.map_eq_some_iff.mp replies.symm
+  have there : (r.flow, r.ack_size_bytes) ∈ (receiversOf s).tcp.map fun r => (r.flow, r.ack_size_bytes) :=
+    List.mem_map_of_mem inside
+  rw [← (List.cons.inj (Prod.mk.inj fixed).1).1] at there
+  obtain ⟨r0, mem, eq⟩ := List.mem_map.mp there
+  have pos := segments t known data s0 (List.mem_of_getElem? first) r0 mem ((congrArg Prod.fst eq).trans flow)
+  intro zero
+  simp [zero] at pos
+
 /-- **The arm for a TCP segment.** -/
 theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y : Type}
     {d : Driver A Rust Y} {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
@@ -85,7 +107,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
-    (begin' : Starting SPRAY image net course fix.identity reached) (aimed : Aimed image net)
+    (begin' : Starting SPRAY image net course fix.identity reached) (aimed : Aimed image net) (segments : NonemptySegments net fits)
     (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (includes : ∀ {input a plan timer}, tcpDataReplies fix.content .host input a plan timer →
       replies .host input a plan timer)
@@ -108,7 +130,10 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
   have kindN : NodeKind.host = (descriptor n).kind := (Prod.mk.inj role).1
   obtain ⟨flow, SACK, route, asked, ran⟩ := tcp_data_called real.whole real.store stored kind' ran
   obtain ⟨w, x1, mid, s, s₁, i, stages, index, causes, position, r, r', advance, id, count, total, cursor, echoed, table, receivers, found,
-    reply, blocks, does⟩ := tcp_received real.whole real.store (hosted_by kindN) asked ran
+    reply, blocks, does⟩ := tcp_received real.whole real.store (hosted_by kindN) asked (fun _ {_ _ _ _} host slot first item =>
+      segments.here still (run.fits there _ _ (identity_whole stored (by rw [kind']; simp [kindOf])))
+        (by rw [show (factsOf e.descriptor).kind = kindOf e.descriptor.kind from rfl, kind']; rfl)
+        host (List.mem_of_getElem? item) (receiver_named still host slot first item)) ran
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have named : e.descriptor.id = a.payload := UScalar.eq_of_val_eq (stored_id real.store stored)
   have whole : kindOf e.descriptor.kind ≠ .roceTrimmed := by rw [kind']; simp [kindOf]
@@ -128,7 +153,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
     does.taken (fun _ => ⟨e, stored, rfl, by rw [kind']; rfl⟩) ⟨_, fun _ => does.echo, does.sent⟩ does.act empty (by rw [data]; simp) (by unfold flowOf; rw [route]; rfl) here named
     ⟨by rw [sameId, ← own, ← many]; exact DispatchProof.made minted, by rw [row]; exact does.counts.2.2, sameMark, answer, sameFlow⟩ (fun q is => ?fits)
     (by rw [row]; exact ⟨rfl, rfl, rfl, rfl⟩) (((show { s₁ with stages := s.stages } = s₁ by rw [row]) ▸ does.hears net)) (by change _ = _; rw [row])
-    (by rw [row]; change Attaches _ _ (some reply.id.val) _; rw [sameId]; exact does.attaches)
+    (by rw [row]; change Attaches _ _ (some reply.id.val) _; rw [sameId]; exact does.attaches) (by rw [row])
     (fun s' ms c after => ?step) (fun _ => ⟨mark, data, by rw [packet]; rfl⟩)
     (ends := some .Delivered) (logged := ⟨e, stored, does.wrote⟩) (trimmed := delivered_whole stored whole)
   case step =>
@@ -139,7 +164,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
   case fits =>
     cases is
     refine (does.hears net).sized_answer_fits sized run there does.taken.host stored (by rw [kind']; rfl) answer sameFlow
-      (by rw [undated]; nofun) (base := (acknowledgment flow.dctcp e.descriptor header.sent_time_ns r' id).size_bytes) ?_ (does.answers.sized does.receives)
+      (by rw [undated]; nofun) (by rw [kind']; cases does.answers <;> rfl) (base := (acknowledgment flow.dctcp e.descriptor header.sent_time_ns r' id).size_bytes) ?_ (does.answers.sized does.receives)
       (by have no : nsccAck true reply.kind = false := by cases does.answers <;> rfl
           rw [no]; nofun) (by rw [unedged]; nofun)
     refine List.mem_append_left _ (List.mem_flatten.mpr ⟨_, .head _, List.mem_map.mpr ⟨r', ?_, ?_⟩⟩)

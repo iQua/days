@@ -78,7 +78,7 @@ Full writes three UTF-8 CSV files with a header even if there are no observation
 | Column | Meaning |
 | --- | --- |
 | `payload`, `flow` | Packet ID and owning flow ID. |
-| `kind` | Data (`data`, `tcp_data`, `roce_data`) or feedback (`feedback`, `tcp_ack`, `roce_ack`, `roce_nack`, `roce_selective_ack`, `roce_nscc_ack`, `roce_selective_nack`). |
+| `kind` | Data (`data`, `tcp_data`, `roce_data`, `falcon_data`) or feedback (`feedback`, `tcp_ack`, `roce_ack`, `roce_nack`, `roce_selective_ack`, `roce_nscc_ack`, `roce_selective_nack`, `falcon_ack`, `falcon_eack`, `falcon_nack`). |
 | `size_bytes` | Size of this packet in bytes. |
 | `route` | Ordered directed link IDs separated by semicolons. Feedback uses the reverse route. |
 | `hop` | Number of processed link arrivals by the cutoff, including the arrival at a drop. A packet still on its first link has zero. |
@@ -172,7 +172,7 @@ A PFC veto writes no row.
 
 | Columns | Meaning |
 | --- | --- |
-| `packet_kind` | Only `data`, `tcp_data`, `roce_data`, `swift_data` and `hpcc_data` can acquire a mark. A trim names the original `roce_data` packet. |
+| `packet_kind` | Only `data`, `tcp_data`, `roce_data`, `swift_data`, `hpcc_data` and `falcon_data` can acquire a mark. A trim names the original `roce_data` packet. |
 | `queued_bytes_before`, `packet_size_bytes` | At arrival, bytes waiting before admission. At service, bytes left behind. The second field is the packet’s own size at the decision. |
 | `ecn_before`, `ecn_after` | Data CE before and after this decision. On a DCTCP ACK both fields preserve the incoming ECE bit. ACKs remain Not-ECT. |
 | `seed` | Scenario seed used for the marking draw. |
@@ -345,7 +345,7 @@ completion or data arrival changed that stage's progress.
 | `declared_total_bytes`, `step`, `chunk_offset_bytes`, `chunk_bytes` | Declared operation size, one-based step, chunk offset and chunk length. All are zero for compute. |
 | `channel`, `chunk_policy`, `channel_policy` | Channel index, chunk split (`equal_remainder_last`, `uniform_floor` or `seeded`) and channel assignment (`ring_next`, `channels`, `all_pairs` or `pair`). Compute uses index zero and empty policies. |
 | `seeded_matrix` | For seeded all-to-all, a list containing the seed, matrix ID, group, transpose flag, expert count, top-k, token count, bytes per copy and skew (`uniform` or `zipf1`), in that order. |
-| `packet_size_bytes`, `interval_ns` | TCP MSS and zero, RoCE MTU and tick interval, or notification chunk size and sender lead time. Compute uses the inbound RoCE settings when present and zeros otherwise. |
+| `packet_size_bytes`, `interval_ns` | TCP MSS and zero, RoCE MTU and tick interval (zero for Falcon), or notification chunk size and sender lead time. Compute uses the inbound RoCE settings when present and zeros otherwise. |
 | `duration_ns` | Compute duration or total notification delay, zero for transport stages. |
 | `local_predecessors`, `inbound_predecessors` | Lists of local and incoming predecessor flow IDs. |
 | `local_required`, `inbound_predecessor_bytes` | Required number of local completions and required total incoming bytes. |

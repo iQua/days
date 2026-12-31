@@ -17,8 +17,8 @@ use crate::spray::{
 };
 use crate::{
     Event, EventKind, FlowDescriptor, FlowGeneratorKind, LinkDescriptor, LinkId, NodeDescriptor,
-    NodeId, NodeKind, PacketDescriptor, PacketKind, PayloadId, SimulationImage, SwiftGenerator,
-    SwitchState, ValidationError,
+    NodeId, NodeKind, PacketDescriptor, PacketKind, PayloadId, SimulationImage, SwitchState,
+    ValidationError,
 };
 
 /// Pure admission check for one flow's spray state against `config` and `fabric`.
@@ -312,7 +312,11 @@ fn plan(im: &SimulationImage, plan: &SprayImage) -> Result<(), &'static str> {
     } else if matches!(plan.config.mode, SprayMode::Static) {
         return Err("static path tables require a PLB flow");
     } else if crate::scalar::image_has_swift(im) {
-        return Err("Swift under Spray requires PLB");
+        return Err(if im.has_falcon() {
+            "Falcon under Spray requires PLB"
+        } else {
+            "Swift under Spray requires PLB"
+        });
     }
     if crate::scalar::image_has_hpcc(im) {
         return Err("an image cannot combine HPCC with per-packet spraying");
@@ -342,20 +346,21 @@ pub(super) fn labelled_row(
     fabric: &SprayFabric,
     flow: &SprayFlowState,
     row: &plb::PlbFlow,
-    sender: &SwiftGenerator,
+    bounds: (u64, u64, u64),
     seed: u64,
 ) -> bool {
     let (src, dst) = (row.src_host, row.dst_host);
     let slots = (flow.src_slot as usize, flow.dst_slot as usize);
     // The last ACK skips PLB. Each earlier packet can add at most one
     // to moves + acked, including a round closed by a repeated ACK.
-    let remaining = (sender.total_bytes - sender.snd_una).saturating_sub(1) / sender.mtu_bytes;
+    let (unanswered, mtu_bytes, max_cwnd_packets) = bounds;
+    let remaining = unanswered.saturating_sub(1) / mtu_bytes;
     let accepted = plb::accept(row.config, true, Some(fabric), slots.0, slots.1);
     let key = crate::spray::flow_key(image_seed, seed, crate::spray::DIR_FORWARD, src, dst);
     accepted.is_ok()
         && flow.flow_key == key
         && row.feedback_key == plb::feedback_key(image_seed, seed, src, dst)
-        && (row.state.acked as u64) < sender.max_cwnd_packets
+        && (row.state.acked as u64) < max_cwnd_packets
         && row.state.moves as u128 + row.state.acked as u128 + (remaining as u128)
             < u64::MAX as u128
 }
@@ -391,15 +396,36 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
             let sf = &spray.flows[generator.flow.0 as usize];
             if let Some(row) = &sf.plb {
                 labelled += 1;
-                let FlowGeneratorKind::Swift(sender) = &generator.kind else {
-                    return Err(ValidationError::new("PLB requires a Swift sender"));
+                // Bytes that wait for an ACK, and the largest window.
+                let bounds = match &generator.kind {
+                    FlowGeneratorKind::Swift(sender) => (
+                        sender.total_bytes - sender.snd_una,
+                        sender.mtu_bytes,
+                        sender.max_cwnd_packets,
+                    ),
+                    FlowGeneratorKind::Falcon(handle) => {
+                        let ends = host.falcon().map(|ends| &ends.senders);
+                        let Some(sender) = ends.and_then(|own| own.get(&generator.flow)) else {
+                            return Err(ValidationError::new("missing Falcon sender"));
+                        };
+                        (
+                            handle.total_bytes,
+                            handle.mtu_bytes,
+                            sender.control.max_cwnd_packets,
+                        )
+                    }
+                    _ => {
+                        return Err(ValidationError::new(
+                            "PLB requires a Swift or Falcon sender",
+                        ));
+                    }
                 };
                 if !labelled_row(
                     image.seed,
                     &spray.fabric,
                     sf,
                     row,
-                    sender,
+                    bounds,
                     generator.rng_state,
                 ) {
                     return Err(ValidationError::new(format!(
@@ -424,7 +450,9 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
         let sf = &spray.flows[idx];
         if sf.plb.is_some() {
             if labelled == 0 {
-                return Err(ValidationError::new("PLB flow has no Swift sender"));
+                return Err(ValidationError::new(
+                    "PLB flow has no Swift or Falcon sender",
+                ));
             }
             labelled -= 1;
         }
@@ -633,6 +661,9 @@ pub(crate) const fn packet_needs_spray_choice(kind: PacketKind) -> bool {
                 | PacketKind::RoceSelectiveNack(_)
                 | PacketKind::RoceNsccAck(_)
                 | PacketKind::TcpSackAck(_)
+                | PacketKind::FalconAck(_)
+                | PacketKind::FalconExtendedAck(_)
+                | PacketKind::FalconNack(_)
         )
 }
 

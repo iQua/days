@@ -17,10 +17,14 @@ open StoreProof (StoreInv payloadOf specOf storeView)
 
 variable {n : Node} {A : Owned} {o : State × State} {g l x y : State} {p : event.PayloadId} {now : U64}
 
-export DispatchProof.SwitchArm (dated)
+/-- The host dates Swift packets and Falcon replies. A Falcon data
+    packet was already dated when the sender built its frame. -/
+def departureStamp : image.PacketKind → Bool
+  | .FalconAck _ | .FalconExtendedAck _ | .FalconNack _ => true
+  | k => SwitchArm.dated k
 
 /-- The changes of the records when packet `d` with the id `p` leaves at time `now`. -/
-def departs (p : event.PayloadId) (now : U64) (d : Packet) : List Change := if dated d.kind then [.stamp p (stamped now d)] else []
+def departs (p : event.PayloadId) (now : U64) (d : Packet) : List Change := if departureStamp d.kind then [.stamp p (stamped now d)] else []
 
 theorem stamp_changes {node e} (inv : StoreInv payloadOf x.packets) (here : packets x p.val = some e)
     (run : scalar.host.TransitionState.stamp_swift_tx_ready x node p now = ok (.Ok (), y)) : Changed (departs p now e.descriptor) x y := by
@@ -38,7 +42,7 @@ theorem stamp_changes {node e} (inv : StoreInv payloadOf x.packets) (here : pack
     rw [← here]; rfl
   rw [is]
   obtain ⟨⟨kind, b⟩, test, run⟩ := bound run
-  have eq : kind = r.descriptor.kind ∧ b = dated r.descriptor.kind := by
+  have eq : kind = r.descriptor.kind ∧ b = departureStamp r.descriptor.kind := by
     cases k : r.descriptor.kind <;> rw [k] at test <;> cases same test <;> exact ⟨rfl, rfl⟩
   obtain ⟨rfl, plain⟩ := eq
   unfold departs
@@ -90,10 +94,11 @@ theorem stamp_changes {node e} (inv : StoreInv payloadOf x.packets) (here : pack
 theorem stamped_near {a b : Packet} (h : Near a b) : Near (stamped now a) (stamped now b) := by
   obtain ⟨e, rfl, i⟩ := h; exact ⟨e, rfl, i⟩
 
-theorem stamped_sprays {net : image.SimulationImage} {d : Packet} : HostArm.sprays net (stamped now d) = HostArm.sprays net d := by
-  unfold HostArm.sprays
+theorem stamped_sprays {net : image.SimulationImage} {d : Packet} : HostArm.sprays net (stamped now d) = HostArm.sprays net d ∧
+    SwitchArm.ordinaryReply net (stamped now d) = SwitchArm.ordinaryReply net d := by
+  unfold HostArm.sprays SwitchArm.ordinaryReply
   have h := HostArm.stamped_alike now d
-  rw [h.choice, h.flow]
+  rw [h.choice, h.flow, h.falcon, h.forward]; exact ⟨rfl, rfl⟩
 
 /-- A cut packet has no departure time. -/
 theorem stamped_uncut {s : U32} {d : Packet} : uncut s (stamped now d) = stamped now (uncut s d) := by
@@ -134,7 +139,7 @@ theorem Twin.stamp {node e f} (T : Twin n A o g l) (st : A.stamped p.val) (own :
     ⟨S.alone, S.store, S.lengths, x'⟩ ⟨S'.alone, S'.store, S'.lengths, y'⟩ books
 
 /-- A packet without a departure time stays as it is. The worker of a host without Swift does not call the stamp. -/
-theorem Twin.unstamped {node e} (T : Twin n A o g l) (here : packets g p.val = some e) (off : dated e.descriptor.kind = false)
+theorem Twin.unstamped {node e} (T : Twin n A o g l) (here : packets g p.val = some e) (off : departureStamp e.descriptor.kind = false)
     (one : scalar.host.TransitionState.stamp_swift_tx_ready g node p now = ok (.Ok (), x)) : Twin n A o x l ∧ packets x = packets g := by
   have S := stamp_left T.store one
   obtain ⟨_, h, x', _⟩ := S.entry; cases here.symm.trans h
@@ -154,7 +159,7 @@ theorem Twin.unstamped {node e} (T : Twin n A o g l) (here : packets g p.val = s
   have inv := S.store
   obtain ⟨ps, kept, rfl⟩ := S.alone
   change specOf storeView ps = packets g at eq
-  have R := T.restore' (ps := ps) (ps' := l.packets) inv T.lstore (fun q H M => by rw [show SwitchArm.saved ps q = _ from congrFun S.lengths q]; exact ⟨eq ▸ H, eq ▸ M⟩) T.bare (fun q z h => .inl ⟨z, h, rfl⟩) (fun q _ idle => .inr idle)
+  have R := T.restore' (ps := ps) (ps' := l.packets) inv T.lstore (fun q H M => by rw [show SwitchArm.saved ps q = _ from congrFun S.lengths q]; exact ⟨eq ▸ H, eq ▸ M⟩) T.bare (fun q z h => .inl ⟨z, h, rfl, rfl⟩) (fun q _ idle => .inr idle)
     (fun q h => eq ▸ h) fun q h => h
   exact ⟨{ R with books }, eq⟩
 
@@ -166,7 +171,7 @@ variable {S : Bool} {parent : event.Event} {c c' : alloc.vec.Vec event.Event} {g
 def Started (S : Bool) (x : State) (n : Node) (parent : event.Event) (y : State) (c : alloc.vec.Vec event.Event) : Prop :=
   ∃ x₁, HostArm.step false S x n parent (alloc.vec.Vec.new _) = ok (.Ok (), x₁, c) ∧ scalar.host.TransitionState.stamp_swift_service x₁ n parent.key.time_ns = ok (.Ok (), y)
 
-theorem dated_stamped {d : Packet} : dated (stamped now d).kind = dated d.kind := by
+theorem dated_stamped {d : Packet} : departureStamp (stamped now d).kind = departureStamp d.kind := by
   obtain ⟨_, _, _, _, kind⟩ := d; cases kind <;> first | rfl | (simp only [stamped, HostArm.departedAt]; first | rfl | (split <;> rfl))
 
 /-- The dispatcher stamps the packet that its host has in service. -/
@@ -243,19 +248,37 @@ theorem Handing.stamp {before : alloc.vec.Vec event.Event} {z y y' : State} {nod
   obtain ⟨ps, os, eq, before'⟩ := stamp_apart (R.rest ▸ run)
   have L : ∀ x : State, Later (fun _ s => s) (fun _ s => s) ps os x { x with packets := ps, observed_packets := os } := fun x =>
     ⟨rfl, (List.mapIdx_eq_iff.mpr fun i => by simp).symm, rfl, (List.mapIdx_eq_iff.mpr fun i => by simp).symm⟩
-  have hq : HostQuiet fun _ s => s := fun _ _ => ⟨rfl, fun _ => rfl⟩
+  have hq : HostQuiet fun _ s => s := fun _ _ => ⟨rfl, fun _ => rfl, rfl, fun _ => rfl⟩
   have wq : PortQuiet fun _ s => s := fun _ s q b p at' is => ⟨q, b, p, at', is, rfl, fun _ => rfl⟩
   have eq : y' = { y with packets := ps, observed_packets := os } := eq.trans (congrArg (fun y : State => { y with packets := ps, observed_packets := os }) R.rest.symm)
   refine ⟨_, before', new, is, homes, ?_⟩
   rcases all with ⟨same', all⟩ | ⟨e, mem, kind, b, sole, row, z₁, t, M⟩
   · exact .inl ⟨eq.trans (by rw [same']), fun e mem k b => all e mem k ((bears _).mp b)⟩
-  obtain ⟨z₁', take, L₁⟩ := (L z).take hq wq M.take
+  have b' := b
+  obtain ⟨x, present, _⟩ := b'
+  obtain ⟨z₁', take, L₁⟩ := (L z).take hq wq (M.take x present)
   obtain ⟨y'', put, L₂⟩ := L₁.put hq wq M.put
-  refine .inr ⟨e, mem, kind, (bears _).mpr b, fun e' m k b => sole e' m k ((bears _).mp b), row, z₁', t, ?_, M.target, ?_, take, ?_⟩
+  refine .inr ⟨e, mem, kind, (bears _).mpr b, fun e' m k b => sole e' m k ((bears _).mp b), row, z₁', t, ?_, M.target, ?_, ?_, ?_⟩
   · rw [eq]; exact M.listed
   · have found := M.found
     unfold scalar.TransitionState.node at found ⊢
     rw [L₁.rest]; exact found
+  · intro x' post
+    have bits : HostArm.SackTable.bitmap x'.descriptor.kind = HostArm.SackTable.bitmap x.descriptor.kind := by
+      obtain ⟨v, here, all, _⟩ := left.entry
+      rw [all] at post
+      dsimp only at post
+      split at post
+      · rename_i same
+        rw [same, here] at present
+        have eq := Option.some.inj present
+        subst x
+        cases post
+        rcases v with ⟨⟨_, _, _, _, tag⟩, _, _⟩
+        cases tag <;> first | rfl | (dsimp only [stamped, HostArm.departedAt]; split <;> rfl)
+      · cases present.symm.trans post; rfl
+    rw [bits]
+    exact take
   · rw [put, eq, L₂.unique (L y)]
 
 /-- Both engines start the same packet. It waited at the host, or the host has built it, and both tables have it with the same header. -/
@@ -302,7 +325,7 @@ theorem swift_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiti
 /-- **The worker of a host without Swift does not call the stamp.** `plain`: the packet that leaves there is not one of Swift. -/
 theorem plain_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiting l).Nodup) (roots : Roots g.image n l.hosts) (ready : Ready n nothing (g, l))
     (dry : ∀ p, SwitchArm.saved g.packets p = 0#u32) (steered : S = true → DispatchProof.Completion.Steered g)
-    (plain : ∀ s p, (HostArm.states g'.hosts)[(home n).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → dated x.descriptor.kind = false)
+    (plain : ∀ s p, (HostArm.states g'.hosts)[(home n).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → departureStamp x.descriptor.kind = false)
     (flags : SameFlag n g l g')
     (serial : Started S g n parent g' c) (local' : HostArm.step false S l n parent (alloc.vec.Vec.new _) = ok (.Ok (), l', c')) :
     c = c' ∧ ∃ z, Handing n parent (alloc.vec.Vec.new _) c z g' ∧ Twin n (.sends l') (g, l) z l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧
@@ -318,7 +341,7 @@ theorem plain_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiti
     obtain ⟨z', more, over⟩ := over.stamp T.whole T.store more
     obtain ⟨_, h, now', _⟩ := (stamp_left T.store more).entry
     cases hereG.symm.trans h
-    have off : dated (stamped parent.key.time_ns x.descriptor).kind = false := by
+    have off : departureStamp (stamped parent.key.time_ns x.descriptor).kind = false := by
       obtain ⟨s, at', is⟩ := T.serving serves
       obtain ⟨_, _, rfl⟩ := (stamp_left T.store more).alone
       obtain ⟨t, there⟩ := (over.handed (by exact T.whole)).rowed.host at'

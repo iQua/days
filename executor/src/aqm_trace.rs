@@ -123,6 +123,12 @@ pub const fn packet_kind(kind: PacketKind) -> &'static str {
         PacketKind::RoceTrimmed(_) => "roce_trimmed",
         PacketKind::RoceNsccAck(_) => "roce_nscc_ack",
         PacketKind::TcpSackAck(_) => "tcp_sack_ack",
+        PacketKind::FalconData(_) => "falcon_data",
+        PacketKind::FalconAck(_) => "falcon_ack",
+        PacketKind::FalconExtendedAck(_) => "falcon_eack",
+        PacketKind::FalconNack(_) => "falcon_nack",
+        PacketKind::FalconPacingTimer => "falcon_pacing_timer",
+        PacketKind::FalconAckTimer => "falcon_ack_timer",
     }
 }
 

@@ -791,6 +791,10 @@ pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
                 let packets = swift.total_bytes.div_ceil(swift.mtu_bytes.max(1)).max(1);
                 image.stop_time_ns.max(1).div_ceil(packets)
             }
+            FlowGeneratorKind::Falcon(falcon) => {
+                let packets = falcon.total_bytes.div_ceil(falcon.mtu_bytes.max(1)).max(1);
+                image.stop_time_ns.max(1).div_ceil(packets)
+            }
             FlowGeneratorKind::Hpcc(hpcc) => hpcc.pacer.pacing_interval_ns,
         };
         if interval_ns == 0 {

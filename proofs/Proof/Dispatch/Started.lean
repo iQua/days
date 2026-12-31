@@ -787,6 +787,12 @@ theorem senders_copy {a b : List image.HostState} (copies : List.Forall₂ HostC
   | nil => rfl
   | cons one _ ih => rw [List.map_cons, List.map_cons, ih, one.1]
 
+theorem swift_copy {a b : List image.HostState} (copies : List.Forall₂ HostCopy a b) :
+    a.map (·.swift_receivers) = b.map (·.swift_receivers) := by
+  induction copies with
+  | nil => rfl
+  | cons one _ ih => rw [List.map_cons, List.map_cons, ih, one.1]
+
 theorem tables {states : alloc.vec.Vec image.HostState} {joins : Slice event.FlowId}
     {h : scalar.HostStore} (run : scalar.HostStore.tables states joins = ok h) :
     HostArm.states h = states.val ∧ (HostArm.indices h).length = states.val.length ∧
@@ -1012,7 +1018,7 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
       hosts := kept ▸ copied_vec (fun _ _ => host_copy) cloneHosts
       indexed := count.trans (congrArg List.length kept).symm
       form := form
-      lists := (HostArm.built_lists index).copied (senders_copy copies)
+      lists := (HostArm.built_lists index).copied (senders_copy copies) (swift_copy copies)
       switches := copied_vec (fun _ _ => switch_copy) cloneSwitches
       flagged := by
         have is := flag_loop _ rfl ask

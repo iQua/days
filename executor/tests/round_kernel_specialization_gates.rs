@@ -218,12 +218,16 @@ const RECOVERY_AND_CONTROL: [(bool, bool, bool); 5] = [
 fn preprocess(source: &str, flags: u64) -> String {
     let guard = |line: &str| {
         let condition = line.strip_prefix("#if ")?;
-        let name = condition.strip_prefix('!');
-        let (_, set) = MODULE_MACROS
-            .iter()
-            .map(|(flag, macro_name)| (macro_name, flags & flag != 0))
-            .find(|(macro_name, _)| **macro_name == name.unwrap_or(condition))?;
-        Some(set == name.is_none())
+        let mut any = false;
+        for part in condition.split(" || ") {
+            let name = part.strip_prefix('!');
+            let (_, set) = MODULE_MACROS
+                .iter()
+                .map(|(flag, macro_name)| (macro_name, flags & flag != 0))
+                .find(|(macro_name, _)| **macro_name == name.unwrap_or(part))?;
+            any |= set == name.is_none();
+        }
+        Some(any)
     };
     let mut stack: Vec<Option<bool>> = Vec::new();
     let mut result = String::new();
@@ -797,6 +801,10 @@ fn every_image_finds_the_module_of_its_mechanisms() {
             ],
         ),
         ("days_cuda_kernels_sack", &[spray, "DAYS_SACK"]),
+        (
+            "days_cuda_kernels_falcon",
+            &[spray, swift, "DAYS_PLB", "DAYS_FALCON"],
+        ),
     ];
     for (module, (file, macros)) in expected.into_iter().enumerate() {
         assert_eq!(names(module), (file, macros.to_vec()), "module {module}");
@@ -844,6 +852,21 @@ fn every_image_finds_the_module_of_its_mechanisms() {
             MECHANISM_HPCC,
             MECHANISM_SWIFT,
             MECHANISM_PLB,
+        ] {
+            assert_eq!(kernel_module(flags | neighbor), None);
+        }
+    }
+    for beside in [0, MECHANISM_SPRAY, MECHANISM_SWIFT, MECHANISM_PLB] {
+        let flags = MECHANISM_FALCON | beside;
+        assert_eq!(kernel_module(flags), Some(17));
+        for neighbor in [
+            MECHANISM_CREDIT,
+            MECHANISM_ROCE_SELECTIVE,
+            MECHANISM_HPCC,
+            MECHANISM_TRIM,
+            MECHANISM_NSCC,
+            MECHANISM_MARK_AT_DEPARTURE,
+            MECHANISM_TCP_SACK,
         ] {
             assert_eq!(kernel_module(flags | neighbor), None);
         }
@@ -951,22 +974,24 @@ fn metal_keeps_the_large_round_helpers_out_of_line() {
 }
 
 #[test]
-fn only_module_16_contains_sack() {
+fn only_modules_16_and_17_contain_rows_beside_a_packet() {
     let mut cuda = cuda_source();
     cuda.push_str(include_str!("../src/cuda_exchange_merge_body.inc"));
     for (backend, source) in [("CUDA", cuda), ("Metal", metal_source())] {
         for (index, &(flags, _)) in KERNEL_MODULES.iter().enumerate() {
             let text = preprocess(&source, flags);
-            for symbol in [
-                "sack_step(",
-                "sack_ring(",
-                "sack_forward(",
-                "sack_merge(",
-                "TCP_SACK_ACK_PACKET",
+            for (symbol, modules) in [
+                ("sack_step(", &[16_usize][..]),
+                ("sack_ring(", &[16]),
+                ("sack_blocks(", &[16]),
+                ("sack_forward(", &[16, 17]),
+                ("sack_merge(", &[16, 17]),
+                ("falcon_data_arrival(", &[17]),
+                ("FALCON_DATA_PACKET", &[17]),
             ] {
                 assert_eq!(
                     text.contains(symbol),
-                    index == 16,
+                    modules.contains(&index),
                     "{backend} module {index} and {symbol}"
                 );
             }

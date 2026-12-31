@@ -5,6 +5,7 @@ mod credit;
 mod declare;
 mod descriptors;
 mod entries;
+mod falcon;
 mod flow_sets;
 mod groups;
 mod hierarchy;
@@ -42,7 +43,7 @@ use days_executor::{
     Backend, CREDIT_RETURN_FRAME_BYTES, CollectiveAlgorithm, CollectiveChannelPolicy,
     CollectiveChunkPolicy, CollectivePhase, CollectiveStage, CollectiveStageIdentity, ComputeStage,
     ConstantGenerator, CreditEgressState, CreditIngressState, CreditIntQueueState, DcqcnController,
-    DcqcnControllerConfig, DropMarkPolicy, EcnRampPolicy, Event, EventKey, EventKind,
+    DcqcnControllerConfig, DropMarkPolicy, EcnRampPolicy, Event, EventKey, EventKind, FalconHandle,
     FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorFeedbackState,
     GeneratorStatus, GeneratorTermination, HostHpccState, HostLinkExtra, HostPfcState,
     HostSelectiveRoceState, HostState, HpccConfig, HpccGenerator, HpccSenderHistory,
@@ -546,6 +547,7 @@ struct SourceTraffic {
     cc: SourceCcTable,
     roce: Option<Box<SourceRoce>>,
     swift: Option<Box<SourceSwift>>,
+    falcon: Option<Box<falcon::SourceFalcon>>,
 }
 
 /// `[flow.traffic.swift]` configures Swift delay-based congestion control on a RoCE queue pair.
@@ -590,6 +592,7 @@ impl<'de> Deserialize<'de> for SourceTraffic {
             nscc: Option<nscc::SourceNscc>,
             roce: Option<Box<SourceRoce>>,
             swift: Option<Box<SourceSwift>>,
+            falcon: Option<Box<falcon::SourceFalcon>>,
         }
         let raw = Raw::deserialize(deserializer)?;
         let cc = match (raw.dcqcn, raw.hpcc, raw.nscc) {
@@ -614,6 +617,7 @@ impl<'de> Deserialize<'de> for SourceTraffic {
             cc,
             roce: raw.roce,
             swift: raw.swift,
+            falcon: raw.falcon,
         })
     }
 }
@@ -622,12 +626,13 @@ impl<'de> Deserialize<'de> for SourceTraffic {
 /// queue pair. By default `[flow.traffic.dcqcn]` supplies its controller and pacer. Without
 /// congestion control the pair paces at the host's line rate and omits the DCQCN table. With
 /// `"swift"`, `[flow.traffic.swift]` supplies Swift delay-based congestion control. With
-/// `"hpcc"`, `[flow.traffic.hpcc]` configures INT-based HPCC over Go-Back-N recovery.
+/// `"hpcc"`, `[flow.traffic.hpcc]` configures INT-based HPCC over Go-Back-N recovery. With
+/// `"falcon"`, `[flow.traffic.falcon]` configures Falcon, which has its own recovery and windows.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceRoce {
-    /// Accept `"dcqcn"` (default), `"none"`, `"swift"`, `"hpcc"` and `"nscc"`. The enum fits in the
-    /// table's padding and needs no string allocation.
+    /// Accept `"dcqcn"` (default), `"none"`, `"swift"`, `"hpcc"`, `"nscc"` and `"falcon"`. The enum
+    /// fits in the table's padding and needs no string allocation.
     congestion_control: Option<SourceCongestionControl>,
     /// Recovery mode: `"go_back_n"` (default, unchanged) or `"selective"` (R25).
     recovery: Option<SourceRoceRecovery>,
@@ -666,6 +671,7 @@ enum SourceCongestionControl {
     Swift,
     Hpcc,
     Nscc,
+    Falcon,
 }
 
 #[derive(Clone, Debug)]
@@ -826,12 +832,15 @@ enum RoceControlKey {
     /// INT-based HPCC (Li et al., ACM SIGCOMM 2019).
     Hpcc(HpccTrafficKey),
     Nscc(nscc::NsccTrafficKey),
+    /// Falcon 1.2. The key is out of line, so it does not make the others larger.
+    Falcon(FalconKey),
 }
 
 impl RoceControlKey {
     fn plb(&self) -> Option<&days_executor::plb::PlbConfig> {
         match self {
             Self::Swift(swift) => swift.plb.as_ref().map(|PlbKey(config)| &**config),
+            Self::Falcon(FalconKey(key)) => key.swift.plb.as_ref().map(|PlbKey(config)| &**config),
             _ => None,
         }
     }
@@ -844,6 +853,7 @@ impl RoceControlKey {
             Self::Swift(swift) => swift.feedback_priority,
             Self::Hpcc(hpcc) => hpcc.feedback_priority,
             Self::Nscc(key) => key.feedback_priority,
+            Self::Falcon(FalconKey(key)) => key.swift.feedback_priority,
         }
     }
 
@@ -867,6 +877,22 @@ impl Ord for PlbKey {
 }
 
 impl PartialOrd for PlbKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Compared like [`PlbKey`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct FalconKey(Box<falcon::FalconTrafficKey>);
+
+impl Ord for FalconKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (*self.0).cmp(&other.0)
+    }
+}
+
+impl PartialOrd for FalconKey {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
@@ -2316,6 +2342,21 @@ impl SupportedModel {
             }
         }
         let has_plb = roce_keys.iter().any(|key| key.control.plb().is_some());
+        if roce_keys
+            .iter()
+            .any(|key| matches!(key.control, RoceControlKey::Falcon(_)))
+        {
+            falcon::refuse_run(falcon::FalconRun {
+                hpcc: roce_keys
+                    .iter()
+                    .any(|key| matches!(key.control, RoceControlKey::Hpcc(_))),
+                spraying: source
+                    .routing
+                    .as_ref()
+                    .is_some_and(|routing| matches!(routing.policy.as_str(), "Spray" | "Adaptive")),
+                credits: credit.is_some(),
+            })?;
+        }
         if has_plb && credit.is_some() {
             return Err(CompileError::Unsupported(
                 "PLB does not support link credits".into(),
@@ -3950,6 +3991,13 @@ fn validate_traffic(
             "sack requires TCP traffic".into(),
         ));
     }
+    if traffic.falcon.is_some()
+        && (!matches!(flow_kind, SourceFlowKind::Roce)
+            || traffic.roce.as_ref().and_then(|r| r.congestion_control)
+                != Some(SourceCongestionControl::Falcon))
+    {
+        return Err(falcon::table_without_controller(parent));
+    }
     if traffic.swift.as_deref().is_some_and(|s| s.plb.is_some())
         && (!matches!(flow_kind, SourceFlowKind::Roce)
             || !matches!(
@@ -4132,6 +4180,25 @@ fn validate_traffic(
                 ));
             }
             let control = match cc {
+                SourceCongestionControl::Falcon => {
+                    let other = match &traffic.cc {
+                        SourceCcTable::Nscc(_) => Some("nscc"),
+                        SourceCcTable::Hpcc(_) => Some("hpcc"),
+                        SourceCcTable::Dcqcn(_) | SourceCcTable::Both => Some("dcqcn"),
+                        SourceCcTable::None if traffic.swift.is_some() => Some("swift"),
+                        SourceCcTable::None => None,
+                    };
+                    let key = falcon::falcon_traffic_key(
+                        falcon::table(traffic.falcon.as_deref(), other, parent)?,
+                        &roce,
+                        packet_size_bytes,
+                        size,
+                        feedback_priority,
+                        scenario_text,
+                        parent,
+                    )?;
+                    RoceControlKey::Falcon(FalconKey(Box::new(key)))
+                }
                 SourceCongestionControl::Nscc => {
                     let (table, other) = match &traffic.cc {
                         SourceCcTable::Nscc(table) => (Some(table), None),
@@ -4350,7 +4417,11 @@ fn validate_traffic(
                     "RoCE `ack_every_packets` must be positive".to_owned(),
                 ));
             }
-            let ack_size_bytes = roce.ack_size_bytes.unwrap_or(64);
+            let ack_size_bytes = match cc {
+                // The smallest reply. The key is refused with Falcon.
+                SourceCongestionControl::Falcon => falcon::MIN_REPLY_BYTES,
+                _ => roce.ack_size_bytes.unwrap_or(64),
+            };
             if ack_size_bytes == 0 {
                 return Err(CompileError::Invalid(
                     "RoCE `ack_size_bytes` must be positive".to_owned(),
@@ -4453,6 +4524,7 @@ fn validate_traffic(
                 RoceControlKey::LineRate { .. }
                 | RoceControlKey::Swift(_)
                 | RoceControlKey::Nscc(_)
+                | RoceControlKey::Falcon(_)
                 | RoceControlKey::Hpcc(_) => 0,
             };
             let key = RoceTrafficKey {
@@ -5629,6 +5701,15 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             .into(),
         ));
     }
+    if ROUTES
+        && roce_keys
+            .iter()
+            .any(|key| matches!(key.control, RoceControlKey::Falcon(_)))
+    {
+        return Err(CompileError::Unsupported(
+            "ECMP manifest export does not support Falcon flows".into(),
+        ));
+    }
     if (ROUTES || model.credit.is_some())
         && flows
             .iter()
@@ -5840,7 +5921,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         match flow.traffic.kind {
             TrafficKind::Roce(ordinal) => {
                 let roce = roce_key(&roce_keys, ordinal);
-                if matches!(roce.control, RoceControlKey::Swift(_)) {
+                if matches!(roce.control, RoceControlKey::Falcon(_)) {
+                    // `SimulationImage::enable_falcon` sets up both ends.
+                } else if matches!(roce.control, RoceControlKey::Swift(_)) {
                     counts.swift_receivers += 1;
                 } else if matches!(roce.recovery, RoceRecoveryKey::Selective { .. }) {
                     counts.roce_selective_receivers += 1;
@@ -5869,6 +5952,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             swift_receivers_by_target.insert(host, Vec::with_capacity(counts.swift_receivers));
         }
     }
+    let mut falcon_pairs = Vec::new();
     let mut payload_sequences = BTreeMap::<LpKey, u64>::new();
     let mut initial_packets = Vec::with_capacity(flows.len());
     let mut initial_event_inputs = Vec::<(LpKey, u64, FlowId, PayloadId, EventKind)>::new();
@@ -6097,7 +6181,69 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             let Termination::Bytes(total) = flow.traffic.termination else {
                 unreachable!("RoCE validation requires byte termination")
             };
-            if let RoceControlKey::Swift(ref swift) = roce.control {
+            if let RoceControlKey::Falcon(FalconKey(ref key)) = roce.control {
+                let start_ns = flow.traffic.initial_delay_ns;
+                let control = falcon::lowered_control(
+                    key,
+                    flow.traffic.packet_size_bytes,
+                    total,
+                    descriptor.route.len(),
+                    start_ns.max(model.stop_time_ns),
+                )?;
+                let mut token = |host: LpKey, kind: PacketKind| {
+                    let label = "Falcon timer token payload sequence";
+                    let sequence = payload_sequences.entry(host).or_default();
+                    let id = allocate_payload_id(ids.node(host), node_count, *sequence, label)?;
+                    *sequence = sequence.checked_add(1).ok_or_else(|| {
+                        CompileError::Invalid(format!("{label} overflow at {host:?}"))
+                    })?;
+                    initial_packets.push(PacketDescriptor {
+                        id,
+                        flow: descriptor.id,
+                        size_bytes: 0,
+                        ecn_marked: false,
+                        kind,
+                    });
+                    Ok::<_, CompileError>(id)
+                };
+                let pace = token(source, PacketKind::FalconPacingTimer)?;
+                let ack = token(LpKey::Host(flow.target), PacketKind::FalconAckTimer)?;
+                let armed = collective_ready && start_ns <= model.stop_time_ns;
+                if armed {
+                    initial_event_inputs.push((
+                        source,
+                        start_ns,
+                        descriptor.id,
+                        pace,
+                        EventKind::PacingTimer,
+                    ));
+                }
+                let control = SwiftGenerator {
+                    pacing_timer_payload: pace,
+                    ..control
+                };
+                falcon_pairs.push((
+                    descriptor.id,
+                    days_executor::falcon::new_sender(control, key.config),
+                    days_executor::falcon::new_receiver(&control, key.config, ack),
+                ));
+                sender = Some(FlowGeneratorKind::Falcon(FalconHandle {
+                    mtu_bytes: flow.traffic.packet_size_bytes,
+                    total_bytes: total,
+                    pacing_timer_payload: pace,
+                    timer_ns: None,
+                    pacer_armed: armed,
+                }));
+                ScheduledEmission {
+                    status: match (collective_ready, armed) {
+                        (false, _) => GeneratorStatus::Blocked,
+                        (true, true) => GeneratorStatus::Scheduled,
+                        (true, false) => GeneratorStatus::Stopped,
+                    },
+                    departure_time_ns: if collective_ready { start_ns } else { 0 },
+                    payload: pace,
+                }
+            } else if let RoceControlKey::Swift(ref swift) = roce.control {
                 if model.stop_time_ns > SWIFT_MAX_TIME_NS {
                     return Err(CompileError::Invalid(format!(
                         "Swift requires simulation stop time <= {SWIFT_MAX_TIME_NS} ns"
@@ -6398,7 +6544,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                         sender = Some(FlowGeneratorKind::Hpcc(hpcc_sender));
                         emission
                     }
-                    RoceControlKey::Swift(_) => unreachable!("a Swift sender is lowered above"),
+                    RoceControlKey::Swift(_) | RoceControlKey::Falcon(_) => {
+                        unreachable!("a Swift or Falcon sender is lowered above")
+                    }
                     RoceControlKey::Dcqcn(_)
                     | RoceControlKey::LineRate { .. }
                     | RoceControlKey::Nscc(_) => {
@@ -6695,7 +6843,10 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         }
         if let TrafficKind::Roce(ordinal) = flow.traffic.kind {
             let roce = roce_key(&roce_keys, ordinal);
-            if !matches!(roce.control, RoceControlKey::Swift(_)) {
+            if !matches!(
+                roce.control,
+                RoceControlKey::Swift(_) | RoceControlKey::Falcon(_)
+            ) {
                 let Termination::Bytes(total_bytes) = flow.traffic.termination else {
                     unreachable!("RoCE validation requires byte termination")
                 };
@@ -6807,6 +6958,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                 swift_receivers: swift_receivers_by_target.remove(&node_key).map(|rows| {
                     Box::new(SwiftHostReceivers {
                         receivers: rows.into_boxed_slice(),
+                        falcon: None,
                     })
                 }),
                 pfc: None,
@@ -7043,9 +7195,18 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             let feedback = input.traffic.feedback_frame(&roce_keys);
             if let Some((feedback_size, _)) = feedback.filter(|_| pfc.xoff[feedback_priority] != 0)
             {
+                let is_falcon = match input.traffic.kind {
+                    TrafficKind::Roce(ordinal) => matches!(
+                        roce_key(&roce_keys, ordinal).control,
+                        RoceControlKey::Falcon(_)
+                    ),
+                    _ => false,
+                };
                 let feedback_size =
                     if matches!(input.traffic.kind, TrafficKind::Tcp(_, KeyFlag(true))) {
                         feedback_size + days_executor::sack::option_bytes(4)
+                    } else if is_falcon {
+                        falcon::MAX_REPLY_BYTES
                     } else {
                         feedback_size.saturating_add(hpcc_overhead)
                     };
@@ -7434,7 +7595,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             && kinds.any(|kind| {
                 matches!(
                     kind,
-                    FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_)
+                    FlowGeneratorKind::Roce(_)
+                        | FlowGeneratorKind::Swift(_)
+                        | FlowGeneratorKind::Falcon(_)
                 )
             })
         {
@@ -7489,7 +7652,7 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         }
     }
     #[cfg(feature = "serving")]
-    if !sack_flows.is_empty() {
+    if !sack_flows.is_empty() || !falcon_pairs.is_empty() {
         if let Some(tables) = cached {
             image.switch_states = tables.switches.clone();
         }
@@ -7497,6 +7660,11 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
     for id in sack_flows {
         image
             .enable_sack(id)
+            .map_err(|e| CompileError::Invalid(e.into()))?;
+    }
+    for (id, sender, receiver) in falcon_pairs {
+        image
+            .enable_falcon(id, sender, receiver)
             .map_err(|e| CompileError::Invalid(e.into()))?;
     }
     Ok(image)
@@ -7717,8 +7885,8 @@ fn build_routing_inputs(
                         duplicate_ack: roce.duplicate_ack.0,
                         ack_size_bytes: roce.ack_size_bytes,
                     },
-                    RoceControlKey::Nscc(_) => {
-                        unreachable!("NSCC manifests are rejected before routing")
+                    RoceControlKey::Nscc(_) | RoceControlKey::Falcon(_) => {
+                        unreachable!("NSCC and Falcon manifests are rejected before routing")
                     }
                     RoceControlKey::Hpcc(hpcc_key) => EcmpTrafficKindInputs::RoceHpcc {
                         base_rtt_ns: hpcc_key.base_rtt_ns,
@@ -8782,8 +8950,8 @@ fn roce_pacer(
             };
             (controller, mode)
         }
-        RoceControlKey::Hpcc(_) => {
-            unreachable!("HPCC pacers are lowered directly in the HPCC branch")
+        RoceControlKey::Hpcc(_) | RoceControlKey::Falcon(_) => {
+            unreachable!("HPCC and Falcon pacers are lowered directly in their branches")
         }
     };
     let fastest = controller.config.maximum_rate_bps;
@@ -8997,6 +9165,21 @@ fn generator_seed<C: ComputeNames + ?Sized>(
     state
 }
 
+fn mix_plb_seed(state: u64, plb: Option<&PlbKey>) -> u64 {
+    match plb {
+        Some(PlbKey(plb)) => mix_words(
+            state,
+            &[
+                0x504c_425f_4346_4700,
+                plb.target_multiplier_q16 as u64,
+                plb.congestion_threshold_q16 as u64,
+                plb.attempt_threshold as u64,
+            ],
+        ),
+        None => state,
+    }
+}
+
 fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTrafficKey]) -> u64 {
     state = mix_seed(state ^ traffic.initial_delay_ns);
     state = mix_seed(state ^ traffic.interval_ns);
@@ -9035,18 +9218,11 @@ fn mix_traffic_seed(mut state: u64, traffic: &TrafficKey, roce_keys: &[RoceTraff
                 RoceControlKey::Swift(ref swift) => {
                     state = mix_seed(state ^ 0x5357_4946_545f_4343);
                     state = mix_words(state, &swift.seed_words());
-                    if let Some(PlbKey(plb)) = &swift.plb {
-                        state = mix_words(
-                            state,
-                            &[
-                                0x504c_425f_4346_4700,
-                                plb.target_multiplier_q16 as u64,
-                                plb.congestion_threshold_q16 as u64,
-                                plb.attempt_threshold as u64,
-                            ],
-                        );
-                    }
-                    state
+                    mix_plb_seed(state, swift.plb.as_ref())
+                }
+                RoceControlKey::Falcon(FalconKey(ref key)) => {
+                    state = mix_words(state, &key.seed_words());
+                    mix_plb_seed(state, key.swift.plb.as_ref())
                 }
                 RoceControlKey::Nscc(key) => mix_words(
                     state,

@@ -18,15 +18,17 @@ open RustTime DaysExecutor
     each timer token has the pinned kind. Header fields that a transmission may
     stamp are left out. -/
 def kindOf : image.PacketKind → PacketKind
-  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ => .data
+  | .Data | .TcpData _ | .RoceData _ | .SwiftData _ | .HpccData _ | .FalconData _ => .data
   | .RoceTrimmed _ => .roceTrimmed
   | .Pfc h => .pfc ⟨h.controlled_link.val, h.priority.val, h.pause⟩
   | .CreditReturn h => .pfc ⟨h.controlled_link.val, 0, false⟩
-  | .RocePacingTimer | .SwiftPacingTimer | .SwiftDrainTimer | .HpccPacingTimer => .rocePacingTimer
+  | .RocePacingTimer | .SwiftPacingTimer | .SwiftDrainTimer | .HpccPacingTimer
+  | .FalconPacingTimer | .FalconAckTimer => .rocePacingTimer
   | .StageNotify => .stageNotify
   | .Feedback | .TcpAck _ | .RoceAck _ | .RoceNack _ | .RoceSelectiveAck _
   | .RoceSelectiveNack _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ | .HpccAck _
-  | .HpccNack _ | .RoceNsccAck _ | .TcpSackAck _ => .feedback
+  | .HpccNack _ | .RoceNsccAck _ | .TcpSackAck _
+  | .FalconAck _ | .FalconExtendedAck _ | .FalconNack _ => .feedback
 
 end DispatchProof.HostArm
 
@@ -47,8 +49,23 @@ abbrev Hops := alloc.vec.Vec hpcc.HpccIntHop
 
 abbrev ReplyTable := alloc.collections.btree.map.BTreeMap event.PayloadId image.SackReply alloc.alloc.Global
 
-/-- The two independent lookups at one LP. A message carries at most one of them. -/
-abbrev SideRecords := Option Hops × Option image.SackReply
+/-- The lookups of a packet at one LP. At a port both reply lookups read
+the same table. A host has distinct TCP and Falcon tables. -/
+@[ext] structure SideRecords where
+  hops : Option Hops
+  sack : Option image.SackReply
+  bitmap : Option image.SackReply
+
+def SideRecords.read (r : SideRecords) (bitmap : Bool) : Option image.SackReply :=
+  if bitmap then r.bitmap else r.sack
+
+def SideRecords.port (hops : Option Hops) (row : Option image.SackReply) : SideRecords :=
+  ⟨hops, row, row⟩
+
+@[simp] theorem SideRecords.read_port (hops : Option Hops) (row : Option image.SackReply) (b : Bool) :
+    (port hops row).read b = row := by cases b <;> rfl
+
+def SideRecords.empty : SideRecords := ⟨none, none, none⟩
 
 def replyIn (table : ReplyTable) (p : Nat) : Option image.SackReply :=
   (table.entries.find? fun row => row.1.val = p).map Prod.snd
@@ -301,17 +318,25 @@ theorem firstSent_ready {net : image.SimulationImage} {e : Event} {seen : List P
     (here : atSwitch net e.target = true) : firstSent net e seen = [] :=
   List.filter_eq_nil_iff.mpr fun q _ => by simp [ready, here]
 
-/-- **`r` answers the packet `p` with its choice**: in `x` the packet is stored and has a choice, and `r` belongs to its flow. -/
+/-- Falcon's receiver can retain the last label until the ACK timer rings.
+    Only a PLB flow can put that label on a reply. -/
+def SavedLabel (x : Rust) (k : image.PacketKind) (r : image.PacketDescriptor) : Prop :=
+  (k = .FalconAckTimer ∨ ∃ h, k = .FalconData h) ∧
+  ((∃ h, r.kind = .FalconAck h) ∨ (∃ h, r.kind = .FalconExtendedAck h) ∨ (∃ h, r.kind = .FalconNack h)) ∧
+  scalar.TransitionState.has_label x r.flow = ok true
+
+/-- A choice can only go to an answer of the same flow, from the incoming
+    packet or the Falcon receiver. -/
 def Echoes (x : Rust) (p : U64) (r : RustTime.image.PacketDescriptor) : Prop :=
-  drawnFor x p ≠ none ∧ ∃ e, packets x p.val = some e ∧ r.flow = e.descriptor.flow
+  ∃ e, packets x p.val = some e ∧ r.flow = e.descriptor.flow ∧ (drawnFor x p ≠ none ∨ SavedLabel x e.descriptor.kind r)
 
 /-- **A call injects the packets that it sends for the first time, each once and in the order of the model's record** (`DrawsEach`), and it draws no
-    other choice. Before the first injection, from `x` to `w`, no flow counts a draw, and only a reply can get a choice. Then the packet of
-    the event has a choice in `x`, and the reply belongs to its flow. The packets have different numbers, and none of them has a choice yet. A run without spraying owes nothing. -/
+    other choice. Before the first injection, from `x` to `w`, no flow counts a draw, and only a reply can get a choice. Its source
+    is recorded by `Echoes`. The packets have different numbers, and none of them has a choice yet. A run without spraying owes nothing. -/
 def Drew (x y : Rust) (e : Event) (seen : List PacketDescriptor) : Prop :=
   x.spray.isSome = true → Choosing x → ∃ w ds, Undrawing x w ∧ Choosing w ∧
     (∀ p, drawnFor w p ≠ none → drawnFor x p ≠ none ∨ ∃ q ∈ seen, q.id = p.val ∧ q.kind = .feedback ∧
-      ∃ id : U64, id.val = e.payload ∧ drawnFor x id ≠ none ∧ ∃ s, packets x e.payload = some s ∧ q.flow = s.descriptor.flow.val) ∧
+      ∃ id : U64, id.val = e.payload ∧ ∃ r, q = Trace.descriptor HostArm.kindOf r ∧ Echoes x id r) ∧
     (∀ d ∈ ds, drawnFor w d.id = none) ∧ (ds.map (·.id.val)).Nodup ∧ DrawsEach w y ds ∧ ds.map (Trace.descriptor HostArm.kindOf) = firstSent x.image e seen
 
 theorem Drew.after {x y z : Rust} {e : Event} {seen : List PacketDescriptor} (drew : Drew x y e seen) (net : z.image = y.image)
@@ -354,9 +379,9 @@ theorem Drives.drew {SPRAY : Bool} {x y : Rust} {a : U64} {ds : List RustTime.im
   intro live before
   obtain rfl := on live
   obtain ⟨rs, qs, w, rfl, replies, data, counts, choosing, noted, bare, distinct, draws⟩ := drives before
-  refine ⟨w, qs, counts, choosing, fun p now => (noted p now).imp_right fun ⟨r, is, eq, held, s, stored, flow⟩ => ?_, bare, distinct, draws, ?_⟩
+  refine ⟨w, qs, counts, choosing, fun p now => (noted p now).imp_right fun ⟨r, is, eq, echo⟩ => ?_, bare, distinct, draws, ?_⟩
   rotate_left
-  · exact ⟨_, List.mem_append_right _ (List.mem_map_of_mem (List.mem_append_left _ is)), congrArg UScalar.val eq.symm, replies r is, a, own', held, s, own' ▸ stored, congrArg UScalar.val flow⟩
+  · exact ⟨_, List.mem_append_right _ (List.mem_map_of_mem (List.mem_append_left _ is)), congrArg UScalar.val eq.symm, replies r is, a, own', r, rfl, echo⟩
   · have one : firstSent x.image e front = [] := List.filter_eq_nil_iff.mpr fun q mem => by simp [own q mem]
     have two : firstSent x.image e (rs.map (Trace.descriptor HostArm.kindOf)) = [] := List.filter_eq_nil_iff.mpr fun q mem => by
       obtain ⟨r, is, rfl⟩ := List.mem_map.mp mem

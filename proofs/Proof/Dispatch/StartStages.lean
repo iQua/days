@@ -41,7 +41,7 @@ theorem Staging.staffed {marked : image.FlowDescriptor → Bool} (staging : Stag
 theorem Staging.timers {marked : image.FlowDescriptor → Bool} (staging : Staging im marked) : HostArm.EmptyTimers im := by
   intro h mem i g r w sender stage role
   obtain ⟨c, is, empty⟩ := Check.compute (staging.computes h mem sender stage role)
-  simp [HostArm.fixedOf, is, HostArm.Transport.least, empty]
+  simp [HostArm.fixedOf, is, HostArm.Transport.least, HostArm.Transport.isFalcon, empty]
 
 /-- **The way of each notice of the run.** `made` says it of the packets that the handlers make. -/
 theorem Launch.ways [Ord M] {via : Wiring.Choices} (p : Passed l.im via) {t : Tables l.setting.d l.setting.image}
@@ -53,8 +53,8 @@ theorem Launch.ways [Ord M] {via : Wiring.Choices} (p : Passed l.im via) {t : Ta
   intro m mem host h here g inside c constant q kind flow f found
   -- The flow of the notice has a stage of a collective, and its source is `g`.
   have noticed : Edges.Noticed l.im g.flow := by
-    change (packetOf l.setting.values.identity q).kind = _ at kind
-    change (packetOf l.setting.values.identity q).flow = _ at flow
+    change (packetOf l.setting.values.identity q (savedData l.im q)).kind = _ at kind
+    change (packetOf l.setting.values.identity q (savedData l.im q)).flow = _ at flow
     unfold packetOf at kind flow
     cases is : l.setting.values.identity q with
     | none => rw [is] at kind; cases kind
@@ -62,7 +62,7 @@ theorem Launch.ways [Ord M] {via : Wiring.Choices} (p : Passed l.im via) {t : Ta
       rw [is] at kind flow
       have same : u.flow = g.flow := UScalar.eq_of_val_eq flow
       rw [← same]
-      rcases (identified_iff.mp is).2 with loaded | fits
+      rcases identified_source is with loaded | fits
       · obtain ⟨e, stored, rfl⟩ := Option.map_eq_some_iff.mp loaded
         rw [Facts.original_flow]
         replace kind : ((factsOf e.descriptor).original l.setting.net).kind = .stageNotify := kind

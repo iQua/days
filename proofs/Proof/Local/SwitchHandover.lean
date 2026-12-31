@@ -28,19 +28,19 @@ def closes (HPCC TRIM : Bool) (x : State) (node : Node) (parent : event.Event) (
   | core.ops.control_flow.ControlFlow.Continue _ =>
     if TRIM
     then
-      let (pk, b1) ← serviceKind packet
+      let b1 ← scalar.sack.carries_option packet.kind
       if b1
       then
         let (r3, self3) ←
           scalar.sack.TransitionState.forward_sack self2 node
-            target packet.id
+            target packet
         let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
         match cf3 with
         | core.ops.control_flow.ControlFlow.Continue _ =>
           let (r4, self4, hpcc_outbound1) ←
             scalar.switch.TransitionState.launch HPCC self3 node
               parent port
-              { packet with kind := pk } target
+              packet target
               out
           let cf4 ←
             core.result.Result.Insts.CoreOpsTry.branch r4
@@ -77,7 +77,7 @@ def closes (HPCC TRIM : Bool) (x : State) (node : Node) (parent : event.Event) (
         let (r3, self3, hpcc_outbound1) ←
           scalar.switch.TransitionState.launch HPCC self2 node
             parent port
-            { packet with kind := pk } target out
+            packet target out
         let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
         match cf3 with
         | core.ops.control_flow.ControlFlow.Continue val2 =>
@@ -352,7 +352,7 @@ theorem switches_as {H S C : Bool} {x : State} {n : Node} {parent : event.Event}
 theorem closes_plain {H C : Bool} {x : State} {n parent port packet target plan transition row children out bit} (free : C = true → carries packet.kind = false) :
     closes H C x n parent port packet target plan transition row children out bit = closing H x n parent port packet target plan transition row children out bit := by
   unfold closes closing
-  simp only [kind_sort]
+  simp only [HostArm.SackTable.carries_eq]
   cases C
   · rfl
   · simp only [free rfl, bind_ok, ite_true, Bool.false_eq_true, ite_false, uncurry]

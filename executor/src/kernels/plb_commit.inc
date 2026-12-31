@@ -1,5 +1,9 @@
 // Only the source reads the move counter. The value on the packet fixes all later hops.
+#if DAYS_FALCON
+if (pk == SWIFT_DATA_PACKET || pk == FALCON_DATA_PACKET) {
+#else
 if (pk == SWIFT_DATA_PACKET) {
+#endif
     ulong pos = tcp_state[base + SP_FLOW_TABLE_OFF] + flow * SPRAY_FLOW_WORDS;
     if (tcp_state[pos + SF_ROUTED] != SF_PLB) {
         return kind_word;

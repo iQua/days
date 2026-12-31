@@ -26,6 +26,7 @@ theorem packet_kind_exists (s x : String) (h : parsePacketKind s = .ok x) :
   · exact ⟨.RoceData ⟨0#u64, 0#u64, false⟩, rfl⟩
   · exact ⟨.SwiftData ⟨0#u64, 0#u64, false, false⟩, rfl⟩
   · exact ⟨.HpccData ⟨0#u64, 0#u64, 0#u32, false⟩, rfl⟩
+  · exact ⟨.FalconData ⟨0#u32, false, false, 0#u64⟩, rfl⟩
   · exact ⟨.RoceTrimmed ⟨0#u64, 0#u64, false, false⟩, rfl⟩
   · exact ⟨.Feedback, rfl⟩
   · exact ⟨.TcpAck ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
@@ -46,6 +47,11 @@ theorem packet_kind_exists (s x : String) (h : parsePacketKind s = .ok x) :
   · exact ⟨.SwiftDrainTimer, rfl⟩
   · exact ⟨.RoceNsccAck ⟨0#u64, 0#u32, 0#u32, 0#u64⟩, rfl⟩
   · exact ⟨.TcpSackAck ⟨0#u64, 0#u64, 0#u8⟩, rfl⟩
+  · exact ⟨.FalconAck ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
+  · exact ⟨.FalconExtendedAck ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
+  · exact ⟨.FalconNack ⟨0#u64, 0#u64, 0#u64⟩, rfl⟩
+  · exact ⟨.FalconPacingTimer, rfl⟩
+  · exact ⟨.FalconAckTimer, rfl⟩
   · contradiction
 
 theorem parsed_kind (line : Nat) (idx : _root_.Std.HashMap String Nat) (fields : Array String)

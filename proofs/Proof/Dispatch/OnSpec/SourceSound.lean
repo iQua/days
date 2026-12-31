@@ -108,7 +108,7 @@ theorem brought_data (listed : Listed r.image r.values.identity) {x : Rust} {s :
   · obtain rfl : e.descriptor = packet := congrArg Prod.snd (Option.some.inj is)
     have data : (r.image.packetIdentity a.payload.val).kind = .data := ((during.begins _ pending).source (congrArg EventProof.kind kind)).1
     have held : r.facts.identity x a.payload.val = some ((factsOf e.descriptor).original r.net) := identity_of stored
-    rw [listed.packet (identified_iff.mpr ⟨during.known _ _ held, (during.fits _ _ held).imp (·.1) id⟩)] at data
+    rw [listed.packet (during.known _ _ held)] at data
     have whole : (factsOf e.descriptor).kind ≠ .roceTrimmed := fun is =>
       source_whole during.copies pending (congrArg EventProof.kind kind) ⟨e, stored, is⟩
     rwa [Facts.intact whole] at data

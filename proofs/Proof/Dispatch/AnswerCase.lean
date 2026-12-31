@@ -361,12 +361,22 @@ def moved {T : Type} (records : Nat → Option T) (new : List Nat) : Option T �
   | none => records
   | some item => fun q => if q ∈ new then some item else records q
 
-/-- **What a receiver does with the SACK blocks at its host.** The answer, if there is one, gets `blocks`. No other packet of
-    this host changes its blocks. -/
-def Attaches (old new : image.TcpReceivers) (answer : Option Nat) : Option image.SackReply → Prop
-  | none => optionsOf new = optionsOf old
-  | some blocks => (∀ q ∈ answer, replyIn (optionsOf new) q = some blocks) ∧
-      ∀ q, answer ≠ some q → replyIn (optionsOf new) q = replyIn (optionsOf old) q
+/-- A receiver may attach a row to its reply. The TCP and Falcon
+    tables use the same operation on disjoint rows. -/
+def AddsReply (old new : ReplyTable) (answer : Option Nat) : Option image.SackReply → Prop
+  | none => new = old
+  | some blocks => (∀ q ∈ answer, replyIn new q = some blocks) ∧
+      ∀ q, answer ≠ some q → replyIn new q = replyIn old q
+
+abbrev Attaches (old new : image.TcpReceivers) :=
+  AddsReply (optionsOf old) (optionsOf new)
+
+theorem AddsReply.away {old new : ReplyTable} {answer : Option Nat} {blocks : Option image.SackReply}
+    (row : AddsReply old new answer blocks) (p : Nat) (other : answer ≠ some p) :
+    replyIn new p = replyIn old p := by
+  cases blocks with
+  | none => exact congrArg (replyIn · p) (show new = old from row)
+  | some _ => exact row.2 p other
 
 /-- The queue after the call shows what the new packet brought. -/
 private theorem joined {T : Type} {f g : Nat → Option T} {old new : List Nat} {answer : Option Nat} {item : Option T}
@@ -407,31 +417,30 @@ theorem Moves.queued {old new : List Nat} {was now : Option image.HostPfcState} 
   · subst is; rw [show now = was from pfc]
   · subst is; exact ⟨pfc.1, fun q waits other => pfc.2 q (fun eq => away (eq ▸ waits)) other⟩
 
-/-- **The SACK blocks of the queue after the call.** -/
-theorem Attaches.queued {old new : List Nat} {was now : image.TcpReceivers} {answer : Option Nat} {blocks : Option image.SackReply}
-    (tcp : Attaches was now answer blocks) (queue : ∀ p, p ∈ new ↔ p ∈ old ∨ answer = some p)
-    (blank : ∀ p, answer = some p → replyIn (optionsOf was) p = none) :
-    visible new (optionsOf now) = moved (visible old (optionsOf was)) answer.toList blocks := by
+/-- **The reply rows of the queue after the call.** -/
+theorem AddsReply.queued {old new : List Nat} {was now : ReplyTable} {answer : Option Nat} {blocks : Option image.SackReply}
+    (tcp : AddsReply was now answer blocks) (queue : ∀ p, p ∈ new ↔ p ∈ old ∨ answer = some p)
+    (blank : ∀ p, answer = some p → replyIn was p = none) :
+    visible new now = moved (visible old was) answer.toList blocks := by
   funext p
-  refine joined (f := replyIn (optionsOf was)) (g := replyIn (optionsOf now)) queue blank (fun is p => ?_) (fun w is => ?_) p
-  · subst is; rw [show optionsOf now = optionsOf was from tcp]
+  refine joined (f := replyIn was) (g := replyIn now) queue blank (fun is p => ?_) (fun w is => ?_) p
+  · subst is; rw [show now = was from tcp]
   · subst is; exact ⟨tcp.1, fun q _ other => tcp.2 q other⟩
 
 /-- Only the record of the arriving packet and that of the answer change, at this host. -/
 theorem Moves.held {x y : Rust} {slot : Nat} {s s' : image.HostState} {m : NodeDescriptor} {p arrived : Nat}
     {answer : Option Nat} {hops : Option Hops} {blocks : Option image.SackReply} (pfc : Moves s.pfc s'.pfc arrived answer hops)
     (tcp : Attaches s.tcp_receivers s'.tcp_receivers answer blocks)
+    {bitmap : Option image.SackReply} (falcon : AddsReply (bitmapsOf s.swift_receivers) (bitmapsOf s'.swift_receivers) answer bitmap)
     (host : (states x.hosts)[slot]? = some s) (hosts : states y.hosts = (states x.hosts).set slot s')
     (switches : y.switch_states = x.switch_states) :
     HostArm.held y m p = HostArm.held x m p ∨
       (m.kind = .host ∧ m.stateSlot = slot ∧ (arrived = p ∨ answer = some p)) := by
   by_cases here : m.kind = .host ∧ m.stateSlot = slot ∧ (arrived = p ∨ answer = some p)
   · exact .inr here
-  · refine .inl (held_host host hosts switches (fun kind' at' => ?_) fun kind' at' => ?_)
-    case refine_2 =>
-      cases blocks with
-      | none => exact congrArg (replyIn · p) (show optionsOf s'.tcp_receivers = optionsOf s.tcp_receivers from tcp)
-      | some blocks => exact tcp.2 p fun eq => here ⟨kind', at', .inr eq⟩
+  · refine .inl (held_host host hosts switches (fun kind' at' => ?_)
+      (fun kind' at' => tcp.away p fun eq => here ⟨kind', at', .inr eq⟩)
+      (fun kind' at' => falcon.away p fun eq => here ⟨kind', at', .inr eq⟩))
     cases hops with
     | none => exact congrArg (fun link => recordIn (recordsOf link) p) (show s'.pfc = s.pfc from pfc)
     | some hops =>
@@ -444,14 +453,15 @@ theorem Moves.held {x y : Rust} {slot : Nat} {s s' : image.HostState} {m : NodeD
 def settles (input : RoleState (family (Role Kept)) .host) (a : Raw) (state' : image.HostState) (wake : Bool)
     (out : Option (image.PacketDescriptor × Bool)) (echoes : Bool := false) (hops : Option Hops := none)
     (mark : Option stage_index.HostStageSlot := none) (ends : Option scalar.ArrivalDisposition := none)
-    (blocks : Option image.SackReply := none) : Plan Kept :=
+    (blocks bitmap : Option image.SackReply := none) : Plan Kept :=
   let p := input.privateState
   let l := line a.key.time_ns (input.serviceQueue, p.waiting) (out.map (·.1)).toList
   let new := (out.map (·.1)).toList.map (·.id.val)
   { rest := { p.rest with
       state := state', index := reindex p.rest.index mark
       records := moved p.rest.records new hops
-      options := moved p.rest.options new blocks }
+      options := moved p.rest.options new blocks
+      bitmaps := moved p.rest.bitmaps new bitmap }
     wake := wake, waiting := l.2
     join := ⟨false, new, [], if echoes then new else [], l.1⟩, ops := wakes a out, ends := ends }
 
@@ -585,12 +595,12 @@ variable {image : SimulationImage (family (Role Kept))} {arm : model.TransitionH
     to `x1`. `close` is the rest of the proof: it takes each fact that a step needs
     (`answering`), and the plan is `settles`. `sized` is the size condition on the
     answer (`AnswerFits.lean`). -/
-theorem receiving {G : Prop}
+theorem received_ops {G : Prop} {ops : List scalar.ChildEmission}
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (run : InRun d image (reads SPRAY net fits payloads) course fix arm (Answers image replies) reached)
     (owned : ExactStateOwnership image)
     {x x1 shown : Rust} {before : MachineState (family (Role Kept))} {n : RustTime.image.NodeDescriptor} {a : Raw}
-    {old children mid blank : Children} {s s' : RustTime.image.HostState} {out : Option (RustTime.image.PacketDescriptor × Bool)}
+    {old children : Children} {s s' : RustTime.image.HostState} {out : Option (RustTime.image.PacketDescriptor × Bool)}
     {packet : RustTime.image.PacketDescriptor} {f : RustTime.image.FlowDescriptor} {echoes : Bool} {hops : Option Hops} {blocks : Option RustTime.image.SackReply}
     {mark : Option stage_index.HostStageSlot} {ends : Option scalar.ArrivalDisposition}
     (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
@@ -600,22 +610,20 @@ theorem receiving {G : Prop}
     (shape : handler arm = (.host, .remoteArrival))
     (role : handler arm = ((descriptor n).kind, kind a.kind))
     (ran : d.ops.dispatch_into x n arm a old = ok (.Ok (), shown, children))
-    (F : Answering x x1 n.state_slot.val a s s' (out.map (·.1)) (wakes a out) mark)
+    (F : Answering x x1 n.state_slot.val a s s' (out.map (·.1)) ops mark)
     (stays : ∀ r ∈ out.map (·.1), packets shown r.id.val = packets x1 r.id.val)
-    (sends : Sends a s.next_origin_seq s'.next_origin_seq blank mid out)
     (target : flowOf x.image packet.flow = some f) (here : a.target = f.target)
     (hears : Reception net s s') (pfc : Moves s.pfc s'.pfc a.payload.val (out.map (·.1.id.val)) hops)
     (tcp : Attaches s.tcp_receivers s'.tcp_receivers (out.map (·.1.id.val)) blocks)
+    {bitmap : Option RustTime.image.SackReply}
+    (falcon : AddsReply (bitmapsOf s.swift_receivers) (bitmapsOf s'.swift_receivers) (out.map (·.1.id.val)) bitmap)
     (made : ∀ r ∈ out, Made x a packet s s' r.1 echoes) (sized : ∀ r ∈ out, fits (factsOf r.1))
     (echo : echoes = true → fix.marks a = packet.ecn_marked ∧ (image.packetIdentity a.payload.val).kind = .data ∧
       (image.packetIdentity a.payload.val).flow = packet.flow.val)
     (finds : tableAt (reindexed x.hosts n.state_slot.val mark) n.state_slot.val = tableAt (indices x.hosts) n.state_slot.val)
     (views : Agreeing (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
       (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest)
-    (close : ∀ rows, Batch a s.next_origin_seq blank rows s'.next_origin_seq mid →
-      rows.map Recorded.wire = emits a s.next_origin_seq.val (wakes a out) →
-      (∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧ row.event.kind = .TxReady) →
-      Renewed (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
+    (close : Renewed (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
         (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest →
       (∀ r ∈ out.map (·.1), r.id.val % image.nodes.length = a.target.val ∧
         s.next_payload_seq.val ≤ r.id.val / image.nodes.length ∧
@@ -633,9 +641,9 @@ theorem receiving {G : Prop}
         let l := queueAfter (sentBits := sentBits) x n.state_slot.val a s (out.map (·.1))
         let new := (out.map (·.1)).toList.map (·.id.val)
         ({ rest := N.rest, wake := N.wake, waiting := l.2
-           join := ⟨false, new, [], if echoes then new else [], l.1⟩, ops := wakes a out, ends := ends } : Plan Kept) =
-          settles (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a (erase s')
-            s'.tx_ready_pending out echoes hops mark ends blocks) → G) : G := by
+           join := ⟨false, new, [], if echoes then new else [], l.1⟩, ops := ops, ends := ends } : Plan Kept) =
+          { settles (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a (erase s')
+            s'.tx_ready_pending out echoes hops mark ends blocks bitmap with ops := ops }) → G) : G := by
   have there := sync.valid.2.2.2.2.2.2.2.2.2
   have called : Call d image fix.marks (reads (H := Kept) SPRAY net fits payloads).timers x shown before n
       arm a old children := ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
@@ -673,15 +681,16 @@ theorem receiving {G : Prop}
         lined ▸ List.perm_insertIdx _ _ (SourceTick.place_le ..)
       rw [(perm.map (·.val)).mem_iff]
       simp [or_comm, eq_comm]
-  have blank' : ∀ r ∈ out.map (·.1), recordIn (recordsOf s.pfc) r.id.val = none ∧ replyIn (optionsOf s.tcp_receivers) r.id.val = none := by
+  have blank' : ∀ r ∈ out.map (·.1), recordIn (recordsOf s.pfc) r.id.val = none ∧ replyIn (optionsOf s.tcp_receivers) r.id.val = none ∧
+      replyIn (bitmapsOf s.swift_receivers) r.id.val = none := by
     intro r is
     have none' := run.blank there _ (unissued r is) _ mem
-    change HostArm.held x (descriptor n) r.id.val = (none, none) at none'
+    change HostArm.held x (descriptor n) r.id.val = SideRecords.empty at none'
     unfold HostArm.held at none'
     rw [kindN] at none'
     dsimp only at none'
     rw [show (states x.hosts)[(descriptor n).stateSlot]? = some s from F.host] at none'
-    exact Prod.mk.inj none'
+    simpa only [SideRecords.empty, SideRecords.mk.injEq, Option.bind_some] using none'
   have away := not_waiting mem kindN sync F.host live.1 (by rw [shape] at role; exact (Prod.mk.inj role).2.symm)
   let new := (out.map (·.1)).toList.map (·.id.val)
   have mine : ∀ {p}, p ∈ new ↔ ∃ r ∈ out.map (·.1), r.id.val = p := by
@@ -700,16 +709,22 @@ theorem receiving {G : Prop}
     rw [show new = (out.map (·.1.id.val)).toList by cases out <;> rfl]
     refine tcp.queued (fun p => (queue p).trans (or_congr Iff.rfl answers.symm)) fun p is => ?_
     obtain ⟨r, isR, rfl⟩ := answers.mp is
-    exact (blank' r isR).2
+    exact (blank' r isR).2.1
+  have bitmaps : visible (s'.queue.contents.map (·.val)) (bitmapsOf s'.swift_receivers) =
+      moved (visible (s.queue.contents.map (·.val)) (bitmapsOf s.swift_receivers)) new bitmap := by
+    rw [show new = (out.map (·.1.id.val)).toList by cases out <;> rfl]
+    refine falcon.queued (fun p => (queue p).trans (or_congr Iff.rfl answers.symm)) fun p is => ?_
+    obtain ⟨r, isR, rfl⟩ := answers.mp is
+    exact (blank' r isR).2.2
   have rest : (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest =
       { (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest with
         state := erase s'
         index := reindex (indices x.hosts)[n.state_slot.val]? mark
         records := moved (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest.records new hops
-        options := moved (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest.options new blocks } := by
-    simp only [row, records, options, hears.senders, reindexed_at]
-  obtain ⟨rows, batch, wires, rings⟩ := rows_of F.cursor sends
-  refine close rows batch wires rings (Reception.renewed (still.image.symm ▸ hears) finds views) minted ?_ ?_ (fun m declared p => ?_) ?_
+        options := moved (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest.options new blocks
+        bitmaps := moved (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest.bitmaps new bitmap } := by
+    simp only [row, records, options, bitmaps, hears.senders, reindexed_at]
+  refine close (Reception.renewed (still.image.symm ▸ hears) finds views) minted ?_ ?_ (fun m declared p => ?_) ?_
   · intro r is
     obtain ⟨q, isOut, rfl⟩ := Option.map_eq_some_iff.mp is
     have M := made q isOut
@@ -736,7 +751,7 @@ theorem receiving {G : Prop}
     refine ⟨data, ?_, ?_⟩
     · rw [identity]; exact M.kind
     · rw [identity, flow, ← M.flow]; rfl
-  · rcases pfc.held tcp F.host F.hosts F.switches.1 (m := m) (p := p) with same | ⟨kindM, slot, came | joins⟩
+  · rcases pfc.held tcp falcon F.host F.hosts F.switches.1 (m := m) (p := p) with same | ⟨kindM, slot, came | joins⟩
     · exact .inl same
     · exact .inr ⟨private_slot owned declared mem (kindM.trans kindN.symm) slot,
         .inr ⟨.inl (by rw [shape] at role; exact (Prod.mk.inj role).2.symm), came⟩⟩
@@ -745,6 +760,65 @@ theorem receiving {G : Prop}
   · change ({ rest := (row sentBits _ _ _ _ s').rest, ends := ends, .. } : Plan Kept) = _
     rw [show (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest = _ from rest]
     rfl
+
+/-- A receiver with no timer emits only the wake for its answer. -/
+theorem receiving {G : Prop}
+    (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix arm (Answers image replies) reached)
+    (owned : ExactStateOwnership image)
+    {x x1 shown : Rust} {before : MachineState (family (Role Kept))} {n : RustTime.image.NodeDescriptor} {a : Raw}
+    {old children mid blank : Children} {s s' : RustTime.image.HostState} {out : Option (RustTime.image.PacketDescriptor × Bool)}
+    {packet : RustTime.image.PacketDescriptor} {f : RustTime.image.FlowDescriptor} {echoes : Bool} {hops : Option Hops} {blocks : Option RustTime.image.SackReply}
+    {mark : Option stage_index.HostStageSlot} {ends : Option scalar.ArrivalDisposition}
+    (sync : Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached))
+      x before) (wf : MachineWellFormed image before)
+    (live : IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) before.pending)
+    (mem : descriptor n ∈ image.nodes) (owner : (descriptor n).id = a.target.val)
+    (shape : handler arm = (.host, .remoteArrival))
+    (role : handler arm = ((descriptor n).kind, kind a.kind))
+    (ran : d.ops.dispatch_into x n arm a old = ok (.Ok (), shown, children))
+    (F : Answering x x1 n.state_slot.val a s s' (out.map (·.1)) (wakes a out) mark)
+    (stays : ∀ r ∈ out.map (·.1), packets shown r.id.val = packets x1 r.id.val)
+    (sends : Sends a s.next_origin_seq s'.next_origin_seq blank mid out)
+    (target : flowOf x.image packet.flow = some f) (here : a.target = f.target)
+    (hears : Reception net s s') (pfc : Moves s.pfc s'.pfc a.payload.val (out.map (·.1.id.val)) hops)
+    (tcp : Attaches s.tcp_receivers s'.tcp_receivers (out.map (·.1.id.val)) blocks)
+    {bitmap : Option RustTime.image.SackReply}
+    (falcon : AddsReply (bitmapsOf s.swift_receivers) (bitmapsOf s'.swift_receivers) (out.map (·.1.id.val)) bitmap)
+    (made : ∀ r ∈ out, Made x a packet s s' r.1 echoes) (sized : ∀ r ∈ out, fits (factsOf r.1))
+    (echo : echoes = true → fix.marks a = packet.ecn_marked ∧ (image.packetIdentity a.payload.val).kind = .data ∧
+      (image.packetIdentity a.payload.val).flow = packet.flow.val)
+    (finds : tableAt (reindexed x.hosts n.state_slot.val mark) n.state_slot.val = tableAt (indices x.hosts) n.state_slot.val)
+    (views : Agreeing (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
+      (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest)
+    (close : ∀ rows, Batch a s.next_origin_seq blank rows s'.next_origin_seq mid →
+      rows.map Recorded.wire = emits a s.next_origin_seq.val (wakes a out) →
+      (∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧ row.event.kind = .TxReady) →
+      Renewed (row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s).rest
+        (row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s').rest →
+      (∀ r ∈ out.map (·.1), r.id.val % image.nodes.length = a.target.val ∧
+        s.next_payload_seq.val ≤ r.id.val / image.nodes.length ∧
+        r.id.val / image.nodes.length < s'.next_payload_seq.val) →
+      (∀ r ∈ out.map (·.1), r.ecn_marked = (fix.marks a && echoes) ∧ kindOf r.kind = .feedback ∧ fits (factsOf r) ∧
+        a.target.val ∈ course r.id.val) →
+      (echoes = true → ∀ r ∈ out.map (·.1), (image.packetIdentity a.payload.val).kind = .data ∧
+        (image.packetIdentity r.id.val).kind = .feedback ∧
+        (image.packetIdentity r.id.val).flow = (image.packetIdentity a.payload.val).flow) →
+      (∀ m ∈ image.nodes, ∀ p, HostArm.held x1 m p = HostArm.held x m p ∨
+        m = descriptor n ∧ (p ∈ s'.queue.contents.map (·.val) ++
+          (s.in_service.map (·.val)).toList ∨ Arrives (wire a (fix.marks a)) ∧ a.payload.val = p)) →
+      (let R := row sentBits (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s
+        let N := row sentBits (reindexed x.hosts n.state_slot.val mark) x.tcp_sent_segments x.image n.state_slot.val s'
+        let l := queueAfter (sentBits := sentBits) x n.state_slot.val a s (out.map (·.1))
+        let new := (out.map (·.1)).toList.map (·.id.val)
+        ({ rest := N.rest, wake := N.wake, waiting := l.2
+           join := ⟨false, new, [], if echoes then new else [], l.1⟩, ops := wakes a out, ends := ends } : Plan Kept) =
+          settles (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a (erase s')
+            s'.tx_ready_pending out echoes hops mark ends blocks bitmap) → G) : G := by
+  obtain ⟨rows, batch, wires, rings⟩ := rows_of F.cursor sends
+  exact received_ops (SPRAY := SPRAY) (mark := mark) (ends := ends) (hops := hops) (blocks := blocks)
+    (out := out) (bitmap := bitmap) listed returns run owned sync wf live mem owner shape role ran F stays
+    target here hears pfc tcp falcon made sized echo finds views (close rows batch wires rings)
 
 /-- **The run-level half of a receiver.** `F` is what the shipped code did. `sized` is the
     size condition on the answer (`AnswerFits.lean`). -/
@@ -773,6 +847,7 @@ theorem replying
     (target : flowOf x.image packet.flow = some f) (here : a.target = f.target)
     (hears : Reception net s s') (pfc : Moves s.pfc s'.pfc a.payload.val (out.map (·.1.id.val)) hops)
     (tcp : Attaches s.tcp_receivers s'.tcp_receivers (out.map (·.1.id.val)) blocks)
+    (bits : bitmapsOf s'.swift_receivers = bitmapsOf s.swift_receivers)
     (timers : shown.superseded_timers = x.superseded_timers) (made : ∀ r ∈ out, Made x a packet s s' r.1 echoes)
     (paths : ∀ r ∈ out.map (·.1), HasPath SPRAY x shown r)
     (sized : ∀ r ∈ out, fits (factsOf r.1))
@@ -790,7 +865,7 @@ theorem replying
     ∃ seq rows req r, Shown buf image (Answers image replies) fix.marks before x shown (descriptor n) arm a
       children seq rows req r := by
   refine receiving (SPRAY := SPRAY) (ends := ends) listed returns run owned sync wf live mem owner shape role ran F (fun _ _ => rfl) sends
-    target here hears pfc tcp made sized echo finds views fun rows batch wires rings renewed minted sound echo' records plan => ?_
+    target here hears pfc tcp (bitmap := none) bits made sized echo finds views fun rows batch wires rings renewed minted sound echo' records plan => ?_
   exact answering (SPRAY := SPRAY) (later := []) (reply := out.map (·.1)) (ops := wakes a out) (echoes := echoes) (rows := rows)
     (req := none) (timer := none) owned ids distinct listed run given buf held rest' sync wf live mem owner shape role ran F empty
     batch wires (fun row inside => ⟨(rings row inside).1, (rings row inside).2.1, .inl (rings row inside).2.2⟩)
@@ -874,6 +949,7 @@ theorem answered {S : Bool}
       s₁.next_origin_seq = s.next_origin_seq)
     (hears : Reception net s s₁) (pfc : Moves s.pfc s₁.pfc a.payload.val (some reply.id.val) hops)
     (tcp : Attaches s.tcp_receivers s₁.tcp_receivers (some reply.id.val) blocks)
+    (bits : bitmapsOf s₁.swift_receivers = bitmapsOf s.swift_receivers)
     (path : HasPath SPRAY x shown reply)
     (sized : fits (factsOf reply))
     (does : ∀ s', s' = { s₁ with queue := s'.queue, next_origin_seq := s'.next_origin_seq } →
@@ -894,7 +970,7 @@ theorem answered {S : Bool}
     (by rw [shape] at role; exact (Prod.mk.inj role).1.symm) own call whole T sent named M back port
   exact replying (SPRAY := SPRAY) (out := some (reply, ready)) (s' := s') owned ids distinct listed returns run given buf
     held rest' sync wf live mem owner shape role ran F empty sends other target (own ▸ here)
-    (by rw [row]; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5, hears.6, hears.7⟩) (by rw [row]; exact pfc) (by rw [row]; exact tcp) timers
+    (by rw [row]; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5, hears.6, hears.7⟩) (by rw [row]; exact pfc) (by rw [row]; exact tcp) (by rw [row]; exact bits) timers
     (fun r is => by cases is; exact ⟨M.id, by rw [row]; exact M.counter, M.mark, M.kind, M.flow⟩) (by simpa using path) (fun r is => by cases is; exact sized) (does s' row) echo finds
     (by rw [row]; exact views) trimmed logged silent
 

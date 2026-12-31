@@ -404,7 +404,7 @@ theorem selective_data
     (fun t => (sized t).2) run given
     buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T
     (fun _ => ⟨e, stored, rfl, by rw [data]; rfl⟩) sent act empty other target here named ?_ ?_
-    ⟨rfl, rfl, rfl, rfl⟩ hears rfl (blocks := none) rfl ?_
+    ⟨rfl, rfl, rfl, rfl⟩ hears rfl (blocks := none) rfl rfl ?_
     (logged := by exact ⟨e, stored, booked⟩) (trimmed := delivered_whole stored (by rw [data]; simp [kindOf]))
   · cases answer with
     | none => obtain rfl : out = none := carries; exact shape
@@ -431,9 +431,10 @@ theorem selective_data
           roce_selective.HostSelectiveRoceState.receivers, changed.rows, Slice.set_val_eq]
         refine List.mem_map.mpr ⟨r', List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp chosen.2).1), ?_⟩
         exact Prod.ext (flow'.trans called) size.symm
-      refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) ?_ rfl ?_ (List.mem_append_right _ row) (fun _ => row) ?_
+      refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) ?_ rfl ?_ ?_ (List.mem_append_right _ row) (fun _ => row) ?_
       · rcases kinds _ rfl with ⟨h, k⟩ | ⟨h, k⟩ <;> change kindOf answer.kind = _ <;> rw [k] <;> rfl
       · rcases kinds _ rfl with ⟨h, k⟩ | ⟨h, k⟩ <;> simp [k, dated]
+      · rcases kinds _ rfl with ⟨h, k⟩ | ⟨h, k⟩ <;> simp [k, data, falconPacket]
       · rcases kinds _ rfl with ⟨h, k⟩ | ⟨h, k⟩ <;> simp [edgeOf, k]
   · intro s' ms c eq input first arrived
     refine includes ⟨e.descriptor, header, counted, counted', back, receiver, r', count, t.in_service, arrival, answer, ready,

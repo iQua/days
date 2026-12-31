@@ -215,6 +215,7 @@ pub(crate) fn token(generator: &FlowGeneratorState) -> Option<PayloadId> {
         FlowGeneratorKind::Roce(sender) => Some(sender.pacing_timer_payload),
         FlowGeneratorKind::Hpcc(sender) => Some(sender.pacing_timer_payload),
         FlowGeneratorKind::Swift(sender) => Some(sender.pacing_timer_payload),
+        FlowGeneratorKind::Falcon(sender) => Some(sender.pacing_timer_payload),
         _ => None,
     }
 }
@@ -261,6 +262,7 @@ pub(crate) fn waits(generator: &FlowGeneratorState) -> bool {
         FlowGeneratorKind::Roce(sender) => sender.pacer_armed,
         FlowGeneratorKind::Hpcc(sender) => sender.pacer_armed,
         FlowGeneratorKind::Swift(sender) => sender.pacer_armed,
+        FlowGeneratorKind::Falcon(sender) => sender.pacer_armed,
         _ => return false,
     };
     !armed && generator.next_emission.status == GeneratorStatus::Scheduled

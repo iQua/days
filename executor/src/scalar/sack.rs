@@ -164,10 +164,13 @@ pub(super) fn expired(state: &HostState, parent: Event) -> Option<FlowId> {
     None
 }
 
-/// Only a nonempty SACK reply owns a side-table row.
+/// Only a nonempty SACK reply and an extended ACK of Falcon own a side-table row.
 #[inline(always)]
-pub(super) fn carries_option(kind: PacketKind) -> bool {
-    matches!(kind, PacketKind::TcpSackAck(_))
+pub(crate) fn carries_option(kind: PacketKind) -> bool {
+    matches!(
+        kind,
+        PacketKind::TcpSackAck(_) | PacketKind::FalconExtendedAck(_)
+    )
 }
 
 impl TransitionState<'_> {
@@ -284,9 +287,14 @@ impl TransitionState<'_> {
         }
     }
 
+    /// The rows of a node. A host keeps those of Falcon, which are bitmaps, with its Falcon ends.
     // Match explicitly across the returned borrow. Aeneas cannot write back through Try.
     #[allow(clippy::question_mark)]
-    fn live_sack(&mut self, node: NodeDescriptor) -> Result<&mut SackReplies, ExecutionError> {
+    fn live_sack(
+        &mut self,
+        node: NodeDescriptor,
+        bitmap: bool,
+    ) -> Result<&mut SackReplies, ExecutionError> {
         let slot = match self.local_state_slot(node) {
             Ok(slot) => slot,
             Err(error) => return Err(error),
@@ -294,7 +302,11 @@ impl TransitionState<'_> {
         match node.kind {
             NodeKind::Host => {
                 if let Some((host, _)) = self.hosts.entry_mut(slot) {
-                    if let Some(table) = host.tcp_receivers.sack_mut() {
+                    if bitmap {
+                        if let Some(table) = host.falcon_mut() {
+                            return Ok(&mut table.live);
+                        }
+                    } else if let Some(table) = host.tcp_receivers.sack_mut() {
                         return Ok(&mut table.live);
                     }
                 }
@@ -314,8 +326,9 @@ impl TransitionState<'_> {
         &mut self,
         node: NodeDescriptor,
         id: PayloadId,
+        bitmap: bool,
     ) -> Result<SackReply, ExecutionError> {
-        match self.live_sack(node) {
+        match self.live_sack(node, bitmap) {
             Ok(table) => table.remove(&id).ok_or(ExecutionError::UnknownPacket(id)),
             Err(error) => Err(error),
         }
@@ -327,7 +340,7 @@ impl TransitionState<'_> {
         id: PayloadId,
         row: SackReply,
     ) -> Result<(), ExecutionError> {
-        match self.live_sack(node) {
+        match self.live_sack(node, row.is_bitmap()) {
             Ok(table) => match table.insert(id, row) {
                 Some(_) => Err(ExecutionError::DuplicatePayload(id)),
                 None => Ok(()),
@@ -342,12 +355,13 @@ impl TransitionState<'_> {
         &mut self,
         node: NodeDescriptor,
         target: &Result<NodeId, ExecutionError>,
-        id: PayloadId,
+        packet: &PacketDescriptor,
     ) -> Result<(), ExecutionError> {
         if self.local_node.is_none() {
             if let Ok(next) = target {
-                let row = self.take_sack(node, id)?;
-                self.put_sack(self.node(*next)?, id, row)?;
+                let bitmap = matches!(packet.kind, PacketKind::FalconExtendedAck(_));
+                let row = self.take_sack(node, packet.id, bitmap)?;
+                self.put_sack(self.node(*next)?, packet.id, row)?;
             }
         }
         Ok(())

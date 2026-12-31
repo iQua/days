@@ -406,7 +406,7 @@ theorem Lands.protocol (ids : UniqueNodeIds image) (oracle : DescriptorOracleWel
     obtain ⟨p, q, busy, marks, l, call⟩ := ret.called
     have host : ¬n.kind = .host := by rw [call.switch]; simp
     rw [call.result]
-    simp [FeedbackTimerEffect, landed, host]
+    exact .feedback (by simp [FeedbackTimerEffect, landed, host])
   effects tr s _ _ _ _ := by
     obtain ⟨a, mark, b, rfl, ret⟩ := tr
     obtain ⟨p, q, busy, marks, l, call⟩ := ret.called

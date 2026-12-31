@@ -468,7 +468,10 @@ theorem probed (probe) : { x with stage_probe := probe } = x := rfl
 /-- A remote arrival of a packet that is not Swift goes to the common dispatcher, in a Swift run too. -/
 theorem remote_common {HPCC SPRAY SWIFT TRIM_OR_DEPARTURE : Bool} {handler : model.TransitionHandler} (enters : parent.kind = .RemoteArrival)
     (there : x.packet parent.payload = ok (.Ok packet))
-    (plain : match packet.kind with | .SwiftData _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ => False | _ => True) {r}
+    (plain : match packet.kind with
+      | .SwiftData _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _
+      | .FalconData _ | .FalconAck _ | .FalconNack _ | .FalconExtendedAck _ => False
+      | _ => True) {r}
     (run : (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM_OR_DEPARTURE).dispatch_into x node handler parent old =
       ok (r, y, children)) : ∃ H old' out, scalar.TransitionState.dispatch_selected H SPRAY TRIM_OR_DEPARTURE x node handler parent old' none =
         ok (r, y, children, out) := by
@@ -495,7 +498,7 @@ theorem remote_common {HPCC SPRAY SWIFT TRIM_OR_DEPARTURE : Bool} {handler : mod
       dsimp only at run
       cases kind : packet.kind <;> rw [kind] at plain <;> try exact plain.elim
       all_goals
-        simp only [kind] at run
+        simp only [kind, scalar.host.falcon.FalconReplyKind.of, bind_ok] at run
         obtain ⟨⟨r', z, c, out⟩, run, eq⟩ := Completion.bound run
         cases Completion.same eq
         exact ⟨_, _, _, run⟩
@@ -1044,7 +1047,10 @@ theorem dispatch_copies {HPCC SWIFT TRIM_OR_DEPARTURE : Bool} (may : asks.drop) 
     (drawn : x.spray_packet_choice packet.id = ok (some value))
     (run : (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true SWIFT TRIM_OR_DEPARTURE).dispatch_into x node .HostRemoteArrival parent old =
       ok (.Ok (), y, children)) : Copied parent.key.time_ns asks node packet value x y := by
-  have common : (match packet.kind with | .SwiftData _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _ => False | _ => True) →
+  have common : (match packet.kind with
+      | .SwiftData _ | .SwiftAck _ | .SwiftNack _ | .SwiftResourceNack _
+      | .FalconData _ | .FalconAck _ | .FalconNack _ | .FalconExtendedAck _ => False
+      | _ => True) →
       Replies false x node parent packet → Copied parent.key.time_ns asks node packet value x y := fun plain replies => by
     obtain ⟨_, _, _, run⟩ := remote_common enters there plain run
     unfold scalar.TransitionState.dispatch_selected at run

@@ -108,16 +108,17 @@ structure Linked (p : Nat) (old new : Option image.HostPfcState) : Prop where
 theorem Linked.refl (p : Nat) (link : Option image.HostPfcState) : Linked p link link := ⟨rfl, fun _ => rfl, fun _ _ => rfl⟩
 
 /-- The host after its pair reacted and took its place at the card. -/
-def reactedAt (s : image.HostState) (position : Usize) (out : Reaction) (link : Option image.HostPfcState) (cursor : U64) :
-    image.HostState :=
+def reactedAt (s : image.HostState) (position : Usize) (out : Reaction) (link : Option image.HostPfcState) (cursor : U64)
+    (ends : Option image.SwiftHostReceivers := s.swift_receivers) : image.HostState :=
   { s with generators := s.generators.set position out.generator, pfc := link, roce_selective := out.selective
-           next_origin_seq := cursor }
+           swift_receivers := ends, next_origin_seq := cursor }
 
 /-- **What the call did to the run before the question to the card.** The packet ended, and at the host `s` the pair `g`
     became `out.generator`. `link` is the card after the pair took its place. -/
 structure Reacted (hears : Hears) (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : image.PacketDescriptor)
     (before after : Children) (s : image.HostState) (i : stage_index.HostStageSlot) (g : image.FlowGeneratorState)
-    (position : Usize) (out : Reaction) (link : Option image.HostPfcState) (cursor : U64) : Prop where
+    (position : Usize) (out : Reaction) (link : Option image.HostPfcState) (cursor : U64)
+    (ends : Option image.SwiftHostReceivers := s.swift_receivers) : Prop where
   host : (states x.hosts)[node.state_slot.val]? = some s
   index : (indices x.hosts)[node.state_slot.val]? = some i
   first : stage_index.HostStageIndex.first_generator i.index packet.flow = ok (some position, i.index)
@@ -127,7 +128,7 @@ structure Reacted (hears : Hears) (x y : Rust) (node : image.NodeDescriptor) (a 
   placed : ∃ class' waited, scalar.image_flow_priority x.image packet.flow = ok (.Ok class') ∧
     scalar.card.waits g = ok waited ∧
     scalar.host.reseat node.id out.link class' position waited out.generator = ok (.Ok (), link)
-  hosts : states y.hosts = (states x.hosts).set node.state_slot.val (reactedAt s position out link cursor)
+  hosts : states y.hosts = (states x.hosts).set node.state_slot.val (reactedAt s position out link cursor ends)
   slots : layout y.hosts = layout x.hosts
   rest : ∃ z, Consumed x z a packet ∧ y = { z with
     hosts := y.hosts, superseded_timers := y.superseded_timers, mechanism_transitions := y.mechanism_transitions }
@@ -177,7 +178,8 @@ variable {hears : Hears} {x y w : Rust} {node : image.NodeDescriptor} {a : Raw} 
   {position : Usize} {out : Reaction} {link : Option image.HostPfcState} {cursor : U64}
 
 /-- The pair that reacts is one of the packet's flow. -/
-theorem Reacted.owns (R : Reacted hears x y node a packet before after s i g position out link cursor) {net : image.SimulationImage}
+theorem Reacted.owns {ends : Option image.SwiftHostReceivers}
+    (R : Reacted hears x y node a packet before after s i g position out link cursor ends) {net : image.SimulationImage}
     (still : Still net x) : g.flow = packet.flow :=
   found_flow still R.host R.index R.first R.generator
 
@@ -205,18 +207,19 @@ structure Asked' (x y : Rust) (node : image.NodeDescriptor) (a : Raw) (packet : 
   wrote : Completion.Wrote [.arrived packet a.key .Feedback] x y
 
 /-- **The host asks its card** after the pair reacted. `token` names the packet of `tokenOf`. -/
-theorem Reacted.answers (R : Reacted hears x y node a packet before after s i g position out link cursor)
+theorem Reacted.answers {ends : Option image.SwiftHostReceivers}
+    (R : Reacted hears x y node a packet before after s i g position out link cursor ends)
     (whole : x.local_node = none) (still : Still x.image x) (owner : node.id = a.target) (named : packet.id = a.payload)
     (flow : out.generator.flow = g.flow) (run : scalar.host.TransitionState.ask_card y node a after = ok (.Ok (), w, children)) :
-    ∃ token last rows, let t := tokenedAt (reactedAt s position out link cursor) token last
-      token.map (·.val) = tokenOf (s.in_service.map (·.val)) s.tx_ready_pending x.image (reactedAt s position out link cursor)
+    ∃ token last rows, let t := tokenedAt (reactedAt s position out link cursor ends) token last
+      token.map (·.val) = tokenOf (s.in_service.map (·.val)) s.tx_ready_pending x.image (reactedAt s position out link cursor ends)
         (seenOf w s.queue.contents) (s.queue.contents.map (·.val)) ∧
       Asked' x w node a packet before children s t out token rows := by
   obtain ⟨z, C, rest⟩ := R.rest
   obtain ⟨class', waited, prio, was, seat⟩ := R.placed
   have own := R.owns still
   have inside := (List.getElem?_eq_some_iff.mp R.host).1
-  have now : (states y.hosts)[node.state_slot.val]? = some (reactedAt s position out link cursor) := by
+  have now : (states y.hosts)[node.state_slot.val]? = some (reactedAt s position out link cursor ends) := by
     rw [R.hosts, List.getElem?_set_self inside]
   have net : y.image = x.image := by rw [rest]; exact C.net
   -- No sender is lost at the card.

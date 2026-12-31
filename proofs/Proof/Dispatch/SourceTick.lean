@@ -222,7 +222,7 @@ theorem departs {look : Look} {parent : event.Event} {packet : image.PacketDescr
 def view (h : image.HostState) (g : image.FlowGeneratorState)
     (packets : packet_store.PacketStore scalar.ResidentPacket) : scalar.SourceView :=
   { generator := g, next_payload_seq := h.next_payload_seq, sourced_packets := h.sourced_packets
-    pfc := h.pfc, selective := h.roce_selective
+    pfc := h.pfc, selective := h.roce_selective, swift_receivers := h.swift_receivers
     port := { queue := h.queue, packets := packets, in_service := h.in_service
               tx_ready_pending := h.tx_ready_pending, next_origin_seq := h.next_origin_seq } }
 
@@ -230,7 +230,7 @@ def view (h : image.HostState) (g : image.FlowGeneratorState)
 structure Stored (h h' : image.HostState) (position : Usize) (v : scalar.SourceView) : Prop where
   fields : ∃ generators, h' = { h with
     generators := generators, next_payload_seq := v.next_payload_seq
-    sourced_packets := v.sourced_packets, pfc := v.pfc, roce_selective := v.selective
+    sourced_packets := v.sourced_packets, pfc := v.pfc, roce_selective := v.selective, swift_receivers := v.swift_receivers
     queue := v.port.queue
     tx_ready_pending := v.port.tx_ready_pending, next_origin_seq := v.port.next_origin_seq }
   generators : h'.generators.val = h.generators.val.set position.val v.generator

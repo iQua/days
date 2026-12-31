@@ -57,7 +57,7 @@ omit E in
 /-- **A stored packet whose path the run has chosen has its choice in the table.** The choice of a packet goes to the list of a Full run only when the packet is gone. -/
 theorem decided_of (on : r.SPRAY = true) {p : Nat} {x : StoreSpec.Entry image.PacketDescriptor} (here : packets g p = some x)
     (chosen : SwitchArm.chosenPath r.SPRAY g p ≠ none) : Decided g.image g.spray p x.descriptor := by
-  intro need
+  intro need required
   have still := still_of sync
   obtain rfl := SwitchArm.stored_id sync.valid.2.2.1.store here
   obtain ⟨data, plan, f, is, at', routed⟩ := Start.sprays_iff.mp need
@@ -67,7 +67,7 @@ theorem decided_of (on : r.SPRAY = true) {p : Nat} {x : StoreSpec.Entry image.Pa
     rw [here] at gone; cases gone
   rw [on] at chosen
   obtain ⟨rt, entry, _, has, active, _⟩ :=
-    Start.chosen_active still.choosing on' here live chosen data is at' routed
+    Start.chosen_active still.choosing on' here live chosen required data is at' routed
   simp [picked, has, active]
 
 /-- **A packet that waits at an LP has the path choice that it needs.** -/
@@ -75,7 +75,7 @@ theorem Shipped.lined (on : r.SPRAY = true) {n : Node} (member : n ∈ g.image.n
     (here : packets g q = some x) : Decided g.image g.spray q x.descriptor := by
   have declared := E.declared sync member
   rw [(rowed sync declared).1] at waits
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, keeps, _, _, chose⟩ := (during_of sync).here
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, keeps, _, _, _, chose⟩ := (during_of sync).here
   obtain ⟨z, inside, some'⟩ := chose _ declared q waits
   obtain ⟨w, is⟩ := Option.ne_none_iff_exists'.mp some'
   have now := keeps z inside q w is (show (packets g q).map _ ≠ none by rw [here]; simp)

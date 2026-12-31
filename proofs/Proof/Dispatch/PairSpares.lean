@@ -188,13 +188,15 @@ theorem unchanged {back} (absent : scalar.selective.find_sender_mut sel flow = o
 /-- **What a tick keeps**, for each of the four transports. -/
 theorem tick_spares (step : tickQp net flow sel position g a (some new)) (own : g.flow = flow)
     (counted : Counted sel g) : Spares sel g new := by
+  have other := tickQp.other step
   obtain ⟨new', cls, rows, e, _, run, _⟩ := step
   cases e
   obtain ⟨g1, sel1, tick, due⟩ := new
   dsimp only at run
   subst own
   unfold scalar.host.pair.tick at run
-  cases kind : g.kind <;> simp only [kind] at run
+  cases kind : g.kind <;> simp only [kind, uncurry] at run
+  case Falcon h => exact absurd kind (other h)
   case Roce r =>
     obtain ⟨o, _, run⟩ := bound run
     cases o with
@@ -203,13 +205,16 @@ theorem tick_spares (step : tickQp net flow sel position g a (some new)) (own : 
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     obtain ⟨⟨o, back⟩, found, run⟩ := bound run
     dsimp only [uncurry] at run
+    obtain ⟨_, branch, run⟩ := bound run
     cases o with
     | none =>
-      obtain ⟨⟨res, g2, r2, rows2⟩, ran, run⟩ := bound run
-      dsimp only [uncurry] at run
-      have e := same run
-      simp only [Prod.mk.injEq] at e
-      obtain ⟨rfl, rfl, rfl, _⟩ := e
+      obtain ⟨⟨res, g2, r2, rows2⟩, ran, branch⟩ := bound branch
+      cases same branch
+      cases res with
+      | Err e => simp [uncurry] at run
+      | Ok t =>
+      simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
+      cases same run
       unfold scalar.host.pair.go_back_n_tick at ran
       obtain ⟨before, _, ran⟩ := bound ran
       obtain ⟨⟨se, b⟩, freed, ran⟩ := bound ran
@@ -230,11 +235,13 @@ theorem tick_spares (step : tickQp net flow sel position g a (some new)) (own : 
         ⟨rfl, id, rfl, rfl, (Edges.roce_tally counted kind found).whole⟩ rfl kind1 S rfl id nofun
     | some s =>
       obtain ⟨s, c⟩ := s
-      obtain ⟨⟨res, g2, r2, c2, rows2⟩, ran, run⟩ := bound run
-      dsimp only [uncurry] at run
-      have e := same run
-      simp only [Prod.mk.injEq] at e
-      obtain ⟨rfl, rfl, rfl, _⟩ := e
+      obtain ⟨⟨res, g2, r2, c2, rows2⟩, ran, branch⟩ := bound branch
+      cases same branch
+      cases res with
+      | Err e => simp [uncurry] at run
+      | Ok t =>
+      simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
+      cases same run
       obtain ⟨control, kin, kind1, S⟩ := selective_tick_rows ran
       exact selective_kept counted kind found (congrArg Option.isSome control) kin rfl kind1 S rfl nofun
   case Swift q =>
@@ -250,9 +257,7 @@ theorem tick_spares (step : tickQp net flow sel position g a (some new)) (own : 
     | Err e => simp [uncurry] at run
     | Ok t =>
     simp only [bind_ok, uncurry, tickContext, Bool.false_eq_true, ite_false] at run
-    have e := same run
-    simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at e
-    obtain ⟨rfl, rfl, rfl, _⟩ := e
+    cases same run
     cases same freed
     obtain ⟨armed, rfl, kind1, S⟩ := swift_settles settle
     exact swift_kept (q1 := { q with pacer_armed := armed }) counted kind ⟨rfl, id, rfl, rfl, (Edges.swift_whole counted kind).2⟩ rfl
@@ -266,10 +271,11 @@ theorem tick_spares (step : tickQp net flow sel position g a (some new)) (own : 
     obtain ⟨⟨se, b⟩, freed, run⟩ := bound run
     dsimp only [uncurry] at run
     obtain ⟨⟨res, g3, q3⟩, settle, run⟩ := bound run
-    dsimp only [uncurry] at run
-    have e := same run
-    simp only [Prod.mk.injEq] at e
-    obtain ⟨rfl, rfl, rfl, _⟩ := e
+    cases res with
+    | Err e => simp [uncurry] at run
+    | Ok t =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
+    cases same run
     cases same freed
     obtain ⟨armed, rfl, kind1, S⟩ := hpcc_settles settle
     exact hpcc_kept (q1 := { q with pacer_armed := armed }) counted kind

@@ -394,6 +394,23 @@ pub(super) fn attempts(
     Ok(timer)
 }
 
+/// A blocked sender reserves each attempt once. Return the first owner on a collision.
+pub(super) fn claim_attempt(
+    owners: &mut std::collections::BTreeMap<crate::PayloadId, (crate::FlowId, Option<u64>)>,
+    attempt: crate::PayloadId,
+    flow: crate::FlowId,
+    deadline: Option<u64>,
+) -> Result<(), (crate::FlowId, Option<u64>)> {
+    match owners.insert(attempt, (flow, deadline)) {
+        Some(first) => Err(first),
+        None => Ok(()),
+    }
+}
+
+pub(super) fn attempt_of(packet: &crate::PacketDescriptor, flow: crate::FlowId) -> bool {
+    packet.flow == flow
+}
+
 pub(super) enum SequenceRefusal {
     BeyondTotal(crate::PayloadId),
     Unsent(u64),

@@ -118,6 +118,7 @@ theorem chosen_active {e : StoreSpec.Entry Packet} {plan : spray.SprayImage} {f 
     (choosing : Choosing x) (on : x.spray.isSome = true)
     (stored : SwitchArm.packets x e.descriptor.id.val = some e)
     (current : ¬Spent x e.descriptor.id.val) (chosen : chosenPath true x e.descriptor.id.val ≠ none)
+    (required : ordinaryReply x.image e.descriptor = false)
     (kind : needsChoice e.descriptor.kind = true) (is : x.image.spray = some plan)
     (at' : entryOf plan e.descriptor.flow = some f) (routed : usesPaths f = true) :
     ∃ runtime entry path, x.spray = some runtime ∧
@@ -131,13 +132,13 @@ theorem chosen_active {e : StoreSpec.Entry Packet} {plan : spray.SprayImage} {f 
   | none =>
     have none' : newest runtime.departed.val e.descriptor.id = none :=
       by_contra fun h => current ⟨_, rfl, runtime, has, h⟩
-    simp [live, none', need] at chosen
+    simp [live, none', need, required] at chosen
   | some entry =>
     cases read : leads plan x.image.seed f entry.value (forward e.descriptor.kind) with
     | ret result =>
       cases result with
       | some path => exact ⟨runtime, entry, path, has, live, read⟩
-      | none => simp [live, read, need] at chosen
+      | none => simp [live, read, need, required] at chosen
     | _ => simp [live, read] at chosen
 
 /-! ## The choices of the image -/

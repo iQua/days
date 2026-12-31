@@ -35,7 +35,7 @@ def receiver : image.SwiftReceiverState :=
 /-- Host 0: `queue` waits, `woken` says that a token for the card is under way, `armed` that the timer of the sender is, and `line` who waits at the card. -/
 def w₀ (queue : List U64) (woken armed : Bool) (line : List Usize) : image.HostState := { host 0#u64 queue none 3#u64 with
   generators := vec [source' 0#u64 7#u64 (.Swift (sender armed)) 2#u64 2000#u64] (by simp), tx_ready_pending := woken
-  swift_receivers := some ⟨slice [receiver]⟩, pfc := some (card line 0#usize) }
+  swift_receivers := some ⟨slice [receiver], none⟩, pfc := some (card line 0#usize) }
 /-- The timer of the sender is under way, or packet 9 waits, or the sender waits for its turn. -/
 def ticks : image.HostState := w₀ [] false true []
 def queues : image.HostState := w₀ [9#u64] true true []

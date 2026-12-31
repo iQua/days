@@ -67,6 +67,8 @@ switch hop, down to the target host.
   `PLB_CFG`, the target multiplier and congestion threshold in Q16, then the
   consecutive-round threshold. An NSCC pair adds the tag `NSCC_CC`, its base round trip,
   target queueing delay and quick-adapt threshold in nanoseconds, then its feedback class.
+  A Falcon pair adds the tag `FALCON`, the 15 settings that it shares with Swift, 16 settings of
+  its own, then the words of PLB when it is enabled.
 * The feedback (ACKs and NACKs) follows the reversed forward path. A real
   fabric would hash the reverse header independently.
 * A routed flow whose source or target host attaches to a switch other than an
@@ -253,13 +255,15 @@ structure Swift where
   feedbackPriority : Nat
   plb : Option (Nat × Nat × Nat) := none
 
+/-- The settings of PLB, if the sender has it. -/
+def labelWords : Option (Nat × Nat × Nat) → List Nat
+  | none => []
+  | some (multiplier, threshold, attempts) => [tag "PLB_CFG", multiplier, threshold, attempts]
+
 def Swift.words (s : Swift) : List Nat :=
   [s.baseTarget, s.hop, s.flowScale, s.minCwnd, s.maxCwndPackets, s.initialCwnd,
     s.rxPackets, s.rxBytes, s.rxServiceBps, s.ai, s.beta, s.maxCut, s.ema,
-    s.rxTarget, s.feedbackPriority] ++
-    match s.plb with
-    | none => []
-    | some (multiplier, threshold, attempts) => [tag "PLB_CFG", multiplier, threshold, attempts]
+    s.rxTarget, s.feedbackPriority] ++ labelWords s.plb
 
 structure Hpcc where
   baseRttNs : Nat
@@ -286,6 +290,33 @@ structure Nscc where
 def Nscc.words (n : Nscc) : List Nat :=
   [n.baseRttNs, n.targetNs, n.qaThresholdNs, n.feedbackPriority]
 
+/-- Falcon's settings. `swift` has those of the controller that it shares with Swift, and PLB. -/
+structure Falcon where
+  swift : Swift
+  firstFcwnd : Nat
+  firstNcwnd : Nat
+  /-- Loss detection by PSN distance, not by RACK and TLP. -/
+  distance : Bool
+  oooThreshold : Nat
+  rackFactor : Nat
+  tlpFactor : Nat
+  minTlpNs : Nat
+  txWindow : Nat
+  rxWindow : Nat
+  arThreshold : Nat
+  arRate : Nat
+  ackTimeoutNs : Nat
+  maxTimeouts : Nat
+  maxEarly : Nat
+  rxPackets : Nat
+  rxBytes : Nat
+
+def Falcon.words (f : Falcon) : List Nat :=
+  Swift.words { f.swift with plb := none } ++
+    [f.firstFcwnd, f.firstNcwnd, bit f.distance, f.oooThreshold, f.rackFactor, f.tlpFactor, f.minTlpNs,
+      f.txWindow, f.rxWindow, f.arThreshold, f.arRate, f.ackTimeoutNs, f.maxTimeouts, f.maxEarly,
+      f.rxPackets, f.rxBytes] ++ labelWords f.swift.plb
+
 inductive Control where
   | dcqcn (d : Dcqcn)
   /-- No congestion control; the feedback priority of the pair's ACKs and NACKs. -/
@@ -293,6 +324,7 @@ inductive Control where
   | swift (s : Swift)
   | hpcc (h : Hpcc)
   | nscc (n : Nscc)
+  | falcon (f : Falcon)
 
 /-- Queue-pair recovery mode: Go-Back-N adds no hash words so existing seeds are unchanged. -/
 inductive Recovery where
@@ -318,7 +350,8 @@ def Roce.words (r : Roce) : List Nat :=
     | .lineRate fb => [tag "NOCCLINE", fb]
     | .swift s => tag "SWIFT_CC" :: s.words
     | .hpcc h => tag "HPCCINT" :: h.words
-    | .nscc n => tag "NSCC_CC" :: n.words) ++
+    | .nscc n => tag "NSCC_CC" :: n.words
+    | .falcon f => tag "FALCON" :: f.words) ++
   [r.retransmitTimeout, r.ackEvery, r.nackInterval, bit r.duplicateAck, r.ackSize] ++
   (if r.window ≠ 0 then [r.window, bit r.variableWindow] else []) ++
   (match r.recovery with

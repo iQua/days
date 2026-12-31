@@ -327,11 +327,11 @@ theorem source_pacing {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
     have deferred : Deferred (image.packetIdentity a.payload.val).kind := by rw [named]; exact .inl (by rw [kind]; rfl)
     obtain ⟨u, known, desc⟩ := carried (.inl (by rw [kind]; rfl))
     obtain ⟨h', b, mark, meets, turn, does, renewed⟩ := staged false nofun (.inl (by rw [kind]; rfl)) run'
-    exact ⟨h', none, b, mark, empty, meets, turn, ⟨none, b, mark, .compute deferred known (by rw [desc]; exact kind)
+    exact ⟨h', none, b, mark, false, none, empty, meets, turn, nofun, ⟨none, b, mark, .compute deferred known (by rw [desc]; exact kind)
       (by rw [desc]; exact does), rfl⟩, renewed⟩
   · obtain ⟨u, known, desc⟩ := carried (.inr (by rw [kind]; rfl))
     obtain ⟨h', b, mark, meets, turn, does, renewed⟩ := staged true (fun _ => kind) (.inr (by rw [kind]; rfl)) (notice kind)
-    exact ⟨h', none, b, mark, empty, meets, turn, ⟨none, b, mark, .message (by rw [named, kind]; exact .inr rfl) known (by rw [desc]; exact kind)
+    exact ⟨h', none, b, mark, false, none, empty, meets, turn, nofun, ⟨none, b, mark, .message (by rw [named, kind]; exact .inr rfl) known (by rw [desc]; exact kind)
       (by rw [desc]; exact does), rfl⟩, renewed⟩
 
 /-- What the scheduling results need of this arm. -/
@@ -357,6 +357,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
     (listed : Listed image fix.identity)
     (nodes : net.nodes.val.length = image.nodes.length) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (routes : Routes d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer SPRAY))
+    (ordinary : ∀ h ∈ net.host_states.val, ∀ g ∈ h.generators.val, ∀ handle, g.kind ≠ .Falcon handle)
     (tokens : ∀ {x s} {a : Raw}, reached x s → project fix.marks a ∈ s.pending → a.kind = .PacingTimer →
       Ticks image a → ∃ e, packets x a.payload.val = some e ∧ Token HPCC e.descriptor.kind)
     (alone : ∀ {x s} {slot p q : Nat} {h : RustTime.image.HostState} {g g' : RustTime.image.FlowGeneratorState}, reached x s →
@@ -384,7 +385,7 @@ theorem pacing_arm {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
     obtain ⟨blank, empty, ran⟩ := routes ran
     obtain ⟨e, stored, token⟩ := tokens there live.1 due on
     exact ⟨blank, e, empty, stored, by rcases token with kind | ⟨_, kind⟩ <;> simp [kind, kindOf],
-      (paced real stored ran).1 (token.imp_right And.right)⟩
+      (fun h host g sender _ handle kind _ => ordinary h host g sender handle kind), (paced real stored ran).1 (token.imp_right And.right)⟩
   · exact source_pacing owned ids oracle distinct listed nodes small (fun ran => routes (Driver.only_ran ran).2)
       (fun _ _ _ _ ran => (Driver.only_ran ran).1) alone moded charted steady staffed ways starts filled lone timers sized
       (run.only fun _ _ off call => .inr ⟨off, call⟩) (buf.only _) held rest'

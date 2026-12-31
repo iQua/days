@@ -110,6 +110,7 @@ theorem Launches.numbered {g : image.FlowGeneratorState} {s : image.CollectiveSt
         simp at mem
         subst mem
         rw [asks.2.1]; simp
+  | falcon => exact ⟨le_rfl, fun _ is => (by cases is), by simp [Begun.ops, Begun.op]⟩
   | pair _ stands =>
     refine ⟨le_rfl, fun c is => ?_, by simp [Begun.ops, Begun.op]⟩
     rcases stands.pair with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is.symm.trans is'

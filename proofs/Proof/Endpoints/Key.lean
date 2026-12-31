@@ -30,8 +30,8 @@ def recovery : RoceRecoveryKey → RoceRecoveryInputs
   | .GoBackN => .goBackN
   | .Selective reorder retry => .selective reorder.val retry.val
 
-/-- The manifest has no row for an NSCC pair. `trafficKind` drops the pair with
-`fixedRoute` before it reads this function, so that case has no meaning. -/
+/-- The manifest has no row for an NSCC or a Falcon pair. `trafficKind` drops such a pair with
+`fixedRoute` before it reads this function, so these cases have no meaning. -/
 def roce (r : RoceTrafficKey) : TrafficKindInputs :=
   match r.control with
   | .Dcqcn d => .roceDcqcn (dcqcn d) r.retransmit_timeout_ns.val r.ack_every_packets.val
@@ -46,7 +46,7 @@ def roce (r : RoceTrafficKey) : TrafficKindInputs :=
   | .Hpcc h => .roceHpcc (hpcc h) r.retransmit_timeout_ns.val r.ack_every_packets.val
       r.nack_interval_ns.val r.duplicate_ack.toNat r.ack_size_bytes.val r.window_bytes.val
       r.variable_window.toNat (recovery r.recovery)
-  | .Nscc _ => .constant
+  | .Nscc _ | .Falcon _ => .constant
 
 /-- Declaration order compares presence, then the fields inside the box.
 The discriminator keeps the following queue-pair fields out of this comparison. -/
@@ -56,6 +56,22 @@ def plbWords : Option PlbKey → List Nat
 
 def swiftWords (s : SwiftTrafficKey) : List Nat := (swift s).seedWords ++ plbWords s.plb
 
+/-- `FalconRecovery` in declaration order. The seed numbers the two the other way round. -/
+def lossWord : RustEndpoints.days_executor.falcon.FalconRecovery → Nat
+  | .Distance => 0
+  | .RackTlp => 1
+
+/-- Falcon's settings in declaration order. -/
+def falconConfigWords (c : RustEndpoints.days_executor.falcon.FalconConfig) : List Nat :=
+  [c.first_fcwnd_q16.val, c.first_ncwnd_q16.val, lossWord c.recovery, c.ooo_threshold.val,
+    c.rack_factor_q16.val, c.tlp_factor_q16.val, c.min_tlp_ns.val, c.tx_window.val, c.rx_window.val,
+    c.ar_threshold_q16.val, c.ar_rate.val, c.ack_timeout_ns.val, c.max_timeouts.val, c.max_early.val,
+    c.rx_packets.val, c.rx_bytes.val, c.rx_service_bps.val]
+
+/-- The settings of the controller that Falcon shares with Swift, the first timeout, then its own. -/
+def falconWords (f : falcon.FalconTrafficKey) : List Nat :=
+  swiftWords f.swift ++ f.min_rto_ns.val :: falconConfigWords f.config
+
 def recoveryWords (r : RoceRecoveryKey) : List Nat := (recovery r).ordWords
 
 def controlWords : RoceControlKey → List Nat
@@ -64,6 +80,7 @@ def controlWords : RoceControlKey → List Nat
   | .Swift s => 7 :: swiftWords s
   | .Hpcc h => 8 :: (hpcc h).ordWords
   | .Nscc n => 9 :: nsccWords n
+  | .Falcon f => 10 :: falconWords f
 
 def qpWords (r : RoceTrafficKey) : List Nat :=
   [r.retransmit_timeout_ns.val, r.ack_every_packets.val, r.nack_interval_ns.val,
@@ -75,7 +92,7 @@ def roceWords (r : RoceTrafficKey) : List Nat := controlWords r.control ++ qpWor
 def fixedRoute (r : RoceTrafficKey) : Bool :=
   match r.control with
   | .Swift s => s.plb.isNone
-  | .Nscc _ => false
+  | .Nscc _ | .Falcon _ => false
   | _ => true
 
 def Canonical (rs : List RoceTrafficKey) : Prop :=
@@ -91,7 +108,7 @@ def termination : Termination → TerminationInputs
   | .DurationNs d => .durationNs d.val
 
 /-- Resolve the table index for a fixed-route manifest. The manifest has
-no SACK key, no per-packet PLB label and no NSCC pair. The compiler orders all three. -/
+no SACK key, no per-packet PLB label and no NSCC or Falcon pair. The compiler orders all four. -/
 def trafficKind (rs : List RoceTrafficKey) : TrafficKind → Option TrafficKindInputs
   | .Constant => some .constant
   | .Tcp _ true => none

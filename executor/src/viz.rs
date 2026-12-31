@@ -39,6 +39,9 @@ pub fn run_cpu(
         Some(_) if image.has_sack() => Err(ExecutionError::InvalidCpuConfig(
             "the viewer does not support TCP SACK",
         )),
+        Some(_) if image.has_falcon() => Err(ExecutionError::InvalidCpuConfig(
+            "the viewer does not support Falcon",
+        )),
         Some(_) if image.has_plb() => Err(ExecutionError::InvalidCpuConfig(
             "the viewer does not support PLB",
         )),
@@ -892,6 +895,9 @@ pub fn run_metal(
     match observer {
         Some(_) if image.has_sack() => Err(crate::MetalError::Validation(
             "the viewer does not support TCP SACK".into(),
+        )),
+        Some(_) if image.has_falcon() => Err(crate::MetalError::Validation(
+            "the viewer does not support Falcon".into(),
         )),
         Some(_) if image.has_plb() => Err(crate::MetalError::Validation(
             "the viewer does not support PLB".into(),

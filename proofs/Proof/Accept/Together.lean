@@ -40,13 +40,13 @@ theorem accepted_of {HPCC SPRAY SWIFT TRIM : Bool} {im : Image} {last : Notes} (
     (driven : ∃ h options, scalar.handlers im = ok h ∧ scalar.port_options im = ok options ∧ flagsOf options h = (HPCC, SPRAY, SWIFT, TRIM))
     (questioned : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, Questioned im.stop_time_ns s.roce_selective g)
     (typed : Typed im) (streamed : Streamed im) (swifts : Swifts im) (metered : Metered im) (calm : ∀ q ∈ im.initial_packets.val, ∀ h, HostArm.kindOf q.kind ≠ .pfc h)
-    (acknowledgments : AckPackets im) (controllers : NsccRows im)
+    (acknowledgments : AckPackets im) (controllers : NsccRows im) (falcon : FalconChecks im)
     (hpcc : HPCC = true → OnSpec.HpccChecked im := by exact nofun) : Accepted HPCC SPRAY SWIFT TRIM im last := by
   have screened : Screened HPCC SPRAY im := by
     cases SWIFT with
     | false => exact p.toScreened
     | true => obtain ⟨rfl, p⟩ := p; exact p.toScreened
-  exact { screened, watching with
+  exact { screened, watching, falcon with
     flows, packets, received, carded, vetted, constants, shaped, depending, rested, awake, timed, numbered, durations, answered, alone, tokened, hears, ticked, paused, unstarted, attempted, recorded, kept, plain, replied, acknowledgments, controllers, driven, typed, streamed, swifts, metered, links, trimmed, sacked, labelled
     arrivals := arrivals_of screened.lanes screened.stands calm queued own_origins crossed
     heard := listened
@@ -71,6 +71,14 @@ macro "handlers_chosen" : tactic => `(tactic| (
       core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual]
     rfl
   case flags => rfl))
+
+/-- Images run by a different transport still have their empty Falcon
+tables and the packet tags checked. -/
+macro "no_falcon" : tactic => `(tactic| (
+  apply FalconChecks.off
+  · look []
+  · look [HostArm.receiversOf, HostArm.falconReceivers]
+  · look [SwitchArm.falconPacket]))
 
 /-- The old examples have no NSCC sender. Check the lookup for every RoCE sender. -/
 macro "plain_controllers" : tactic => `(tactic| (
@@ -129,6 +137,7 @@ macro "accepted_with" packets:term:max paths:term:max spraying:term:max : term =
     replied := replied
     acknowledgments := by look [AckPackets, HostArm.nsccAck]
     controllers := by first | exact nscc_checked | plain_controllers
+    toFalconChecks := by first | exact falcon_checked | no_falcon
     durations := durations
     answered := answered
     ticked := ticked

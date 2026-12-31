@@ -269,6 +269,7 @@ impl PlannerCapacityContext {
                     },
                     FlowGeneratorKind::Roce(_)
                     | FlowGeneratorKind::Swift(_)
+                    | FlowGeneratorKind::Falcon(_)
                     | FlowGeneratorKind::Hpcc(_) => crate::device_sizing::ROCE_MIN_PACKET_BYTES,
                 };
                 // A compute stage's generator is a timer: it sources no packet.
@@ -548,7 +549,7 @@ impl PlannerCapacityContext {
         })
     }
 
-    /// Whether the flow's source generator is a Swift delay-based RoCE queue pair.
+    /// Whether the flow's source is a Swift or Falcon queue pair, which can wait for its window.
     pub(crate) fn swift_generator(&self, image: &SimulationImage, flow: usize) -> bool {
         #[cfg(any(test, feature = "planner-test-hooks"))]
         if self.mode == PlannerCapacityMode::Legacy {
@@ -557,12 +558,17 @@ impl PlannerCapacityContext {
                 .iter()
                 .flat_map(|state| &state.generators)
                 .find(|generator| generator.flow.0 as usize == flow)
-                .is_some_and(|generator| matches!(generator.kind, FlowGeneratorKind::Swift(_)));
+                .is_some_and(|generator| {
+                    matches!(
+                        generator.kind,
+                        FlowGeneratorKind::Swift(_) | FlowGeneratorKind::Falcon(_)
+                    )
+                });
         }
         self.flow_to_generator[flow].is_some_and(|location| {
             matches!(
                 image.host_states[location.host].generators[location.generator].kind,
-                FlowGeneratorKind::Swift(_)
+                FlowGeneratorKind::Swift(_) | FlowGeneratorKind::Falcon(_)
             )
         })
     }
@@ -582,6 +588,7 @@ impl PlannerCapacityContext {
             FlowGeneratorKind::Constant(_)
             | FlowGeneratorKind::Roce(_)
             | FlowGeneratorKind::Swift(_)
+            | FlowGeneratorKind::Falcon(_)
             | FlowGeneratorKind::Hpcc(_) => None,
         }
     }
@@ -1037,6 +1044,7 @@ fn precompute_minimum_packet_sizes(
             },
             FlowGeneratorKind::Roce(_)
             | FlowGeneratorKind::Swift(_)
+            | FlowGeneratorKind::Falcon(_)
             | FlowGeneratorKind::Hpcc(_) => crate::device_sizing::ROCE_MIN_PACKET_BYTES,
         };
         if !is_compute_timer_generator(generator.kind) {
@@ -1054,9 +1062,10 @@ fn precompute_minimum_packet_sizes(
 fn generated_feedback_size(kind: FlowGeneratorKind) -> Option<u64> {
     match kind {
         FlowGeneratorKind::Tcp(tcp) => Some(tcp.ack_size_bytes),
-        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Swift(_) | FlowGeneratorKind::Hpcc(_) => {
-            Some(crate::device_sizing::ROCE_MIN_PACKET_BYTES)
-        }
+        FlowGeneratorKind::Roce(_)
+        | FlowGeneratorKind::Swift(_)
+        | FlowGeneratorKind::Falcon(_)
+        | FlowGeneratorKind::Hpcc(_) => Some(crate::device_sizing::ROCE_MIN_PACKET_BYTES),
         FlowGeneratorKind::Constant(_) => None,
     }
 }
@@ -1151,6 +1160,7 @@ fn legacy_minimum_packet_size(
                             },
                             FlowGeneratorKind::Roce(_)
                             | FlowGeneratorKind::Swift(_)
+                            | FlowGeneratorKind::Falcon(_)
                             | FlowGeneratorKind::Hpcc(_) => {
                                 crate::device_sizing::ROCE_MIN_PACKET_BYTES
                             }
@@ -1175,6 +1185,7 @@ fn legacy_tcp_generator(image: &SimulationImage, flow: usize) -> Option<TcpGener
             FlowGeneratorKind::Constant(_)
             | FlowGeneratorKind::Roce(_)
             | FlowGeneratorKind::Swift(_)
+            | FlowGeneratorKind::Falcon(_)
             | FlowGeneratorKind::Hpcc(_) => None,
         })
 }
@@ -1338,6 +1349,11 @@ pub(crate) fn derived_transition_bound(
                     image, generator, swift,
                 ))
                 .saturating_add(1),
+            FlowGeneratorKind::Falcon(falcon) => bound
+                .saturating_add(crate::device_mechanism::falcon_transition_bound(
+                    image, generator, falcon,
+                ))
+                .saturating_add(1),
             FlowGeneratorKind::Hpcc(hpcc) => bound
                 .saturating_add(crate::device_mechanism::sender_transition_bound(
                     image,
@@ -1455,7 +1471,9 @@ pub(crate) fn observation_packet_counts(
                 };
                 (pacer_armed || sending).then_some((first, pacer.pacing_interval_ns))
             }
-            FlowGeneratorKind::Tcp(_) | FlowGeneratorKind::Swift(_) => {
+            FlowGeneratorKind::Tcp(_)
+            | FlowGeneratorKind::Swift(_)
+            | FlowGeneratorKind::Falcon(_) => {
                 emissions[flow] = None;
                 None
             }
@@ -1465,6 +1483,7 @@ pub(crate) fn observation_packet_counts(
             FlowGeneratorKind::Tcp(_)
                 | FlowGeneratorKind::Roce(_)
                 | FlowGeneratorKind::Swift(_)
+                | FlowGeneratorKind::Falcon(_)
                 | FlowGeneratorKind::Hpcc(_)
         ) {
             feedback_per_packet[flow] = feedback_per_packet[flow].saturating_add(1);

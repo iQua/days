@@ -1,6 +1,9 @@
-#if DAYS_SACK
+#if DAYS_SACK || DAYS_FALCON
 // Module 16 only. Word layout in device_sack.rs. Sender and receiver touch
 // disjoint rings. An LP owns each live option until it hands it off at TX.
+#if DAYS_FALCON
+// Module 17 uses the table, up to `sack_merge`, for the bitmaps of Falcon's extended ACKs.
+#endif
 #ifdef __CUDACC__
 #define SACK_FN __device__ __forceinline__
 #define SACK_DEV
@@ -91,6 +94,8 @@ SACK_FN bool sack_merge(
     return true;
 }
 
+#if DAYS_FALCON
+#else
 struct SackRange { ulong start, end; };
 struct SackRing { SACK_DEV ulong *p; ulong cap; };
 
@@ -225,4 +230,5 @@ SACK_FN bool sack_blocks(SACK_DEV ulong *tcp_state, SACK_DEV ulong *row,
     ack[PK_META_2] = n;
     return true;
 }
+#endif
 #endif

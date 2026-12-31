@@ -11,6 +11,7 @@ open Aeneas Aeneas.Std Result RustTime
 private theorem same_reason {a b : image.RoceNackReason} (run : image.RoceNackReason.Insts.CoreCmpPartialEqRoceNackReason.eq a b = ok true) : a = b := by
   cases a <;> cases b <;> simp_all [image.RoceNackReason.Insts.CoreCmpPartialEqRoceNackReason.eq, image.RoceNackReason.read_discriminant]
 
+set_option maxHeartbeats 500000 in
 theorem same_kind {a b : image.PacketKind} (run : image.PacketKind.Insts.CoreCmpPartialEqPacketKind.eq a b = ok true) : a = b := by
   cases a <;> cases b <;> simp only [image.PacketKind.Insts.CoreCmpPartialEqPacketKind.eq, ok.injEq, Bool.false_eq_true] at run ⊢
   all_goals
@@ -23,6 +24,7 @@ theorem same_kind {a b : image.PacketKind} (run : image.PacketKind.Insts.CoreCmp
       image.SwiftAckHeader.Insts.CoreCmpPartialEqSwiftAckHeader.eq, hpcc.HpccDataHeader.Insts.CoreCmpPartialEqHpccDataHeader.eq,
       image.RoceSelectiveNackHeader.Insts.CoreCmpPartialEqRoceSelectiveNackHeader.eq, image.RoceTrimmedHeader.Insts.CoreCmpPartialEqRoceTrimmedHeader.eq,
       nscc.RoceNsccAckHeader.Insts.CoreCmpPartialEqRoceNsccAckHeader.eq, image.TcpSackAckHeader.Insts.CoreCmpPartialEqTcpSackAckHeader.eq,
+      falcon.FalconDataHeader.Insts.CoreCmpPartialEqFalconDataHeader.eq,
       event.LinkId.Insts.CoreCmpPartialEqLinkId.eq, event.PayloadId.Insts.CoreCmpPartialEqPayloadId.eq] at run
     repeat' split at run
     all_goals first

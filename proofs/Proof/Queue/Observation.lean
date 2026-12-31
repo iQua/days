@@ -39,6 +39,7 @@ theorem kind_eq (a b : PacketKind) :
       RoceTrimmedHeader.Insts.CoreCmpPartialEqRoceTrimmedHeader.eq,
       nscc.RoceNsccAckHeader.Insts.CoreCmpPartialEqRoceNsccAckHeader.eq,
       TcpSackAckHeader.Insts.CoreCmpPartialEqTcpSackAckHeader.eq,
+      falcon.FalconDataHeader.Insts.CoreCmpPartialEqFalconDataHeader.eq,
       reason_eq, LinkId.Insts.CoreCmpPartialEqLinkId.eq]
     repeat' split
     all_goals simp_all

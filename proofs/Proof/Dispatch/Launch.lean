@@ -220,6 +220,7 @@ theorem Passed.stage (p : Passed im via) (start : Starts im mode x) (choices : D
     (fun b mem is => ?_) (fun p' has => ?_) (fun _ has => identity_travels (start.steered p.few choices p.stands.raised has)) (start.unspent p.few)
     (start.residing h owned p.one positions claims outside single siblings' p.packets declared p.stands.raised) cuts ?_
     (.initial cuts (fun _ => Iff.rfl) state rfl loaded) (start.unlisted p.packets fun q => (loaded q).mp)
+    (by rintro _ ⟨_, mem, rfl⟩; exact h.below owned p.one positions mem)
   · rw [h.events]
     exact List.map_congr_left fun e me => by simp [project, bit e me]
   · intro p' held

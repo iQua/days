@@ -426,6 +426,9 @@ pub fn collective_transitions_csv(
                         pacer.total_bytes,
                         Carrier::Roce(pacer.mtu_bytes, pacer.pacing_interval_ns),
                     ),
+                    (crate::FlowGeneratorKind::Falcon(sender), _) => {
+                        (sender.total_bytes, Carrier::Roce(sender.mtu_bytes, 0))
+                    }
                     // A constant timer delivers the whole chunk after the sender's
                     // lead plus the host pair's lane latency.
                     (

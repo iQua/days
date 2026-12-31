@@ -1,4 +1,5 @@
 import Proof.Dispatch.StageTimers
+import Proof.Dispatch.TimerOwners
 import Proof.Dispatch.StageArrival
 import Proof.Dispatch.AnswerCase
 import Proof.Dispatch.TcpPlan
@@ -142,6 +143,7 @@ structure Starting (SPRAY : Bool) (image : SimulationImage (family (Role Kept)))
   nodes : net.nodes.val.length = image.nodes.length
   small : ∀ m ∈ image.nodes, m.id < image.nodes.length
   tokens : Tokens image net
+  ordinary : TimerOwners image net
   lone : OneSender net
   /-- With spraying, the image has a sprayer. -/
   sprayer : Sprayer SPRAY net
@@ -356,6 +358,9 @@ theorem armed_token {sel : Option RustTime.roce_selective.HostSelectiveRoceState
   case Tcp t =>
     obtain ⟨e, is, rfl⟩ := Option.map_eq_some_iff.mp armed
     exact .inl ⟨t, e, rfl, is, rfl⟩
+  case Falcon h =>
+    obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp armed
+    exact .inr ⟨h.pacing_timer_payload, by simp only [fixedOf, kind, tokenIn], rfl⟩
   all_goals exact .inr ⟨_, by simp only [fixedOf, kind, tokenIn], one armed⟩
 
 /-- The id of a new segment is none that the host uses for a timer or holds. -/
@@ -676,13 +681,14 @@ theorem arrival_starts {image : SimulationImage (family (Role Kept))} {arm : mod
     · exact List.mem_append_left _ (joined.mem_iff.mpr (List.mem_append_left _ waits))
     · exact List.mem_append_right _ busy
   case does =>
-    intro R N' l _ _
+    intro R N' l _ _ _
     -- A segment that joined the queue has no HPCC record and no SACK blocks.
     have none' : ∀ r ∈ ms.flatMap Begun.burst, r.id.val ∉ s1.queue.contents.map (·.val) →
-        recordIn (recordsOf s1.pfc) r.id.val = none ∧ replyIn (optionsOf s1.tcp_receivers) r.id.val = none := by
+        recordIn (recordsOf s1.pfc) r.id.val = none ∧ replyIn (optionsOf s1.tcp_receivers) r.id.val = none ∧
+        replyIn (bitmapsOf s1.swift_receivers) r.id.val = none := by
       intro r is was
       have is := List.mem_append_left (ms.filterMap Begun.packet) is
-      have none' : HostArm.held x1 (descriptor n) r.id.val = (none, none) := by
+      have none' : HostArm.held x1 (descriptor n) r.id.val = SideRecords.empty := by
         rcases records _ mem r.id.val with same' | ⟨_, waits | ⟨_, eq⟩⟩
         · exact same'.trans (run.blank there _ (unissued r is) _ mem)
         · rcases List.mem_append.mp waits with waits | busy
@@ -693,7 +699,7 @@ theorem arrival_starts {image : SimulationImage (family (Role Kept))} {arm : mod
       rw [kindN] at none'
       dsimp only at none'
       rw [show (states x1.hosts)[(descriptor n).stateSlot]? = some s1 from host1] at none'
-      exact Prod.mk.inj none'
+      simpa only [SideRecords.empty, SideRecords.mk.injEq, Option.bind_some] using none'
     have same_side {α : Type} (f : Nat → Option α)
         (blank : ∀ r ∈ ms.flatMap Begun.burst, r.id.val ∉ s1.queue.contents.map (·.val) → f r.id.val = none) :
         (fun p => if p ∈ q.contents.map (·.val) then f p else none) = fun p => if p ∈ s1.queue.contents.map (·.val) then f p else none := by
@@ -711,9 +717,11 @@ theorem arrival_starts {image : SimulationImage (family (Role Kept))} {arm : mod
     have same_options : N'.rest.options = (row sentBits (indices x1.hosts) x1.tcp_sent_segments x.image n.state_slot.val s1).rest.options := by
       change SwitchArm.visible _ (optionsOf (rescored c.port.boards s1.tcp_receivers)) = SwitchArm.visible _ (optionsOf s1.tcp_receivers)
       rw [optionsOf_rescored]
-      exact same_side (replyIn (optionsOf s1.tcp_receivers)) fun r is was => (none' r is was).2
+      exact same_side (replyIn (optionsOf s1.tcp_receivers)) fun r is was => (none' r is was).2.1
+    have same_bitmaps : N'.rest.bitmaps = (row sentBits (indices x1.hosts) x1.tcp_sent_segments x.image n.state_slot.val s1).rest.bitmaps :=
+      same_side (replyIn (bitmapsOf s1.swift_receivers)) fun r is was => (none' r is was).2.2
     have rest := after_starts (sentBits := sentBits) (marks1 := indices x1.hosts) (segs1 := x1.tcp_sent_segments)
-      slot2 T.keeps.fixed T.port same_records same_options
+      slot2 T.keeps.fixed T.port same_records same_options same_bitmaps
     have wake : N'.wake = c.port.wake := by rw [T.port]; rfl
     have plan : ({ rest := N'.rest, wake := N'.wake, waiting := l.2
                    join := ⟨false, (ps ++ ms.flatMap Begun.burst).map (·.id.val), (ms.filterMap Begun.packet).map (·.id.val),

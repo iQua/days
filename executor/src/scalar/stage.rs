@@ -25,7 +25,9 @@ pub(super) fn opening(
 ) -> Option<Opening> {
     match kind {
         FlowGeneratorKind::Tcp(_) => Some(Opening::Tcp),
-        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => Some(Opening::Roce),
+        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) | FlowGeneratorKind::Falcon(_) => {
+            Some(Opening::Roce)
+        }
         FlowGeneratorKind::Constant(c) => {
             let timer = match stage {
                 Some(crate::CollectiveStage {
@@ -400,6 +402,21 @@ pub(super) fn start_roce(
                 target: host,
                 kind: EventKind::PacingTimer,
                 payload: sender.pacing_timer_payload,
+                time_ns: now,
+            })
+        }
+        FlowGeneratorKind::Falcon(mut handle) => {
+            handle.pacer_armed = true;
+            generator.next_emission = ScheduledEmission {
+                status: GeneratorStatus::Scheduled,
+                departure_time_ns: now,
+                payload: handle.pacing_timer_payload,
+            };
+            generator.kind = FlowGeneratorKind::Falcon(handle);
+            Some(ChildEmission {
+                target: host,
+                kind: EventKind::PacingTimer,
+                payload: handle.pacing_timer_payload,
                 time_ns: now,
             })
         }

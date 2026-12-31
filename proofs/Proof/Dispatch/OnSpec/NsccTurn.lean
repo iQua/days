@@ -57,7 +57,10 @@ theorem turn {write} (keeps : Preserves write) (row : HostTurns run write a seq 
   have seats := c.now.attended
   rw [← c.now.occurs.image] at seats
   have at' := turn.sender
-  have awake := c.stands.senders.awake at' (taken_waits seats turn.taken at')
+  have peer : Peer p h.copies o.new.selective := by
+    cases left with
+    | ordinary _ kept => exact c.old.receiver.beside kept
+    | falcon _ _ same => rw [same]; exact c.old.receiver
   obtain ⟨h', change, sender, travels⟩ :
       ∃ h', Change p run.net.stop_time_ns.val a.key.time_ns.val ⟨id, .host, slot⟩ h h' ∧
         ((⟨id, .host, slot⟩ : NodeDescriptor) = p.source →
@@ -66,16 +69,39 @@ theorem turn {write} (keeps : Preserves write) (row : HostTurns run write a seq 
         Travels p h'.copies o.packet := by
     by_cases own : g.flow = p.flow
     · obtain ⟨home, pos, _⟩ := c.loc.unique at' own
+      have notFalcon : ∀ h, g.kind ≠ .Falcon h := by
+        obtain ⟨g₀, r, _, _, there, _, kind, _⟩ := c.old.sender home
+        rw [pos] at at'
+        obtain rfl := Option.some.inj (there.symm.trans at')
+        intro _ other
+        cases kind.symm.trans other
+      have awake := c.stands.senders.awake at' (taken_waits seats turn.taken at') notFalcon
+      have left : Left g.flow input.privateState.rest.state.roce_selective o.new := by
+        cases left with
+        | ordinary _ kept => exact kept
+        | falcon kind => exact (notFalcon _ kind).elim
       rw [pos] at at' awake ⊢
       obtain ⟨_, _, _, _, _, _, _, rfl, old⟩ := (c.old.sender home).current at' awake
       obtain ⟨_, rule, sender, packet⟩ := (old.frame c.step (c := asking input.privateState.rest.net count a.target a g.flow cls false)
         rfl (by rw [c.now.occurs.image]; rfl) rfl home turn.state.1 at' awake turn.frame left (by rw [← home]; exact busy)).sends
       exact ⟨_, ⟨rule, fun ne => absurd home ne⟩, fun _ => sender, packet⟩
-    · exact ⟨_, .still, fun here => ((c.old.sender here).beside at' own left).moves c.step,
-        fun flow => absurd (turn.frame.flow.symm.trans flow) own⟩
+    · refine ⟨_, .still, fun here => ?_, fun flow => absurd (turn.frame.flow.symm.trans flow) own⟩
+      apply Sender.moves _ c.step
+      cases left with
+      | ordinary _ kept => exact (c.old.sender here).beside at' own kept
+      | falcon kind _ same =>
+        rw [same]
+        refine (c.old.sender here).retain ?_ rfl rfl Iff.rfl
+        intro q r there is
+        have apart : place.val ≠ p.place := by
+          intro eq
+          rw [eq] at at'
+          cases Option.some.inj (there.symm.trans at')
+          cases kind.symm.trans is
+        rw [List.getElem?_set_ne apart, there]
   have here : AtHost p run.net.stop_time_ns.val u h' ⟨id, .host, slot⟩ res.nextState := by
     rw [turn.state.2]
-    refine ⟨?_, (c.old.receiver.beside left).later change.rule.extendsHistory, c.old.queue.later c.step change.rule.extendsHistory⟩
+    refine ⟨?_, peer.later change.rule.extendsHistory, c.old.queue.later c.step change.rule.extendsHistory⟩
     intro home
     simpa only [Kept.sends, alloc.vec.Vec.set_val_eq] using sender home
   refine ⟨h', change, here, fun e mem remote d carried => ?_⟩

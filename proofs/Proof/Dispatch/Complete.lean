@@ -59,6 +59,7 @@ structure Screened (HPCC SPRAY : Bool) (im : Image) : Prop extends Passed im (im
   ranked : Ranked im
   flag : scalar.image_has_hpcc im = ok HPCC
   separate : Edges.Separate im
+  separatePackets : HostArm.SeparatePackets im
   apart : HPCC = true → im.host_states.val.any (·.roce_selective.isSome) = false
   moded : SPRAY = im.spray.isSome
   spraying : Sprayable im
@@ -67,6 +68,7 @@ structure Screened (HPCC SPRAY : Bool) (im : Image) : Prop extends Passed im (im
 /-- **The checks for a run without Swift**: each timer token is one of RoCE, or of HPCC in a run with HPCC
     (`ticks`). This leaves out Swift, whose pairs have timer tokens of their own. -/
 structure Approved (HPCC SPRAY : Bool) (im : Image) : Prop extends Screened HPCC SPRAY im where
+  plainPackets : ∀ d ∈ im.initial_packets.val, SwitchArm.falconPacket d.kind = false
   ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind
 
 /-- **What the validator checked of the options of the ports**: trimming, the mark at departure and SACK. `TRIM` is the flag
@@ -86,9 +88,17 @@ structure Optioned (TRIM : Bool) (im : Image) : Prop where
 theorem Approved.unsprayed {HPCC : Bool} {im : Image} (finite : im.stop_time_ns.val < U64.max) (passed : Passed im fun _ => none) (off : im.spray = none)
     (bound : Bound im) (paced : Paced im) (ranked : Ranked im) (flag : scalar.image_has_hpcc im = ok HPCC) (separate : Edges.Separate im)
     (apart : HPCC = true → im.host_states.val.any (·.roce_selective.isSome) = false)
+    (plainPackets : ∀ d ∈ im.initial_packets.val, SwitchArm.falconPacket d.kind = false)
     (ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind) : Approved HPCC false im :=
   { imagePath_off off ▸ passed with
-    finite, bound, paced, ranked, flag, separate, apart, ticks, moded := by simp [off], spraying := .off off, alone := fun _ => rfl }
+    separatePackets := by
+      intro _ _ _ s host g gen _ h kind
+      obtain ⟨d, given, _, _, pacing, falcon⟩ :=
+        passed.tokens s host g gen h.pacing_timer_payload (by simp [tokenOf, kind])
+      have tok := ticks d given pacing
+      rw [falcon h kind] at tok
+      rcases tok with is | ⟨_, is⟩ <;> cases is
+    finite, bound, paced, ranked, flag, separate, apart, plainPackets, ticks, moded := by simp [off], spraying := .off off, alone := fun _ => rfl }
 
 variable {HPCC SPRAY TRIM : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
   {log : List (Visit HeapT M State)} {mode : scalar.ObservationMode}
@@ -175,7 +185,9 @@ theorem Screened.shared (p : Screened HPCC SPRAY im)
     accepted := Passed.accepted (l := first HPCC SPRAY TRIM c d sides im x log) p.toPassed start first_whole p.toPassed.single
     staffed := staging.staffed
     packetArrival := ⟨sprayer, p.toPassed.nonempty p.toPassed.single p.bound options.cutting, fun _ fits => fits⟩
-    remoteArrival := ⟨p.finite, p.alone, fun _ => p.spraying.selecting, sprayer, runImage_armed, p.bound.controlled, p.bound.aims rfl, p.bound.positive, fun trims => options.selecting (Nat.pos_of_ne_zero fun none' => trims (if_pos none')), p.toPassed.pinned (l := first HPCC SPRAY TRIM c d sides im x log), p.separate, staging.timers,
+    remoteArrival := ⟨p.finite, p.alone, fun _ => p.spraying.selecting, sprayer, runImage_armed,
+      HostArm.timer_owners runImage_ticks p.once p.separatePackets, p.bound.controlled, p.bound.aims rfl,
+      p.bound.segments_positive (p.toPassed.nonempty p.toPassed.single p.bound options.cutting), p.bound.positive, fun trims => options.selecting (Nat.pos_of_ne_zero fun none' => trims (if_pos none')), p.toPassed.pinned (l := first HPCC SPRAY TRIM c d sides im x log), p.separate, staging.timers,
       fun _ => Iff.rfl⟩
     switchReady := ⟨p.moded.symm, rfl, options.choosing.tuned p.toPassed.ids, frame_fits im⟩
     switchArrival := ⟨p.flowing.classed, Launch.rooted (l := first HPCC SPRAY TRIM c d sides im x log) linking,
@@ -197,7 +209,7 @@ theorem Approved.arms (p : Approved HPCC SPRAY im)
     (staging : Staging im t.channels.notifies.marked) (m : Machine (first HPCC SPRAY TRIM c d sides im x log).setting) : Open m t :=
   { p.toScreened.shared start o ledger walks options short linking channels staging m with
     enters := Into.enters ops
-    tokens := Launch.loaded (l := first HPCC SPRAY TRIM c d sides im x log) start rfl p.ticks }
+    tokens := Launch.loaded (l := first HPCC SPRAY TRIM c d sides im x log) start rfl p.ticks p.plainPackets p.tokens }
 
 /-- **The run of the shipped driver**, for an accepted image without Swift.
 

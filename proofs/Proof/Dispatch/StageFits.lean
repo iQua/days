@@ -32,7 +32,7 @@ def Begets (senders : List image.FlowGeneratorState) (stages : List (Option imag
 /-- **The sender of each compute stage of the image has packets of 0 bytes.** `validate_compute_stage` checks it. -/
 def EmptyTimers (net : image.SimulationImage) : Prop :=
   ∀ h ∈ net.host_states.val, ∀ {i : Nat} {g : image.FlowGeneratorState} {r : image.CollectiveStage} {w : image.ComputeStage},
-    h.generators.val[i]? = some g → h.stages.val[i]? = some (some r) → r.role = .Compute w → (fixedOf g).2.least = 0
+    h.generators.val[i]? = some g → h.stages.val[i]? = some (some r) → r.role = .Compute w → (fixedOf g).2.least = 0 ∧ (fixedOf g).2.isFalcon = false
 
 /-- An earlier state of the tables has the same stage. A sender that is done stays done. -/
 theorem Begets.earlier {l l' : List image.FlowGeneratorState} {plans plans' : List (Option image.CollectiveStage)}
@@ -196,8 +196,8 @@ theorem start_fits {net : image.SimulationImage} (timers : EmptyTimers net) {x :
       cases at1
       obtain rfl := Option.some.inj (at'.symm.trans at2)
       exact busy idle'
-    · have empty := timers h0 mem there there' role0
-      refine ⟨by rw [empty]; exact Nat.zero_le _, fun size lead is some' => ?_, fun n ends => ?_⟩
+    · obtain ⟨empty, ordinary⟩ := timers h0 mem there there' role0
+      refine ⟨by rw [empty]; exact Nat.zero_le _, fun size lead is some' => ?_, fun n ends => ?_, ordinary⟩
       · rw [is] at empty
         exact absurd empty (Nat.ne_of_gt some')
       · simp [edgeOf, kind] at ends

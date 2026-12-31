@@ -296,7 +296,7 @@ def Fresh (A : Owned) (o : State × State) (p : Nat) : Prop := A.first p ∨ ∀
   · rw [y] at h
     split at h
     · subst q; cases h; exact .inr ⟨gone, gone', fun at' => plain.resolve_left (by rw [at']; nofun)⟩
-    · exact .inl ⟨z, h, rfl⟩
+    · exact .inl ⟨z, h, rfl, rfl⟩
   · rw [x] at h; split at h <;> first | exact h | cases h
   · rw [y] at h; split at h <;> first | exact h | cases h
   · unfold New; rw [x, y, ite_eq_left rfl, ite_eq_left rfl]
@@ -421,8 +421,8 @@ theorem host_terminal_agree {S : Bool} {p : event.PayloadId} (T : Twin n A o g l
       rw [two] at h
       unfold SwitchReady.marking at h
       split at h
-      · obtain ⟨y, was, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl ⟨y, was, rfl⟩
-      · exact .inl ⟨z, h, rfl⟩) (calm := fun q _ idle => .inr (by
+      · obtain ⟨y, was, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl ⟨y, was, rfl, rfl⟩
+      · exact .inl ⟨z, h, rfl, rfl⟩) (calm := fun q _ idle => .inr (by
       obtain ⟨y, h, zero⟩ := idle
       rw [two]; unfold SwitchReady.marking
       split

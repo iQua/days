@@ -52,8 +52,8 @@ position under any appended stage suffix.
   [prepare](../../../src/scenario/compile.rs) checks uniqueness.
   [Decoding](Key.lean) requires every RoCE reference in the explicit,
   set and collective declarations to address the recorded table.
-  A fixed-route manifest can represent neither TCP SACK, Swift PLB nor
-  NSCC. Decoding into that manifest therefore requires all three off for
+  A fixed-route manifest can represent neither TCP SACK, Swift PLB, NSCC
+  nor Falcon. Decoding into that manifest therefore requires all four off for
   each referenced declaration. The table may have duplicates and the declarations may be unordered.
   The separate [intern theorem](RankTable.lean) needs room for one more
   element only when adding a new key.

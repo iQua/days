@@ -17,7 +17,7 @@ namespace DispatchProof.Edges
 open Aeneas Aeneas.Std Result RustTime
 open Sizes DaysExecutor
 open HostArm
-open SwitchArm (edgeOf factsOf original_data original_eq_of_not_data)
+open SwitchArm (edgeOf factsOf falconPacket original_data original_eq_of_not_data)
 
 /-- The next packet ends at an edge. -/
 theorem _root_.DispatchProof.HostArm.Edge.next {mtu total n bytes : Nat} (edge : Edge mtu total n) (value : bytes = min mtu (total - n)) :
@@ -665,12 +665,12 @@ A packet that starts at an edge has at least this size. -/
 def _root_.DispatchProof.HostArm.Transport.least : Transport → Nat
   | .constant size _ => size.val
   | .tcp .. => 1
-  | .roce _ mtu total | .swift _ mtu total .. => Sizes.least total.val mtu.val
+  | .roce _ mtu total | .swift _ mtu total .. | .falcon _ mtu total => Sizes.least total.val mtu.val
   | .hpcc _ mtu wire total => Sizes.least total.val mtu.val + wire.val
 
 /-- `grid` read from the fixed part. -/
 def _root_.DispatchProof.HostArm.Transport.grid : Transport → Option (Nat × Nat)
-  | .roce _ mtu total | .hpcc _ mtu _ total | .swift _ mtu total .. => some (mtu.val, total.val)
+  | .roce _ mtu total | .hpcc _ mtu _ total | .swift _ mtu total .. | .falcon _ mtu total => some (mtu.val, total.val)
   | _ => none
 
 theorem grid_fixed (g : image.FlowGeneratorState) : HostArm.grid g = (fixedOf g).2.grid := by
@@ -699,6 +699,7 @@ structure Made (fixed : Transport) (made : image.PacketDescriptor) : Prop where
   /-- Only a Swift sender makes packets of Swift. -/
   dated : SwitchArm.dated made.kind = true → ∃ timer mtu total least most scale, fixed = .swift timer mtu total least most scale
   attempt : ∀ n, edgeOf made = some n → fixed.Attempt made.size_bytes.val n
+  falcon : falconPacket made.kind = fixed.isFalcon
 
 theorem constant_new {node : event.NodeId} {nodes stop seq seq' at' : U64} {parent : event.Event}
     {packet made : image.PacketDescriptor} {g g' : image.FlowGeneratorState}
@@ -706,7 +707,7 @@ theorem constant_new {node : event.NodeId} {nodes stop seq seq' at' : U64} {pare
     Made (fixedOf g).2 made := by
   obtain ⟨_, c, is, size, kind⟩ := Sizes.constant run
   refine ⟨by rw [kind]; rfl, ?_, by simp [edgeOf, kind], fun all lead fixed => ?_, by simp [SwitchArm.dated, kind],
-    by simp [edgeOf, kind]⟩
+    by simp [edgeOf, kind], by simp [fixedOf, kind, is, Transport.isFalcon, falconPacket]⟩
   · simp [fixedOf, is, Transport.least, size]
   · simp only [fixedOf, is] at fixed
     cases fixed
@@ -722,7 +723,7 @@ theorem roce_new {c : scalar.host.pair.Context} {g g' : image.FlowGeneratorState
   have edge : (roce r).edge e.psn.val := start ▸ whole.next
   rw [← built]
   refine ⟨rfl, edge.least (start ▸ inside) size, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩, fun _ _ is => (nomatch is), nofun,
-    fun n ends token mtu total is => by cases ends; cases is; exact ⟨e.psn.val, start ▸ inside, rfl, size⟩⟩
+    fun n ends token mtu total is => by cases ends; cases is; exact ⟨e.psn.val, start ▸ inside, rfl, size⟩, rfl⟩
   cases ends; cases grid
   exact edge.next size
 
@@ -747,7 +748,7 @@ theorem selective_new {c : scalar.host.pair.Context} {g g' : image.FlowGenerator
   have built := Completion.same built
   rw [← built]
   refine ⟨rfl, edge.least (at' ▸ inside ord chosen) size, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩, fun _ _ is => (nomatch is), nofun,
-    fun n ends token mtu total is => by cases ends; cases is; exact ⟨e.psn.val, at' ▸ inside ord chosen, rfl, size⟩⟩
+    fun n ends token mtu total is => by cases ends; cases is; exact ⟨e.psn.val, at' ▸ inside ord chosen, rfl, size⟩, rfl⟩
   cases ends; cases grid
   exact edge.next size
 
@@ -781,13 +782,16 @@ theorem hpcc_new {g : image.FlowGeneratorState} {q : hpcc.HpccGenerator} {next s
   obtain ⟨kind, bytes, other, ends'⟩ := all _ built _ rfl
   have edge : (hpcc q).edge q.next_psn.val := whole.next
   refine ⟨kind, ?_, fun n ends => ⟨fun mtu total grid => ?_, fun _ _ _ is => nomatch is⟩, fun _ _ is => (nomatch is), fun is => (nomatch other.symm.trans is),
-    fun _ _ _ _ _ is => nomatch is⟩
+    (fun _ _ _ _ _ is => nomatch is), ?_⟩
   · rw [bytes, wire]
     exact Nat.add_le_add_right (edge.least inside size) _
   · rw [ends'] at ends
     cases ends; cases grid
     rw [start]
     exact edge.next size
+  · change falconPacket made.kind = false
+    unfold edgeOf at ends'
+    split at ends' <;> simp_all [falconPacket]
 
 theorem swift_new {g g' : image.FlowGeneratorState} {q q' : image.SwiftGenerator}
     {next sourced next' sourced' count : U64} {node : event.NodeId} {parent : event.Event} {flow : event.FlowId}
@@ -795,14 +799,14 @@ theorem swift_new {g g' : image.FlowGeneratorState} {q q' : image.SwiftGenerator
     (run : scalar.swift.frame g q next sourced node count parent flow = ok (.Ok (made, timer), g', q', next', sourced'))
     (whole : (swift q).Whole) (inside : q.next_psn.val < q.total_bytes.val) : Made (swift q).fixed made := by
   obtain ⟨size, header, kind⟩ := Sizes.swift_frame run
-  exact ⟨by rw [kind]; rfl, whole.next.least inside size, by simp [edgeOf, kind], fun _ _ is => (nomatch is), fun _ => ⟨_, _, _, _, _, _, rfl⟩, fun _ _ _ _ _ is => nomatch is⟩
+  exact ⟨by rw [kind]; rfl, whole.next.least inside size, by simp [edgeOf, kind], fun _ _ is => (nomatch is), fun _ => ⟨_, _, _, _, _, _, rfl⟩, (fun _ _ _ _ _ is => nomatch is), by rw [kind]; rfl⟩
 
 /-- A segment carries at least one byte (`Sizes.Full`), and ends within its flow. -/
 theorem tcp_new {dctcp : Bool} {mss total : U64} {made : image.PacketDescriptor} {header : image.TcpDataHeader}
     (kind : made.kind = .TcpData header) (full : 1 ≤ made.size_bytes.val)
     (within : header.sequence.val + made.size_bytes.val ≤ total.val) : Made (.tcp dctcp mss total) made := by
   refine ⟨by rw [kind]; rfl, full, fun n ends => ⟨fun _ _ grid => (nomatch grid), fun _ _ _ is => ?_⟩, fun _ _ is => (nomatch is), by simp [SwitchArm.dated, kind],
-    fun _ _ _ _ _ is => nomatch is⟩
+    (fun _ _ _ _ _ is => nomatch is), by rw [kind]; rfl⟩
   simp only [edgeOf, kind, Option.some.injEq] at ends
   cases is
   exact ends ▸ within
@@ -848,11 +852,20 @@ theorem ReplySize.le {base size : U64} (sizeOf : ReplySize base size) : base.val
   rw [eq]
   exact Nat.le_add_right ..
 
+/-- A receiver can still owe an ACK for data received before the cut.
+    No data need still be resident when the deadline arrives. -/
+def AckOwed (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
+  ∃ s ∈ net.host_states.val, ∃ r, (flow, r) ∈ (receiversOf s).falcon ∧
+    ∃ d ∈ r.ack_due_ns, d.val ≤ net.stop_time_ns.val
+
+def Answerable (net : image.SimulationImage) (g : image.FlowGeneratorState) : Prop :=
+  ¬Idle g ∨ (fixedOf g).2.isFalcon = true ∧ AckOwed net g.flow
+
 /-- **What the maker of a new packet owes**, for the validator's channel check. Data
     comes from a sender that was not done when the run began, and has at least the
     size of its least packet. A packet of a constant source has the size of the source.
     The timer of a compute stage is a source of 0 bytes. A reply has its receiver's base size plus any SACK options, and answers data
-    of such a sender or data of the image. A reply with an edge is one of Go-back-N or
+    of such a sender, data of the image, or data still owed an ACK. A reply with an edge is one of Go-back-N or
     HPCC, and its flow has no selective records. An NSCC ACK has a selective receiver. A stage message is for a stage of a
     collective. No handler makes a timer token. -/
 def Fits (net : image.SimulationImage) (t : SwitchArm.Facts) : Prop :=
@@ -861,8 +874,10 @@ def Fits (net : image.SimulationImage) (t : SwitchArm.Facts) : Prop :=
     g.flow = t.flow ∧ ¬Idle g ∧ P g
   match t.kind with
   | .data => sends fun g => (fixedOf g).2.least ≤ t.size.val ∧ (∀ size lead, (fixedOf g).2 = .constant size lead → 0 < size.val → t.size = size) ∧
-      ∀ n, t.edge = some n → (fixedOf g).2.Attempt t.size.val n
-  | .feedback => (sends (fun _ => True) ∨ ∃ q ∈ net.initial_packets.val, q.flow = t.flow ∧ forward q.kind = true) ∧
+      (∀ n, t.edge = some n → (fixedOf g).2.Attempt t.size.val n) ∧ (fixedOf g).2.isFalcon = t.falcon
+  | .feedback => ((∃ s ∈ net.host_states.val, ∃ g ∈ s.generators.val,
+      g.flow = t.flow ∧ Answerable net g ∧ (fixedOf g).2.isFalcon = t.falcon) ∨
+      ∃ q ∈ net.initial_packets.val, q.flow = t.flow ∧ forward q.kind = true ∧ falconPacket q.kind = t.falcon) ∧
       (∃ s ∈ net.host_states.val, ∃ base : U64, (t.flow, base) ∈ replies (receiversOf s) s.roce_selective ∧ ReplySize base t.size) ∧
       (∀ n, t.edge = some n → Cumulative net t.flow) ∧ (t.nscc = true → SelectiveReply net t.flow)
   | .stageNotify => Noticed net t.flow
@@ -963,7 +978,7 @@ theorem fits_data {net : image.SimulationImage} {x : Completion.Rust} (still : S
     cases kind : g₀.kind <;> simp only [kind, reduceCtorEq] at fixed
     exact ⟨_, rfl⟩
   · simp only [factsOf, new.kind]
-    exact ⟨s, inS, g₀, inG, own, fun idle => busy (rest idle), by rw [eq]; exact ⟨new.size, fun _ _ is _ => new.whole _ _ is, new.attempt⟩⟩
+    exact ⟨s, inS, g₀, inG, own, fun idle => busy (rest idle), by rw [eq]; exact ⟨new.size, fun _ _ is _ => new.whole _ _ is, new.attempt, new.falcon.symm⟩⟩
 
 /-- A receiver of a state has the flow and the reply size that it had in the image. -/
 theorem receiver {net : image.SimulationImage} {x : Completion.Rust} (still : Still net x) {slot : Nat} {o : Others}
@@ -1058,7 +1073,7 @@ theorem attempts {net : image.SimulationImage} (single : Single net)
       exact this _ _ _ roce
     · have sends := fits.2.2
       simp only [data] at sends
-      obtain ⟨s', inS', g', inG', own, _, _, _, attempt⟩ := sends
+      obtain ⟨s', inS', g', inG', own, _, _, _, attempt, _⟩ := sends
       obtain rfl := single s' inS' g' inG' s inS g inG (own.trans flow.symm)
       exact attempt _ ends _ _ _ roce
   obtain rfl := Nat.add_right_cancel eq
@@ -1075,6 +1090,7 @@ theorem fits_forward_reply {net : image.SimulationImage} {x : Completion.Rust} (
     (cause : SwitchArm.Given net data ∨ Fits net data)
     (kind : data.kind = .data) (reply : kindOf made.kind = .feedback) (flow : made.flow = data.flow)
     (swift : SwitchArm.dated made.kind = true → data.dated = true)
+    (tag : falconPacket made.kind = data.falcon)
     (size : (made.flow, base) ∈ replies o.receivers o.selective) (enough : ReplySize base made.size_bytes)
     (ack : nsccAck true made.kind = true → selectiveRow o.selective made.flow base)
     (ends : ∀ n, edgeOf made = some n → Edged net made.flow n)
@@ -1098,11 +1114,12 @@ theorem fits_forward_reply {net : image.SimulationImage} {x : Completion.Rust} (
     exact ack is
   rcases cause with ⟨⟨q, own, rfl⟩, _⟩ | fits
   · rw [SwitchArm.Facts.original_flow] at flow
-    exact .inr ⟨q, own, flow.symm, (original_data net q).mp kind⟩
+    exact .inr ⟨q, own, flow.symm, (original_data net q).mp kind, by
+      rw [tag]; unfold SwitchArm.Facts.original; split <;> rfl⟩
   · have := fits.2.2
     simp only [kind] at this
-    obtain ⟨h, inH, g, inG, own, busy, _⟩ := this
-    exact .inl ⟨h, inH, g, inG, own.trans flow.symm, busy, trivial⟩
+    obtain ⟨h, inH, g, inG, own, busy, _, _, _, sender⟩ := this
+    exact .inl ⟨h, inH, g, inG, own.trans flow.symm, .inl busy, sender.trans tag.symm⟩
 
 /-- **A reply fits**, if the data that it answers fits or is a packet of the image. -/
 theorem fits_reply {net : image.SimulationImage} {x : Completion.Rust} (still : Still net x) {slot : Nat} {o : Others}
@@ -1110,11 +1127,12 @@ theorem fits_reply {net : image.SimulationImage} {x : Completion.Rust} (still : 
     (cause : SwitchArm.Given net (factsOf data) ∨ Fits net (factsOf data))
     (kind : kindOf data.kind = .data) (reply : kindOf made.kind = .feedback) (flow : made.flow = data.flow)
     (swift : SwitchArm.dated made.kind = true → SwitchArm.dated data.kind = true)
+    (tag : falconPacket made.kind = falconPacket data.kind)
     (size : (made.flow, made.size_bytes) ∈ replies o.receivers o.selective)
     (ack : nsccAck true made.kind = true → selectiveRow o.selective made.flow made.size_bytes)
     (ends : ∀ n, edgeOf made = some n → Edged net made.flow n)
     (plain : ∀ n, edgeOf made = some n → Cumulative net made.flow) : Fits net (factsOf made) :=
-  fits_forward_reply still host cause kind reply flow swift size (.base _) ack ends plain
+  fits_forward_reply still host cause kind reply flow swift tag size (.base _) ack ends plain
 
 /-! ## Feedback with a cumulative acknowledgment -/
 

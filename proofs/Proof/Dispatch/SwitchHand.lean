@@ -67,8 +67,8 @@ private theorem launch_link {HPCC : Bool} {x y : Rust} {node : image.NodeDescrip
   | false => exact ⟨link, HostArm.link_found look, DispatchProof.Route.same_node differ⟩
 
 /-- The table of an LP is written in place, and the image stays. -/
-private theorem live_image {x : Rust} {n : image.NodeDescriptor} {r back}
-    (run : scalar.sack.TransitionState.live_sack x n = ok (r, back)) : ∀ t, (back t).image = x.image := by
+private theorem live_image {bit : Bool} {x : Rust} {n : image.NodeDescriptor} {r back}
+    (run : scalar.sack.TransitionState.live_sack x n bit = ok (r, back)) : ∀ t, (back t).image = x.image := by
   unfold scalar.sack.TransitionState.live_sack at run
   obtain ⟨slot, _, run⟩ := bound run
   cases slot with
@@ -80,10 +80,10 @@ private theorem live_image {x : Rust} {n : image.NodeDescriptor} {r back}
     cases o with
     | none => obtain ⟨_, _, run⟩ := bound run; cases same run; exact fun _ => rfl
     | some p =>
-    obtain ⟨⟨o, put⟩, _, run⟩ := bound run
-    cases o with
-    | none => obtain ⟨_, _, run⟩ := bound run; cases same run; exact fun _ => rfl
-    | some t => cases same run; exact fun _ => rfl
+    split at run <;> obtain ⟨⟨o, put⟩, _, run⟩ := bound run <;> cases o
+    all_goals first
+      | (cases same run; exact fun _ => rfl)
+      | (obtain ⟨_, _, run⟩ := bound run; cases same run; exact fun _ => rfl)
   · obtain ⟨⟨s, put⟩, _, run⟩ := bound run
     obtain ⟨⟨q, putQ⟩, _, run⟩ := bound run
     obtain ⟨egress, scheduler, capacity, mark, control, waiting, serving, wake⟩ := q
@@ -111,6 +111,7 @@ theorem forwards_image {TRIM : Bool} {x w : Rust} {node : image.NodeDescriptor} 
   | Err e => rw [← (Prod.mk.inj (same pass)).2]
   | Ok t =>
   dsimp only at pass
+  obtain ⟨_, _, pass⟩ := bound pass
   obtain ⟨⟨r, z⟩, take, pass⟩ := bound pass
   have first : z.image = x.image := by
     unfold scalar.sack.TransitionState.take_sack at take
@@ -133,7 +134,7 @@ theorem forwards_image {TRIM : Bool} {x w : Rust} {node : image.NodeDescriptor} 
   kept pass
   obtain ⟨⟨r, u⟩, put, pass⟩ := bound pass
   have second : u.image = z.image := by
-    unfold scalar.sack.TransitionState.put_sack at put
+    simp only [scalar.sack.TransitionState.put_sack, image.SackReply.is_bitmap, bind_ok] at put
     obtain ⟨⟨r', back⟩, live, put⟩ := bound put
     have keep := live_image live
     cases r' with
@@ -172,7 +173,7 @@ theorem left_over {HPCC TRIM : Bool} {x w v : Rust} {node : image.NodeDescriptor
         (recordIn (recordsOf q.pfc) packet.id.val) ∧
       (left = none → (if HPCC then intOf q.pfc else none) = none) ∧
       (TRIM = true → carries packet.kind = true → ∃ n ∈ x.image.nodes.val, n.id = t ∧
-        ∃ r, replyIn (optionsOf q.pfc) packet.id.val = some r ∧ (HostArm.held v (descriptor n) packet.id.val).2 = some r) := by
+        ∃ r, replyIn (optionsOf q.pfc) packet.id.val = some r ∧ (HostArm.held v (descriptor n) packet.id.val).read (HostArm.SackTable.tagged r) = some r) := by
   by_cases sends : TRIM = true ∧ carries packet.kind = true ∧ ∃ t, target = .Ok t
   swap
   · have still : w = x := by
@@ -215,7 +216,7 @@ theorem left_over {HPCC TRIM : Bool} {x w v : Rust} {node : image.NodeDescriptor
     rw [home] at mine
     obtain rfl := Option.some.inj (found.symm.trans mine)
     simpa [row, lone] using gone
-  have here : ∀ p, HostArm.held x (descriptor node) p = (recordIn (recordsOf q.pfc) p, replyIn (optionsOf q.pfc) p) := by
+  have here : ∀ p, HostArm.held x (descriptor node) p = SideRecords.port (recordIn (recordsOf q.pfc) p) (replyIn (optionsOf q.pfc) p) := by
     intro p
     have kind : (descriptor node).kind = .switch := by simp only [descriptor, switch]; rfl
     have slot : (descriptor node).stateSlot = port.state_slot.val := home.symm
@@ -251,17 +252,17 @@ theorem left_over {HPCC TRIM : Bool} {x w v : Rust} {node : image.NodeDescriptor
     have first : (HostArm.held { x with hosts := hz, switch_states := sz } m p).1 = (HostArm.held x m p).1 := by
       rcases src.others m p with old | ⟨rfl, kind, slot⟩
       · rw [old]
-      · rw [held_at _ kind slot, held_at _ kind slot, src.now]
+      · rw [held_at _ kind slot, held_at _ kind slot, src.telemetry]
     refine Eq.trans ?_ first
     rcases dst.others m p with old | ⟨rfl, kind, slot⟩
     · rw [old]
-    · rw [held_at _ kind slot, held_at _ kind slot, dst.now]
+    · rw [held_at _ kind slot, held_at _ kind slot, dst.telemetry]
   have same' : recordIn (recordsOf q'.pfc) packet.id.val = recordIn (recordsOf q.pfc) packet.id.val := by
     have now := records (descriptor node) packet.id.val
     have kind : (descriptor node).kind = .switch := by simp only [descriptor, switch]; rfl
     have slot : (descriptor node).stateSlot = port.state_slot.val := home.symm
     rw [here] at now
-    simpa only [HostArm.held, kind, slot, read', Option.bind_some, lone', List.head?_cons] using now
+    simpa only [HostArm.held, kind, slot, read', Option.bind_some, lone', List.head?_cons, SideRecords.port] using now
   have ints' : (if HPCC then intOf q'.pfc else none).map bared = (if HPCC then intOf q.pfc else none).map bared := by
     cases HPCC <;> [rfl; exact ints]
   obtain ⟨hv, sv, rfl, form''⟩ := D.fields
@@ -284,6 +285,7 @@ theorem left_over {HPCC TRIM : Bool} {x w v : Rust} {node : image.NodeDescriptor
   · have := quiet no
     rw [this] at ints'
     exact Option.map_eq_none_iff.mp ints'.symm
-  · exact ⟨n, mem, aim, r, by have := src.was; rwa [here] at this, by rw [replies, dst.now]⟩
+  · exact ⟨n, mem, aim, r, by have := src.was; rwa [here, SideRecords.read_port] at this,
+      by rw [replies, dst.now]⟩
 
 end DispatchProof.SwitchReady

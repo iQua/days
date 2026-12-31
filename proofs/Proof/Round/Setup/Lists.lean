@@ -151,8 +151,16 @@ def hostTokens (h : image.HostState) (q : PacketId) : Prop :=
   (∃ g ∈ h.generators.val, DispatchProof.Start.tokenOf g = some q) ∨ ∃ s, h.swift_receivers = some s ∧ ∃ r ∈ s.receivers.val, r.drain_timer_payload = q
 
 /-- LP `k` is a host that names the timer packet `q`. -/
-def TokenAt (im : image.SimulationImage) (k : Nat) (q : PacketId) : Prop :=
+def HostTokenAt (im : image.SimulationImage) (k : Nat) (q : PacketId) : Prop :=
   ∃ n h, im.nodes.val[k]? = some n ∧ n.kind = .Host ∧ im.host_states.val[n.state_slot.val]? = some h ∧ hostTokens h q
+
+/-- The second scan asks for the ACK timer at the target of the flow at index `i`. -/
+def AckAt (im : image.SimulationImage) (i k : Nat) (q : PacketId) : Prop :=
+  ∃ f, im.flows.val[i]? = some f ∧ (UScalar.cast .Usize f.target).val = k ∧
+    cpu.start.ack_token im (UScalar.cast .Usize f.target) f.id = ok (some q)
+
+def TokenAt (im : image.SimulationImage) (k : Nat) (q : PacketId) : Prop :=
+  HostTokenAt im k q ∨ im.has_falcon = ok true ∧ ∃ i, AckAt im i k q
 
 /-- The map got the names `N` for place `k`. A name that was there may have moved. -/
 private structure Adds (k : Usize) (N : PacketId → Prop) (a b : Tokens) : Prop where
@@ -232,12 +240,76 @@ private theorem drain_run {rs : Slice image.SwiftReceiverState} {k : Usize} {b :
     have one := adds_one keyed put
     exact (one.trans (ih _ (by omega) rfl one.keyed run)).congr fun q => by rw [rest]; simp [eq_comm]
 
+private theorem ack_run (on : im.has_falcon = ok true) (n : Nat) : ∀ {a : Tokens} {i : Usize},
+    im.flows.val.length - i.val = n → Keyed a.entries →
+    (∀ q (j : Usize), (q, j) ∈ a.entries → TokenAt im j.val q) →
+    (∀ k q, HostTokenAt im k q → ∃ j, (q, j) ∈ a.entries) →
+    (∀ m k q, m < i.val → AckAt im m k q → ∃ j, (q, j) ∈ a.entries) →
+    cpu.start.ack_tokens_loop im a i = ok toks →
+    Keyed toks.entries ∧ (∀ q (j : Usize), (q, j) ∈ toks.entries → TokenAt im j.val q) ∧
+      ∀ k q, TokenAt im k q → ∃ j, (q, j) ∈ toks.entries := by
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro a i left keyed sound base there run
+    rw [cpu.start.ack_tokens_loop] at run
+    split at run
+    swap
+    · rename_i done
+      cases same run
+      have gone : im.flows.val.length ≤ i.val := by simpa using done
+      refine ⟨keyed, sound, fun k q T => ?_⟩
+      rcases T with h | ⟨_, m, h⟩
+      · exact base k q h
+      refine there m k q ?_ h
+      obtain ⟨f, at', _⟩ := h
+      have := (List.getElem?_eq_some_iff.mp at').1
+      omega
+    obtain ⟨f, read, run⟩ := bound run
+    obtain ⟨slot, cast, run⟩ := bound run
+    cases same cast
+    obtain ⟨o, token, run⟩ := bound run
+    obtain ⟨b, put, run⟩ := bound run
+    obtain ⟨j, step, run⟩ := bound run
+    have step := next step
+    have here := vec_at read
+    have low := (List.getElem?_eq_some_iff.mp here).1
+    have one : Adds (UScalar.cast .Usize f.target) (fun q => o = some q) a b := by
+      cases o with
+      | none => cases same put; exact (Adds.refl keyed).congr fun q => by simp
+      | some x =>
+        obtain ⟨⟨_, b'⟩, put, eq⟩ := bound put
+        cases same eq
+        exact (adds_one keyed put).congr fun q => by simp [eq_comm]
+    refine ih _ (by omega) rfl one.keyed (fun q x mem => ?_) (fun k q h => ?_) (fun m k q less h => ?_) run
+    · rcases one.sound q x mem with old | ⟨rfl, eq⟩
+      · exact sound q x old
+      subst o
+      exact .inr ⟨on, i.val, f, here, rfl, token⟩
+    · obtain ⟨x, mem⟩ := base k q h
+      exact one.still q x mem
+    · by_cases eq : m = i.val
+      · subst m
+        obtain ⟨g, get, _, ack⟩ := h
+        cases here.symm.trans get
+        exact one.there q (same (token.symm.trans ack))
+      obtain ⟨x, mem⟩ := there m k q (by omega) h
+      exact one.still q x mem
+
+private def scanned (im : image.SimulationImage) (t : Tokens) :=
+  (im.stop_time_ns, im.nodes, im.host_states, im.switch_states, im.flows, im.initial_packets,
+    im.links, im.channels, im.initial_events, im.seed, im.stage_joins, im.seeded_all_to_alls,
+    im.stage_streams, im.spray, t)
+
 /-- **The map of the timer packets** has exactly those that a host names, each with the place of such a host. -/
 theorem tokens_run (run : cpu.start.queue_pair_tokens im = ok toks) :
     Keyed toks.entries ∧ (∀ q (j : Usize), (q, j) ∈ toks.entries → TokenAt im j.val q) ∧ ∀ k q, TokenAt im k q → ∃ j, (q, j) ∈ toks.entries := by
-  have loop : ∀ (n : Nat) {a : Tokens} {i : Usize}, im.nodes.val.length - i.val = n → Keyed a.entries → (∀ q (j : Usize), (q, j) ∈ a.entries → TokenAt im j.val q) →
-      (∀ k q, k < i.val → TokenAt im k q → ∃ j, (q, j) ∈ a.entries) → cpu.start.queue_pair_tokens_loop im a i = ok toks →
-      Keyed toks.entries ∧ (∀ q (j : Usize), (q, j) ∈ toks.entries → TokenAt im j.val q) ∧ ∀ k q, TokenAt im k q → ∃ j, (q, j) ∈ toks.entries := by
+  unfold cpu.start.queue_pair_tokens at run
+  obtain ⟨a, new, run⟩ := bound run
+  cases same new
+  obtain ⟨res, scan, run⟩ := bound run
+  have loop : ∀ (n : Nat) {a : Tokens} {i : Usize}, im.nodes.val.length - i.val = n → Keyed a.entries → (∀ q (j : Usize), (q, j) ∈ a.entries → HostTokenAt im j.val q) →
+      (∀ k q, k < i.val → HostTokenAt im k q → ∃ j, (q, j) ∈ a.entries) → cpu.start.queue_pair_tokens_loop im a i = ok res →
+      ∃ toks : Tokens, res = scanned im toks ∧ Keyed toks.entries ∧ (∀ q (j : Usize), (q, j) ∈ toks.entries → HostTokenAt im j.val q) ∧ ∀ k q, HostTokenAt im k q → ∃ j, (q, j) ∈ toks.entries := by
     intro n
     induction n using Nat.strongRecOn with
     | _ n ih =>
@@ -246,9 +318,9 @@ theorem tokens_run (run : cpu.start.queue_pair_tokens im = ok toks) :
       split at run
       swap
       · rename_i done
-        cases same run
+        have eq := same run
         have gone : im.nodes.val.length ≤ i.val := by simpa using done
-        refine ⟨keyed, sound, fun k q T => there k q ?_ T⟩
+        refine ⟨a, eq.symm, keyed, sound, fun k q T => there k q ?_ T⟩
         obtain ⟨n, h, at', _⟩ := T
         have := (List.getElem?_eq_some_iff.mp at').1
         omega
@@ -296,10 +368,19 @@ theorem tokens_run (run : cpu.start.queue_pair_tokens im = ok toks) :
           exact one.there q ⟨kind, h, seat, names⟩
         · obtain ⟨j, mem⟩ := there k q (by omega) T
           exact one.still q j mem
-  unfold cpu.start.queue_pair_tokens at run
-  obtain ⟨a, new, run⟩ := bound run
-  cases same new
-  exact loop _ rfl (by simp [Keyed]) (by simp) (by simp) run
+  obtain ⟨t, rfl, keyed, names, there⟩ := loop _ rfl (by simp [Keyed]) (by simp) (by simp) scan
+  obtain ⟨has, test, run⟩ := bound run
+  change im.has_falcon = ok has at test
+  cases has with
+  | false =>
+    cases same run
+    refine ⟨keyed, fun q j mem => .inl (names q j mem), fun k q T => ?_⟩
+    rcases T with host | ⟨on, _⟩
+    · exact there k q host
+    · cases same (test.symm.trans on)
+  | true =>
+    exact ack_run (toks := toks) (a := t) (i := 0#usize) test _ rfl keyed
+      (fun q j mem => .inl (names q j mem)) there (by simp) run
 
 /-! ## All packets -/
 

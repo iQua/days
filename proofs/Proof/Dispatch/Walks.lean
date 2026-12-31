@@ -67,7 +67,7 @@ structure Walks {T : Type} (n : Notebook T) (last : T) (net : RustTime.image.Sim
   fans : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ¬Idle g → fanned net g.flow = true →
     Fanned n last net g.flow true false (fixedOf g).2.least
   answers : ∀ s ∈ net.host_states.val, ∀ row ∈ Edges.replies (receiversOf s) s.roce_selective,
-    ((∃ h ∈ net.host_states.val, ∃ g ∈ h.generators.val, g.flow = row.1 ∧ ¬Idle g) ∨
+    ((∃ h ∈ net.host_states.val, ∃ g ∈ h.generators.val, g.flow = row.1 ∧ Edges.Answerable net g) ∨
       ∃ q ∈ net.initial_packets.val, q.flow = row.1 ∧ forward q.kind = true) →
     if fanned net row.1 then Fanned n last net row.1 false false row.2.val
     else Walked n last net none row.1 false false row.2.val
@@ -329,8 +329,9 @@ theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage 
     · rename_i kind
       obtain ⟨cause, ⟨s, inS, base, row, reply⟩, _⟩ := fits
       have back : forward p.kind = false := by rw [← data]; simp [kind]
-      have walked := walks.answers s inS _ row (cause.imp_left fun ⟨h, inH, g, inG, own, busy, _⟩ =>
-        ⟨h, inH, g, inG, own, busy⟩)
+      have walked := walks.answers s inS _ row (cause.imp
+        (fun ⟨h, inH, g, inG, own, busy, _⟩ => ⟨h, inH, g, inG, own, busy⟩)
+        (fun ⟨q, mem, own, data, _⟩ => ⟨q, mem, own, data⟩))
       dsimp only at walked
       rw [flow] at walked
       cases on : fanned net p.flow with

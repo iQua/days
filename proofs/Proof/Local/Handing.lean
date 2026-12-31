@@ -14,7 +14,7 @@ open Aeneas Aeneas.Std Result RustTime DispatchProof
 open DispatchProof.Completion (bound same)
 open StoreProof (specOf storeView shippedStore)
 open DispatchProof.SwitchArm (packets)
-open DispatchProof.HostArm.SackTable (carries Pass)
+open DispatchProof.HostArm.SackTable (carries bitmap Pass)
 
 variable {n : Node} {x y z : State} {parent : event.Event} {before mid c : alloc.vec.Vec event.Event}
 
@@ -112,7 +112,8 @@ structure Moves (n : Node) (e : event.Event) (z y : State) (row : image.SackRepl
   listed : t ∈ y.image.nodes.val
   target : t.id = e.target
   found : scalar.TransitionState.node z₁ e.target = ok (.Ok t)
-  take : scalar.sack.TransitionState.take_sack z n e.payload = ok (.Ok row, z₁)
+  take : ∀ x, packets y e.payload.val = some x →
+    scalar.sack.TransitionState.take_sack z n e.payload (bitmap x.descriptor.kind) = ok (.Ok row, z₁)
   put : scalar.sack.TransitionState.put_sack z₁ t e.payload row = ok (.Ok (), y)
 
 /-- **What a start at `n` did with SACK blocks**, where `c` are the events after it and `before` those before it. `z` is the serial state without
@@ -136,13 +137,17 @@ theorem Handing.after (a : Adds n parent y before mid) (H : Handing n parent mid
   exact ⟨e, List.mem_append_right _ mem, kind, bears, fun e' mem k b => (List.mem_append.mp mem).elim (fun h => ((no e' h).2 k b).elim) fun h => sole e' h k b, moves⟩
 
 /-- The three steps of a handover in the serial engine. -/
-theorem forwarded {next : event.NodeId} {id : event.PayloadId} (whole : z.local_node = none)
-    (run : scalar.sack.TransitionState.forward_sack z n (.Ok next) id = ok (.Ok (), y)) :
-    ∃ row z₁ t, scalar.sack.TransitionState.take_sack z n id = ok (.Ok row, z₁) ∧ scalar.TransitionState.node z₁ next = ok (.Ok t) ∧
-      scalar.sack.TransitionState.put_sack z₁ t id row = ok (.Ok (), y) := by
+theorem forwarded {next : event.NodeId} {packet : Packet} (whole : z.local_node = none)
+    (run : scalar.sack.TransitionState.forward_sack z n (.Ok next) packet = ok (.Ok (), y)) :
+    ∃ row z₁ t, scalar.sack.TransitionState.take_sack z n packet.id (bitmap packet.kind) = ok (.Ok row, z₁) ∧ scalar.TransitionState.node z₁ next = ok (.Ok t) ∧
+      scalar.sack.TransitionState.put_sack z₁ t packet.id row = ok (.Ok (), y) := by
   unfold scalar.sack.TransitionState.forward_sack at run
   rw [whole] at run
   simp only [core.option.Option.is_none, Option.isNone_none, if_true] at run
+  obtain ⟨bit, read, run⟩ := bound run
+  have is : bit = bitmap packet.kind := by
+    cases k : packet.kind <;> rw [k] at read <;> exact (same read).symm
+  subst bit
   obtain ⟨⟨r, x₁⟩, take, run⟩ := bound run
   cases r with
   | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
@@ -164,13 +169,18 @@ theorem forwarded {next : event.NodeId} {id : event.PayloadId} (whole : z.local_
   exact ⟨row, x₁, t, take, look, place⟩
 
 theorem Handing.handed (whole : z.local_node = .none) (H : Handing n parent before c z y) : HandedOver n z y := by
-  obtain ⟨_, _, _, ⟨eq, _⟩ | ⟨e, _, _, _, _, row, z₁, t, M⟩⟩ := H
+  obtain ⟨_, _, _, ⟨eq, _⟩ | ⟨e, _, _, ⟨x, here, has⟩, _, row, z₁, t, M⟩⟩ := H
   · exact eq ▸ .none n z
-  refine ⟨.Ok e.target, ⟨e.payload, 0#u64, 0#u64, false, .TcpSackAck ⟨0#u64, 0#u64, 0#u8⟩⟩, ?_⟩
-  simp only [Pass, carries, if_true]
+  refine ⟨.Ok e.target, { x.descriptor with id := e.payload }, ?_⟩
+  have take := M.take x here
+  simp only [Pass, has, ite_true]
   unfold scalar.sack.TransitionState.forward_sack
   rw [whole]
-  simp only [core.option.Option.is_none, Option.isNone_none, if_true, M.take, bind_ok, uncurry, core.result.Result.Insts.CoreOpsTry.branch, M.found, M.put]
+  cases k : x.descriptor.kind <;> rw [k] at has take <;> try cases has
+  all_goals
+    simp only [core.option.Option.is_none, Option.isNone_none, ite_true, bitmap, bind_ok, uncurry,
+      core.result.Result.Insts.CoreOpsTry.branch] at take ⊢
+    simp only [take, bind_ok, uncurry, core.result.Result.Insts.CoreOpsTry.branch, M.found, M.put]
 
 /-- **A packet leaves, and its blocks go with it.** `there`: the stored packet is the one that leaves. -/
 theorem Handing.sent {payload : event.PayloadId} {d a seq last : U64} {target : core.result.Result event.NodeId scalar.ExecutionError} {packet : Packet}
@@ -203,6 +213,7 @@ theorem Handing.sent {payload : event.PayloadId} {d a seq last : U64} {target : 
     have net : y.image = z₁.image := by
       have R : ∀ {x z : State} {m r i}, scalar.sack.TransitionState.put_sack x m i r = ok (.Ok (), z) → z.image = x.image := fun run => by
         unfold scalar.sack.TransitionState.put_sack at run
+        obtain ⟨_, _, run⟩ := bound run
         obtain ⟨⟨r, b⟩, live, run⟩ := bound run
         cases r with
         | Err e => cases same run
@@ -212,7 +223,12 @@ theorem Handing.sent {payload : event.PayloadId} {d a seq last : U64} {target : 
         cases o <;> cases same run; rw [(Rowed.live live _).rest]
       exact R put
     refine ⟨f, List.mem_singleton_self _, is', ⟨e, named ▸ there, kind ▸ yes⟩, fun _ mem _ _ => List.mem_singleton.mp mem, row, z₁, t,
-      net ▸ by simpa using listed, at' ▸ eq, at' ▸ look, by rw [named, ← id]; exact take, by rw [named, ← id]; exact put⟩
+      net ▸ by simpa using listed, at' ▸ eq, at' ▸ look, ?_, by rw [named, ← id]; exact put⟩
+    intro x atX
+    rw [named, there] at atX
+    cases atX
+    rw [named, ← id, kind]
+    exact take
   · rename_i no
     left
     refine ⟨pass, fun _ mem _ ⟨e', here, yes⟩ => ?_⟩
@@ -227,7 +243,7 @@ theorem Handing.passed (H : Handing n parent before c z y) (none : before.val = 
     (away : ∀ e ∈ c.val, e.kind = .RemoteArrival → Bears z e.payload → e.target ≠ n.id) :
     (y = z ∧ ∀ e ∈ c.val, e.target ≠ n.id → ∀ x, packets z e.payload.val = some x → carries x.descriptor.kind = false) ∨
     ∃ e ∈ c.val, ∃ t ∈ z.image.nodes.val, ∃ row z₁ x, e.target ≠ n.id ∧ t.id = e.target ∧ packets z e.payload.val = some x ∧ carries x.descriptor.kind = true ∧
-      scalar.sack.TransitionState.take_sack z n e.payload = ok (.Ok row, z₁) ∧ scalar.sack.TransitionState.put_sack z₁ t e.payload row = ok (.Ok (), y) ∧
+      scalar.sack.TransitionState.take_sack z n e.payload (bitmap x.descriptor.kind) = ok (.Ok row, z₁) ∧ scalar.sack.TransitionState.put_sack z₁ t e.payload row = ok (.Ok (), y) ∧
       ∀ e' ∈ c.val, e'.target ≠ n.id → e' ≠ e → ∀ x, packets z e'.payload.val = some x → carries x.descriptor.kind = false := by
   have R := (H.handed whole).rowed
   have table : packets y = packets z := by rw [R.rest]
@@ -241,7 +257,7 @@ theorem Handing.passed (H : Handing n parent before c z y) (none : before.val = 
     Bool.eq_false_iff.mpr fun yes => no ⟨x, table ▸ here, yes⟩
   rcases all with ⟨eq, all⟩ | ⟨e, mem, kind, ⟨x, here, yes⟩, sole, row, z₁, t, M⟩
   · exact .inl ⟨eq, fun e mem far => bare e (all e mem (arrives e mem far))⟩
-  · refine .inr ⟨e, mem, t, by have := M.listed; rwa [R.rest] at this, row, z₁, x, away e mem kind ⟨x, table ▸ here, yes⟩, M.target, table ▸ here, yes, M.take, M.put, fun e' mem' far ne => bare e' fun b => ?_⟩
+  · refine .inr ⟨e, mem, t, by have := M.listed; rwa [R.rest] at this, row, z₁, x, away e mem kind ⟨x, table ▸ here, yes⟩, M.target, table ▸ here, yes, M.take x here, M.put, fun e' mem' far ne => bare e' fun b => ?_⟩
     exact ne (sole e' mem' (arrives e' mem' far) b)
 
 end LocalProof

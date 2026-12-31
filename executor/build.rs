@@ -18,10 +18,11 @@ fn main() {
     println!("cargo:rerun-if-changed=src/kernels");
 
     if env::var_os("CARGO_FEATURE_METAL").is_some() {
-        assemble_metal(false, true, false, "metal_sack.metal");
-        assemble_metal(true, false, false, "metal_plb.metal");
-        let nscc = assemble_metal(false, false, true, "metal_nscc.metal");
-        let source = assemble_metal(false, false, false, "metal_kernels.metal");
+        assemble_metal(&["SACK"], "metal_sack.metal");
+        assemble_metal(&["PLB"], "metal_plb.metal");
+        assemble_metal(&["PLB", "FALCON"], "metal_falcon.metal");
+        let nscc = assemble_metal(&["NSCC"], "metal_nscc.metal");
+        let source = assemble_metal(&[], "metal_kernels.metal");
         if env::var_os("CARGO_FEATURE_VIZ").is_some() {
             assemble_observed_metal(source, "observed_metal_kernels.metal");
             assemble_observed_metal(nscc, "observed_metal_nscc.metal");
@@ -136,8 +137,9 @@ fn require_success(nvcc: &OsString, operation: &str, output: Output) {
 }
 
 /// Writes the Metal source with the text of `src/kernels` in place of its includes, because Metal
-/// compiles a string and finds no files. Both kernels include each of these texts.
-fn assemble_metal(plb: bool, sack: bool, nscc: bool, output: &str) -> String {
+/// compiles a string and finds no files. Both kernels include each of these texts. `with` names the
+/// mechanisms of the library among those whose guarded text the other libraries leave out.
+fn assemble_metal(with: &[&str], output: &str) -> String {
     println!("cargo:rerun-if-changed=src/metal_kernels.metal");
     let source = PathBuf::from(
         env::var_os("CARGO_MANIFEST_DIR").expect("Cargo provides CARGO_MANIFEST_DIR"),
@@ -147,20 +149,29 @@ fn assemble_metal(plb: bool, sack: bool, nscc: bool, output: &str) -> String {
         let text = fs::read_to_string(source.join(name))
             .unwrap_or_else(|error| panic!("failed to read src/{name}: {error}"));
         // Keep the source of earlier libraries byte-identical, including the original
-        // guarded PLB and NSCC arithmetic. Only the new call sites have to drop out.
-        if matches!(name, "kernels/plb.inc" | "kernels/nscc.inc") {
+        // guarded PLB, NSCC and Falcon arithmetic. Only the new call sites have to drop out.
+        if matches!(
+            name,
+            "kernels/plb.inc" | "kernels/nscc.inc" | "kernels/falcon.inc"
+        ) {
             return text;
         }
+        let text = if with.contains(&"FALCON") {
+            text
+        } else {
+            without_falcon(&text)
+        };
         let mut depth = 0;
         let source = text
             .split_inclusive('\n')
             .filter(|line| {
                 let directive = line.trim();
                 if depth == 0 {
-                    let omit = (!plb && matches!(directive, "#if DAYS_PLB" | "#ifndef DAYS_PLB"))
-                        || (!nscc && matches!(directive, "#if DAYS_NSCC" | "#ifndef DAYS_NSCC"))
-                        || (!sack && matches!(directive, "#if DAYS_SACK" | "#ifndef DAYS_SACK"));
-                    if !omit {
+                    let guard = directive
+                        .strip_prefix("#if DAYS_")
+                        .or_else(|| directive.strip_prefix("#ifndef DAYS_"));
+                    let omit = |name| guard == Some(name) && !with.contains(&name);
+                    if !["PLB", "NSCC", "SACK"].into_iter().any(omit) {
                         return true;
                     }
                     depth = 1;
@@ -188,6 +199,37 @@ fn assemble_metal(plb: bool, sack: bool, nscc: bool, output: &str) -> String {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
     fs::write(out_dir.join(output), &assembled).expect("Metal shader source must be written");
     assembled
+}
+
+/// The text as the preprocessor leaves it if `DAYS_FALCON` is zero.
+fn without_falcon(text: &str) -> String {
+    // The open conditionals. Those of Falcon say whether their present branch stays.
+    let mut open: Vec<Option<bool>> = Vec::new();
+    let mut rest = String::new();
+    for line in text.split_inclusive('\n') {
+        let directive = line.trim();
+        if directive == "#if DAYS_FALCON" || directive == "#ifndef DAYS_FALCON" {
+            open.push(Some(false));
+            continue;
+        }
+        if directive.starts_with("#if") {
+            open.push(None);
+        } else if directive == "#else" {
+            if let Some(Some(stays)) = open.last_mut() {
+                *stays = true;
+                continue;
+            }
+        } else if directive.starts_with("#endif") {
+            if let Some(Some(_)) = open.pop() {
+                continue;
+            }
+        }
+        if !open.contains(&Some(false)) {
+            rest.push_str(&line.replace(" || DAYS_FALCON", ""));
+        }
+    }
+    assert!(open.is_empty(), "unclosed conditional");
+    rest
 }
 
 fn assemble_observed_metal(mut source: String, output: &str) {

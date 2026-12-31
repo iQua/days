@@ -274,6 +274,16 @@ structure Trimming where
   sizeBytes : Nat := 0
   cut : PayloadId → Option PacketCut := fun _ => none
 
+/-- The source's permanent pacing token and the local sender projection used
+when a transmission can replace a timeout. Falcon exposes its earliest
+deadline before the stop check (falcon::due_ns). BBR exposes the outstanding
+byte interval [highest_ack, next_sequence) of its TCP generator. -/
+inductive TickSender (State : StateFamily) where
+  | falcon (token : PayloadId)
+      (dueNs : (node : NodeDescriptor) → RoleState State node.kind → Option Nat)
+  | bbr (token : PayloadId)
+      (window : (node : NodeDescriptor) → RoleState State node.kind → Nat × Nat)
+
 /--
 One heterogeneous accepted-image candidate mirroring `SimulationImage` in
 `executor/src/image.rs`.
@@ -330,6 +340,8 @@ structure SimulationImage (State : StateFamily) where
   trimming : Option Trimming := none
   /-- The actual queue policy, independently of the dispatch specialization. -/
   markAtDeparture : NodeId → Bool := fun _ => false
+  /-- Only Falcon generators and TCP generators with a BBR sender row. -/
+  tickSenders : List (FlowId × TickSender State) := []
 
 def SimulationImage.cut (image : SimulationImage State) (p : PayloadId) : Option PacketCut :=
   image.trimming.bind fun t => t.cut p

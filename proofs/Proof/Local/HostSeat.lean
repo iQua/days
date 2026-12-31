@@ -204,17 +204,17 @@ abbrev queueSender : Sender → Library.Ids
   | _ => ⟨[], 0⟩
 
 inductive Senders (n : Node) (o : State × State) (flow : event.FlowId) (g l : State) : Sender × (Sender → State) → Sender × (Sender → State) → Prop
-  | host {at' gen next sent pfc sel q serv pend seq h h'} : owns o.1.image n flow = true → Borrow n g.hosts l.hosts q likeSender queueSender h h' →
-      Senders n o flow g l (.Ok (some (at', ⟨gen, next, sent, pfc, sel, ⟨q, g.packets, serv, pend, seq⟩⟩)), fun r => { g with hosts := h r })
-        (.Ok (some (at', ⟨gen, next, sent, pfc, sel, ⟨q, l.packets, serv, pend, seq⟩⟩)), fun r => { l with hosts := h' r })
+  | host {at' gen next sent pfc sel ends q serv pend seq h h'} : owns o.1.image n flow = true → Borrow n g.hosts l.hosts q likeSender queueSender h h' →
+      Senders n o flow g l (.Ok (some (at', ⟨gen, next, sent, pfc, sel, ends, ⟨q, g.packets, serv, pend, seq⟩⟩)), fun r => { g with hosts := h r })
+        (.Ok (some (at', ⟨gen, next, sent, pfc, sel, ends, ⟨q, l.packets, serv, pend, seq⟩⟩)), fun r => { l with hosts := h' r })
   | none : Senders n o flow g l (.Ok none, fun _ => g) (.Ok none, fun _ => l)
   | left {e k y} : Senders n o flow g l (.Err e, k) y
   | right {e k x} : Senders n o flow g l x (.Err e, k)
 
-theorem Senders.of {flow at' gen next sent pfc sel q serv pend seq k k'} (own : owns o.1.image n flow = true) (K : Hosts g k) (K' : Hosts l k')
+theorem Senders.of {flow at' gen next sent pfc sel ends q serv pend seq k k'} (own : owns o.1.image n flow = true) (K : Hosts g k) (K' : Hosts l k')
     (B : Borrow n g.hosts l.hosts q likeSender queueSender (fun r => (k r).hosts) (fun r => (k' r).hosts)) :
-    Senders n o flow g l (.Ok (some (at', ⟨gen, next, sent, pfc, sel, ⟨q, g.packets, serv, pend, seq⟩⟩)), k)
-      (.Ok (some (at', ⟨gen, next, sent, pfc, sel, ⟨q, l.packets, serv, pend, seq⟩⟩)), k') := by
+    Senders n o flow g l (.Ok (some (at', ⟨gen, next, sent, pfc, sel, ends, ⟨q, g.packets, serv, pend, seq⟩⟩)), k)
+      (.Ok (some (at', ⟨gen, next, sent, pfc, sel, ends, ⟨q, l.packets, serv, pend, seq⟩⟩)), k') := by
   rw [K.eq, K'.eq]; exact .host own B
 
 /-- A flow that the host does not send. The host is stored as it was read. -/

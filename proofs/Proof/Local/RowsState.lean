@@ -12,10 +12,10 @@ open DispatchProof.HostArm (states layout entered)
 open DispatchProof.SwitchArm (ReplyTable)
 
 /-- The filter seen while the program holds the host store. -/
-structure FilterHosts (F : Nat → Rows) (hs ks : scalar.HostStore) : Prop where
+structure FilterHosts (F : Nat → ReplyDebts) (hs ks : scalar.HostStore) : Prop where
   rows : states ks = (states hs).mapIdx fun i s => lessHost (F i) s
   laid : layout ks = layout hs
-  has : ∀ i s, (states hs)[i]? = some s → Holding (F i) (HostArm.optionsOf s.tcp_receivers)
+  has : ∀ i s, (states hs)[i]? = some s → ∀ bit, Holding (F i bit) (hostRows s bit)
 
 /-- The port-zero test stays inside the projection when the queue number is unknown. -/
 def filterLink (F : Rows) (c : Nat) (l : Option image.SwitchLinkControl) : Option image.SwitchLinkControl :=
@@ -77,17 +77,17 @@ theorem Owing.of_filters (whole : x.local_node = .none) (rest : y = { x with hos
 namespace Rows
 
 section host
-variable {F : Nat → Rows} {hs ks : scalar.HostStore} {i : Usize}
+variable {F : Nat → ReplyDebts} {hs ks : scalar.HostStore} {i : Usize}
 
 structure HostLoan (hs ks : scalar.HostStore) (i : Usize) (s : image.HostState) (j : stage_index.HostStageSlot)
     (b c : Option Host → scalar.HostStore) : Prop where
   left : HostArm.Entered hs i s j b
   right : ∃ s', HostArm.Entered ks i s' j c
 
-inductive Entries (F : Nat → Rows) (hs ks : scalar.HostStore) (i : Usize) : Lent → Lent → Prop
+inductive Entries (F : Nat → ReplyDebts) (hs ks : scalar.HostStore) (i : Usize) : Lent → Lent → Prop
   | someRow {s : image.HostState} {j b c} : HostLoan hs ks i s j b c → FilterHosts F hs ks →
-      Holding (F i.val) (HostArm.optionsOf s.tcp_receivers) →
-      Entries F hs ks i (some (s, j), b) (some ({ s with tcp_receivers := lessReceivers (F i.val) s.tcp_receivers }, j), c)
+      Holding (F i.val false) (HostArm.optionsOf s.tcp_receivers) → Holding (F i.val true) (HostArm.bitmapsOf s.swift_receivers) →
+      Entries F hs ks i (some (s, j), b) (some ({ s with tcp_receivers := lessReceivers (F i.val false) s.tcp_receivers, swift_receivers := lessEnds (F i.val true) s.swift_receivers }, j), c)
   | missing {b y} : Entries F hs ks i (none, b) y
 
 @[agree] theorem enter (H : FilterHosts F hs ks) :
@@ -103,11 +103,12 @@ inductive Entries (F : Nat → Rows) (hs ks : scalar.HostStore) (i : Usize) : Le
     obtain ⟨b', other⟩ := entry_at (hs := ks) (i := i) (s := lessHost (F i.val) s) (j := j)
       (by rw [H.rows, List.getElem?_mapIdx, E.state]; rfl) (by rw [HostArm.layout_indices H.laid]; exact E.index)
     cases Completion.same (two.symm.trans other)
-    exact .someRow ⟨E, _, entered other⟩ H (H.has _ _ E.state)
+    exact .someRow ⟨E, _, entered other⟩ H (H.has _ _ E.state false) (H.has _ _ E.state true)
 
 @[write] theorem store {s j b c} {v v' : image.HostState} {j'} (H : FilterHosts F hs ks)
-    (L : HostLoan hs ks i s j b c) (same : v' = { v with tcp_receivers := lessReceivers (F i.val) v.tcp_receivers })
-    (has : Holding (F i.val) (HostArm.optionsOf v.tcp_receivers)) :
+    (L : HostLoan hs ks i s j b c) (same : v' = { v with tcp_receivers := lessReceivers (F i.val false) v.tcp_receivers, swift_receivers := lessEnds (F i.val true) v.swift_receivers })
+    (has : Holding (F i.val false) (HostArm.optionsOf v.tcp_receivers))
+    (bits : Holding (F i.val true) (HostArm.bitmapsOf v.swift_receivers)) :
     FilterHosts F (b (some (v, j'))) (c (some (v', j'))) := by
   obtain ⟨E, _, K⟩ := L
   subst v'
@@ -117,12 +118,12 @@ inductive Entries (F : Nat → Rows) (hs ks : scalar.HostStore) (i : Usize) : Le
       ((K.formed _ _).trans ((congrArg Prod.snd H.laid).trans (E.formed _ _).symm))
   · rw [E.stored, set_look E.state] at here
     split at here
-    · subst_vars; cases here; exact has
+    · subst_vars; cases here; intro bit; cases bit <;> assumption
     · exact H.has _ _ here
 
 @[agree] theorem read (H : FilterHosts F hs ks) :
     Follow (Calls fun o o' => o' = o.map fun (s : image.HostState) =>
-      { s with tcp_receivers := lessReceivers (F i.val) s.tcp_receivers })
+      { s with tcp_receivers := lessReceivers (F i.val false) s.tcp_receivers, swift_receivers := lessEnds (F i.val true) s.swift_receivers })
       (scalar.HostStore.state hs i) (scalar.HostStore.state ks i) := by
   intro a one _
   cases Completion.same ((read_host _ _).symm.trans one)

@@ -48,7 +48,7 @@ theorem settle_commit {m : Mark} {before : MachineState R} {a : Raw} {b : Reply}
     | some timer =>
       rw [h, h'] at request
       obtain ⟨target, payload, deadline⟩ := request
-      have plain := feedback_only effects.timers.1 (by simp [h'])
+      have plain := TimerAction.not_expiry effects.timers.1 (by simp [h'])
       have there := effects.timers.2.1
       rw [h'] at there
       cases found : cancelledTimer f.parent (some timer) before.pending with

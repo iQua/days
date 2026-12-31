@@ -101,7 +101,7 @@ theorem picks {e : scalar.SprayPacketEntry} (run : scalar.TransitionState.instal
   cases has : l.spray with
   | none =>
     simp only [has] at run; cases same run
-    exact ⟨l.spray, rfl, rfl, fun _ => rfl, fun inv => ⟨inv, fun q => by simp [has]⟩⟩
+    exact ⟨l.spray, rfl, rfl, fun _ => rfl, fun inv => ⟨inv, fun _ => id, fun q => by simp [has]⟩⟩
   | some rt =>
     simp only [has] at run
     obtain ⟨⟨o, ps⟩, insert, run⟩ := bound run
@@ -110,7 +110,7 @@ theorem picks {e : scalar.SprayPacketEntry} (run : scalar.TransitionState.instal
     obtain ⟨t, step, inv', view, _⟩ := store_insert choiceInst choiceCopy choiceOf choice_reads rt.packets (inv rt has) e
       (store_insert_room choiceInst choiceCopy choiceOf choice_reads rt.packets (inv rt has) e insert)
     obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))
-    refine ⟨by rintro _ ⟨⟩; exact inv', fun q => ?_⟩
+    refine ⟨by rintro _ ⟨⟩; exact inv', fun q => by simp [Archived, has], fun q => ?_⟩
     simp only [picked, has, Option.bind_some, Option.isSome_some, and_true, view, StoreSpec.Map.put]
     rfl
 
@@ -122,8 +122,8 @@ variable {n : Node} {q : event.PayloadId} {row : image.SackReply}
 
 /-- The live table is borrowed from the host or from the first switch port. Changing the
     packets or the sprayer before the borrow is the same as changing them after the write. -/
-private theorem live_tables {t back} (read : live_sack l n = ok (.Ok t, back)) (ps : Packets) (sp : Option scalar.SprayRuntime) :
-    ∃ write, live_sack { l with packets := ps, spray := sp } n = ok (.Ok t, write) ∧
+private theorem live_tables {t back bit} (read : live_sack l n bit = ok (.Ok t, back)) (ps : Packets) (sp : Option scalar.SprayRuntime) :
+    ∃ write, live_sack { l with packets := ps, spray := sp } n bit = ok (.Ok t, write) ∧
       ∀ u, write (.Ok u) = { back (.Ok u) with packets := ps, spray := sp } := by
   unfold live_sack at read ⊢
   obtain ⟨r, slot, read⟩ := bound read
@@ -142,11 +142,13 @@ private theorem live_tables {t back} (read : live_sack l n = ok (.Ok t, back)) (
     | some a =>
     obtain ⟨s, j⟩ := a
     opens at read
-    obtain ⟨⟨o, b'⟩, get, read⟩ := bound read
-    rw [get, bind_ok]
-    cases o with
-    | none => obtain ⟨_, _, read⟩ := bound read; cases same read
-    | some p => cases same read; exact ⟨_, rfl, fun _ => rfl⟩
+    cases bit <;> simp only [Bool.false_eq_true, ite_false, ite_true] at read ⊢
+    all_goals
+      obtain ⟨⟨o, b'⟩, get, read⟩ := bound read
+      rw [get, bind_ok]
+      cases o with
+      | none => obtain ⟨_, _, read⟩ := bound read; cases same read
+      | some p => cases same read; exact ⟨_, rfl, fun _ => rfl⟩
   | Switch =>
     rw [kind] at read
     opens at read
@@ -164,9 +166,9 @@ private theorem live_tables {t back} (read : live_sack l n = ok (.Ok t, back)) (
     | Sack p => cases same read; exact ⟨_, rfl, fun _ => rfl⟩
     | _ => obtain ⟨_, _, read⟩ := bound read; cases same read
 
-theorem take_tables (run : take_sack l n q = ok (.Ok row, l')) :
+theorem take_tables {bit} (run : take_sack l n q bit = ok (.Ok row, l')) :
     l'.packets = l.packets ∧ l'.spray = l.spray ∧
-    ∀ ps, take_sack { l with packets := ps } n q = ok (.Ok row, { l' with packets := ps }) := by
+    ∀ ps, take_sack { l with packets := ps } n q bit = ok (.Ok row, { l' with packets := ps }) := by
   obtain ⟨_, _, u, read, removed, rfl⟩ := take_parts run
   have rest := (Rowed.live read u).rest
   refine ⟨by rw [rest], by rw [rest], fun ps => ?_⟩
@@ -184,7 +186,8 @@ theorem put_tables (run : put_sack l n q row = ok (.Ok (), l')) :
   have rest := (Rowed.live read u).rest
   refine ⟨by rw [rest], fun sp => ?_⟩
   obtain ⟨write, live, eq⟩ := live_tables read l.packets sp
-  unfold put_sack
+  unfold HostArm.SackTable.tagged at live
+  simp only [put_sack, image.SackReply.is_bitmap, bind_ok]
   rw [live, bind_ok]
   dsimp only [uncurry]
   rw [show alloc.collections.btree.map.BTreeMap.insert _ _ _ _ _ = _ from insert, bind_ok]

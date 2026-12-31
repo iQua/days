@@ -3,6 +3,7 @@ import Proof.Dispatch.HostCard
 import Proof.Dispatch.PauseSound
 import Proof.Dispatch.Unrecorded
 import Proof.Swift.Validate
+import Proof.Falcon.First
 
 /-! # The senders that wait for the card of their host
 
@@ -18,7 +19,7 @@ open HostArm (Attended Waiting turnsOf waitingOf members)
 open CardSpec (Class)
 open Completion (bound same)
 
-variable {im : Image}
+variable {im : Image} {ends : Option image.FalconHost}
 
 /-- `flow(image, id).map(|flow| flow.priority)`. -/
 def classOf (im : Image) (id : event.FlowId) : Option U8 := (HostArm.flowOf im id).map (·.priority)
@@ -53,7 +54,7 @@ def Scheduled (stop : U64) (records : Option roce_selective.HostSelectiveRoceSta
 structure Carded (im : Image) : Prop where
   ascending : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l → ∀ c ∈ l.paused_by_controller.val, SwitchArm.Ascending c
   listed : ∀ s ∈ im.host_states.val, ∀ l, s.pfc = some l → ∃ found,
-    validate.card.waiting (reads (classOf im)) s.generators.deref s.stages.deref s.roce_selective () = ok found ∧
+    validate.card.waiting (reads (classOf im)) s.generators.deref s.stages.deref s.roce_selective (FalconProof.endsOf s.swift_receivers) () = ok found ∧
       validate.card.agrees l.waiting found = ok true ∧ validate.card.round l s.generators.deref = ok true
   bare : ∀ s ∈ im.host_states.val, s.pfc = none → ∀ g ∈ s.generators.val, validate.card.takes_part g.kind = ok false
   scheduled : ∀ s ∈ im.host_states.val, ∀ (i : Nat) g, s.generators.val[i]? = some g → ∀ record,
@@ -190,10 +191,10 @@ variable {T : Type} {rd : core.ops.function.Fn T event.FlowId (Option U8)} {p : 
 /-- **The places that the scan adds from `i` on**: those for which `card::waits_in` returns the class. It asks this for each place. -/
 theorem loop_adds {records : Option roce_selective.HostSelectiveRoceState} {gens : Slice image.FlowGeneratorState}
     {stages : Slice (Option image.CollectiveStage)} {out : Waiting} (sets : Waiting) (i : Usize)
-    (run : validate.card.waiting_loop rd gens stages records p sets i = ok out) :
+    (run : validate.card.waiting_loop rd gens stages records ends p sets i = ok out) :
     (Adds sets out fun k j => i.val ≤ j ∧ ∃ g cls, gens.val[j]? = some g ∧
-      validate.card.waits_in rd g (stageAt stages.val j) records p = ok (some cls) ∧ cls.val = k.val) ∧
-      ∀ j g, i.val ≤ j → gens.val[j]? = some g → ∃ o, validate.card.waits_in rd g (stageAt stages.val j) records p = ok o := by
+      validate.card.waits_in rd g (stageAt stages.val j) records ends p = ok (some cls) ∧ cls.val = k.val) ∧
+      ∀ j g, i.val ≤ j → gens.val[j]? = some g → ∃ o, validate.card.waits_in rd g (stageAt stages.val j) records ends p = ok o := by
   rw [validate.card.waiting_loop.eq_def] at run
   simp only [UScalar.lt_equiv, Slice.len_val, Slice.length] at run
   by_cases h : i.val < gens.val.length
@@ -234,10 +235,10 @@ decreasing_by omega
 
 /-- **The computed sets hold exactly the places for which `card::waits_in` returns the class**, in ascending order. -/
 theorem waiting_sound {records : Option roce_selective.HostSelectiveRoceState} {gens : Slice image.FlowGeneratorState}
-    {stages : Slice (Option image.CollectiveStage)} {out : Waiting} (run : validate.card.waiting rd gens stages records p = ok out) :
+    {stages : Slice (Option image.CollectiveStage)} {out : Waiting} (run : validate.card.waiting rd gens stages records ends p = ok out) :
     Up out ∧ (∀ k j, j ∈ placesOf out k ↔ ∃ g cls, gens.val[j]? = some g ∧
-      validate.card.waits_in rd g (stageAt stages.val j) records p = ok (some cls) ∧ cls.val = k.val) ∧
-      ∀ j g, gens.val[j]? = some g → ∃ o, validate.card.waits_in rd g (stageAt stages.val j) records p = ok o := by
+      validate.card.waits_in rd g (stageAt stages.val j) records ends p = ok (some cls) ∧ cls.val = k.val) ∧
+      ∀ j g, gens.val[j]? = some g → ∃ o, validate.card.waits_in rd g (stageAt stages.val j) records ends p = ok o := by
   unfold validate.card.waiting at run
   obtain ⟨empty, new, run⟩ := bound run
   cases same new
@@ -272,7 +273,7 @@ theorem waits_of {g : image.FlowGeneratorState} {armed : Bool}
 /-- A stage that has started makes no difference to the scan. -/
 theorem waits_in_awake {T : Type} {rd : core.ops.function.Fn T event.FlowId (Option U8)} {p : T} {g : image.FlowGeneratorState}
     {stage : Option image.CollectiveStage} {records : Option roce_selective.HostSelectiveRoceState} (awake : gated stage = false) :
-    validate.card.waits_in rd g stage records p = validate.card.waits_in rd g none records p := by
+    validate.card.waits_in rd g stage records ends p = validate.card.waits_in rd g none records ends p := by
   cases stage with
   | none => rfl
   | some s =>
@@ -298,7 +299,7 @@ theorem read_entry {V : Type} (m : alloc.collections.btree.map.BTreeMap event.Fl
 theorem selective_need {g : image.FlowGeneratorState} {r : image.RoceGenerator} {records s need}
     (kind : g.kind = .Roce r) (look : scalar.selective.find_sender records g.flow = ok (some s))
     (request : selectiveNeed r s (HostArm.controlFor records g.flow) = ok need) :
-    validate.card.need g records = ok (some (need, r.pacer_armed)) := by
+    validate.card.need g records ends = ok (some (need, r.pacer_armed)) := by
   simp only [validate.card.need, kind, look, bind_ok]
   cases records with
   | none => simp [scalar.selective.find_sender] at look
@@ -315,12 +316,41 @@ theorem selective_need {g : image.FlowGeneratorState} {r : image.RoceGenerator} 
       cases is : SelectiveProof.entry table.senders g.flow <;> rw [is] at request <;>
         simp only [selectiveNeed] at request <;> simp only [request, bind_ok]
 
+/-- The wait list sees exactly the sender whose turn passed the status check.
+A stage waiting for its release has no turn. -/
+structure FalconTurn (stop : U64) (ends : Option image.FalconHost) (g : image.FlowGeneratorState)
+    (h : image.FalconHandle) (off : Bool) : Prop where
+  blocked : off = true → g.next_emission.status = .Blocked
+  awake : off = false → ∃ tx n, ends.bind (fun e => FalconProof.entry g.flow e.senders.entries) = some tx ∧
+    falcon.need tx = ok n ∧ validate.card.status g.next_emission h.pacer_armed n stop = ok (.Ok ())
+
+theorem FalconTurn.of_checks {tx r new stop hops off h} {g : image.FlowGeneratorState}
+    (found : ends.bind (fun e => FalconProof.entry g.flow e.senders.entries) = some tx)
+    (start : validate.falcon.start (stop, hops, off) g h tx r = ok (.Ok new))
+    (later : tx.window.next ≠ 0#u64 → ∃ n, falcon.need tx = ok n ∧
+      validate.card.status g.next_emission h.pacer_armed n stop = ok (.Ok ())) :
+    FalconTurn stop ends g h off := by
+  refine ⟨fun eq => FalconProof.waiting_blocked (eq ▸ start), fun free => ?_⟩
+  by_cases fresh : tx.window.next = 0#u64
+  · obtain ⟨_, _, _, _, begin'⟩ := FalconProof.start_ran start
+    obtain ⟨_, _, _, _, _, _, _, _, status⟩ := begin' fresh
+    obtain ⟨n, ask, pass⟩ := status free
+    exact ⟨tx, n, found, ask, pass⟩
+  · obtain ⟨n, ask, pass⟩ := later fresh
+    exact ⟨tx, n, found, ask, pass⟩
+
+theorem falcon_waits {g : image.FlowGeneratorState} {h : image.FalconHandle} (kind : g.kind = .Falcon h) :
+    scalar.card.waits g = ok (!h.pacer_armed && decide (CardProof.statusOf g.next_emission.status = .scheduled)) := by
+  simp only [scalar.card.waits, kind]
+  cases h.pacer_armed <;> cases g.next_emission.status <;> simp [CardProof.status_eq, CardProof.statusOf]
+
 /-- **The scan finds a sender exactly if the engine takes it for waiting.** `off`: a sender whose stage has not started has no turn. -/
 theorem waits_in_spec {T : Type} {rd : core.ops.function.Fn T event.FlowId (Option U8)} {p : T} {stop : U64} {g : image.FlowGeneratorState}
     {stage : Option image.CollectiveStage} {records : Option roce_selective.HostSelectiveRoceState} {o : Option U8}
     (checked : ∀ record, scalar.selective.find_sender records g.flow = ok record → Scheduled stop records g record (gated stage))
     (off : gated stage = true → ((∃ r, g.kind = .Roce r) ∨ ∃ q, g.kind = .Hpcc q) → g.next_emission.status = .Blocked)
-    (run : validate.card.waits_in rd g stage records p = ok o) :
+    (turns : ∀ h, g.kind = .Falcon h → FalconTurn stop ends g h (gated stage))
+    (run : validate.card.waits_in rd g stage records ends p = ok o) :
     ∃ w, scalar.card.waits g = ok w ∧ if w then rd.call p g.flow = ok o else o = none := by
   -- A sender whose stage has not started.
   by_cases sleeps : gated stage = true
@@ -342,6 +372,9 @@ theorem waits_in_spec {T : Type} {rd : core.ops.function.Fn T event.FlowId (Opti
       simp only [Scheduled, kind] at this
       obtain ⟨token, ticks, timeouts, due, this⟩ := this
       exact nomatch sleeps.symm.trans (SwiftProof.validate_sender_timers_sound this).free
+    | Falcon h =>
+      rw [falcon_waits kind, (turns h kind).blocked sleeps]
+      simp [CardProof.statusOf]
     | _ => simp [scalar.card.waits, kind]
   -- A sender that runs.
   have sleeps : gated stage = false := by simpa using sleeps
@@ -349,7 +382,7 @@ theorem waits_in_spec {T : Type} {rd : core.ops.function.Fn T event.FlowId (Opti
   unfold validate.card.waits_in at run
   dsimp only at run
   -- With a status that `card::status` accepted, both sides ask the same.
-  have both : ∀ {need armed}, validate.card.need g records = ok (some (need, armed)) →
+  have both : ∀ {need armed}, validate.card.need g records ends = ok (some (need, armed)) →
       validate.card.status g.next_emission armed need stop = ok (.Ok ()) →
       scalar.card.waits g = ok (!armed && decide (CardProof.statusOf g.next_emission.status = .scheduled)) →
       ∃ w, scalar.card.waits g = ok w ∧ if w then rd.call p g.flow = ok o else o = none := by
@@ -398,6 +431,10 @@ theorem waits_in_spec {T : Type} {rd : core.ops.function.Fn T event.FlowId (Opti
     obtain ⟨need, is, this⟩ := (SwiftProof.validate_sender_timers_sound this).card
     have is : swift.need q = ok need := (show swift.need q = RustSwift.swift.need q by with_unfolding_all rfl).trans is
     exact both (by simp only [validate.card.need, kind, is, bind_ok]) this (waits_of (.inr (.inr ⟨q, kind, rfl⟩)))
+  | Falcon h =>
+    obtain ⟨tx, n, found, ask, pass⟩ := (turns h kind).awake sleeps
+    obtain ⟨e, rfl, read⟩ := Option.bind_eq_some_iff.mp found
+    exact both (by simp only [validate.card.need, kind, FalconProof.read, read, ask, bind_ok]) pass (falcon_waits kind)
   | _ =>
     refine ⟨false, by simp [scalar.card.waits, kind], ?_⟩
     simp only [validate.card.need, kind, bind_ok] at run
@@ -426,7 +463,10 @@ theorem round_inside {l : image.HostPfcState} {gens : Slice image.FlowGeneratorS
 
 /-- **The card of each host of an accepted image is in a good state** (`HostArm.Attended`): its sets hold exactly the senders that wait, and its
     round goes on at a sender. `asleep` is what the validator says of a sender whose stage has not started. -/
-theorem Carded.attended (c : Carded im) (asleep : ∀ s ∈ im.host_states.val, ∀ (i : Nat) g stage, s.generators.val[i]? = some g →
+theorem Carded.attended (c : Carded im)
+    (turns : ∀ s ∈ im.host_states.val, ∀ (i : Nat) g, s.generators.val[i]? = some g → ∀ h, g.kind = .Falcon h →
+      FalconTurn im.stop_time_ns (FalconProof.endsOf s.swift_receivers) g h (gated (stageAt s.stages.val i)))
+    (asleep : ∀ s ∈ im.host_states.val, ∀ (i : Nat) g stage, s.generators.val[i]? = some g →
       s.stages.val[i]? = some (some stage) → stage.activated = false → ((∃ r, g.kind = .Roce r) ∨ ∃ q, g.kind = .Hpcc q) →
         g.next_emission.status = .Blocked) :
     ∀ s ∈ im.host_states.val, Attended im s.generators.val (waitingOf s.pfc) ∧ turnsOf s.generators.val.length s.pfc = true := by
@@ -443,7 +483,7 @@ theorem Carded.attended (c : Carded im) (asleep : ∀ s ∈ im.host_states.val, 
     simp only [Start.slice_val] at all asked
     refine ⟨⟨up, fun k p => (all k p).trans (exists_congr fun g => ?_)⟩, ?_⟩
     · -- What the scan reads of this sender.
-      have reads' : s.generators.val[p]? = some g → ∃ o w, validate.card.waits_in (reads (classOf im)) g (stageAt s.stages.val p) s.roce_selective () = ok o ∧
+      have reads' : s.generators.val[p]? = some g → ∃ o w, validate.card.waits_in (reads (classOf im)) g (stageAt s.stages.val p) s.roce_selective (FalconProof.endsOf s.swift_receivers) () = ok o ∧
           scalar.card.waits g = ok w ∧ if w then classOf im g.flow = o else o = none := by
         intro at'
         obtain ⟨o, read⟩ := asked p g at'
@@ -452,7 +492,7 @@ theorem Carded.attended (c : Carded im) (asleep : ∀ s ∈ im.host_states.val, 
           intro off kind
           obtain ⟨stage, there, off⟩ := gated_iff.mp off
           exact asleep s ms p g stage at' there off kind
-        obtain ⟨w, is, both⟩ := waits_in_spec (c.scheduled s ms p g at') sleeps read
+        obtain ⟨w, is, both⟩ := waits_in_spec (c.scheduled s ms p g at') sleeps (turns s ms p g at') read
         exact ⟨o, w, read, is, by cases w <;> simpa [reads] using both⟩
       rw [class_same]
       constructor

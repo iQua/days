@@ -10,7 +10,8 @@ abbrev Packets := Std.HashMap Nat Packet
 
 private def isControl (p : Packet) : Bool :=
   ["roce_ack", "roce_nack", "roce_selective_ack", "roce_nscc_ack", "roce_selective_nack",
-   "swift_ack", "swift_nack", "swift_resource_nack", "hpcc_ack", "hpcc_nack"].contains p.kind
+   "swift_ack", "swift_nack", "swift_resource_nack", "hpcc_ack", "hpcc_nack",
+   "falcon_ack", "falcon_eack", "falcon_nack"].contains p.kind
 
 private def isData (p : Packet) : Bool := ["data", "tcp_data", "roce_data", "swift_data", "hpcc_data"].contains p.kind
 
