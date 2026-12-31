@@ -64,4 +64,4 @@ The viewer is a page with three.js and a small Node server that delivers it. `de
 
 ## What it costs [#what-on-costs]
 
-A build without the feature `viz`, such as the normal `days`, contains no trace of the tap. If your own program needs a live view on some runs and full speed on the others, the build with `executor/build-viz.py` puts both versions into one program and checks that the ordinary one is unchanged machine code. An exact run on the multicore engine with one or two threads took 4% to 6% more instructions, and more the fewer events a round has. `executor/VIZ.md` has the three ways to build and the measurements.
+A build without the feature `viz`, such as the normal `days`, contains no trace of the tap. If your own program needs a live view on some runs and full speed on the others, the build with `executor/build-viz.py` puts both versions into one program and checks that the ordinary one is unchanged machine code. An exact run on the multicore engine with one or two threads took 4% to 6% more instructions, and more the fewer events a round has (`executor/VIZ.md` has the ways to build and all measurements).

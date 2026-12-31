@@ -8,7 +8,7 @@ You need only one program to simulate a network: `days`. The others check a run,
 | Program | What it does | Build |
 | --- | --- | --- |
 | [`days`](/docs/reference/cli/days) | Runs one scenario on the engine that you name | Part of the normal build. `metal` or `cuda` adds a GPU engine. |
-| [`leanguard-run`](/docs/reference/cli/leanguard-run) | Checks a recorded run with the LeanGuard checkers | Part of the normal build. The checkers need [Lean](/docs/verification/leanguard). |
+| [`leanguard-run`](/docs/reference/cli/leanguard-run) | Runs a scenario and checks the run with the LeanGuard checkers, or checks the records of an earlier run | Part of the normal build. The checkers need [Lean](/docs/verification/leanguard). |
 | [`leanguard-testgen`](/docs/reference/cli/leanguard-testgen) | Generates test data for the checkers, replays it, and makes failing cases smaller | Part of the normal build |
 | [`days-viz`](/docs/visualization/recorder) | Records a run for the 3D viewer, or sends it there while it computes | `--features viz` |
 | [`days-legacy`](/docs/reference/cli/days-legacy) | Runs the retired engine, Legacy Days | The package `days-legacy` |

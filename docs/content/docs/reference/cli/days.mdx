@@ -58,12 +58,12 @@ error: --workers is a CPU-engine option and does not apply to --engine scalar
 
 | Option | Meaning |
 | --- | --- |
-| `--workers N` | Number of threads. Default: one for each physical core that the process may use. On Linux, Days respects a CPU mask, such as that of `taskset`, and the CPU limit of a container. If the number of physical cores is unknown, it takes the number of threads that the system offers. |
+| `--workers N` | Number of threads, at least 1. Default: one for each physical core that the process may use. On Linux, Days respects a CPU mask, such as that of `taskset`, and the CPU limit of a container. If the number of physical cores is unknown, it takes the number of threads that the system offers. |
 | `--pin-workers=auto\|always\|never` | Whether each thread stays on one core, see below. Default `auto`. |
 | `--spin-before-park N` | How often an idle thread looks for work before it sleeps. Default 4096. |
 | `--static-partition modulo\|route-load` | How hosts and ports are given to the threads: in turn, or by the load of the routes. Default `route-load`. |
 | `--timings` | Measure where the threads spend their time, and add it to `days_cpu`. Without it, the clock is not read during the rounds. |
-| `--repetitions N` | Run the scenario `N` times. Each run prints its own records. Default 1. |
+| `--repetitions N` | Run the scenario `N` times. Each run prints its own records. At least 1, which is the default. |
 
 **Pinning.** With `auto`, Days on Linux pins one thread to each physical core if there are as many threads as cores. With another number of threads, on another system, or if it cannot read the layout of the cores, the operating system places the threads. `always` pins any number of threads, and is an error where this is impossible. If other programs keep the computer busy, or two large simulations run at once, use `never`, or give each simulation its own CPU mask.
 
@@ -72,21 +72,21 @@ error: --workers is a CPU-engine option and does not apply to --engine scalar
 | Option | Meaning |
 | --- | --- |
 | `--max-capacity-retries N` | How often a run may start again with more memory. Default 16. With 0, the first attempt must succeed. |
-| `--dump-capacity-warm-start PATH` | After a successful run, save how much space it needed |
+| `--dump-capacity-warm-start PATH` | After a successful run, save how much space it needed. `PATH` cannot be a result file in the directory of `--output`. |
 | `--capacity-warm-start PATH` | Begin with the space that such a file names. It must come from the same scenario. |
 | `--channel-events-per-stream N` | Space for the events of one channel in the first attempt. Default 512. Channels that report the end of a collective stage keep their own size. |
 | `--round-threads-per-block N` | Threads in a group on the GPU for the kernels of a round. Default 64 for CUDA and 256 for Metal. |
 
 **When memory is too small.** A GPU engine reserves all memory before a run. If a queue or a table becomes full, the engine discards the attempt, gives this part more space, and starts again. It never drops an event. So these options change the memory and the number of attempts, but not the result. A file for a warm start has only sizes, no state of the simulation. Its first line is `days-capacity-warm-start v2`, its last one the number of entries, and a damaged file is refused.
 
-**When the GPU is too small.** Before each attempt, the engine compares its plan with the memory that it may use. For Metal, this is the working set that macOS recommends. For CUDA, it is the free memory of the GPU, or, on a chip that shares its memory with the CPU such as the GB10, all memory less a reserve. A plan that is too large ends the run with the error `DeviceMemoryExceeded`, which names both numbers, and exit status 1. Then end the run earlier with `--exclusive-horizon-ns`, or leave out `--observe full`, whose plan grows with the length of the run. [Internals](/docs/internals#device-planning-and-bounded-arenas) explains the plan.
+**When the GPU is too small.** Before each attempt, the engine compares its plan with the memory that it may use. For Metal, this is the working set that macOS recommends. For CUDA, it is the free memory of the GPU, or, on a chip that shares its memory with the CPU such as the GB10, all memory less a reserve. A plan that is too large ends the run with the error `DeviceMemoryExceeded`, which names both numbers, and exit status 1. Then plan less space for the first attempt with a smaller `--channel-events-per-stream`, as in the [largest TCP example](/docs/examples#the-largest-tcp-network), end the run earlier with `--exclusive-horizon-ns`, or leave out `--observe full`, whose plan grows with the length of the run. [Internals](/docs/internals#device-planning-and-bounded-arenas) explains the plan.
 
 ### CUDA engine
 
 | Option | Meaning |
 | --- | --- |
 | `--cuda-device N` | The GPU to use. Default 0. |
-| `--cuda-devices N,N,...` | Use several GPUs, one part of the network on each, in this order. The result does not change. See [Several devices](/docs/architecture/partitioning). |
+| `--cuda-devices N,N,...` | Use several GPUs, one part of the network on each, in this order. A list with one GPU is the same as `--cuda-device`. The result does not change. See [Several devices](/docs/architecture/partitioning). |
 | `--timings` | With at least two GPUs: measure where each spends its time, and add it to `days_card` |
 | `--plan-only` | Print the memory that the first attempt needs on each GPU, as `days_plan` records, and stop. Exit status 1 if a plan does not fit. |
 
@@ -114,7 +114,7 @@ error: --engine metal requires a build with `--features metal` on an Apple targe
 error: --engine cuda requires a build with `--features cuda`; this binary was built without it
 ```
 
-A GPU that does not exist is an error as well. With `--cuda-device`, this is found when the run starts:
+A GPU that does not exist is an error as well. In a list `--cuda-devices`, this is found before the scenario is compiled, the message gives the number of GPUs, and the exit status is 2. With `--cuda-device`, it is found when the run starts, and the exit status is 1:
 
 ```text
 error: CUDA executor failed: Unavailable("CUDA backend unavailable: device 1 context failed: DriverError(CUDA_ERROR_INVALID_DEVICE, \"invalid device ordinal\")")

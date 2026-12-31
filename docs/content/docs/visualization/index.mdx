@@ -18,7 +18,7 @@ target/release/days-viz record configs/viz/abilene.toml \
 cd viz/viewer && npm ci && npm start
 ```
 
-Open `http://127.0.0.1:8079`, press the **Days** button, choose **File**, and select `abilene.dvz` in the root of the repository. The network is a map of eleven cities in the United States with TCP traffic. To watch a run while it computes, see [Live CPU runs](/docs/visualization/recorder#live-cpu-runs).
+Open `http://127.0.0.1:8079`, press the **Days** button, choose **File**, and select `abilene.dvz` in the root of the repository. The network is a map of eleven cities in the United States with TCP traffic. To watch a run while it computes, see [Recording and replay](/docs/visualization/recorder#live-cpu-runs).
 
 ## What it shows
 
@@ -78,6 +78,6 @@ The format is called DVIZ. The programs that read and write it, in Rust (`src/vi
 - [Recording and replay](/docs/visualization/recorder): all commands of `days-viz`.
 - [Viewer](/docs/visualization/viewer): how to start it, controls, and how it arranges a network.
 - [WAN overlays](/docs/visualization/wan-overlays): your own map, with names, coordinates and a delay for each link.
-- [Architecture](/docs/visualization/architecture): how the parts work together, why the viewer shows rounds, and what observation costs.
+- [How the visualization works](/docs/visualization/architecture): how the parts work together, why the viewer shows rounds, and what observation costs.
 - [Wire formats v1 and v2](/docs/visualization/wire-format): every byte of a recording.
-- [Hardware assets](/docs/visualization/assets): the 3D models of the devices.
+- [Hardware models](/docs/visualization/assets): the 3D models of the devices.

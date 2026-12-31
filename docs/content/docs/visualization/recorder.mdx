@@ -22,7 +22,7 @@ cargo build --locked --release --features viz --bin days-viz
 
 On a Mac with Apple silicon, use `--features viz,metal` to watch and record runs of the Metal engine too. The feature `viz` changes nothing in the command `days`.
 
-## Live CPU runs
+## Watch a run while it computes [#live-cpu-runs]
 
 Start the [viewer](/docs/visualization/viewer#start) in one terminal. In another, start the server:
 
@@ -99,7 +99,8 @@ target/release/days-viz record --live --backend metal viz/recorder/retry.toml \
     --tap-headroom-bytes 16777216 --out retry.dvz --trace retry.trace
 node viz/viewer/test/live-replay.js \
     --live retry.trace --replay retry.dvz --expect-retry 1 \
-    --scalar-bytes 17300 --scalar-fnv 0xb7d5c8ffe96a70b2 --scalar-departed 29995000
+    --scalar-bytes 17300 --scalar-fnv 0xb7d5c8ffe96a70b2 \
+    --scalar-departed 29995000
 ```
 
 The second command prints one line of JSON that ends with `"views_equal":true`.
@@ -114,7 +115,7 @@ target/release/days-viz record configs/viz/abilene.toml \
 ```
 
 ```text
-record=days_viz run_id=12574063615091635363 endpoint=Scalar windows=scalar bytes=699712 out=abilene.dvz
+record=days_viz run_id=15842189091611362970 endpoint=Scalar windows=scalar bytes=699712 out=abilene.dvz
 ```
 
 | Option | Meaning |
@@ -177,7 +178,7 @@ Serving ws://127.0.0.1:8080
 
 In the viewer, choose **days-viz serve**, or open `http://127.0.0.1:8079/?demo=recorder`. For another port, put the address into the link: `http://127.0.0.1:8079/?source=ws%3A%2F%2F127.0.0.1%3A8090`.
 
-- **Speed.** `--pace N` shows `N` rounds per second. A sample appears at its last round. Without `--pace`, one second of the replay is one second of simulated time.
+- **Speed.** `--pace N` shows `N` rounds per second. A sample appears at its last round. Without `--pace`, the replay takes as long as the simulated time, counted from the start of the first round or, in a recording of samples, from the end of the first sample.
 - **Clients.** One at a time. Each gets the recording from the beginning, and the connection closes after the end.
 - **Checks.** `serve` checks the whole file before it accepts a client. It refuses files over 64 MiB, damaged files and those with tentative entries.
 - **Messages.** Each record is one binary WebSocket message with the bytes of the file.
