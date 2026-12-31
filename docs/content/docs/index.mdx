@@ -1,85 +1,59 @@
 ---
 title: What is Days?
-description: A packet-level network simulator that runs on CPUs and GPUs, returns the same result on each, and has proofs about its code.
-icon: Network
+description: A simulator that follows every packet through a network, runs on CPUs and GPUs with the same result, and has proofs about its code.
 ---
 
-Days simulates packet networks, from two hosts to a cluster with thousands of GPUs. You describe the network and its traffic in a text file, and Days follows every packet through every queue and link. It runs on one CPU core, on many, or on a GPU, and returns the same result each time.
+Days simulates packet networks, from two hosts to a cluster with thousands of GPUs. You describe a network and its traffic in a text file. Days follows every packet through every queue and over every link, and tells you when it arrived, where it waited, and whether it was lost.
 
-With it, you can answer questions such as these:
+Here is a question for it. In a small datacenter network, 16 hosts each send 1 MB to a host in another part of the network, all at once. A single transfer over an empty network needs a little more than 80 µs. How long do all 16 need? That depends on how the switches choose among the paths:
 
-- How long does an all-reduce, or a whole training iteration, take on this network?
-- Which queues grow, and where are packets marked or dropped?
-- What changes with another congestion control, routing or topology, if the traffic stays the same?
+| Choice of the path | The last byte arrives after |
+| --- | ---: |
+| Always the same shortest path | 323 µs |
+| [One path for each flow, by a hash](/docs/network/routing) | 190 µs |
+| [Another path for each packet](/docs/network/spraying) | 90 µs |
+
+In the first case, four flows share one link while other links are empty. In the last, all links have the same load. Such questions are hard to answer with a formula, and expensive with real switches. Other examples are how long a training step takes on a given network, which queues grow during it, and what changes with another protocol.
 
 ## What makes Days different
 
-**It is fast.** Many hosts and switch ports have something to do at the same time, and Days handles them in parallel. In 48 comparisons with 10 other simulators, each on one machine, the fastest engine of Days always needed less time. For example, 8,192 hosts with UDP traffic at 10% load took parallel ns-3 275 seconds with 32 processes, and Days 10.6 seconds on the same CPU and 4.7 seconds on the GPU of this machine. [How we measured](/docs/how-we-measured) has all results.
+**It is fast.** Days computes many hosts and switch ports at the same time, on the cores of a CPU or on a GPU. We [compared it with ten other simulators](/docs/speed/results) in 49 cases, always on the same computer, and its fastest engine was ahead in all of them. For example, take 8,192 hosts with UDP traffic at 10 % load. The fastest other simulator that we gave it to needed 207 seconds. Days needed 10.6 seconds on the same CPU, and 4.7 seconds on the GPU of this computer.
 
-**It is exact.** Days has four engines: serial, multicore, Metal for Apple GPUs, and CUDA for NVIDIA GPUs. Every engine that accepts a scenario returns the same final state, byte for byte, with any number of threads. An engine that cannot run a scenario refuses it and says why. It never changes to another engine or leaves something out. [Architectural design](/docs/architecture/overview) explains how this works.
+**It is exact.** Days has four engines: `serial` for one processor core, `multicore` for many, `metal` for the GPU of a Mac, and `cuda` for GPUs from NVIDIA. All engines that accept a scenario return the same result, to the last byte. So you can test a scenario on a laptop and run it on a server. This works because [all events have one fixed order](/docs/design/overview), whoever computes them.
 
-**Its code is proved.** Proofs in Lean are about scenarios that Days accepts and runs that end without an error. In a serial run, every protocol step is the step that the specification of the protocol defines. A multicore run returns the same result as the serial run, if it goes to the stop time, without `--observe full` and not divided into partitions. The Metal and CUDA engines are tested and not proved. [Is it right?](/docs/verification) says what the proofs, the tests and the checks of single runs cover, and what they leave out.
+**It is proved.** A wrong rule in a simulator gives wrong results without any error message. For Days, two statements about its Rust code are proved in Lean. Every protocol step of a serial run is the step that the specification of the protocol defines. And a multicore run returns the same result as a serial one, if it goes to the stop time, without `--observe full` and not divided into partitions. Both hold for scenarios that Days accepts and runs that end without an error. The GPU engines are tested and not proved. [What is proved, tested and checked](/docs/trust/overview) has the details and the limits.
 
 ## A first run
 
-You need Git and a current stable [Rust](https://rustup.rs/). This scenario is a small fat tree with 16 hosts and 16 TCP flows:
+With Git and [Rust](https://rustup.rs/), four lines are enough:
 
 ```bash
-git clone https://github.com/iqua/days && cd days
-cargo run --release --bin days -- \
-  configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml \
-  --engine scalar
+git clone https://github.com/iQua/days
+cd days
+cargo build --release --bin days
+target/release/days configs/tcp_sack.toml --engine serial
 ```
 
-`scalar` is the serial engine. The output ends like this, with other times on your machine:
-
-```text
-Completed 8464 events, 0 pending
-  Sourced   512 packets, 384000 bytes
-  Received  256 packets, 373760 bytes
-  Dropped   0 packets, 0 bytes
-Lowering 4.209ms, run 879.167µs (1.310331 simulated s/wall s)
-Complete state 102538 bytes, FNV-1a 0xb39c4c693ba3e330
-add --output DIR to save the complete state and a summary
-```
-
-The 512 packets are 256 data packets and their acknowledgments. The number after `FNV-1a` is the fingerprint, a hash of the complete final state. Run the command again with `--engine cpu`, the multicore engine: the fingerprint is the same.
-
-The [quickstart](/docs/quickstart) goes on from here. To use a GPU, see [Installation](/docs/install).
+Three senders share a link, lose 11 packets and send them again. [A first run](/docs/quickstart) explains the answer line by line, with an even smaller network.
 
 ## What you can simulate
 
-Days has 40 protocols. Each name leads to its settings.
+Days has 40 protocols. You can combine them, with a few exceptions that their pages name. All but weighted fair queueing run on [every engine](/docs/run/support).
 
-| Part of the network | Protocols |
+| Part | Protocols |
 | --- | --- |
-| TCP | [Reno, CUBIC](/docs/configuration/flows#tcp), [DCTCP](/docs/configuration/flows#dctcp), [BBR version 3](/docs/configuration/flows#bbr), [selective acknowledgments](/docs/configuration/flows#selective-acknowledgements) |
-| RDMA | RoCE with [Go-back-N](/docs/configuration/flows#roce-queue-pairs) or [selective recovery](/docs/configuration/flows#selective-recovery), [DCQCN](/docs/configuration/flows#dcqcn), [HPCC](/docs/configuration/flows#hpcc), [Swift](/docs/configuration/flows#swift), [NSCC](/docs/configuration/flows#nscc) of Ultra Ethernet, [Falcon](/docs/configuration/flows#falcon) of the Open Compute Project |
-| Other sources | [Constant rate](/docs/configuration/flows#traffic) |
-| Switch queues | [FIFO with tail drop, strict priority, deficit round robin, weighted round robin, weighted fair queueing](/docs/configuration/switches#scheduling-disciplines), [ECN marking](/docs/configuration/switches#days-the-ecn-ramp) on arrival or at departure, [packet trimming](/docs/configuration/switches#packet-trimming) |
-| Lossless links | [Priority flow control](/docs/configuration/l2#days-pfc), [hop-by-hop credits](/docs/configuration/l2#link-credits) |
-| Routing | [Shortest paths, ECMP on fat trees](/docs/configuration/topology#scenario-wide-routing), [ECMP on rail fabrics](/docs/configuration/topology#simai-ecmp), [per-packet spraying](/docs/configuration/topology#per-packet-spraying), [Protective Load Balancing](/docs/configuration/flows#protective-load-balancing) |
-| All-reduce | [Ring](/docs/configuration/collectives#days-collectives), [double tree](/docs/configuration/collectives#double-tree-allreduce), [recursive halving and doubling](/docs/configuration/collectives#recursive-halving-and-doubling), [hierarchical](/docs/configuration/collectives#hierarchical-allreduce), [NVLS](/docs/configuration/collectives#single-server-nvls-allreduce) in one server |
-| Other collectives | [All-gather, reduce-scatter, all-to-all, send and receive](/docs/configuration/collectives#days-collectives), [ring broadcast](/docs/configuration/collectives#ring-broadcast), [seeded all-to-all](/docs/configuration/collectives#seeded-all-to-all) for expert routing |
-| Messages of collectives | [Clear-to-send from the receiver](/docs/configuration/collectives#receiver-clear-to-send), [NVLink delay](/docs/configuration/topology#nvlink-is-delay-only) between GPUs of one server |
+| TCP | [Reno, CUBIC](/docs/transport/tcp), [DCTCP](/docs/transport/tcp#dctcp), [BBR](/docs/transport/bbr), [selective acknowledgments](/docs/transport/tcp#selective-acknowledgments) |
+| RDMA over Ethernet | [RoCE](/docs/transport/roce) with Go-back-N or selective recovery, [DCQCN](/docs/transport/dcqcn), [HPCC](/docs/transport/hpcc), [Swift](/docs/transport/swift), [NSCC](/docs/transport/nscc), [Falcon](/docs/transport/falcon) |
+| Without a transport | [Traffic at a constant rate](/docs/transport/flows#constant-rate) |
+| Queues | [FIFO, static priority, deficit and weighted round robin, weighted fair queueing](/docs/network/queues), [ECN](/docs/network/ecn), [packet trimming](/docs/network/trimming) |
+| Links without loss | [Priority flow control](/docs/network/pfc), [credits](/docs/network/credits) |
+| Paths | [Shortest paths, ECMP](/docs/network/routing), [ECMP in rail fabrics](/docs/network/rail-fabrics#which-spine-a-message-takes), [spraying](/docs/network/spraying), [protective load balancing](/docs/network/plb) |
+| Collectives | [Five kinds of all-reduce, all-gather, reduce-scatter, broadcast, all-to-all, send and receive](/docs/workloads/algorithms), [clear-to-send](/docs/workloads/order#clear-to-send), [messages within a server](/docs/network/rail-fabrics#within-a-server) |
 
-Not every engine has every protocol, and some do not work together: see [what each engine supports](/docs/architecture/executor-scope).
+The networks and the traffic for them come from these sources:
 
-**Networks.** [Fat tree](/docs/configuration/topology#fattree), [torus](/docs/configuration/topology#torus), [dragonfly](/docs/configuration/topology#dragonfly), the [Spectrum-X rail fabric](/docs/configuration/topology#spectrum-x), or [any graph](/docs/configuration/topology#custom-graph) that you write down.
-
-**Traffic.** Single flows and [sets of flows](/docs/configuration/flows#flow-set), [collectives](/docs/configuration/collectives) with [compute times](/docs/configuration/collectives#compute-stages) between them, and training workloads: [AICB traces](/docs/configuration/workloads), as SimAI reads them, [Chakra traces](/docs/configuration/workloads#chakra-execution-traces), or a training or inference step that Days [generates from the sizes of a model](/docs/configuration/workload-templates).
-
-## Where to go next
-
-| You want to | Read |
+| Part | Sources |
 | --- | --- |
-| Install Days, also for a GPU | [Installation](/docs/install) |
-| Run a scenario and compare two engines | [Quickstart](/docs/quickstart), [Examples](/docs/examples) |
-| Write a scenario of your own | [Configuration](/docs/configuration/overview) |
-| Look up an option of the program or a file that it writes | [`days`](/docs/reference/cli/days), [Output files](/docs/reference/output-files) |
-| Understand how Days works | [Architectural design](/docs/architecture/overview) |
-| Decide which engine to use | [Which engine to choose](/docs/how-we-measured#which-engine-to-choose) |
-| Know how far you can trust a result | [Is it right?](/docs/verification) |
-| Watch a run in 3D | [Visualization](/docs/visualization) |
-| Change the code | [Code tour](/docs/architecture/code-tour), [Testing](/docs/testing) |
-| Use the first version of Days, which is retired | [Legacy Days](/docs/legacy) |
+| Networks | [Fat tree, torus, dragonfly](/docs/network/topologies), [rail fabrics](/docs/network/rail-fabrics), or [any graph](/docs/network/topologies#a-graph-of-your-own) |
+| Traffic | [Single flows and sets of flows](/docs/transport/flows), [collectives](/docs/workloads/collectives) with [computation](/docs/workloads/order) between them |
+| Training and inference | A [training step](/docs/workloads/training-step) or [inference](/docs/workloads/inference) from the sizes of a model, or the traces of [SimAI](/docs/workloads/aicb) and [Chakra](/docs/workloads/chakra) |
