@@ -1,5 +1,144 @@
 ---
 title: Algorithms of collectives
-description: Who sends what to whom in each algorithm, step by step.
+description: Who sends what to whom in each of the twelve collectives of Days, and which keys select the variants.
 ---
 
+A [collective](/docs/workloads/collectives) such as an all-reduce can be done in several ways. They differ in how many steps they need, how much is sent in each step, and which links carry it. The figure shows four ways of an all-reduce among four GPUs:
+
+<Figure
+  src="/figures/collectives.svg"
+  height={530}
+  alt="Four panels with four GPUs each. In the ring, GPU 0 sends to 1, 1 to 2, 2 to 3 and 3 to 0. In the two trees, GPU 0 is the root of the first, with GPU 2 below it and GPUs 1 and 3 below GPU 2; GPU 3 is the root of the second, with GPU 1 below it and GPUs 0 and 2 below GPU 1. In halving and doubling, GPUs 0 and 1 and GPUs 2 and 3 exchange data in the first and the last step, and GPUs 0 and 2 and GPUs 1 and 3 in between. The hierarchical all-reduce has the same pairs: 0 and 1, and 2 and 3, share a server, and the others exchange data over the network."
+/>
+
+In the following, `S` is the `size` of the collective and `n` the number of GPUs.
+
+| `collective_type` | Steps | Bytes that all GPUs send together |
+| --- | --- | --- |
+| `"RingAllReduce"` | 2 (n − 1) | 2 (n − 1) S |
+| `"ReduceScatter"`, `"AllGather"` | n − 1 | (n − 1) S |
+| `"RecursiveAllReduce"` | 2 log₂ n | 2 (n − 1) S |
+| `"RecursiveReduceScatter"`, `"RecursiveAllGather"` | log₂ n | (n − 1) S |
+| `"TreeAllReduce"` | up and down a tree | 2 (n − 1) S |
+| `"HierarchicalAllReduce"` | twice a ring in the server and a ring in the network | 2 (n − 1) S |
+| `"NvlsAllReduce"` | 2 | 2 (n − 1) S |
+| `"Broadcast"` | n − 1 | (n − 1) S |
+| `"AllToAll"` | 1 | (n − 1) S |
+| `"SendRecv"` | 1 | S |
+
+## Ring
+
+`"RingAllReduce"` cuts the vector into `n` parts. In the first half, each GPU adds its own numbers to the part that arrives and passes the sum on. After `n − 1` steps, each GPU has one part with the complete sum. In the second half, the complete parts go around the ring. These are the parts that GPU 0 of four sends to GPU 1, and those that it receives from GPU 3:
+
+| Step | Sends part | Receives part | Then GPU 0 has |
+| --- | --- | --- | --- |
+| 1 | 0 | 3 | the sum of two GPUs for part 3 |
+| 2 | 3 | 2 | the sum of three GPUs for part 2 |
+| 3 | 2 | 1 | the complete sum for part 1 |
+| 4 | 1 | 0 | parts 0 and 1 |
+| 5 | 0 | 3 | parts 0, 1 and 3 |
+| 6 | 3 | 2 | everything |
+
+`"ReduceScatter"` is the first half alone, and `"AllGather"` the second. If the size does not divide evenly, the last part also has the remainder.
+
+**Several rings at once** use more than one path. With `channels`, you give a list of rings, each with all hosts in its own order, instead of `sinks`:
+
+```toml
+sources = [0, 1, 2, 3]
+channels = [[0, 1, 2, 3], [0, 3, 2, 1]]
+chunk = "UniformFloor"
+```
+
+Each ring carries its share of every part. `chunk = "UniformFloor"` is required with several rings. It is the rule of SimAI: every message has the same size, and a remainder is not sent.
+
+## Halving and doubling
+
+In `"RecursiveAllReduce"`, GPUs exchange data in pairs. In the first step, partners are neighbours, and each sends the half of the vector for which the other one computes the sum. In the next step, the partner is two positions away, and only half as much is sent. When each GPU has one complete part, the same exchanges run backwards. This is what GPU 0 of four does with a vector of 4 MB:
+
+| Step | Partner | Sends and receives |
+| --- | --- | ---: |
+| 1 | GPU 1 | 2 MB |
+| 2 | GPU 2 | 1 MB |
+| 3 | GPU 2 | 1 MB |
+| 4 | GPU 1 | 2 MB |
+
+As many bytes are sent as with a ring, in fewer steps. This helps with small vectors, where the delay of each step matters most. The number of GPUs must be a power of two, and `size` a multiple of it. `"RecursiveReduceScatter"` and `"RecursiveAllGather"` are the two halves.
+
+## Two trees
+
+In a tree, sums go up to the root, and the result goes down. The GPUs at the bottom would only send once and receive once, and leave most of their link unused. So `"TreeAllReduce"` cuts the vector into two halves, with a second tree for the other half. With an even number of GPUs, those at the bottom of one tree are inside the other. GPU 2 in the figure waits for the first halves of GPUs 1 and 3, adds its own, and sends the sum to GPU 0. The result comes back over the same connections.
+
+`tree_channels` sets the number of parts, 2 by default. It must be even. The first, the third and so on use the first tree, the others the second. On a [rail fabric](/docs/network/rail-fabrics), only the first GPU of each server is in the tree, and the others form a chain behind it. For this, all GPUs of one server must follow each other in `sources`.
+
+**A part is passed on only when it has arrived completely.** NCCL cuts it into small pieces and passes on each at once, and is much faster with large vectors. Do not use Days to decide whether a tree or a ring is faster in NCCL. A broadcast has the same limit.
+
+## Hierarchical
+
+`"HierarchicalAllReduce"` uses the fast connections within a server first. With `dimensions = [2, 4]`, 2 GPUs in each of 4 servers take part:
+
+1. The GPUs of a server do a reduce-scatter. Each then has the sum of its server for one half of the vector.
+2. GPUs with the same position in their servers do an all-reduce over the network, each with its half.
+3. The GPUs of a server do an all-gather.
+
+Over the network, each GPU sends 2 × 3/4 × `S` / 2, so 0.75 `S`. In a single ring of all eight, every second GPU would send 1.75 `S` over the network, and the others nothing. This algorithm needs a [rail fabric](/docs/network/rail-fabrics) and a `size` that is a multiple of the number of GPUs. If not all GPUs take part, `sources` must name the same positions in every server, in ascending order.
+
+## NVLS
+
+NVLink switches can add numbers themselves. In `"NvlsAllReduce"`, all GPUs of one server send their data to the switch once, and the switch sends the sum to all. It works within one server of a rail fabric and has three keys:
+
+| Key | Meaning |
+| --- | --- |
+| `nvls_heads` | GPUs, as positions in `sources`, that each stand for a part of the switch |
+| `nvls_chunk_bytes` | Bytes of the vector for one head, before it is the turn of the next |
+| `reduce_ns` | Time for adding one such chunk |
+
+For each chunk, the other GPUs send their data to its head. When all has arrived, the head waits for `reduce_ns` and the time to send the chunk once, and then the sum arrives at all others. If a head has several chunks, they share its connection. The last chunks are smaller: what remains is divided among the heads and rounded up to a multiple of 16,384 bytes.
+
+Take 4 GPUs with NVLink at 2,400 Gbit/s and a delay of 25 ns, a vector of 4 MB, four heads, chunks of 1 MB and `reduce_ns = 100`. The data needs 3,388 ns to the heads, the switch 3,434 ns, and the sum reaches all others after 3,388 ns more, so 10.2 µs together. A ring in the same server needs six steps of 3,388 ns, or 20.3 µs. With only one head, NVLS needs 20.2 µs.
+
+Transfers to different heads do not slow each other down in Days, although a real GPU has only one connection for all of them. So with `h` heads, the time can be too short by up to a factor of `h`.
+
+## Broadcast
+
+In `"Broadcast"`, one GPU has the data, and the others pass it on in a line. `root_rank` is required and says which one begins, as a position in `sources`. The line follows `sources` from there on. `channels` works as for rings: each list is a line for its share of the data.
+
+## All-to-all
+
+In `"AllToAll"`, each GPU has a part of its data for every other one, and sends all parts at once. `size` is what one GPU has for all `n` GPUs, so each message has `size / n` bytes, rounded down, and the part for itself is not sent.
+
+In a **mixture-of-experts** model, the parts are not equal. Each token goes to a few experts, and some experts are popular. The table `alltoall` draws who gets how much:
+
+```toml
+alltoall = { seed = 7, experts = 8, topk = 2, tokens = 1000, bytes_per_copy = 1000 }
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `seed` | required | Start of the draw |
+| `experts` | required | Number of experts; each GPU has the same number of them |
+| `topk` | required | Experts for each token |
+| `tokens` | required | Tokens of each GPU |
+| `bytes_per_copy` | required | Bytes that a token sends to one expert |
+| `skew` | `"Zipf1"` | The second most popular expert has half the weight of the first, the third a third; with `"Uniform"`, all are equal |
+| `transpose` | false | Exchange sender and receiver, for the answers of the experts |
+| `matrix`, `group` | 0 | Numbers that give another draw with the same `seed` |
+
+`size` must be `tokens` × `topk` × `bytes_per_copy`, here 2,000,000 bytes. With four hosts at 100 Gbit/s, each connected as in the [example of a ring](/docs/workloads/collectives#example), this draw sends 3,072,000 bytes to the most loaded host, and the all-to-all needs 254 µs. With equal parts, each host receives 1,500,000 bytes in 131 µs. The draw is made before the run, so every engine uses the same sizes.
+
+## Send and receive
+
+`"SendRecv"` is one message, from the first host in `sources` to the second. With `after`, it can wait for other work, which a flow cannot.
+
+## Differences from NCCL
+
+The ring and the all-to-all follow SimAI; the trees, NVLS and the broadcast follow NCCL 2.30. Some things are simpler:
+
+- **No small pieces.** Trees and broadcasts pass on whole parts, as described above.
+- **Every message is a new connection**, with a new window and possibly another path.
+- **No choice of the algorithm.** NCCL picks one from the size and the network. In Days, you name it.
+- **NVLS only within one server.** NCCL can also combine it with a tree between servers.
+- **Adding is free**, except for `reduce_ns` with NVLS.
+
+## Source, proof and code
+
+[Thakur, Rabenseifner and Gropp](https://doi.org/10.1177/1094342005051521) for rings and [Rabenseifner](https://fs.hlrs.de/projects/rabenseifner/publ/myreduce_iccs2004_2.pdf) for halving and doubling, [Sanders, Speck and Träff](https://doi.org/10.1016/j.parco.2009.09.001) for two trees, [BlueConnect](https://proceedings.mlsys.org/paper_files/paper/2019/file/0c8abcf158ed12d0dd94480681186fda-Paper.pdf) for the hierarchical form, [NCCL 2.30.7](https://github.com/NVIDIA/nccl/tree/73cf112295c33aee2b895f329f592f2a9b4b0f97) for trees, NVLS and broadcast · `proofs/Proof/Collective/`, `Recursive/`, `Trees/`, `Hierarchy/`, `Nvls/`, `Broadcast/`, `Seeded/` · `executor/src/trees.rs`, `recursive.rs`, `hierarchy.rs`, `nvls.rs`, `broadcast.rs`, `seeded_matrix.rs`
