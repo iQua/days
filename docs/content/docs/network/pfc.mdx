@@ -3,3 +3,131 @@ title: Priority flow control
 description: A switch pauses its neighbour before a queue overflows, so that no packet is lost.
 ---
 
+With priority flow control (PFC), a switch tells the port at the other end of a link to stop when too many bytes from this link are waiting. When enough of them have left, it tells the port to go on. Each of eight priorities is paused by itself, so a network can treat RDMA traffic without loss and drop other traffic. Networks for RoCE often use it. The price is that a pause also stops packets that go somewhere else.
+
+## Example
+
+A host sends 4 MB at 100 Gbit/s into a link that carries 50. The flow has no congestion control, so only the pauses slow it down.
+
+```toml title="pfc.toml"
+seed = 1
+duration = 0.002
+
+edges = [[0, 1]]
+hosts = [0, 1]
+
+[switch]
+port_rate = 100000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Pfc"
+propagation_ns = 500
+edge_attributes = [{ propagation_ns = 500, rate_bps = 50000000000 }]
+
+[link.pfc]                        # one value for each priority, 0 to 7
+xoff = [40000, 0, 0, 0, 0, 0, 0, 0]             # pause from 40,000 waiting bytes on
+xon = [30000, 0, 0, 0, 0, 0, 0, 0]              # resume at 30,000
+buffer_capacity = [54574, 0, 0, 0, 0, 0, 0, 0]  # room for what still arrives
+host_links = true                 # a switch can also pause a host
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 1]]
+
+[flow.traffic]
+size = 4000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "none", retransmit_timeout_ns = 1000000 }
+```
+
+```bash
+days pfc.toml --engine scalar --observe full --output with-pfc
+python3 examples/port_stats.py with-pfc
+```
+
+The line that begins with `3,` belongs to the port where the slow link starts. Without PFC, which is without `mode` and the table `link.pfc`, it looks different:
+
+| | With PFC | Without PFC |
+| --- | ---: | ---: |
+| Packets dropped | 0 | 3,942 |
+| Bytes waiting, at most | 46,000 | 100,000 |
+| Last data arrives | 0.64 ms | 1.38 ms |
+
+The slow link needs 0.64 ms for the 4 MB, so with PFC it is never idle. The host is paused 90 times. All pauses are in the file `with-pfc/pfc.csv`.
+
+## Step by step
+
+A port counts the bytes that wait in its queue separately for each link they came from and for each priority.
+
+1. A packet arrives and joins the queue. If the count reaches `xoff`, the port sends a pause frame back over the link on which the packet came.
+2. The frame has 64 bytes and does not wait behind other packets. When it arrives, the port at the other end sends no more packets of this priority. A packet that is already being sent is finished.
+3. Packets leave the queue. If the count falls to `xon`, the port sends another frame, and the sender goes on.
+
+In the example, the count reaches 40,000 bytes at 6,820 ns. The pause frame needs 506 ns, so the host stops at 7,326 ns. At 10,340 ns, only 30,000 bytes wait, and at 10,846 ns the host goes on.
+
+A port can feed several others behind the next switch. If one of them pauses it, the port stops for all packets of this priority, also for those on their way to other ports. It goes on when every port that paused it has released it. Other priorities continue: the [scheduler](/docs/network/queues) passes over the paused packets.
+
+The number of the priority is the key `priority` of a [flow](/docs/transport/flows), which is 0 if you do not set it. Acknowledgments of a TCP flow have the priority of the flow. Those of a RoCE flow can have their own, set with `feedback_priority`.
+
+### Room for what still arrives
+
+After the port has sent a pause, packets keep arriving until the pause works. The buffer needs room for them above `xoff`, the **headroom**. It must be at least
+
+> (F − 1) + R × (D + C) / 8 + F bytes,
+
+rounded up in the middle part. F is the largest packet of this priority that can come over the link, R the rate of the link, D its propagation delay, and C the time in which the pause frame reaches the other end. The first part is a packet that is almost complete when the pause is sent, and the last part is one that the sender began shortly before the pause arrived.
+
+In the example, F is 1,000 bytes, D is 500 ns and C is 500 + 6 ns. At 100 Gbit/s, 12,575 bytes arrive in these 1,006 ns, so the headroom is 999 + 12,575 + 1,000 = 14,574 bytes. This is why `buffer_capacity` is 40,000 + 14,574. One byte less is refused:
+
+```text
+switch node NodeId(3) queue 0 PFC priority 0 has 14573 bytes of headroom, below derived requirement 14574
+```
+
+### How large the queue must be
+
+The thresholds hold for each link that feeds a port, but all packets share the queue of the port. If 15 links feed it, up to 15 times `buffer_capacity` can wait there. The queue still has its own limit, `capacity` in packets or `ecn_capacity_bytes` with [ECN](/docs/network/ecn), and drops what goes beyond it, even with PFC. So make this limit at least the number of links that feed a port times `buffer_capacity`. In the example, one link feeds the port, and 100 packets of 1,000 bytes are more than 54,574 bytes.
+
+### Host links
+
+By default, only links between two switches are controlled. A switch then never pauses a host, and packets from hosts can overflow the queue of the first switch. With `host_links = true`, the links from hosts are controlled in the same way.
+
+While a RoCE flow is paused, its host sends nothing for it, and the network card serves the flows of the other priorities. Flows of TCP and constant-rate flows go on producing packets, which wait in the queue of the host.
+
+Without `host_links`, the example loses as many packets as without PFC, because the full queue is that of the first switch.
+
+## Keys
+
+`[link]` needs `mode = "Pfc"`. All other keys belong to `[link.pfc]`. Every list has eight entries, one for each priority.
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `xoff` | list, bytes | required | Pause when so many bytes wait; 0 turns PFC off for this priority | |
+| `xon` | list, bytes | required | Go on when no more than this waits | Not below `xoff` |
+| `buffer_capacity` | list, bytes | required | `xoff` and the headroom | Too little headroom |
+| `host_links` | true or false | false | Also control the links from hosts | |
+| `headroom_by_rate` | list of tables | none | Instead of `buffer_capacity`: one row `{ rate_bps, bytes }` for each rate of a link, with the headroom | A rate without a row |
+| `by_tier` | list of tables | none | Instead of `xoff` and `xon`, only on a [rail fabric](/docs/network/rail-fabrics): one row `{ tier, xoff, xon }` for `"asw"`, the leaves, and one for `"psw"`, the spines | Other networks; different priorities in the two rows |
+| `pause_quanta` | list | none | An entry of 0 turns PFC off for this priority; other values change nothing | |
+| `refresh_interval`, `drain_interval` | seconds | 0 | | Any value but 0 |
+
+## What it does not work with
+
+- [Link credits](/docs/network/credits) and [trimming](/docs/network/trimming) are refused.
+- A scenario with an [AICB](/docs/workloads/aicb) or Chakra trace takes PFC from `SimAI.conf` and refuses a `[link]` table.
+
+In a network with a cycle, such as a torus, ports can pause each other in a circle, so that nothing moves any more. Days does not check for this. It simulates the standstill, and the flows stay incomplete.
+
+## Differences from its source
+
+- **A pause lasts until it is released.** In the standard, a frame carries a duration, and the pause ends after it unless it is renewed.
+- **One frame, one priority.** In the standard, one frame can pause several priorities.
+- **A pause frame never waits.** It has a way of its own back over the link. On a real link, it waits until the packet that is being sent is finished.
+- **Counting at the egress port.** The standard speaks of the memory at the input and leaves the thresholds open. If packets of one link leave through several ports, each port counts only its own part.
+
+## Source, proof and code
+
+[IEEE 802.1Qbb](https://standards.ieee.org/ieee/802.1Qbb/4361/), now a part of IEEE 802.1Q · `proofs/Proof/Pfc/` · `executor/src/scalar/pfc/`
