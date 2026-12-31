@@ -3,3 +3,78 @@ title: Events and their order
 description: What a process owns, which events exist, and how Days orders those that fall into the same nanosecond.
 ---
 
+At 1,240 ns, four things happen at the port of switch 2 that leads to host 2. A packet from each sender arrives, the transmission of an earlier packet ends, and the port chooses the packet that it sends next. If the choice came first, it would not see the two new packets. With one queue in order of arrival this changes nothing, but a [scheduler](/docs/network/queues) with priorities could make another choice, and then every later packet would have other times.
+
+So a simulator needs a rule for events at the same time, and four engines need the same one. In Days the rule is part of the model. It uses only what the events themselves say.
+
+## What a process owns
+
+Everything that can change during a run belongs to exactly one process:
+
+| Process | State |
+| --- | --- |
+| Host | The sending side of each flow that starts here: what is acknowledged, windows, rates, timers. The receiving side of each flow that ends here. The queue of the network card and the packet that it is sending. The progress of [collectives](/docs/workloads/collectives) |
+| Egress port of a switch | The packets that wait, the packet that is being sent, the state of the scheduler, and what the port knows about pauses and credits of its links |
+
+A switch as a whole has no state. That is why it is not a process, and why two ports of one switch can work at the same time.
+
+Links, routes and the settings of the protocols do not change, so all processes can read them.
+
+## Six kinds of events
+
+| Event | What happens | Phase |
+| --- | --- | --- |
+| `PacketArrival` | A flow at a host has a packet to send | 0 |
+| `RemoteArrival` | A packet, or a message between two switches or GPUs, has reached this process | 0 |
+| `TxComplete` | The last bit of a packet has left a host or a port | 1 |
+| `RetransmissionTimeout` | A sender has waited too long for an answer | 1 |
+| `PacingTimer` | The next packet of a flow is due, or another timer of a host fires | 1 |
+| `TxReady` | The link is free, and the host or port chooses the next packet | 2 |
+
+When a port starts to send a packet, it creates two events at once: the end of the transmission at the port itself, and the arrival at the next process, one propagation delay later.
+
+## The key of an event
+
+Each event has a key with four parts. Days compares them from left to right, and the smaller key comes first:
+
+1. **Time**, in whole nanoseconds.
+2. **Phase**, from the table above. Arrivals come before ends of transmissions and timers, and these before the choice of the next packet.
+3. **Origin**, the number of the process that created the event.
+4. **Sequence**. Each process counts the events that it creates.
+
+Two events never have the same key, because no process uses the same sequence number twice. The compiler numbers the processes, first the hosts and then the ports, each in the order of their numbers in the scenario. So the third part does not depend on the order in which you wrote the flows, or on anything that happens while an engine runs.
+
+## One nanosecond in detail
+
+These are the four events at 1,240 ns, in their order. Host 0, 1 and 2 are the processes 0, 1 and 2. The ports of switches 0 and 1 to switch 2 are processes 4 and 6, and the port to host 2 is process 7.
+
+| Time | Phase | Origin | Sequence | Event |
+| ---: | ---: | ---: | ---: | --- |
+| 1,240 | 0 | 4 | 5 | The second packet of host 0 arrives |
+| 1,240 | 0 | 6 | 5 | The second packet of host 1 arrives |
+| 1,240 | 1 | 7 | 1 | The first packet of host 0 has left |
+| 1,240 | 2 | 7 | 3 | The port chooses: the first packet of host 1, which waits since 1,160 ns |
+
+The two arrivals differ only in their origin, 4 before 6. This is also the reason why host 0 went first at 1,160 ns. Nothing in the network prefers host 0. Days has to choose one of two packets that are equally early, and it makes the same choice in every run.
+
+A run with `--observe full` writes these keys into its [files of protocol steps](/docs/reference/transitions), in the columns `time_ns`, `event_phase`, `event_origin_node` and `event_origin_sequence`.
+
+## Whole nanoseconds
+
+All times are integers. A packet occupies a link for
+
+```text
+8 × bytes × 1,000,000,000 / rate in bit/s     nanoseconds, rounded up
+```
+
+An acknowledgment of 64 bytes at 100 Gbit/s takes 5.12 ns and therefore 6. Days rounds each transmission by itself, so the error is less than one nanosecond per packet and hop. For full packets it is often zero: 1,000 bytes take exactly 80 ns.
+
+There is no floating-point number in this calculation. This matters because additions of such numbers can give another last digit in another order or on another processor. A time that would not fit into 64 bits stops the run with an error.
+
+## Random choices
+
+Some mechanisms decide by chance, for example [ECN](/docs/network/ecn), which marks a packet with a probability. A usual random number generator would break the rule above: it gives its next number to whoever asks first.
+
+Days computes each random number from what the decision is about. For an ECN mark, this is the `seed` of the scenario, the port and the number of the packet. The same packet at the same port gets the same number, whoever asks and whenever. With another `seed`, you get another draw of the same experiment.
+
+This works because packets have fixed numbers too. A process gives its packets the numbers `count × number of processes + own number`. In the example with ten processes, the packets 11, 21, 31 and 41 are the four that host 1 sends, in every engine.
