@@ -1,5 +1,115 @@
 ---
 title: Routing
-description: "Which path the packets of a flow take: shortest paths, or ECMP on a fat tree."
+description: How Days chooses the path of a flow, and how to spread flows over several paths of equal length.
 ---
 
+A path is the list of links that a packet follows. Days chooses the paths before the simulation begins. In a chain of switches there is only one path between two hosts, and you need no settings. A fat tree or a rail fabric has many paths of equal length, and the choice decides how fast the network is.
+
+By default, every flow between the same two switches takes the same shortest path. With **equal-cost multipath** (ECMP), a hash gives each flow one of the shortest paths, as real switches do.
+
+## Example
+
+In a fat tree with 16 hosts, each host sends 1 MB to a host in another pod. Every pair of hosts in different pods has four shortest paths.
+
+```toml title="routing.toml"
+seed = 1
+duration = 0.001
+
+[topology]
+category = "FatTree"
+fat_tree = { k = 4, hosts_per_edge = 2 }
+
+[routing]
+policy = "FatTreeEcmp"            # each flow gets a path of its own
+
+[switch]
+port_rate = 100000000000
+capacity = 10000
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[[flow_set]]
+flow_type = "RoCE"
+flow_count = 16
+pairing = "SwitchOffsetHalf"
+
+[flow_set.traffic]
+size = 1000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "none", retransmit_timeout_ns = 0 }
+```
+
+```bash
+days routing.toml --engine scalar --observe full --output with-ecmp
+```
+
+The file `with-ecmp/packets.csv` lists the path of every packet in the column `route`. The table compares the result with that of the default, `policy = "ShortestPath"`:
+
+| | `ShortestPath` | `FatTreeEcmp` |
+| --- | ---: | ---: |
+| Most flows that share one link | 4 | 2 |
+| Last data arrives | 323 µs | 190 µs |
+
+One flow alone needs 80 µs to send its 1 MB. With the default, four flows meet on one link while other links stay empty, so 4 MB pass one after another, and that takes 320 µs. A hash is better, but not perfect. With the seeds 2 to 5, three flows meet somewhere, and the last data arrives after 250 to 252 µs. To use all paths equally, [spread the packets of each flow](/docs/network/spraying).
+
+## Step by step
+
+### The default
+
+`ShortestPath` looks for a path with the fewest links. Rates and delays play no role. If several paths are equally short, it always finds the same one, because it looks at the switches in a fixed order. Which one that is has no meaning.
+
+### One path for each flow
+
+`FatTreeEcmp` computes a hash `h` of 64 bits for each flow. With `k` ports at each switch, a flow to another pod goes up like this:
+
+1. The edge switch sends it to aggregation switch `h mod (k/2)` of its pod.
+2. This switch sends it to core switch `(h / 2³²) mod (k/2)` of those above it, where the division is rounded down.
+
+From there, only one path leads down. A flow between two edge switches of the same pod needs only the first step, and a flow between two hosts of one edge switch needs none.
+
+All packets of a flow take the same path, so they never overtake each other. Acknowledgments return over the same switches. In a collective, each message counts as a flow of its own.
+
+The hash is computed from the `seed` and from everything that describes the flow: its source and destination, its size, its packet size and the settings of its protocol. This has a consequence for comparisons. If you change a setting of the protocol, the flows can also get other paths, and a part of the difference that you see comes from them. Compare several seeds, or use the default, where paths stay the same.
+
+### Which policy fits which network
+
+| Policy | Network | Unit that gets a path |
+| --- | --- | --- |
+| `ShortestPath` | Every one | Two switches |
+| `FatTreeEcmp` | Fat tree | A flow or a message |
+| [`SimAiEcmp`](/docs/network/rail-fabrics#which-spine-a-message-takes) | Rail fabric | A message, with the hash of SimAI |
+| [`Spray`](/docs/network/spraying) | Fat tree, rail fabric | A packet |
+
+A flow with [protective load balancing](/docs/network/plb) chooses its paths itself, whatever the policy says. The policy then holds for the other flows.
+
+## Keys
+
+| Key of `[routing]` | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `policy` | one of the four names | `"ShortestPath"` without the table; required in it | How paths are chosen | `FatTreeEcmp` in a network that is no fat tree; `SimAiEcmp` in one that is no rail fabric |
+
+The other keys of this table belong to spraying. They are refused with every other policy.
+
+A network that you write down as a list of cables also counts as a fat tree if it has exactly the switches and cables of one, with the [numbers that Days gives them](/docs/network/topologies#fat-tree). All hosts that send or receive must then be at edge switches.
+
+## What it does not work with
+
+- A flow cannot have a policy or a path of its own. `routing` and `path` within a flow, a flow set or a collective are refused.
+- A scenario with an [AICB](/docs/workloads/aicb) or Chakra trace takes its paths from `SimAI.conf` and refuses `[routing]`.
+
+Paths do not change during a run. Days models no routing protocol and no broken links.
+
+## Differences from its source
+
+- **One hash for the whole path.** In a real fabric, every switch computes its own hash from the header of the packet. Days takes both choices from one hash of 64 bits.
+- **The description of the flow instead of its header.** Real switches use addresses and ports, and Days uses all that describes the flow.
+- **Acknowledgments return over the same path.** A real switch hashes their header separately, so they can take another path. `SimAiEcmp` models this.
+- **Not the routing of the fat-tree paper.** The paper balances flows with tables of two levels. Days models the ECMP that the paper compares itself with.
+
+## Source, proof and code
+
+[Al-Fares et al., SIGCOMM 2008](https://doi.org/10.1145/1402958.1402967) (sections 2 and 3), [RFC 2991](https://www.rfc-editor.org/rfc/rfc2991) and [RFC 2992](https://www.rfc-editor.org/rfc/rfc2992) · `proofs/Proof/FatTree/`, `proofs/Proof/Shortest/`, `proofs/Proof/Rail/` · `src/topos/route/`, `src/scenario/compile/routes.rs`
