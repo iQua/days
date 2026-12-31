@@ -38,19 +38,18 @@ Except for the last row, these runs take a few milliseconds. The paths begin wit
 
 ## Large networks
 
-These are for tests of speed. With 8,192 hosts, use `--engine multicore` or a GPU.
+These are for tests of speed. With 8,192 hosts, use `--engine multicore` or a GPU. The paths begin with `configs/benchmarks/`.
 
 | Scenario | Hosts | Traffic |
 | --- | ---: | --- |
-| `benchmarks/tcp/fattree_k16_tcp_reno_f1024.toml` | 1,024 | One TCP flow from each host. `fattree_k16_tcp_cubic_f1024.toml` has CUBIC |
-| `benchmarks/evaluation/dragonfly_g33.toml` | 1,056 | Constant rate in a dragonfly |
-| `workloads/qwen3.toml` | 1,024 | A training step of a model with 48 layers |
-| `benchmarks/evaluation/tcp_reno_wide_k32_q200.toml` | 8,192 | Each host sends 1 MiB with TCP: 212 million events |
-| `benchmarks/evaluation/cbr_k32_load_01.toml` | 8,192 | Constant rate, 1 % load: 1.1 billion events. `_10`, `_30` and `_60` have more load |
+| `tcp/fattree_k16_tcp_reno_f1024.toml` | 1,024 | One TCP flow from each host. `fattree_k16_tcp_cubic_f1024.toml` has CUBIC |
+| `evaluation/dragonfly_g33.toml` | 1,056 | Constant rate in a dragonfly |
+| `evaluation/tcp_reno_wide_k32_q200.toml` | 8,192 | Each host sends 1 MiB with TCP: 212 million events |
+| `evaluation/cbr_k32_load_01.toml` | 8,192 | Constant rate, 1 % load: 1.1 billion events. `_10`, `_30` and `_60` have more load |
 
-On an Apple M5 Max with 18 threads, the fourth takes 6 seconds and the fifth 35 seconds.
+On an Apple M5 Max with 18 threads, the third takes 6 seconds and the fourth 35 seconds. `configs/workloads/` has [training steps](/docs/workloads/training-step) for 1,024 GPUs and more.
 
-The largest TCP network is `benchmarks/lookahead/tcp_closed_frontier_k32.toml`. Each of its 8,192 hosts sends 32 flows at the same time, so there are 262,144. It needs more than 4 GB of memory, and on a GPU it can need more than the card has. Then `--channel-events-per-stream 256` lets the engine [begin with less](/docs/run/gpu-memory).
+The largest TCP network is `lookahead/tcp_closed_frontier_k32.toml`. Each of its 8,192 hosts sends 32 flows at the same time, so there are 262,144. It needs more than 4 GB of memory, and on a GPU it can need more than the card has. Then `--channel-events-per-stream 256` lets the engine [begin with less](/docs/run/gpu-memory).
 
 ## Scenarios that Days refuses
 

@@ -64,12 +64,18 @@ Days reports 1,000 packets sent and 1,000 received. The last line with `delivere
 
 ## Step 3: a transport
 
-A constant rate does not react to anything. To use TCP, change the first and the third of these lines, and add the last one:
+A constant rate does not react to anything. To use TCP, replace the flow with this one:
 
 ```toml
+[[flow]]
 flow_type = "TCP"
-arr_dist = { type = "Uniform", low = 1, high = 1 }     # must be there, but TCP does not use it
-tcp = { cc_algorithm = "Reno" }                        # in [flow.traffic]
+graph = [[0, 1]]
+
+[flow.traffic]
+size = 1000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }   # required, but not used by TCP
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+tcp = { cc_algorithm = "Reno" }
 ```
 
 Now host 1 acknowledges every packet, and host 0 decides from the acknowledgments how much it may send. The last byte arrives at 92,963 ns. This is earlier than in step 2, because TCP is not held to 80 Gbit/s.
@@ -98,8 +104,10 @@ A switch can mark packets when its queue is long. DCTCP is a form of TCP that re
 
 ```toml
 [switch]
-ecn = { kmin_bytes = 30000, kmax_bytes = 30000, pmax = 1 }   # mark if 30,000 bytes wait
-ecn_capacity_bytes = 100000                                  # drop what does not fit in here
+# mark a packet if 30,000 bytes wait
+ecn = { kmin_bytes = 30000, kmax_bytes = 30000, pmax = 1 }
+# drop it if it does not fit into 100,000 bytes
+ecn_capacity_bytes = 100000
 
 [flow.traffic]
 tcp = { cc_algorithm = "DCTCP" }
