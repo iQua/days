@@ -1,5 +1,97 @@
 ---
 title: What is proved
-description: Every theorem in words, with its conditions.
+description: The theorems about the Rust code of Days in words, each with its conditions and its limits.
 ---
 
+The theorems about Days are of three kinds. Those about whole runs of the serial engine say that it follows the specifications. One about the multicore engine says that it returns the same result. Others are about parts of the compiler, which runs before a simulation.
+
+All of them start from an **accepted** scenario: Days has compiled it, and the validator has found no error.
+
+## The serial engine follows the specifications
+
+**Take an accepted scenario and a run of the serial engine that ends without an error. Then the run handles its events in the order of their keys, and every protocol step is the step that the specification of its protocol defines.**
+
+A step takes the state before it and gives the state after it. That the step is the specified one means: the protocol is in the specified state, the specified packets are created, the specified events are sent, and the specified timer is cancelled.
+
+This covers the runs that a scenario of Days can have: sources with a constant rate, TCP, RoCE, every congestion control, collectives, every kind of queue, trimming, ECN, priority flow control, link credits, spraying and PLB.
+
+There is one general theorem for all of this, and some protocols have a theorem of their own:
+
+| Theorem | Says that |
+| --- | --- |
+| `accepted_run` | The steps of a run are those of the event loop, in the right order |
+| `accepted_on_spec` | Every protocol step is the specified one, except those of NSCC, Falcon and BBR. For these, it only says which Rust function made them |
+| `accepted_swift_on_spec` | The same for a run with Swift or Falcon in it |
+| `accepted_nscc_on_spec`, `accepted_falcon_on_spec`, `accepted_bbr_on_spec` | Every step of a flow with this protocol is the specified one |
+| `accepted_spraying_on_spec` | The paths of sprayed packets are chosen as specified |
+
+They are in `proofs/Proof/Accept/`.
+
+### NSCC, Falcon and BBR
+
+These three have a memory that reaches far back. Whether a step is right can depend on packets that were sent long before. Their theorems therefore follow a flow through the whole run, from the sender to the receiver and back.
+
+They hold for a flow that has sent nothing when the run starts, which is so in every run of the `days` program. If a [Rust program](/docs/run/library#stop-and-continue) continues a stopped run, the earlier part of the flow must be given as a condition, because the saved state does not contain it.
+
+For BBR, the theorem says nothing more after a step that reaches a very large number: a simulated time of more than 52 days, a rate above 8.8 Tbit/s, a window of 2<sup>30</sup> packets, a packet that would need more than 52 days, or a counter of 2<sup>57</sup>. The program does not stop there.
+
+### Spraying
+
+A packet that is sprayed gets a random number, and this number decides its path. The theorem says how many numbers are drawn, when, and in which order. In the modes `random`, `permute` and `ecmp`, this fixes the path of each packet. In the mode `feedback`, it is still open which packet of one call gets which of the drawn numbers.
+
+### What these theorems leave out
+
+- **Things without a specification.** No protocol says when a port wakes up, or what the statistics contain. For these, the run agrees with our own model of the engine.
+- **The last step.** After the run, the engine sorts the records and builds the result. This is not part of the theorems.
+- **The files of protocol steps**, such as `tcp.csv`.
+- **Runs that end with an error**, and whether a run comes to an end at all.
+
+## The multicore engine returns the same result
+
+**Take an accepted scenario, a run of the serial engine and a run of the multicore engine. If both end without an error, their results are equal, in every field and in the order of every list.**
+
+The number of threads does not matter, nor does the order in which messages between threads arrive. The theorem is `same_result` in `proofs/Proof/Round/End/Same.lean`. It has three conditions:
+
+1. Both runs go to the stop time of the scenario. A run with `--exclusive-horizon-ns` that ends earlier is not covered.
+2. Neither run has `--observe full`.
+3. The network is not divided into partitions.
+
+Runs outside these conditions are [tested](/docs/trust/tests).
+
+The two statements together say more than each alone: a multicore run also has the result that the specifications define.
+
+The theorem does not say that the multicore engine ends whenever the serial engine does.
+
+### Why threads can work at the same time
+
+The multicore engine works in [rounds](/docs/design/rounds). That this is possible at all is proved for a model of an engine, in `lean/DaysExecutor/`:
+
+| Theorem | In words |
+| --- | --- |
+| `remoteLowerBound_proved` | No message that is sent in a round can arrive before the round ends |
+| `roundSerializability_proved` | A round has the same result as its events one after another |
+| `runComposition_proved` | All rounds together have the result of the serial run |
+| `canonicalSerial_reorder` | Two events of different hosts or ports can change places, if neither causes the other |
+
+## Parts of the compiler
+
+Paths and collectives are computed once, before the run. The following is proved about the Rust code that does it:
+
+| Part | What is proved |
+| --- | --- |
+| ECMP on fat trees and rail fabrics | Each flow gets the path that the specified hash selects |
+| Shortest paths | Each path has the smallest number of links, and a pair without a path is recognized |
+| Collectives | Each algorithm creates the specified messages, with their order and sizes. For trees, halving and doubling, the hierarchical form, NVLS and broadcast, also that every GPU has the right result at the end |
+| Seeded all-to-all | The sizes come from the specified draw |
+| Clear-to-send | Each grant and each data message waits for the messages that the specification names. That NCCL waits for the same ones is tested with examples and not proved |
+| Messages within a server | They get the specified delay |
+
+The rest of the compiler is not proved: reading the TOML file, putting the tables together, and generating workloads from traces and models. Neither is the loop of the validator that calls each check. Its checks themselves are translated and used in the proofs.
+
+## What is not proved
+
+- **The Metal and the CUDA engine.** They have code of their own. Tests compare them with the serial engine.
+- **That a specification is right.** People have to [compare it](/docs/trust/specifications) with its source.
+- **That Days is like a real network.**
+
+[What the proofs rest on](/docs/trust/assumptions) says what has to be trusted for all of this.
