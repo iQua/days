@@ -112,7 +112,7 @@ The only key is `policy = "Adaptive"` in `[routing]`. The number of drawn links 
 
 ## Differences from its source
 
-The paper describes a family of rules, with `d` drawn links and `m` remembered ones. Days has the one that the paper evaluates, with two drawn and one remembered.
+The paper describes a family of rules, with `d` drawn links and `m` remembered ones. Days has the one that the paper uses in most of its experiments, with two drawn and one remembered.
 
 - **One decision at a time.** A large switch can have several units that decide in parallel, each with a memory of its own. In Days, a switch has one.
 - **Bytes, with the packet that is being sent.** The paper does not say in which unit it compares, or whether that packet counts.
@@ -123,6 +123,6 @@ The paper describes a family of rules, with `d` drawn links and `m` remembered o
 
 ## Source, proof and code
 
-In a serial run, every choice of a link and the memory of every switch are proved to be [those of the specification](/docs/trust/proved#adaptive-routing).
+In a serial run from its beginning, every choice of a link and the memory of every switch are proved to be [those of the specification](/docs/trust/proved#adaptive-routing).
 
 [DRILL paper](https://doi.org/10.1145/3098822.3098839), sections 3.2 to 3.4 · `proofs/Proof/Adaptive/` · `executor/src/adaptive.rs`, `executor/src/scalar/adaptive.rs`
