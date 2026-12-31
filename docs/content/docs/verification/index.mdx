@@ -1,28 +1,67 @@
 ---
-title: Conformance Verification (LeanGuard)
-description: Trace-certificate checking and executable Lean models for Days.
+title: Is it right?
+description: What proofs, tests and checks of single runs tell you about a result of Days, and what they leave open.
 ---
 
-The repository ships a Lean 4 verification tree under `lean/`. The executor exposes exact-integer
-transition records for TCP, AQM, DCQCN, RoCE queue pairs, PFC, schedulers, and
-collectives. The `days_*_check` executables replay their CSV projections using the executor's
-complete `EventKey`, while `lean/DaysExecutor/` formalizes the image, transition, safe-horizon, and
-round-execution model. A second tree, `proofs/`, proves properties of the shipped Rust code itself,
-including the event loop and handlers of the Scalar backend. Its theorems about whole runs start
-from an image that the validator accepted. They say that every protocol step of a successful Scalar
-run is the step that the specification of its protocol defines. A further theorem is about the
-multicore CPU engine: if a Scalar run and a CPU run of such an image both return without an error, their
-results are equal. It covers Summary mode, runs to the stop of the image, and no partitions. The Metal
-and CUDA backends are tested, not proved. [How the proofs work](/docs/how-the-proofs-work) follows one
-rule from its paper to a whole run, and shows how to check the proofs. [Design
-sketch](/docs/verification/design#executor-proof-surface) gives the limits.
+The result of a simulator can be wrong for three reasons. A protocol does not do what its standard says. Running in parallel changes the result. Or the model differs from the network that it stands for. Against the first two, Days has proofs, tests, and checks of single runs. This page says what each of them tells you, and what it leaves open.
 
-An accepted certificate means every recorded transition satisfies that checker's executable
-reference semantics. It does not, by itself, prove code that was not represented in the trace.
+| | Proofs | Tests | LeanGuard |
+| --- | --- | --- | --- |
+| What is examined | The Rust code | The results of runs | The recorded steps of one run |
+| Covers | Every scenario and run that meets the conditions of a theorem | The scenarios of the tests | This run |
+| Engines | Serial and multicore | All four | Serial |
+| You need it when you | want to know what is certain | change the code | want evidence for one run, or change a protocol |
 
-This section is about LeanGuard, which checks recorded runs. It covers:
+## Proofs: the serial and the multicore engine
 
-- [Use guide](/docs/verification/leanguard): build the Lean targets, emit Days certificates, and
-  run the checkers.
-- [Design sketch](/docs/verification/design): canonical keys, replay contracts, and the separate
-  `DaysExecutor` theorem surface.
+Two statements about the Rust code of Days are proved in Lean, a language in which a small program checks every step of a proof:
+
+- **The protocols.** In a serial run, every protocol step is the step that the specification of its protocol defines.
+- **The multicore engine.** A multicore run returns the same result as the serial run, with any number of workers.
+
+Both are about scenarios that the validator accepted and runs that return without an error. The second is about the default Summary mode, runs to the stop time of the scenario, and runs without [partitions](/docs/architecture/partitioning).
+
+They do not say that a specification is right, that a run comes to an end, or anything about the Metal and CUDA engines. Only parts of the scenario compiler and the validator are proved.
+
+[How the proofs work](/docs/how-the-proofs-work) follows one rule from its paper to a whole run, and shows how to check the proofs yourself. [What is proved](/docs/verification/design) has each theorem with its limits.
+
+## Tests: all engines
+
+The code of the Metal and CUDA engines is separate from the Rust code of the proofs. Tests run a scenario on such an engine and on the serial engine, and compare the two final states byte for byte. The multicore engine is tested in the same way. For 126 scenarios, more than 1,600 comparisons with each of the two GPU engines ran, and all of them were equal.
+
+A test says nothing about a scenario that it does not run. You can make the same comparison for your own scenario: run it on two engines and compare the [fingerprints](/docs/quickstart), or the files with the complete state. [Testing](/docs/testing) has the commands for the tests in the repository.
+
+## LeanGuard: one recorded run
+
+LeanGuard checks a run after it has finished, from the records that the run has written. The checker shares no code with the simulator.
+
+<Figure
+  src="/figures/leanguard.svg"
+  height={332}
+  alt="A run of the serial engine writes a certificate with one row for each protocol step. In Lean, which is trusted, a checker replays the rows on a reference model and answers ACCEPT, or REJECT with the first wrong row."
+/>
+
+1. The run writes a **certificate**, a CSV file with one row for each protocol step. A row says when and where the step happened, and what the state was after it.
+2. A **checker**, written in Lean, puts the rows in the order of their events. Some checkers require that they are in this order already.
+3. It **replays** the rows on a reference model of the protocol and prints `ACCEPT`, or `REJECT` with the first wrong row.
+
+`ACCEPT` means that every recorded step is one that the reference model allows. It says nothing about steps that are not in the certificate, about other runs, or about the Metal and CUDA engines, because only the serial engine writes certificates. Nine protocols have no checker for their own rules: DCTCP, selective acknowledgments of TCP, BBR, HPCC, Swift, NSCC, Falcon, hop-by-hop credits and clear-to-send.
+
+For other parts of such a run, such as its queues, checkers can still exist. The [guide](/docs/verification/leanguard) shows how to build the checkers and check a run, and [lists what each checker covers](/docs/verification/leanguard#coverage-by-mechanism). One accepted run is not a test suite, so [`leanguard-testgen`](/docs/reference/cli/leanguard-testgen) generates scenarios that reach more rules. The [LeanGuard paper](https://iqua.ece.toronto.edu/papers/leanguard-infocom27.pdf) (IEEE INFOCOM 2027) describes the method, and the tag [`leanguard-infocom27`](https://github.com/iQua/days/tree/leanguard-infocom27) has the code of its experiments.
+
+## What none of them says
+
+- **Equal results are results of a model.** They can differ from real hardware and from a simulator with another model. The [configuration pages](/docs/configuration/flows) describe for each protocol where Days differs from its standard.
+- **A specification can be wrong.** Then the proofs and the checkers accept a wrong step. No tool can find this. People compare each specification with its RFC, standard or paper.
+
+[What the proofs do not show](/docs/how-we-measured#what-the-proofs-do-not-show) and [what they trust](/docs/how-we-measured#what-the-proofs-trust) have the complete lists.
+
+## Where this is in the code
+
+| Part | Folder or file |
+| --- | --- |
+| Proofs about the Rust code | `proofs/` |
+| Proofs about the model of the engines: rounds and order | `lean/DaysExecutor/` |
+| Checkers of LeanGuard | `lean/LeanGuard/Days/`, programs `days_*_check` |
+| Writers of the certificates | `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, `executor/src/mechanism_trace.rs` |
+| Comparison of all engines on many TCP scenarios | `validation/tests/tcp_corpora.rs` |
