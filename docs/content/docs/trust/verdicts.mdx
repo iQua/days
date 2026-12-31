@@ -1,5 +1,59 @@
 ---
 title: How a checker decides
-description: What a row of a certificate holds, and when the answer is ACCEPT or REJECT.
+description: How a checker goes through the rows of a certificate, what each message means, and how a script can tell a wrong step from an unreadable file.
 ---
 
+A checker goes through a certificate row by row and keeps its own state of each connection, queue or timer. For every row, it asks four questions. We use the TCP certificate from [Check a run](/docs/trust/leanguard#example) and make one mistake in a copy for each of them.
+
+**Is the row in its place?** All events of a run have an [order](/docs/design/events), also those at the same nanosecond. The first four fields of a row are the key of its event. If two rows are exchanged:
+
+```text
+REJECT: line 10: canonical EventKey order violated
+```
+
+**Does it begin where the last one ended?** The state before the step must be the state after the last step of the same connection. The first row must begin with the initial state. We remove line 6, in which the window of the first connection grows from 3,000 to 4,000 bytes. Its next row then begins with 4,000, while the checker still has 3,000:
+
+```text
+REJECT: line 9: TCP state continuity mismatch
+```
+
+**Does the row agree with itself?** Some values are in the file twice, in different units. If only one of them is changed:
+
+```text
+REJECT: line 2: Reno cwnd byte/scaled projections disagree
+```
+
+**Is the step right?** The checker takes the state before the step and the event, computes the state after it with the specification, and compares:
+
+```text
+REJECT: line 2: Reno transition mismatch
+```
+
+The checker stops at the first wrong row. The rest of the file has then not been looked at.
+
+If all rows pass, it prints `ACCEPT`. A certificate that ends early is accepted too, if nothing in it shows that a row must follow: the first 39 rows of this file alone are a correct run that somebody stopped. For the queues, a gap at the end is often visible, because a packet that has begun to leave must also finish.
+
+## Several certificates of one run
+
+Some mistakes can only be seen in two files. A receiver of RoCE may acknowledge a packet that was never sent. Each file is correct for itself. So the RoCE checker reads the sender, the receiver and DCQCN together, and the checker for dropped packets also reads the certificate for the order of the queues. `leanguard-run` passes the right files. If you start a checker yourself, you have to name them.
+
+## What a script should look at
+
+| Exit code of a checker | Meaning |
+| --- | --- |
+| 0 | Every row is right. It has printed `ACCEPT` |
+| 1, with a message that begins with `REJECT` | A row is wrong |
+| 1, with `uncaught exception` | A file does not exist |
+| 2 | The file cannot be read as a certificate, or the arguments are wrong |
+
+A file cannot be read if a field is missing, if it has no row after the names, or if a number is not a number. Then the message begins with the line and not with `REJECT`:
+
+```text
+line 1: missing required column: flight_bytes
+line 1: expected at least one data row
+line 2: invalid Nat: 'x'
+```
+
+`Nat` stands for a whole number that is not negative. The order of the fields does not matter, and additional ones are ignored.
+
+`leanguard-run` prints a report in JSON for all checkers. Its field `accept` is `true` only if at least one checker ran and all of them accepted. For each checker, `status` is `accept`, `reject`, `error`, or `missing_checker` if the program has not been built.
