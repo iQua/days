@@ -18,7 +18,7 @@ With it, you can answer questions such as these:
 
 **It is exact.** Days has four engines: serial, multicore, Metal for Apple GPUs, and CUDA for NVIDIA GPUs. Every engine that accepts a scenario returns the same final state, byte for byte, with any number of threads. An engine that cannot run a scenario refuses it and says why. It never changes to another engine or leaves something out. [Architectural design](/docs/architecture/overview) explains how this works.
 
-**Its code is proved.** Proofs in Lean show that every protocol step of the serial engine is the step that the specification of the protocol defines, and that the multicore engine returns the same result as the serial engine. The Metal and CUDA engines are tested and not proved. [Is it right?](/docs/verification) says what the proofs, the tests and the checks of single runs cover, and what they leave out.
+**Its code is proved.** Proofs in Lean are about scenarios that Days accepts and runs that end without an error. In a serial run, every protocol step is the step that the specification of the protocol defines. A multicore run returns the same result as the serial run, if it goes to the stop time, without `--observe full` and not divided into partitions. The Metal and CUDA engines are tested and not proved. [Is it right?](/docs/verification) says what the proofs, the tests and the checks of single runs cover, and what they leave out.
 
 ## A first run
 
