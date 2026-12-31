@@ -133,13 +133,13 @@ for row in csv.DictReader(open(f"{directory}/arrivals.csv")):
         dropped[flow] += 1
 
 for flow in sorted(last):
-    print(f"flow {flow}: {delivered[flow]} bytes, {dropped[flow]} packets lost, last data at {last[flow]} ns")
+    print(f"flow {flow}: {delivered[flow]} bytes, packets lost: {dropped[flow]}, last data at {last[flow]} ns")
 ```
 
 ```text
 $ python3 flows.py results
-flow 0: 200000 bytes, 1 packets lost, last data at 201593 ns
-flow 1: 200000 bytes, 28 packets lost, last data at 1000434776 ns
+flow 0: 200000 bytes, packets lost: 1, last data at 201593 ns
+flow 1: 200000 bytes, packets lost: 28, last data at 1000434776 ns
 ```
 
 The flows have the numbers 0 and 1. Flow 1 lost 28 packets and had to wait for its timeout of one second, so it took almost 5,000 times as long as flow 0.
