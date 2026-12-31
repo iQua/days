@@ -1,146 +1,169 @@
 ---
-title: Live CPU Runs, Recording and Replay
-description: Build days-viz, watch CPU rounds live, record exact committed runs on Scalar, CPU or Metal, and replay them over a local WebSocket.
+title: Recording and replay
+description: Build days-viz, watch a run while it computes, record a finished run, and play a recording back.
 ---
 
-`days-viz` records sampled CPU windows in DVIZ v2 or exact rounds in [DVIZ v1](/docs/visualization/wire-format). It replays both formats to the [viewer](/docs/visualization/viewer). Run the commands below from the repository root.
+`days-viz` connects Days to the [viewer](/docs/visualization/viewer). It has two commands. `record` writes a run into a file with the ending `.dvz`. `serve` sends a run to the viewer, either from such a file or while it computes.
+
+| You want to | Command |
+|---|---|
+| watch a run while it computes | [`serve --live`](#live-cpu-runs) |
+| record a run with every round | [`record`](#record) |
+| record a run that is too large for that, or only samples of it | [`record --live --out`](#record-a-live-run) |
+| play back a recording | [`serve`](#replay), or open the file in the viewer |
+
+Run all commands from the root of the repository.
 
 ## Build
 
-`days-viz` is a binary in the `days` package that requires the `viz` feature. On an Apple Silicon Mac, add `metal` to record Metal runs:
-
 ```bash
-cargo build --locked --release --features viz,metal --bin days-viz
+cargo build --locked --release --features viz --bin days-viz
 ```
 
-For CPU and Scalar alone, run `cargo build --locked --release --features viz --bin days-viz`.
-
-The default build of Days does not include `days-viz`, and the `viz` feature adds nothing to the `days` CLI.
+On a Mac with Apple silicon, use `--features viz,metal` to watch and record runs of the Metal engine too. The feature `viz` changes nothing in the command `days`.
 
 ## Live CPU runs
 
-Reserve memory for the ordinary CPU run, its peak queues, other processes and the recorder first. Give the tap only a verified share of the remaining bytes with `--tap-headroom-bytes`. The examples assume 16 MiB reserved separately for observation. If the grant is missing or too small, the CPU still runs, the feed closes before DICT, and no recording is published.
-
-Start the [viewer](/docs/visualization/viewer#start) in one terminal. In a second terminal at the repository root, run the following command.
+Start the [viewer](/docs/visualization/viewer#start) in one terminal. In another, start the server:
 
 ```bash
 target/release/days-viz serve --live configs/viz/abilene.toml --port 8080 \
-    --workers 16 --tap-headroom-bytes 16777216 --tap-pages 16
+    --workers 4 --tap-headroom-bytes 16777216 --tap-pages 16
 ```
 
-In Chrome open [the local viewer](http://127.0.0.1:8079/?demo=recorder) or choose **days-viz serve**. Each WebSocket connection starts a fresh CPU run. The server handles one client at a time. `--pace` applies only to replay. A short simulation may finish before the first frame is drawn.
+Then open [http://127.0.0.1:8079/?demo=recorder](http://127.0.0.1:8079/?demo=recorder) in Chrome, or choose **days-viz serve** in the viewer. Each connection starts a new run, so reload the page to see it again. The server has one client at a time. A short run can be over before the viewer has drawn its first picture.
 
-By default, `serve --live` and `record --live` sample the first round, the next safe cut after each 33 ms of wall time and the final cut. Each DVIZ v2 WINDOW reports completed bytes over its round range and the queue bytes, waiting packet count, service state and paused priorities at the end. Sample boundaries can vary between runs. Busy nanoseconds, ECN marks and XOFF/XON transition counts are unavailable in this mode. Add `--exact` to either live command for the v1 per-round stream. Offline recording always uses v1.
+**You must grant memory.** Observation gets memory only from `--tap-headroom-bytes`, here 16 MiB. Choose a number that is still free after the run itself, its longest queues, the recorder and your other programs. If the option is missing or the number is too small, the run is computed, but nothing is shown or recorded, and the program ends with this message:
 
-When the full dictionary exceeds the reader’s 262,144 table entries, v2 keeps the route and stage metadata for the selected flow only. Use `--focus-flow` to choose it. The default is the first flow with a forward packet path. All directions still contribute to the window values.
+```text
+days-viz: Live tap refused before Start. Reserve ordinary memory, then supply sufficient --tap-headroom-bytes
+```
 
-The tap starts with four pages of 64 records each. `--tap-pages` adjusts that capacity within the grant. When the ring fills, the CPU keeps running. A v2 WINDOW combines consecutive ranges, preserves their totals and reports the number of skipped sample cuts. In exact mode, GAP identifies the missing interval and SNAPSHOT restores the prefix. A failed attempt sends INVALIDATE when possible. The viewer treats all updates as tentative until it validates END. Disconnecting cannot stop the CPU run.
+**Samples or every round.** By default the viewer gets a sample after the first round, then after the next round that ends at least 33 ms later, and at the end. A sample has the bytes that were sent since the last one, and the bytes and packets that wait, whether a packet is being sent, and the paused priorities at that moment. It does not have busy times, ECN marks and numbers of pause messages. For these, add `--exact`: the viewer then gets every round. Two runs with samples can be sampled at different rounds.
 
-`record --live` uses the same CPU tap. Choose the output according to what the reader expects.
+**A slow viewer.** The simulation does not wait. A sampled run makes the next sample longer: it keeps all bytes and says how many samples were left out. An exact run reports the missing rounds as a gap and then continues with correct sums.
+
+The options of a live run, for `serve` and for `record`:
+
+| Option | Meaning |
+|---|---|
+| `--backend ENGINE` | `cpu` (default) or `metal` |
+| `--workers N` | Threads of the multicore engine, default 1 |
+| `--tap-headroom-bytes N` | Memory for observation, default 0, which is refused |
+| `--tap-pages N` | Size of the buffer between the run and the viewer, in pages of 64 entries, default 4. It is part of the memory above. |
+| `--exact` | Every round instead of samples |
+| `--exclusive-horizon-ns T` | Stop before the simulated time `T` |
+| `--focus-flow ID` | Keep the path of this flow visible, see [Rows and groups](#rows-and-groups) |
+| `--out PATH` | Also save the confirmed run. `serve` saves each run to the same path. |
+
+A description of a very large network can have more than the 262,144 table entries that a reader accepts. A sampled run then keeps the route and stage of one flow only: the one that you chose with `--focus-flow`, or the first with a path. The values of the links still count all flows.
+
+### Record a live run
 
 ```bash
-# Stream the tentative binary protocol to a pipe or capture it for diagnostics.
-target/release/days-viz record --live configs/viz/abilene.toml \
-    --tap-headroom-bytes 16777216 --tap-pages 16 > abilene.trace
-
-# Publish a committed recording only after END.
 target/release/days-viz record --live configs/viz/abilene.toml \
     --tap-headroom-bytes 16777216 --tap-pages 16 --out abilene.dvz
-
-# Capture both the tentative live trace and the confirmed .dvz from the same run.
-target/release/days-viz record --live --backend metal viz/recorder/retry.toml \
-    --tap-headroom-bytes 16777216 --out retry.dvz --trace retry.trace
 ```
 
-Standard output without `--out` contains a live protocol stream. On Unix the writer allows up to five seconds without progress on a pipe or socket. The executor first hashes the complete Summary to confirm the result. Once it queues END, one five-second deadline covers all remaining output, including delivery of END or publication of the staged file. Slow progress cannot extend that deadline. On timeout the recorder exits unsuccessfully and leaves the stream incomplete or the destination unchanged. Keep stderr separate for diagnostics. A raw trace contains provisional flags and cannot be replayed as a recording. With `--out`, budget up to 64 MiB separately for private staging. Adding `--trace PATH` alongside `--out` (or `--out PATH` on `serve --live`) emits the tentative live stream and stages the confirmed-only winner from the exact same execution, so both share the same sampled window cuts and display digests. A successful recording retains any GAP and SNAPSHOT pairs and omits discarded attempts and INVALIDATE records. Oversized or failed attempts leave the destination untouched. Use offline export when every round must be retained.
+This writes the file only when the run has succeeded. Discarded attempts are not in it, but gaps are. It needs up to 64 MiB of memory more, and a recording that would be larger fails. If you need every round, record a [finished run](#record) instead.
 
-Both live commands accept `--backend cpu` (default) or `--backend metal` (on Apple Silicon with `--features viz,metal`), `--workers` (default 1, CPU only), `--exclusive-horizon-ns` and `--focus-flow`. They take windows or exact rounds directly from the executor, so the offline Scalar witness limits below do not apply.
+Two other forms are for looking at the format itself:
+
+- Without `--out`, the recording goes to standard output while the run computes: `... > abilene.trace`. Messages go to standard error, so keep the two apart.
+- With `--out PATH --trace PATH`, you get both from the same run: the confirmed recording, and everything that was sent, with the discarded attempts.
+
+The first form and the trace mark their entries as tentative, so `serve` refuses to replay them: `days-viz: replay requires a committed-only recording`.
+
+**Time limits for output.** On Unix, a program that reads the output has five seconds to accept something before `days-viz` gives up. When the run is over and its result is confirmed, everything that remains, including the last record or the finished file, must be written within five seconds. After a timeout, `days-viz` ends with an error, and the output is incomplete or the file is not written.
 
 ### Live Metal retry demo
 
-`viz/recorder/demo-retry.sh` demonstrates a live Metal capacity retry visibly in the browser. It starts both the viewer HTTP server and `days-viz serve --live --backend metal --out ...` on `viz/recorder/retry.toml` (a 10 MB flow derived from `viz/recorder/pulse.toml`):
+A GPU engine reserves its memory before a run. If a queue becomes longer than its reserved space, the engine discards the attempt and starts again with more space. This demonstration makes such a retry visible. You need a Mac with Apple silicon, `days-viz` built with `viz,metal`, and an [installed viewer](/docs/visualization/viewer#start):
 
 ```bash
 bash viz/recorder/demo-retry.sh --open
 ```
 
-When Chrome connects, Attempt 0 streams live (`Tentative`) as host 0's queue climbs toward Metal's stock 4,096-packet queue capacity. Near 4.10 ms simulated time, host 0 requests slot 4,097; Metal discards Attempt 0, sends `INVALIDATE` (capacity restart), and the viewer erases Attempt 0's tentative scene and counters while showing `Attempt 0 invalidated · capacity restart`. Attempt 1 then restarts from round 0 with grown capacity, completes all 25,000 rounds, and switches to `Confirmed` at `END` with Scalar's Summary fingerprint (`0xb7d5c8ffe96a70b2`, 17,300 B). Reload the tab to run a fresh retry.
+The script starts the viewer and `days-viz serve --live --backend metal` with `viz/recorder/retry.toml`, a flow of 10 MB. You see:
 
-After `END`, the script also writes the confirmed-only winning recording (never containing Attempt 0 or `INVALIDATE`) to the printed `--out` path. To compare the live stream, the replayed `.dvz` file and the committed-only viewer state row for row and hash for hash under Node using `viz/viewer/decoder.js`:
+1. Attempt 0 runs as **Tentative**, and the queue of host 0 grows toward the 4,096 packets that it may hold at first.
+2. Near 4.10 ms of simulated time, it needs space for packet 4,097. The Metal engine discards the attempt, and the viewer clears its picture and its counters and shows `Attempt 0 invalidated · capacity restart`.
+3. Attempt 1 starts at round 0 with more space, computes all 25,000 rounds, and becomes **Confirmed**. Its result has 17,300 bytes and the fingerprint `0xb7d5c8ffe96a70b2`, like that of the serial engine.
+
+Reload the page to see it again. The script also saves the successful attempt and prints the path. `--help` lists its options.
+
+You can check that the live data and the recording show the same. This records both from one run and compares them with the decoder of the viewer:
 
 ```bash
 target/release/days-viz record --live --backend metal viz/recorder/retry.toml \
-    --tap-headroom-bytes 16777216 --out /tmp/retry.dvz --trace /tmp/retry.trace
+    --tap-headroom-bytes 16777216 --out retry.dvz --trace retry.trace
 node viz/viewer/test/live-replay.js \
-    --live /tmp/retry.trace --replay /tmp/retry.dvz --expect-retry 1 \
+    --live retry.trace --replay retry.dvz --expect-retry 1 \
     --scalar-bytes 17300 --scalar-fnv 0xb7d5c8ffe96a70b2 --scalar-departed 29995000
 ```
 
+The second command prints one line of JSON that ends with `"views_equal":true`.
+
 ## Record
 
-`days-viz record` lowers a scenario, runs it to completion on the requested backend and writes a recording that contains only the successful attempt:
+Without `--live`, `record` runs a scenario to its end and writes every round of the successful attempt:
 
 ```bash
 target/release/days-viz record configs/viz/abilene.toml --backend scalar --out abilene.dvz
 ```
 
 ```text
-record=days_viz run_id=5930224799663059684 endpoint=Scalar windows=scalar bytes=699712 out=abilene.dvz
+record=days_viz run_id=12574063615091635363 endpoint=Scalar windows=scalar bytes=699712 out=abilene.dvz
 ```
-
-Each offline recording draws a fresh random `run_id`, so two recordings of the same run differ only in that header field.
 
 | Option | Meaning |
 |---|---|
-| `--backend ENGINE` | `scalar`, `cpu` or `metal`: the engine whose run supplies the endpoint. |
-| `--workers N` | CPU worker count, default 1. Valid for CPU runs. |
-| `--out PATH` | Destination. The file is written beside it under a temporary name and renamed only after the whole stream is encoded. A failed run leaves no file. |
-| `--exclusive-horizon-ns T` | An optional exclusive cut in nanoseconds. Without it, `E` is the configured stop plus one. |
-| `--focus-flow ID` | Group directions by tier and keep both paths of flow `ID` as individual rows. The flow must have a nonempty forward packet path. |
+| `--backend ENGINE` | Required. `scalar`, `cpu` or `metal`: the engine whose result is recorded |
+| `--out PATH` | Required. The file appears only when the recording is complete. After a failure there is none. |
+| `--workers N` | Threads of the multicore engine, default 1 |
+| `--exclusive-horizon-ns T` | Stop before the simulated time `T`. Without it, the run includes the stop time of the scenario. |
+| `--focus-flow ID` | Group the links and keep both paths of this flow as single links, see [Rows and groups](#rows-and-groups). The flow needs a path for its packets. |
 
-The `windows` field of the output line names the source of the round windows. CPU records its own per-round windows (`backend` 2 in the DICT). Scalar records round Scalar windows (`backend` 1). Offline Metal runs the Metal executor for the final Summary and the round count, requires both to equal round Scalar, and then uses the round Scalar windows (`backend` 1); pass `--live --backend metal` to record windows or exact rounds directly from the Metal tap (`backend` 3).
-
-For the same input the recordings agree on every round. On Abilene, the CPU recording differs from the Scalar recording only in the `run_id` fields and the DICT `backend` byte:
+**The engine does not change the recording.** `run_id` is a random number for each recording. Apart from it, recordings of the serial and of the multicore engine differ in one byte, which names the engine. You can compare:
 
 ```bash
 target/release/days-viz record configs/viz/abilene.toml --backend cpu --workers 4 --out abilene-cpu.dvz
 ```
 
-A Metal recording writes `backend` 1, the same as Scalar, so it differs from the Scalar recording only in the `run_id` fields and, after a capacity retry, the `attempt` field. Before its first round, a Metal run builds its compute pipelines, which compiles the Metal kernels unless the system shader cache already holds them. On a busy machine this can take many minutes.
+The rounds of a Metal recording come from the serial engine, after a check that both engines have the same result and number of rounds. So it also names the serial engine, and only the attempt number can differ, after a retry. To record what the Metal engine itself reports, use `--live --backend metal`. The first Metal run compiles the GPU kernels, unless macOS has them in its cache. On a busy computer this can take many minutes.
 
 ### Exact rows and their limits
 
-Offline `record` computes every row exactly. It captures service starts, ECN admissions and PFC emissions from a Scalar Full run and checks the requested backend's Summary against the Scalar result. For the queue and pause gauges it reruns the original image with Scalar up to each nonfinal round boundary; the last round's gauges come from the Summary that the run returned. This offline work grows with the run, so `record` refuses inputs above any of these limits before staging a file:
+These recordings are exact: no number is estimated. To get them, `record` runs the scenario on the serial engine again. One such run records each transmission, mark and pause. For the queues at the end of each round, it runs from the start up to that round, once for every round. It requires that the results agree.
 
-- 4,096 rounds;
-- 1,048,576 direction samples (ungrouped directions × rounds);
-- 1,000,000 events or 100,000,000 summed prefix events;
-- the Full-diagnostics budget of 128 MiB of variable payload, described below.
+Because this work grows fast, `record` refuses a run with more than
 
-The Full capture records scheduler decisions, so the recorder checks the image before running the backend:
+- 4,096 rounds,
+- 1,048,576 samples (links, counted once per direction, times rounds),
+- 1,000,000 events, or 100,000,000 events in all the partial runs together, or
+- 128 MiB of additional details about schedulers, pauses and collectives.
 
-- A switch queue with a WFQ, WRR or DRR scheduler must use TailDrop with a positive packet capacity. WFQ is limited to four classes (`WFQ Full diagnostics exceed four classes`).
-- The recorder estimates the largest variable payload one event can add, from the scheduler state, the PFC controllers per controlled link and the stage dependencies. It subtracts one record per local stage dependency from 128 MiB and divides the rest by that estimate. The run's event count must not exceed the result (`Full diagnostics exceed the variable storage budget`).
+For the last limit, `record` looks at the scenario before the run. It estimates the most that one event can add, from the schedulers, the pause settings and the dependencies of stages, and allows only as many events as fit. A queue with weighted fair queueing (WFQ), weighted round robin (WRR) or deficit round robin (DRR) must drop at the tail and have a limit in packets. WFQ can have at most four classes.
 
-A refusal starts with `unsupported offline export` and names the limit. For example, `configs/viz/globe.toml` takes 4,216 rounds on four CPU workers and exceeds the round limit.
+The message names the limit. `configs/viz/globe.toml`, for example, takes 4,216 rounds:
 
 ```text
 days-viz: unsupported offline export: exceeds 4096 rounds or 1048576 link samples
 ```
 
-Resumed images, overlapping service, zero-delay channels and missing identities are also refused. No sample is estimated.
+A [live run](#record-a-live-run) does not have these limits. Links without any delay are refused in both cases, and so are the [scenarios that the viewer does not support](/docs/visualization#what-can-be-recorded).
 
 ### Rows and groups
 
-A scenario with at most 256 directed links is recorded with one row per direction (`mode` 0). A larger scenario is recorded with groups (`mode` 1). The forward and reverse paths of the first route with a nonempty forward path are kept as single-direction groups. Every other direction joins the group for its ordered pair of `(kind, tier)` values at the sending and receiving hardware, so hosts stay separate from untiered switches. `--focus-flow ID` selects that flow instead, and it also forces grouping on a small scenario. A flow without a packet path, such as a delay-only notification or a compute stage, is refused with `focus flow ID has no packet route`. The groups use the reductions described on the [architecture page](/docs/visualization/architecture#why-the-viewer-uses-safe-cuts).
+A network with up to 256 directed links is recorded link by link. In a larger one, links of the same kind form a group, for example all links from hosts to the lowest switches. A kind is given by the device at each end, host or switch, and its tier. The forward and the reverse path of one flow stay visible as single links. This is the first flow with a path, or the one that you name with `--focus-flow`, which also turns on groups in a small network. A flow without a path, such as a compute stage, is refused with `focus flow ID has no packet route`. How the values of a group are formed is on the [architecture page](/docs/visualization/architecture#why-the-viewer-uses-safe-cuts).
 
 ### Names and coordinates
 
-If the scenario has a nonempty root `nodes` array, `record` writes a [placement block](/docs/visualization/wire-format#optional-placement-block); an empty or missing array writes none. Every device gets a name: the supplied one, or `host-ID` or `switch-ID` from its kind and original ID. When every device has coordinates, the block carries them. When only some do, `record` prints `days-viz: coordinates supplied for N/M hardware entries, omitting positions` and writes names only. See [WAN overlays](/docs/visualization/wan-overlays).
+If the scenario has a list `nodes`, the recording has [names and coordinates](/docs/visualization/wire-format#optional-placement-block) for the viewer. A device without a name is called `host-ID` or `switch-ID`. Coordinates are written only if every device has them. If some are missing, `record` says `days-viz: coordinates supplied for N/M hardware entries, omitting positions` and writes the names. See [WAN overlays](/docs/visualization/wan-overlays).
 
 ## Replay
 
-`days-viz serve` replays a committed recording over a binary WebSocket on `127.0.0.1`:
+`serve` plays a recording back to the viewer on the same computer:
 
 ```bash
 target/release/days-viz serve abilene.dvz --port 8080 --pace 6
@@ -150,16 +173,16 @@ target/release/days-viz serve abilene.dvz --port 8080 --pace 6
 Serving ws://127.0.0.1:8080
 ```
 
-- Each record is sent as its own binary message with the original bytes. The concatenated messages equal the file.
-- `--pace N` advances `N` rounds per second. A WINDOW appears at the last round it covers. Without `--pace`, replay follows elapsed simulation time from the first WINDOW's end cut `H` in v2 or the first round's `F` in v1.
-- The server handles one client at a time and replays from the beginning for each connection. It closes the connection normally after END.
-- `serve` validates the whole file before listening. It refuses files over 64 MiB, invalid streams and files with provisional records, such as a raw capture of a live attempt.
+In the viewer, choose **days-viz serve**, or open `http://127.0.0.1:8079/?demo=recorder`. For another port, put the address into the link: `http://127.0.0.1:8079/?source=ws%3A%2F%2F127.0.0.1%3A8090`.
 
-In the viewer, choose **days-viz serve** in the source menu (it connects to `ws://127.0.0.1:8080`), or open `http://127.0.0.1:8079/?source=ws%3A%2F%2F127.0.0.1%3A8080`.
+- **Speed.** `--pace N` shows `N` rounds per second. A sample appears at its last round. Without `--pace`, one second of the replay is one second of simulated time.
+- **Clients.** One at a time. Each gets the recording from the beginning, and the connection closes after the end.
+- **Checks.** `serve` checks the whole file before it accepts a client. It refuses files over 64 MiB, damaged files and those with tentative entries.
+- **Messages.** Each record is one binary WebSocket message with the bytes of the file.
 
 ## Check a recording against a golden stream
 
-`viz/recorder/pulse.toml` is the two-switch ECN and PFC scenario behind `viz/golden/pulse.bin`. Record it on two CPU workers with the same 2,500 ns cut, then compare the files with the `run_id` fields cleared:
+`viz/golden/` has example recordings with known contents. `viz/recorder/pulse.toml` is the scenario of one of them, a network of two switches with ECN and priority flow control. Record it up to 2,500 ns and compare, without the random `run_id`:
 
 ```bash
 target/release/days-viz record viz/recorder/pulse.toml --backend cpu --workers 2 \
@@ -178,8 +201,10 @@ print(norm(sys.argv[1]) == norm(sys.argv[2]))' pulse.dvz viz/golden/pulse.bin
 True
 ```
 
-The recorder's own tests compare every golden stream byte for byte, decode them in byte-at-a-time and message batches, and run the negative cases from the [wire format](/docs/visualization/wire-format#reader-validation):
+The tests of the recorder compare all example recordings byte for byte, read them in pieces of different sizes, and check that [damaged ones](/docs/visualization/wire-format#reader-validation) are refused. On a Mac with Apple silicon:
 
 ```bash
 cargo test --locked --release --features viz,metal --bin days-viz
 ```
+
+On other computers, leave out `metal`.
