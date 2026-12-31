@@ -110,6 +110,71 @@ It follows the compilation routine's reference to the embedded MSL and
 checks every source byte. The mutation tests also change that source
 and a Metal wait selector in memory and require rejection.
 
+## What a run without an observer costs
+
+There are three ways to build an application, with different guarantees for
+a run that nobody observes.
+
+| Build | What a run without an observer executes | Evidence |
+|---|---|---|
+| Default (no `viz` feature) | The tap is compiled out. | Two experiments, each at its own revision. (1) The recorder change, whose only executor change was an empty `viz` feature, was built against its parent `2e17c5a5`. The parent built twice and the candidate with visualization compiled out gave byte-identical release CPU and Metal `days` executables (equal SHA-256), with matching symbols, load commands and disassembly. (2) The tap at `607865e0`: its compiled-out release CPU executable was byte-identical to the same parent's, with matching symbols, disassembly and sections. The merged branch also carries unrelated changes, such as WAN lowering, so its default executable differs from the parent's and is not evidence about the tap. |
+| Split build with `build-viz.py` | The original, separately compiled ordinary libraries, linked into the same executable as the observed copy. The application chooses one of the two before lowering. | The helper compares the linked hot routines with the ordinary object code after linking and refuses to install a binary that differs. It compares the handlers of events, the loops of the workers and the coordinator, the entry of a run and the gathering of the final state, with every instance of a generic routine (`HOT` in `viz_guard.py`). At revision `607865e0`, all nine routines of an earlier list matched on the Mac. |
+| `viz` feature enabled in a single library, called with `None` | The ordinary algorithm, selected once per run. | No machine-code identity guarantee. Adding the observed instantiation adds callers to shared functions, and the optimizer can lay out the ordinary drain and coordinator differently. An earlier measurement found +0.92% instructions on CPU-1 from this effect alone. |
+
+Only the split build supports the claim that a run without an observer
+executes the same machine code as a build without visualization. It costs a
+second compilation of the two libraries and a larger executable. The measured
+benchmark consumer grew from 5,739,520 to 10,657,744 bytes.
+
+On a Linux host with a 24-core Threadripper PRO 5965WX, the split build passed
+the same check at revision `607865e0`. All nine ordinary routines matched after
+linking. The default unstripped Base and compiled-out Linux executables
+differed in build IDs and local symbols. Their text sections matched. Building
+both with `CARGO_PROFILE_RELEASE_STRIP=symbols` produced byte-identical
+executables.
+
+## What an observed run costs
+
+Sampled mode adds one cadence decision per round and reads direction state only
+at sample cuts. The event loop uses the ordinary dispatch. Exact v1 counts
+decisions during each event and folds the counters every round.
+
+The exact v1 figures below were measured on an Apple M5 Max Mac with CPU-1 and
+CPU-2 at tap revision `607865e0`, with 64 groups, four pages, Summary results
+and a local draining reader. Later changes to the reader and to memory
+admission have not been re-measured. Each row is a separate series of 30 paired
+blocks. The median is the paired On/Off change in instructions per successful
+round, with a 95% bootstrap interval.
+
+| Input | Workers | On/Off median | 95% interval | Dispersion control |
+|---|---:|---:|---:|---|
+| 24-GPU MoE rail (917 rounds, 92.6 events per round) | 1 | +5.621% | [+4.931%, +6.129%] | Passed |
+| `configs/workloads/inkling-inference-ep32.toml` (35,344 rounds, 160.6 events per round) | 1 | +5.082% | [+4.880%, +5.243%] | Passed |
+| 24-GPU MoE rail | 2 | +5.280% | [+3.383%, +6.333%] | Failed |
+| `inkling-inference-ep32` | 2 | +4.260% | [+2.862%, +5.623%] | Failed |
+| 24-GPU MoE rail, repeat | 2 | +5.567% | [+3.816%, +7.544%] | Failed |
+| `inkling-inference-ep32`, repeat | 2 | +4.105% | [+3.807%, +4.342%] | Passed |
+
+In a CPU-1 profile of the same revision:
+
+- The worker drain adds about 69 to 71 instructions per event.
+- The reply, service carry, merge, validation, reduction into 64 groups,
+  cumulative rows and digest, and publication add 9,266 instructions per round
+  on the rail input and 11,280 on the inference input. Publishing a slot is
+  part of these totals, at 159 and 168. The ordered digest over all 64 group
+  rows and the cumulative prefix needed for late-join recovery are the largest
+  fixed parts, and they remain even when most groups are idle.
+- The adaptive reader, outside the subtotal above, adds 827 and 1,334.
+
+Short rounds therefore pay a larger relative cost.
+
+The Linux host denied access to hardware counters, so there is no instruction
+count for 16 workers. Two wall-time series on it, with the reader sharing the
+workers' core set, were inconclusive: the control with two identical builds
+missed the dispersion limit on both inputs. On CPU-16 on the Mac, the tap
+delivered all 35,344 rounds of `inkling-inference-ep32` without a GAP and the
+Summary matched Scalar. That test establishes delivery only.
+
 ## Live driver
 
 **Reserve the ordinary run first.** CPU event queues and result storage

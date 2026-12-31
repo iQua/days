@@ -1,46 +1,71 @@
 ---
 title: Installation
-description: Build the days CLI with the Scalar, CPU, Metal, and CUDA engines.
+description: Get the source of Days, build the program, and add support for an Apple or NVIDIA GPU.
 ---
 
-Days is a Rust workspace. Use the current stable Rust toolchain and run commands from the repository root.
+You build Days from its source with Cargo, the build tool of Rust. A plain build has the serial and the multicore engine and needs no GPU. The Metal and CUDA engines are added at build time, each with one option.
 
-## Scalar and CPU
+## Serial and multicore engines
 
-The root `days` package compiles TOML into an integer-nanosecond `SimulationImage` and provides the `days` CLI; the `days-executor` package runs the image. The Scalar and CPU engines need no extra features:
+You need Git and the current stable [Rust toolchain](https://rustup.rs/). Get the source and build the program:
 
 ```bash
+git clone https://github.com/iQua/days && cd days
 cargo build --release --bin days
 ```
 
+The program is then `target/release/days`. Run all commands of this manual from the root of the repository, because they name scenarios by their path there. To see that the build works, run a small network, which takes less than a second:
+
+```bash
+target/release/days --engine scalar \
+  configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml
+```
+
+The [quickstart](/docs/quickstart) explains what it prints.
+
 ## Metal
 
-On Apple platforms, the `metal` feature enables the Metal backend:
+On a Mac with Apple silicon, the `metal` feature adds the engine for Apple GPUs:
 
 ```bash
 cargo build --release --features metal --bin days
 ```
 
-The Metal backend is tested on the Apple M5 Max and M3. It refuses Apple M1-family GPUs (GPU family Apple7) before compiling any kernel, because the Metal compiler for that family produces incorrect code for the Days kernels; use `--engine scalar` or `--engine cpu` there. M2-family GPUs (Apple8) are untested.
+| GPU | Metal engine |
+| --- | --- |
+| Apple M5 Max and M3 | tested |
+| M2 family (Apple8) | untested, but not refused |
+| M1 family (Apple7) | refused before any kernel is compiled |
+
+The Metal compiler for the M1 family produces incorrect code for the kernels of Days. On such a Mac, use `--engine scalar` or `--engine cpu`.
 
 ## CUDA
 
-The `cuda` feature enables the CUDA backend. It needs a compatible NVIDIA driver and a CUDA 13 toolkit whose `nvcc` can compile `sm_86`, `sm_89`, `sm_90` and `sm_121`. `nvcc` must be on `PATH`, or named by the `NVCC` environment variable:
+The `cuda` feature adds the engine for NVIDIA GPUs:
 
 ```bash
 cargo build --release --features cuda --bin days
 ```
 
-Without `nvcc`, a `cuda` build fails in the executor's build script with a message that names the missing compiler.
+You need:
 
-## Feature flags
+- an NVIDIA driver that fits the toolkit,
+- a CUDA 13 toolkit whose compiler `nvcc` can build for `sm_86`, `sm_89`, `sm_90` and `sm_121`,
+- `nvcc` on your `PATH`, or its path in the environment variable `NVCC`.
 
-| Feature | Enables |
+If the build does not find `nvcc`, it stops with a message that names the missing compiler.
+
+Some protocols do not run on a GPU. Such a scenario is refused before the run starts: see [what each engine supports](/docs/architecture/executor-scope).
+
+## All build features
+
+`metal`, `cuda` and `viz` are for users, the others for people who [test the code](/docs/testing).
+
+| Feature | What it adds |
 | --- | --- |
-| `metal` | the Metal backend (Apple only) |
-| `cuda` | the CUDA backend (requires a CUDA 13 `nvcc`) |
-| `cuda-planner-test` | the host-only CUDA planner equality test; enables `test`, builds without `nvcc`, and compiles no CUDA kernels |
-| `test` | test-only helpers, including the executor's planner test hooks |
-| `metal-test-hooks`, `cuda-test-hooks` | device conformance hooks for the device test surfaces |
-
-Images containing a mechanism a device backend does not implement are rejected before execution; see [backend capability validation](/docs/internals#backend-capability-validation).
+| `metal` | the Metal engine, only on Apple systems |
+| `cuda` | the CUDA engine, needs `nvcc` of CUDA 13 |
+| `viz` | what the program [`days-viz`](/docs/visualization/recorder#build) needs to record a run and send it to the 3D viewer. It changes nothing in `days` |
+| `test` | helpers for tests, including those that look into the memory plans of the GPU engines |
+| `cuda-planner-test` | the test of the CUDA memory plans on a computer without `nvcc`. It turns on `test` and compiles no CUDA kernels |
+| `metal-test-hooks`, `cuda-test-hooks` | hooks for the tests that run on a GPU. Each turns on its engine |

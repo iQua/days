@@ -1,40 +1,40 @@
 ---
 title: days-legacy
-description: Run a Legacy Days simulation from a single TOML configuration file.
+description: Run the retired engine, Legacy Days, on one TOML file.
 ---
 
-**Scope: Legacy Days.** The `days-legacy` binary (built from `legacy/src/main.rs`) runs a Nexosim
-simulation described by one TOML configuration file. It does not run the Days Scalar, CPU,
-Metal, or CUDA engines; use [`days`](/docs/reference/cli/days) for those.
+`days-legacy` runs one scenario on [Legacy Days](/docs/legacy), the retired engine, which is built on
+Nexosim. For new work use [`days`](/docs/reference/cli/days). It has the serial, multicore, Metal and
+CUDA engines, and `days-legacy` has none of them. The source is `legacy/src/main.rs`.
 
 ## Usage
 
 ```bash
-RUST_LOG=info cargo run --release -p days-legacy --bin days-legacy -- <path/to/config.toml>
+RUST_LOG=info cargo run --release -p days-legacy --bin days-legacy -- \
+  <path/to/config.toml>
 ```
 
 Examples:
 
 ```bash
 # Minimal example
-RUST_LOG=info cargo run --release -p days-legacy --bin days-legacy -- configs/simple.toml
+RUST_LOG=info cargo run --release -p days-legacy --bin days-legacy -- \
+  configs/simple.toml
 
 # TCP example
-RUST_LOG=info cargo run --release -p days-legacy --bin days-legacy -- configs/tcp_simple.toml
+RUST_LOG=info cargo run --release -p days-legacy --bin days-legacy -- \
+  configs/tcp_simple.toml
 ```
 
 ## Arguments
 
-- **`<path/to/config.toml>`** (required): path to the configuration file.
+- **`<path/to/config.toml>`** (required): path to the scenario file.
 
-If you do not pass exactly one argument, the binary panics with a usage message. A configuration
-that fails validation prints `Simulation failed: <reason>` and exits with status 1. Build with the legacy Cargo
-features (`l2`, `l2_pfc`, `dcqcn`, `lean`) listed on the [Legacy Days](/docs/legacy#cargo-features)
-page to enable those models.
+Without exactly one argument, the program stops with a panic that says how to call it. If the scenario
+is not valid or the run fails, it prints `Simulation failed: <reason>` and exits with status 1. Some models
+need a Cargo feature: `l2`, `l2_pfc`, `dcqcn` or `lean`. They are listed under
+[Legacy Days](/docs/legacy#cargo-features).
 
 ## Logging
 
-`days-legacy` uses `RUST_LOG` for runtime logging.
-
-- Default level if unset: `info`
-- Increase verbosity: `RUST_LOG=debug ...`
+The environment variable `RUST_LOG` sets how much is logged. The default is `info`. For more, use `RUST_LOG=debug`.

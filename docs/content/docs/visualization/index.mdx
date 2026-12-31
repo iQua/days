@@ -1,59 +1,83 @@
 ---
-title: Visualization Overview
-description: What the Days visualization shows, how live and recorded sessions differ, and which parts exist today.
+title: Watching a run
+description: See in 3D where a simulated network is busy, where packets wait, and which links are paused.
 ---
 
-The visualization shows a Days run as a sequence of conservative safe rounds over a 3D view of the network. It lives in the top-level `viz/` directory and in the `viz` Cargo feature. The simulator, its default build and the `days` CLI do not depend on it.
+The viewer draws the simulated network in 3D and shows how busy each link is, how many bytes wait in each queue, and which links are paused by flow control. You can watch a run while it computes, or record it and play it back at any speed.
+
+It is a separate program with its own build. The `days` command has no option for it and does not depend on it. You need [`days-viz`](/docs/visualization/recorder#build), which records and sends runs, and the [viewer](/docs/visualization/viewer#start), a page for Chrome.
+
+## Try it
+
+Record a small network and look at it:
+
+```bash
+cargo build --locked --release --features viz --bin days-viz
+target/release/days-viz record configs/viz/abilene.toml \
+    --backend scalar --out abilene.dvz
+cd viz/viewer && npm ci && npm start
+```
+
+Open `http://127.0.0.1:8079`, press the **Days** button, choose **File**, and select `abilene.dvz` in the root of the repository. The network is a map of eleven cities in the United States with TCP traffic. To watch a run while it computes, see [Recording and replay](/docs/visualization/recorder#live-cpu-runs).
 
 ## What it shows
 
-By default, a live CPU stream samples the first safe round, then approximately every 33 ms of wall time and at Finish. A WINDOW counts completed bytes over one or more rounds. The viewer shows queue lengths, packets in service and paused priorities at the final cut. Select `--live --exact` for individual rounds and the full set of measurements below.
+The viewer shows a run in steps, not packet by packet. Days computes in [rounds](/docs/architecture/overview#why-processes-can-run-at-the-same-time), and at the end of a round all hosts and ports have reached the same simulated time. Only then does a picture of the whole network make sense. The [architecture page](/docs/visualization/architecture#why-the-viewer-uses-safe-cuts) explains this.
 
-A safe round covers the half-open simulation interval `[F, H)` that every logical process (LP) drained before the next exchange. `F` is the minimum pending event time and `E` is the exclusive end of the run. With channels, `H = min(E, F + L)`, where `L` is the smallest channel delay. An image with no channels has no lookahead (written as `L = 0` on the wire), and then `H = E`. See [Time & Concurrency](/docs/architecture/time-concurrency) for the executor's round rules.
+There are two kinds of recordings:
 
-In exact mode, each direction or group carries six measurements.
+- **Sampled**, the default for live runs. About every 33 ms of your time, the viewer gets the bytes that each link sent since the last sample, and the state at that moment: bytes and packets that wait, whether a packet is being sent, and which priorities are paused.
+- **Exact**, always used for a recording of a finished run and for live runs with `--exact`. The viewer gets one entry for every round, with the six numbers in the table below.
 
-| Field | Meaning | Owner |
+A round covers the simulated time from `F` up to, but not including, `H`. `F` is the time of the earliest pending event. `H` is `F` plus the least delay `L` between two processes (hosts or switch ports), but at most `E`, the end of the run. In a network without any delay between processes, `H` is `E`.
+
+For every direction of a link, or for a group of links, an exact recording has these numbers:
+
+| Field | Meaning | Where it is counted |
 |---|---|---|
-| `busy` | Nanoseconds spent serializing packets inside `[F, H)`. Utilization is `busy / (H − F)`. A transmission that spans several rounds is charged to each round it overlaps. Propagation is excluded. | The sending direction |
-| `wait` | Bytes waiting in the sender's queue after all events before `H`. Packets in service are excluded. | The sending direction |
-| `marks` | ECN admission decisions that marked a packet during the round. | The admitting queue's outgoing link |
-| `xoff`, `xon` | PFC Pause and Resume commands emitted during the round. | The controlled incoming data link |
-| `paused` | Bit `p` is set when priority `p` is paused at the end of the round. | The transmitter of the direction |
+| `busy` | Nanoseconds spent sending packets within the round. `busy / (H − F)` is the utilization. A transmission that lasts several rounds counts in each of them with its part. Propagation does not count. | At the sender |
+| `wait` | Bytes that wait in the queue of the sender after all events before `H`, without the packet that is being sent. | At the sender |
+| `marks` | Decisions to mark a packet with ECN in this round. | At the link that leaves the queue |
+| `xoff`, `xon` | Pause and resume messages of priority flow control that were sent in this round. | At the incoming link that they control |
+| `paused` | Bit `p` is set if priority `p` is paused at the end of the round. | At the sender |
 
-A round also carries its event and inter-LP message counts, a running display digest and, optionally, one row per partition. The dictionary at the start of a stream lists the hardware, LPs, directed links, groups, routes and collective stages, plus optional names and coordinates for each device.
+A round also has the number of events and of messages between processes, a check value (the display digest) and, if you want, one line for each partition. The recording begins with a description of the network: hardware, processes, directed links, groups, routes, stages of collectives, and names and coordinates if the scenario has them.
 
-The view never shows individual packets. In exact mode, moving light represents utilization over the round's interval, and amber bars represent waiting bytes. A group shows the busiest member's service time, the largest member queue, the OR of the pause masks and the sums of the three counts. It cannot identify which member was busy. The [architecture page](/docs/visualization/architecture) gives the reasons for these choices.
+**Individual packets are never shown.** Moving light on a link stands for its utilization, and amber bars stand for bytes that wait.
 
-## Live and recorded sessions
+**A group shows its busiest member.** In a large network, similar links are drawn as one group, with the longest busy time and the longest queue of any member, all paused priorities, and the sums of the three counts. The group does not say which member it was.
 
-The same byte format carries both live feeds and recordings. The difference is which attempts they may contain.
+## Live and recorded runs
 
-- **Live means tentative.** An executor run can discard a whole attempt, for example after a Metal capacity retry or a late worker failure. A live feed therefore publishes each sampled window or exact round, marked provisional and scoped to its attempt number. If the attempt is discarded, the feed sends INVALIDATE and the viewer clears everything it showed for that attempt. Only an END record confirms the attempt, and a disconnect without END confirms nothing. The producer writes the successful run's Summary byte count and FNV-1a fingerprint into END. The readers check END against the stream itself (the round count, the event and message totals, the display digest and a positive result length). They do not, and cannot, check the Summary fingerprint against the run; comparing it with an independent result needs the expected bytes or fingerprint from another source.
-- **Recordings are committed only.** A recording file contains exactly one attempt, the successful one, with no provisional flags and a final END. `days-viz serve` refuses a file that contains provisional records.
-- **ON or OFF is chosen at run start.** Observation cannot be switched on or off during a run. An OFF run executes the ordinary executor code for the whole run.
-- **Late joins in v1.** The exact wire protocol lets a reader join an attempt that is already running: it receives the dictionary, then `GAP [0, n)` and a SNAPSHOT at round `n`, then later rounds. The snapshot restores cumulative totals and the running digest. The missing rounds stay marked as unknown. Both the Rust and browser readers accept this sequence. The current `serve --live` command starts a fresh run for each connection. A viewer can also disconnect at any time. A disconnected reader only disables the feed; the simulation keeps running.
+A live run and a recording use the same format, so the viewer shows both in the same way. They differ in what you can trust while you watch.
 
-## What exists today
+- **A live run is tentative until it ends.** A run can still fail, or a GPU engine can discard an attempt because its memory was too small and start again. The viewer then clears everything that it showed of this attempt. Only the END record at the end confirms it. If the connection breaks before that, nothing is confirmed.
+- **A recording has only the successful attempt**, with its END record. `days-viz serve` refuses a file with tentative entries.
+- **You choose at the start.** You cannot turn observation on or off during a run. A run without it uses the ordinary code of Days from start to end.
+- **The viewer cannot slow a run down.** If it is too slow or disconnects, the run goes on, and the viewer misses a part.
 
-| Part | Status |
+**What does "confirmed" mean?** The viewer checks that END fits the entries before it: the number of rounds, the totals of events and messages, and the display digest. END also has the byte count and the fingerprint of the final result. The viewer shows them but cannot check them. To do so, compare them with a separate run of `days`.
+
+The format also allows a viewer to join a run that has already begun. It then gets the description of the network, a note about the rounds that it missed, and the sums up to now, and the missed rounds stay unknown. `days-viz serve --live` does not use this: it starts a new run for each connection.
+
+## What can be recorded
+
+| Part | What it does |
 |---|---|
-| Wire format v1 (`DVIZ`) with golden test streams in `viz/golden/` | Available. A Rust reader and encoder in `src/viz/` and a browser reader in `viz/viewer/` pass the same conformance cases. |
-| `days-viz record` | Available. Exports a finished Scalar, CPU or Metal run. With `--live`, it records sampled CPU or Metal windows in DVIZ v2 (`--out` + `--trace` saves both the live trace and the confirmed `.dvz` from the same run). Adding `--exact` retains v1. See [Recording and replay](/docs/visualization/recorder). |
-| `days-viz serve` | Available. Replays a recording or serves live CPU or Metal windows or rounds over a binary WebSocket on `127.0.0.1` (add `--out` with `--live` to also save the confirmed `.dvz`). |
-| Viewer (`viz/viewer/`) | Available. A full-screen three.js application for Chrome. It plays files, HTTP recordings, WebSocket feeds and built-in synthetic live feeds. See [Viewer](/docs/visualization/viewer). |
-| CPU tap (`days_executor::viz`) | Available as a library API behind the `viz` feature of `days-executor`. During a CPU run it produces tentative windows or rounds, and INVALIDATE if a started attempt fails. It does not emit END on its own: after a successful return the application must call `confirm` (or `confirm_partitioned`) once with the result. See `executor/VIZ.md`. |
-| Live CPU and Metal feeds | Available. [Start a live run from the viewer](/docs/visualization/recorder#live-cpu-runs) with `days-viz serve --live` (or run `bash viz/recorder/demo-retry.sh --open` for a live Metal capacity retry). Reserve memory for the tap first. |
-| Metal tap (`--features viz,metal`) | Available on Apple Silicon for both sampled v2 windows and exact v1 rounds, publishing tentative updates at wave boundaries and INVALIDATE across capacity retries. |
-| CUDA tap | Planned. |
+| [`days-viz record`](/docs/visualization/recorder#record) | Records a finished run of the serial, multicore or Metal engine, or a live run of the multicore or Metal engine |
+| [`days-viz serve`](/docs/visualization/recorder#replay) | Sends a recording or a live run to the viewer on the same computer |
+| [Viewer](/docs/visualization/viewer) | Shows files, recordings on a web server, live runs, and built-in networks with made-up traffic |
+| `days_executor::viz` | The same live data for [your own program](/docs/visualization/architecture#the-tap), with the feature `viz` of the crate `days-executor` |
 
-The stock `days` CLI has no visualization flag.
+Runs of the CUDA engine cannot be watched or recorded. Neither can scenarios with [BBR](/docs/configuration/flows#bbr), [TCP selective acknowledgments](/docs/configuration/flows#selective-acknowledgements), [Falcon](/docs/configuration/flows#falcon), [protective load balancing](/docs/configuration/flows#protective-load-balancing), [packet trimming](/docs/configuration/switches#packet-trimming) or [per-packet spraying](/docs/configuration/topology#per-packet-spraying). `days-viz` refuses them and says why.
+
+The format is called DVIZ. The programs that read and write it, in Rust (`src/viz/`) and in the browser (`viz/viewer/`), are tested with the same example files in `viz/golden/`.
 
 ## Pages in this section
 
-- [Architecture](/docs/visualization/architecture): the tap, the wire format, the recorder and the viewer; why rounds rather than events; what OFF and ON cost.
-- [Wire formats v1 and v2](/docs/visualization/wire-format): the byte-level reference.
-- [Recording and replay](/docs/visualization/recorder): `days-viz record` and `days-viz serve`.
-- [Viewer](/docs/visualization/viewer): starting the viewer, its controls and its layouts.
-- [WAN overlays](/docs/visualization/wan-overlays): per-edge delays, node names and coordinates, and the Abilene and globe scenarios.
-- [Hardware assets](/docs/visualization/assets): the Blender model contract.
+- [Recording and replay](/docs/visualization/recorder): all commands of `days-viz`.
+- [Viewer](/docs/visualization/viewer): how to start it, controls, and how it arranges a network.
+- [WAN overlays](/docs/visualization/wan-overlays): your own map, with names, coordinates and a delay for each link.
+- [How the visualization works](/docs/visualization/architecture): how the parts work together, why the viewer shows rounds, and what observation costs.
+- [Wire formats v1 and v2](/docs/visualization/wire-format): every byte of a recording.
+- [Hardware models](/docs/visualization/assets): the 3D models of the devices.
