@@ -33,9 +33,9 @@ Three measured examples show the difference. Each line is one scenario on one co
 
 | Scenario | `multicore` | `cuda` |
 | --- | ---: | ---: |
-| 8,192 hosts, UDP at 10 % load | 10.6 s | 4.7 s |
-| 8,192 hosts, one TCP flow each | 1.57 s | 0.88 s |
-| One reduce-scatter in a ring of 16 GPUs | 3.5 s | 20.6 s |
+| 8,192 hosts, UDP at 10 % load, simulation alone | 10.6 s | 4.7 s |
+| 8,192 hosts, one TCP flow each, simulation alone | 1.57 s | 0.88 s |
+| One reduce-scatter in a ring of 16 GPUs, whole program | 3.5 s | 20.6 s |
 
 The first two ran on a processor with 24 cores and an RTX 4000 Ada, the last with 16 threads on a server with an RTX A4500. In the last one, only 16 hosts send, so the GPU has little to do in each round.
 

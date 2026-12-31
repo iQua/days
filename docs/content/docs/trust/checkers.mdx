@@ -10,7 +10,7 @@ A run writes one certificate for each mechanism that has done something. A run w
 | Certificate | Computed again for each row | Taken from the file |
 | --- | --- | --- |
 | `tcp_events.csv`, for Reno and CUBIC | The window, the threshold, the phase, the number of repeated acknowledgments, the average round-trip time | When an acknowledgment arrives, what it acknowledges, its own round-trip time, how much is in flight |
-| `roce_sender_events.csv`, `roce_receiver_events.csv` | When a flow can send next, the window, Go-back-N, timeouts, what the receiver answers. Also that each packet and each answer was sent before it arrived | The priority class of a flow |
+| `roce_sender_events.csv`, `roce_receiver_events.csv`, for Go-back-N | When a flow can send next, the window, Go-back-N, timeouts, what the receiver answers. Also that each packet and each answer was sent before it arrived | The priority class of a flow |
 | `dcqcn_events.csv` | `alpha`, the rate and the timers | When a report arrives. The RoCE checker compares this with its own rows |
 
 The RoCE checker reads both sides together with the rows of DCQCN. It checks that the sender uses the rate that DCQCN has computed. A flow without congestion control has no rows in `dcqcn_events.csv`.
@@ -50,9 +50,10 @@ Two things are not visible in this file: messages at the start of a workload tha
 
 ## What has no checker
 
-HPCC, Swift, NSCC, Falcon, DCTCP, selective acknowledgments, BBR, link credits, adaptive routing and clear-to-send have no checker for their own steps. What happens depends on the protocol:
+HPCC, Swift, NSCC, Falcon, DCTCP, selective acknowledgments, BBR, link credits, adaptive routing and clear-to-send have no checker for their own steps. For RoCE with selective recovery there is one, but only the tests use it, because no run writes its certificate. What happens depends on the protocol:
 
-- With **HPCC, Swift, NSCC or Falcon**, the queues and links are checked, and the run is accepted if they are right. This says nothing about the protocol itself.
+- With **HPCC, Swift, NSCC, Falcon or selective recovery of RoCE**, the queues and links are checked, and the run is accepted if they are right. This says nothing about the protocol itself, and no message reminds you of it.
+- A **collective** over Falcon or over RoCE with selective recovery has no certificate for the collective. A message says so.
 - With **DCTCP**, no certificate for TCP is written, and with **clear-to-send**, none for the collectives. A message says so. The others are checked.
 - With **selective acknowledgments or BBR**, `leanguard-run` stops with an error: `LeanGuard's TCP certificate does not support SACK recovery`, or `… does not support BBR`.
 

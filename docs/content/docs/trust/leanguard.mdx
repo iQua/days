@@ -1,9 +1,9 @@
 ---
 title: Check a run
-description: LeanGuard computes every protocol step of a finished run again, with a program written in Lean, and names the first step that is wrong.
+description: LeanGuard computes the protocol steps of a finished run again, with a program written in Lean, and names the first step that is wrong.
 ---
 
-LeanGuard answers one question about one run: did every protocol step follow the specification? You need it if you have changed a protocol in Days, or if you want to check another simulator. It needs no proof about the simulator.
+LeanGuard answers one question about one run: did its protocol steps follow the specification? It can answer for the [protocols that have a checker](/docs/trust/checkers). You need it if you have changed a protocol in Days, or if you want to check another simulator. It needs no proof about the simulator.
 
 <Figure
   src="/figures/leanguard.svg"
@@ -64,6 +64,8 @@ REJECT: line 2: Reno transition mismatch
 Line 1 has the names of the fields, so line 2 is the first step.
 
 ## What ACCEPT means
+
+**It is about the protocols with a certificate.** A run with HPCC, for example, is accepted if its queues and links are right. HPCC itself [has no checker](/docs/trust/checkers#what-has-no-checker).
 
 **It is about the rows in the file.** Each step that the file shows is right. A checker finds a missing row only if the gap can be seen, for example because the state of a row does not follow from the state of the last one.
 

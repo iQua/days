@@ -5,7 +5,7 @@ description: How a checker goes through the rows of a certificate, what each mes
 
 A checker goes through a certificate row by row and keeps its own state of each connection, queue or timer. For every row, it asks four questions. We use the TCP certificate from [Check a run](/docs/trust/leanguard#example) and make one mistake in a copy for each of them.
 
-**Is the row in its place?** All events of a run have an [order](/docs/design/events), also those at the same nanosecond. The first four fields of a row are the key of its event. If two rows are exchanged:
+**Is the row in its place?** All events of a run have an [order](/docs/design/events), also those at the same nanosecond. The first four fields of a row are the key of its event. If two rows of this file are exchanged:
 
 ```text
 REJECT: line 10: canonical EventKey order violated

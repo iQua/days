@@ -60,7 +60,7 @@ One flow alone needs 80 µs to send its 1 MB. With the default, four flows meet 
 
 ### The default
 
-`ShortestPath` looks for a path with the fewest links. Rates and delays play no role. If several paths are equally short, it always finds the same one, because it looks at the switches in a fixed order. Which one that is has no meaning.
+`ShortestPath` looks for a path with the fewest links. Rates and delays play no role. If several paths are equally short, it always finds the same one, because it looks at the switches in a fixed order. Which one that is has no meaning. In a fat tree, this leaves most of the upper links unused: with `k = 4`, all flows together use 2 of the 4 core switches, with `k = 6` 2 of 9, and with `k = 8` 3 of 16.
 
 ### One path for each flow
 

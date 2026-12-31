@@ -146,7 +146,7 @@ This file exists for every network with switches. If a queue is not FIFO, it sti
 | --- | --- |
 | `kind` | See below |
 | `rate_bps`, `egress_link` | The rate and the number of the link behind the queue |
-| `pfc_monitor`, `pfc_priority`, `paused_priorities` | Whether the port watches its buffer for priority flow control, the priority of the packet, and which priorities are paused |
+| `pfc_monitor`, `pfc_priority`, `paused_priorities` | Whether the port watches its buffer for priority flow control, the priority of the packet, and which priorities are paused. Without priority flow control, `pfc_priority` is 0 in the rows of the queue |
 | `departure_time_ns` | When the packet has left |
 | `ready_time_ns` | For a queue at the start of the run: when it selects the next packet |
 | `ingress_link`, `next_node` | The link from which the packet comes, and the process to which it goes |

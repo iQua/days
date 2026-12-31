@@ -58,7 +58,7 @@ The slow link needs at least 0.64 ms for 4 MB. Without control, packets are lost
 
 ## Step by step
 
-The receiver copies the mark of a packet into the acknowledgment. The sender keeps a current rate, a target rate and `alpha`, a number between 0 and 1 that says how much congestion there has been lately. Both rates begin at `rate_gbps`, and `alpha` begins at 1. Three timers do the work, and they start with the first report:
+The receiver copies the mark of a packet into the acknowledgment. The sender keeps a current rate, a target rate and `alpha`, a number between 0 and 1 that says how much congestion there has been lately. Both rates begin at `rate_gbps`, and `alpha` begins at 1. Three timers do the work. The first two start with the first report, the third with the first cut:
 
 - **`alpha`** changes every `alpha_resume_interval_ns`. It becomes `(1 − g) × alpha`, and `g` is added if a mark has been reported since the last change.
 - **A cut** is possible every `rate_decrease_interval_ns`. If a mark has been reported since the last check, the rate is multiplied by `1 − alpha / 2`, but it does not fall below `min_rate_gbps`. Several reports in one interval cause one cut.
