@@ -247,7 +247,7 @@ mutate host-ready-record executor/src/scalar/host.rs HostReady.took \
 # A pending input is data, and it stands at the source of its flow.
 mutate pending-input executor/src/validate/senders.rs SenderChecks.input \
   '    packet.kind.is_data() && target == source' \
-  '    packet.kind.is_data() || target == source' ''
+  '    packet.kind.is_data() || target == source' 'Application type mismatch'
 # A host has not yet issued the id that its counter names.
 mutate issued-id executor/src/validate/senders.rs SenderChecks.allocated \
   'offset / nodes < next,' 'offset / nodes <= next,' ''
@@ -369,7 +369,7 @@ mutate spray-tcp-first executor/src/scalar/host.rs TcpSend.started \
             }
         }
         if SPRAY {
-            self.spray_commit_injection(packet.flow, crate::PayloadId(0), parent.key.time_ns)?;' ''
+            self.spray_commit_injection(packet.flow, crate::PayloadId(0), parent.key.time_ns)?;' 'unsolved goals'
 # Record each TCP attempt at its source.
 mutate record-segment executor/src/scalar/host.rs TcpSend.segment \
   '        self.enqueue_source_packet(node, &packet, now_ns)?;
@@ -408,11 +408,11 @@ mutate first-resident executor/src/scalar.rs Resumed.resumable \
     let mut i = 1;' ''
 # A TCP timeout repeats one segment and sends no new data.
 mutate timeout-fill executor/src/scalar/host/timeout.rs TcpTimeout.split \
-  '                fill: false,' '                fill: true,' ''
+  '                fill: false,' '                fill: true,' '`simp` made no progress'
 # A TCP timeout keeps the spraying flag.
 mutate spray-tcp-timeout executor/src/scalar/host/timeout.rs TcpTimeout.split \
   'self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)' \
-  'self.install_tcp_attempts::<false>(node, parent, plan, children)' ''
+  'self.install_tcp_attempts::<false>(node, parent, plan, children)' 'Application type mismatch'
 # An admitted SACK acknowledgment keeps its option while it waits.
 mutate admission-loses-option executor/src/scalar/switch.rs SwitchAdmit.taken_at \
   '            rank(queue, packet, parent.key.time_ns, rate_bps, node.id)?;' \
@@ -614,7 +614,7 @@ mutate hpcc-token-step executor/src/scalar/host.rs Paces.paced \
             return self.host_pair_tick(' \
   '            PacketKind::RocePacingTimer
         ) {
-            return self.host_pair_tick(' ''
+            return self.host_pair_tick(' 'Type mismatch'
 # The LP after a link inside a route is a switch.
 mutate inner-host executor/src/validate/route.rs Returned.hop_relays \
   '    if !last && !forwards(nodes, target) {' '    if !last && !forwards(nodes, link.source) {' ''
@@ -630,7 +630,7 @@ mutate timer-kept executor/src/scalar/host.rs RoceFeedback.roce_heard \
   '        self.supersede(node.id, settled.token, settled.superseded_ns);
         self.publish_rows(rows);' \
   '        self.supersede(node.id, settled.token, None);
-        self.publish_rows(rows);' ''
+        self.publish_rows(rows);' 'Application type mismatch'
 # A RoCE acknowledgment counts as feedback.
 mutate record-roce-ack executor/src/scalar/host.rs RoceFeedback.roce_heard \
   '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
@@ -646,7 +646,7 @@ mutate hpcc-timer executor/src/scalar/host.rs HpccFeedback.hpcc_heard \
   '        self.supersede(node.id, settled.token, settled.superseded_ns);
         self.ask_card(' \
   '        self.supersede(node.id, settled.token, None);
-        self.ask_card(' ''
+        self.ask_card(' 'Application type mismatch'
 # The answer to an acknowledgment and the timeout keep the spraying flag.
 mutate spray-tcp-ack executor/src/scalar/host.rs TcpAck.credited \
   '            self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)?;' \
@@ -841,16 +841,19 @@ mutate falcon-stale-timeout executor/src/scalar/host/falcon.rs FalconExpiry.falc
   '            self.retire_stale_timeout(parent);
             return Ok(());' \
   '            return Ok(());' 'Application type mismatch'
-# The rows of BBR. The expected messages are to be recorded by the first run.
+# The rows of BBR.
 # A departure event starts no flow.
+# Both branches are the start. Without the `if`, Lean stops at its step limit instead of giving a message.
 mutate bbr-tick-as-start executor/src/scalar/host.rs BbrTickArm.sender_ticks \
   'packet.flow, bbr::Input::Tick, children' \
-  'packet.flow, bbr::Input::Start, children' ''
+  'packet.flow, if packet.flow.0 == 0 { bbr::Input::Start } else { bbr::Input::Start }, children' 'Type mismatch'
 # The driver must retire the timeout that the step replaced.
-mutate bbr-old-timeout executor/src/scalar/host/bbr.rs BbrCalled.bbr_stepped \
+# BbrCalled.bbr_stepped starts from the relation that this theorem gets from the code.
+mutate bbr-old-timeout executor/src/scalar/host/bbr.rs OnSpec.BbrSteps.stepped_ran \
   '            self.superseded_timers.push(timer);' \
-  '            let _ = timer;' ''
+  '            let _ = timer;' 'Application type mismatch'
 # The event of the next departure goes to the queue.
-mutate bbr-lost-departure executor/src/scalar/host/bbr.rs BbrCalled.poured_on \
+# BbrCalled.poured_on starts from the relation that this theorem gets from the code.
+mutate bbr-lost-departure executor/src/scalar/host/bbr.rs OnSpec.BbrSteps.installed_ran \
   'Some(departure) => self.emit_from_host(node, parent, departure, children),' \
-  'Some(_) => Ok(()),' ''
+  'Some(_) => Ok(()),' 'Type mismatch'

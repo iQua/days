@@ -99,39 +99,41 @@ mutate falcon-window executor/src/validate/falcon.rs WindowBound.stream \
 # A list with distinct keys can still be out of order.
 mutate falcon-bitmap-order executor/src/validate/sack.rs SackLive.take_run \
   'matches!(previous, Some(last) if last >= id.0)' \
-  'matches!(previous, Some(last) if last == id.0)' 'unsolved goals'
-# The rows of BBR. The expected messages are to be recorded by the first run.
+  'matches!(previous, Some(last) if last == id.0)' 'Application type mismatch'
+# The rows of BBR.
 bbr=executor/src/validate/bbr.rs
 # BBR writes its window into the record of Reno.
 mutate bbr-other-control "$bbr" BbrRows.joined_spec \
   'matches!(sender.control, TcpCongestionControl::Reno(_)) && board.limited == 0' \
-  'board.limited == 0' ''
+  'board.limited == 0' '`simp` made no progress'
 mutate bbr-limited-transmit "$bbr" BbrRows.joined_spec \
   'matches!(sender.control, TcpCongestionControl::Reno(_)) && board.limited == 0' \
-  'matches!(sender.control, TcpCongestionControl::Reno(_))' ''
+  'matches!(sender.control, TcpCongestionControl::Reno(_))' 'Application type mismatch'
 mutate bbr-part-of-a-packet "$bbr" BbrRows.whole_spec \
   'tcp.next_sequence == tcp.total_bytes || tcp.next_sequence % tcp.mss_bytes == 0' \
-  'tcp.next_sequence <= tcp.total_bytes' ''
+  'tcp.next_sequence <= tcp.total_bytes' 'Tactic `split` failed'
 mutate bbr-marked-token "$bbr" BbrRows.token_spec \
   $'        && !packet.ecn_marked\n' \
-  '' ''
+  '' 'Tactic `split` failed'
 mutate bbr-early-ack "$bbr" BbrRows.unsent_spec \
   '    if ack {' \
-  '    if false {' ''
-mutate bbr-token-as-attempt "$bbr" BbrRows.BbrRow.unclaimed \
+  '    if false {' 'Tactic `split` failed'
+# The theorem is `BbrRow.unclaimed`.
+mutate bbr-token-as-attempt "$bbr" BbrRows.BbrRow \
   'tcp.active_timer.is_none() || tcp.last_attempt != token' \
-  'tcp.active_timer.is_none() || tcp.last_attempt != token || true' ''
+  'tcp.active_timer.is_none() || tcp.last_attempt != token || true' 'unsolved goals'
 mutate bbr-early-departure "$bbr" BbrBegin.departs_unsent \
   $'        if !ticks.is_empty() {\n            return Err("BBR sender has a departure before its start");\n        }\n' \
-  '' ''
-mutate bbr-waits-with-timer "$bbr" TcpRows.Waiting.idle \
+  '' 'Application type mismatch'
+# The theorem is `Waiting.idle`.
+mutate bbr-waits-with-timer "$bbr" TcpRows.Waiting \
   $'        && tcp.active_timer.is_none()\n' \
-  '' ''
+  '' '`dsimp` made no progress'
 # The rows of a table are in ascending order for ACKs with blocks as well as for bitmaps.
 mutate sack-row-order executor/src/validate/sack.rs SackLive.take_run \
   'if matches!(previous, Some(last) if last >= id.0) {' \
-  'if bitmaps && matches!(previous, Some(last) if last >= id.0) {' ''
+  'if bitmaps && matches!(previous, Some(last) if last >= id.0) {' 'Application type mismatch'
 # A bitmap is no option of an ACK of TCP.
 mutate sack-bitmap-option executor/src/validate/sack.rs SackOptions.settle_run \
   'Some((_, row)) if row.is_bitmap() => {' \
-  'Some((_, row)) if row.is_bitmap() && row.acknowledged_bytes == 0 => {' ''
+  'Some((_, row)) if row.is_bitmap() && row.acknowledged_bytes == 0 => {' 'unsolved goals'
