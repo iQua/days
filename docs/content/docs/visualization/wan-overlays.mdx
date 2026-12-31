@@ -40,7 +40,8 @@ Two scenarios in `configs/viz/` use both kinds of fields. Each WAN edge has a pr
 Record Abilene and replay it into the viewer:
 
 ```bash
-target/release/days-viz record configs/viz/abilene.toml --backend scalar --out abilene.dvz
+target/release/days-viz record configs/viz/abilene.toml \
+    --backend scalar --out abilene.dvz
 target/release/days-viz serve abilene.dvz --port 8080 --pace 6
 ```
 

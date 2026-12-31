@@ -13,7 +13,8 @@ Record a small network and look at it:
 
 ```bash
 cargo build --locked --release --features viz --bin days-viz
-target/release/days-viz record configs/viz/abilene.toml --backend scalar --out abilene.dvz
+target/release/days-viz record configs/viz/abilene.toml \
+    --backend scalar --out abilene.dvz
 cd viz/viewer && npm ci && npm start
 ```
 

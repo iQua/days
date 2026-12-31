@@ -17,7 +17,8 @@ cargo build --release --bin days
 The program is then `target/release/days`. Run all commands of this manual from the root of the repository, because they name scenarios by their path there. To see that the build works, run a small network, which takes less than a second:
 
 ```bash
-target/release/days configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml --engine scalar
+target/release/days --engine scalar \
+  configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml
 ```
 
 The [quickstart](/docs/quickstart) explains what it prints.

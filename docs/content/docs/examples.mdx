@@ -9,29 +9,29 @@ Run all commands from the root of the repository. They use the program from the 
 
 ## Small networks, by what they show
 
-Each of these runs in about a second or less on a laptop. Put the path into this command:
+Each of these runs in about a second or less on a laptop. Put its path into this command:
 
 ```bash
 target/release/days configs/tcp_sack.toml --engine scalar
 ```
 
-| Scenario | What it shows |
+| Scenario in `configs/` | What it shows |
 | --- | --- |
-| `configs/tcp_sack.toml` | Three senders fill a short queue and lose packets. TCP repairs the losses with [selective acknowledgments](/docs/configuration/flows#selective-acknowledgements) |
-| `configs/tcp_bbr.toml` | Two senders with [BBR version 3](/docs/configuration/flows#bbr) share a link. The second starts later |
-| `configs/dctcp.toml` | One [DCTCP](/docs/configuration/flows#dctcp) flow. Every full packet is marked |
-| `configs/roce/roce_gbn_lossy.toml` | Two RoCE queue pairs with DCQCN lose packets and repeat them with [Go-back-N](/docs/configuration/flows#roce-queue-pairs) |
-| `configs/roce/roce_lossless_pfc.toml` | The same network with [priority flow control](/docs/configuration/l2#days-pfc): it pauses, and nothing is dropped |
-| `configs/roce/hpcc_int.toml` | [HPCC](/docs/configuration/flows#hpcc) with a bottleneck that moves from one link to the next |
-| `configs/roce/nscc.toml` | Three senders with [NSCC](/docs/configuration/flows#nscc) of Ultra Ethernet and packet trimming |
-| `configs/roce/falcon.toml` | Three senders with [Falcon](/docs/configuration/flows#falcon) |
-| `configs/roce/swift_example.toml` | One queue pair with [Swift](/docs/configuration/flows#swift) |
-| `configs/roce/plb.toml` | A Swift flow that changes its path with [protective load balancing](/docs/configuration/flows#protective-load-balancing) |
-| `configs/roce/trim.toml` | [Packet trimming](/docs/configuration/switches#packet-trimming): three transfers need the same port |
-| `configs/leanguard/sched_drr.toml` | Two flows share a port with deficit round robin. `sched_fifo.toml`, `sched_sp.toml`, `sched_wrr.toml` and `sched_wfq.toml` beside it differ in the [scheduler](/docs/configuration/switches#scheduling-disciplines) |
-| `configs/roce/roce_ring_allreduce_lossless.toml` | A ring all-reduce of four hosts over RoCE |
-| `configs/rail/rail_mini_roce.toml` | A ring all-reduce of eight GPUs on a rail network |
-| `configs/workloads/inkling-mini.toml` | One training step of a mixture-of-experts model on four GPUs, from a [template](/docs/configuration/workload-templates) |
+| `tcp_sack.toml` | Three senders fill a short queue and lose packets. TCP repairs the losses with [selective acknowledgments](/docs/configuration/flows#selective-acknowledgements) |
+| `tcp_bbr.toml` | Two senders with [BBR version 3](/docs/configuration/flows#bbr) share a link. The second starts later |
+| `dctcp.toml` | One [DCTCP](/docs/configuration/flows#dctcp) flow. Every full packet is marked |
+| `roce/roce_gbn_lossy.toml` | Two RoCE queue pairs with DCQCN lose packets and repeat them with [Go-back-N](/docs/configuration/flows#roce-queue-pairs) |
+| `roce/roce_lossless_pfc.toml` | The same network with [priority flow control](/docs/configuration/l2#days-pfc): it pauses, and nothing is dropped |
+| `roce/hpcc_int.toml` | [HPCC](/docs/configuration/flows#hpcc) with a bottleneck that moves from one link to the next |
+| `roce/nscc.toml` | Three senders with [NSCC](/docs/configuration/flows#nscc) of Ultra Ethernet and packet trimming |
+| `roce/falcon.toml` | Three senders with [Falcon](/docs/configuration/flows#falcon) |
+| `roce/swift_example.toml` | One queue pair with [Swift](/docs/configuration/flows#swift) |
+| `roce/plb.toml` | A Swift flow that changes its path with [protective load balancing](/docs/configuration/flows#protective-load-balancing) |
+| `roce/trim.toml` | [Packet trimming](/docs/configuration/switches#packet-trimming): three transfers need the same port |
+| `leanguard/sched_drr.toml` | Two flows share a port with deficit round robin. `sched_fifo.toml`, `sched_sp.toml`, `sched_wrr.toml` and `sched_wfq.toml` beside it differ in the [scheduler](/docs/configuration/switches#scheduling-disciplines) |
+| `roce/roce_ring_allreduce_lossless.toml` | A ring all-reduce of four hosts over RoCE |
+| `rail/rail_mini_roce.toml` | A ring all-reduce of eight GPUs on a rail network |
+| `workloads/inkling-mini.toml` | One training step of a mixture-of-experts model on four GPUs, from a [template](/docs/configuration/workload-templates) |
 
 Some older files, among them `configs/simple.toml`, `configs/torus.toml` and those in `configs/benchmarks/topology/`, belong to the [retired engine](/docs/legacy). `days` refuses them and names the key that it does not support.
 
@@ -48,10 +48,10 @@ Some older files, among them `configs/simple.toml`, `configs/torus.toml` and tho
 The first is small enough to try every engine:
 
 ```bash
-target/release/days configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml \
-  --engine scalar
-target/release/days configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml \
-  --engine cpu --workers 2
+target/release/days --engine scalar \
+  configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml
+target/release/days --engine cpu --workers 2 \
+  configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml
 ```
 
 `tcp-corpus-manifest.md` in the same folder describes the networks. A [test](/docs/testing#tcp-corpus-byte-identity) runs all five on every engine of a build and compares the results.
@@ -67,8 +67,8 @@ In these networks each of 8,192 hosts sends 1 MiB to a host in another part of a
 | `tcp_reno_wide_k32_q256.toml` | Reno | 256 packets |
 
 ```bash
-target/release/days configs/benchmarks/evaluation/tcp_reno_wide_k32_q200.toml \
-  --engine cpu --workers 4
+target/release/days --engine cpu --workers 4 \
+  configs/benchmarks/evaluation/tcp_reno_wide_k32_q200.toml
 ```
 
 On an Apple M5 Max, this command took 5.6 seconds for 212 million events. All three runs end with `0 pending`, so every transfer finishes before the stop time of three simulated seconds. If you change the network, look at this number again: events that are left at the stop time mean that some transfers may not be finished.
@@ -86,11 +86,11 @@ This is a longer run: 1.1 billion events, half a minute on the same computer.
 
 ## The largest TCP network
 
-`configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml` has 262,144 TCP Reno flows, 32 for each of 8,192 hosts, in 32 flow sets. It needs more than 4 GB of memory.
+`tcp_closed_frontier_k32.toml` in `configs/benchmarks/lookahead/` has 262,144 TCP Reno flows, 32 for each of 8,192 hosts, in 32 flow sets. It needs more than 4 GB of memory.
 
 ```bash
-target/release/days configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml \
-  --engine scalar
+target/release/days --engine scalar \
+  configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml
 ```
 
 On a GPU, Days first reserves space for up to 512 events on each channel between two processes. For this network that can be more than the GPU has. `--channel-events-per-stream 256` starts with less. If the space is too small, Days discards the attempt and starts again with more, so this option changes memory and time, but not the result.

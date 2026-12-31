@@ -109,7 +109,8 @@ The second command prints one line of JSON that ends with `"views_equal":true`.
 Without `--live`, `record` runs a scenario to its end and writes every round of the successful attempt:
 
 ```bash
-target/release/days-viz record configs/viz/abilene.toml --backend scalar --out abilene.dvz
+target/release/days-viz record configs/viz/abilene.toml \
+    --backend scalar --out abilene.dvz
 ```
 
 ```text
@@ -127,7 +128,8 @@ record=days_viz run_id=12574063615091635363 endpoint=Scalar windows=scalar bytes
 **The engine does not change the recording.** `run_id` is a random number for each recording. Apart from it, recordings of the serial and of the multicore engine differ in one byte, which names the engine. You can compare:
 
 ```bash
-target/release/days-viz record configs/viz/abilene.toml --backend cpu --workers 4 --out abilene-cpu.dvz
+target/release/days-viz record configs/viz/abilene.toml \
+    --backend cpu --workers 4 --out abilene-cpu.dvz
 ```
 
 The rounds of a Metal recording come from the serial engine, after a check that both engines have the same result and number of rounds. So it also names the serial engine, and only the attempt number can differ, after a retry. To record what the Metal engine itself reports, use `--live --backend metal`. The first Metal run compiles the GPU kernels, unless macOS has them in its cache. On a busy computer this can take many minutes.
@@ -185,8 +187,8 @@ In the viewer, choose **days-viz serve**, or open `http://127.0.0.1:8079/?demo=r
 `viz/golden/` has example recordings with known contents. `viz/recorder/pulse.toml` is the scenario of one of them, a network of two switches with ECN and priority flow control. Record it up to 2,500 ns and compare, without the random `run_id`:
 
 ```bash
-target/release/days-viz record viz/recorder/pulse.toml --backend cpu --workers 2 \
-  --exclusive-horizon-ns 2500 --out pulse.dvz
+target/release/days-viz record viz/recorder/pulse.toml \
+  --backend cpu --workers 2 --exclusive-horizon-ns 2500 --out pulse.dvz
 python3 -c '
 import sys
 def norm(path):

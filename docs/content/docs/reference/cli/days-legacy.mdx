@@ -10,17 +10,20 @@ CUDA engines, and `days-legacy` has none of them. The source is `legacy/src/main
 ## Usage
 
 ```bash
-RUST_LOG=info cargo run --release -p days-legacy --bin days-legacy -- <path/to/config.toml>
+RUST_LOG=info cargo run --release -p days-legacy --bin days-legacy -- \
+  <path/to/config.toml>
 ```
 
 Examples:
 
 ```bash
 # Minimal example
-RUST_LOG=info cargo run --release -p days-legacy --bin days-legacy -- configs/simple.toml
+RUST_LOG=info cargo run --release -p days-legacy --bin days-legacy -- \
+  configs/simple.toml
 
 # TCP example
-RUST_LOG=info cargo run --release -p days-legacy --bin days-legacy -- configs/tcp_simple.toml
+RUST_LOG=info cargo run --release -p days-legacy --bin days-legacy -- \
+  configs/tcp_simple.toml
 ```
 
 ## Arguments

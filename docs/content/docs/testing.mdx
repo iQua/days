@@ -48,7 +48,8 @@ Some tests look into a running GPU engine. They need `metal-test-hooks` or `cuda
 Run the tests of several CUDA partitions one at a time. Some of them ask for the free memory of the GPU, and CUDA refuses that while another test of the same process records its graph:
 
 ```bash
-cargo test -p days --features test,cuda --test partition_cuda -- --test-threads=1
+cargo test -p days --features test,cuda \
+  --test partition_cuda -- --test-threads=1
 ```
 
 ### Rules that the code is checked for
@@ -97,10 +98,14 @@ A pull request that changes only `docs/**`, `logs/**` or `**.md` skips the jobs 
 Each part, a **shard**, has about the same run time, because the slowest one decides how long you wait. `.github/test-shards.sh` holds the layout and also runs on your computer, where it needs `jq`:
 
 ```bash
-.github/test-shards.sh plan             # check the layout; print the shard names as JSON
-.github/test-shards.sh list             # print "shard package target" for every target
-.github/test-shards.sh run rest         # run one shard's cargo commands in order
-.github/test-shards.sh inventory host   # count runnable and ignored tests per package
+# Check the layout and print the shard names as JSON
+.github/test-shards.sh plan
+# Print "shard package target" for every target
+.github/test-shards.sh list
+# Run the cargo commands of one shard in order
+.github/test-shards.sh run rest
+# Count the runnable and the ignored tests of each package
+.github/test-shards.sh inventory host
 ```
 
 | Shard | Tests |
@@ -172,17 +177,26 @@ The [wide TCP](/docs/examples#wide-tcp) scenarios are written by a script. A fas
 
 ```bash
 cargo test -p days --features test --test tcp_wide_fixtures \
-  tcp_wide_generator_reproduces_committed_flow_set_fixtures -- --exact --show-output
+  tcp_wide_generator_reproduces_committed_flow_set_fixtures \
+  -- --exact --show-output
 ```
 
 A long one, about 7 minutes, runs the Reno and the CUBIC network on the serial engine and on the multicore engine with two and four threads, and compares the complete results:
 
 ```bash
 cargo test --release -p days --features test --test tcp_wide_fixtures \
-  tcp_wide_results_are_identical_on_scalar_and_cpu -- --ignored --exact --show-output
+  tcp_wide_results_are_identical_on_scalar_and_cpu \
+  -- --ignored --exact --show-output
 ```
 
-With `--features test,metal-test-hooks` there is also `tcp_wide_results_are_identical_on_scalar_and_metal`, which does the same for Metal.
+The same for Metal:
+
+```bash
+cargo test --release -p days --features test,metal-test-hooks \
+  --test tcp_wide_fixtures \
+  tcp_wide_results_are_identical_on_scalar_and_metal \
+  -- --ignored --exact --show-output
+```
 
 ## Metal on the M1 family [#metal-on-apple7-family-gpus]
 

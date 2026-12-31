@@ -3,7 +3,7 @@ title: days
 description: The options of the days command, what it prints, and what it saves.
 ---
 
-`days` runs one scenario on the engine that you name. It prints what the run did as lines of `key=value` pairs, so that a script can read them. The last line has a fingerprint of the complete result. The four engines return the same result, so with the same options they print the same fingerprint.
+`days` runs one scenario on the engine that you name. It prints what the run did as lines of `key=value` pairs, so that a script can read them. The last line has a fingerprint of the complete result. Every engine that supports a scenario returns the same result, so with the same options it prints the same fingerprint.
 
 New to Days? The [Quickstart](/docs/quickstart) explains a first run step by step.
 
@@ -22,7 +22,7 @@ cargo run --release --bin days -- --engine scalar \
 
 ## Engines
 
-| `--engine` | Engine | Build |
+| Name | Engine | Build |
 | --- | --- | --- |
 | `scalar` | The serial engine: one thread, one event after the other. Its result is the reference result. | default |
 | `cpu` | The multicore engine | default |

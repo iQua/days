@@ -37,13 +37,15 @@ A file can have at most 60,000, 3,000 and 96 triangles for LOD0, LOD1 and LOD2, 
 
 ## Check the models
 
-The tests check the rules, read every model with the loader of the viewer, and compare the geometry with the manifest. The end of the output is:
+The tests check the rules, read every model with the loader of the viewer, and compare the geometry with the manifest:
 
 ```bash
 cd viz/assets
 npm ci
 npm test
 ```
+
+The output ends with:
 
 ```text
 ℹ tests 18
