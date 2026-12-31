@@ -79,7 +79,9 @@ In `configs/tcp_sack.toml`, three senders share a short queue. With `capacity = 
 
 The switch marks packets, the receiver returns the mark with the acknowledgment, and the sender estimates which share of its bytes is marked. This estimate, `alpha`, changes once in a window:
 
-> `alpha` = 15/16 × `alpha` + 1/16 × share of marked bytes
+```text
+alpha = 15/16 × alpha + 1/16 × share of marked bytes
+```
 
 If there were any marks, the window is multiplied by 1 − `alpha`/2. A few marks thus lower the window a little, and if every packet is marked, it is halved like after a loss.
 

@@ -77,9 +77,11 @@ The number of the priority is the key `priority` of a [flow](/docs/transport/flo
 
 After the port has sent a pause, packets keep arriving until the pause works. The buffer needs room for them above `xoff`, the **headroom**. It must be at least
 
-> (F − 1) + R × (D + C) / 8 + F bytes,
+```text
+(F − 1) + R × (D + C) / 8 + F bytes
+```
 
-rounded up in the middle part. F is the largest packet of this priority that can come over the link, R the rate of the link, D its propagation delay, and C the time in which the pause frame reaches the other end. The first part is a packet that is almost complete when the pause is sent, and the last part is one that the sender began shortly before the pause arrived.
+The middle part is rounded up. F is the largest packet of this priority that can come over the link, R the rate of the link, D its propagation delay, and C the time in which the pause frame reaches the other end. The first part is a packet that is almost complete when the pause is sent, and the last part is one that the sender began shortly before the pause arrived.
 
 In the example, F is 1,000 bytes, D is 500 ns and C is 500 + 6 ns. At 100 Gbit/s, 12,575 bytes arrive in these 1,006 ns, so the headroom is 999 + 12,575 + 1,000 = 14,574 bytes. This is why `buffer_capacity` is 40,000 + 14,574. One byte less is refused:
 

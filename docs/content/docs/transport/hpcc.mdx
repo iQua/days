@@ -64,7 +64,9 @@ When a switch begins to send a data packet of an HPCC flow, it adds three number
 
 The sender compares the numbers of each reply with those of the reply before. For each link with rate `B`, and with `T` for `base_rtt_ns`, it computes a **utilization**:
 
-> waiting bytes / (`B` × `T`) + bytes sent in between / (`B` × time in between)
+```text
+waiting bytes / (B × T) + bytes sent in between / (B × time in between)
+```
 
 The first part is the queue, measured in what the link carries in one round trip. For the waiting bytes it takes the smaller of the two reports, so that a short burst does not count. The second part is the traffic. If 10,000 bytes wait at the slow link of the example and it is never idle, the utilization is 10,000 × 8 / (50 × 3,400) + 1 = 1.47.
 

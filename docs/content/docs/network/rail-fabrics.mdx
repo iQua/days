@@ -65,7 +65,11 @@ GPU `i` is host `i`. It is in server `i / gpus_per_server`, rounded down, and th
 
 GPUs of one server are connected by NVLink. Days does not model this connection with packets. A message between two GPUs of one server arrives as a whole after a delay that depends on its size:
 
-> 2 × `nvlink_delay_ns` + time for `k` messages at the NVLink rate + time for the last packet at the NVLink rate
+```text
+2 × nvlink_delay_ns
++ time for k messages at the NVLink rate
++ time for the last packet at the NVLink rate
+```
 
 The first part is the way to the NVSwitch of the server and on to the other GPU. The second is the time that the message needs at the port of its sender. `k` is the number of messages that share this port at the same time:
 

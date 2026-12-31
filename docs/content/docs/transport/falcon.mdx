@@ -85,24 +85,24 @@ Swift computes [two windows](/docs/transport/swift#step-by-step), one for the ne
 
 In `[flow.traffic.roce]`, Falcon has only two keys besides `congestion_control = "falcon"`: `retransmit_timeout_ns`, which must be positive, and `feedback_priority`. All others are refused, because Falcon has its own rules for what they set.
 
-The table `[flow.traffic.falcon]` must be there, even if it is empty. It has all [keys of Swift](/docs/transport/swift#keys) except `initial_cwnd_packets`, with the same defaults, and these:
+The table `[flow.traffic.falcon]` must be there, even if it is empty. It has all [keys of Swift](/docs/transport/swift#keys) except `initial_cwnd_packets`, with the same defaults, and those below. The limits of Swift are `min_cwnd_packets` and `max_cwnd_packets`.
 
 | Key | Type, unit | Default | Meaning | Refused |
 | --- | --- | --- | --- | --- |
-| `initial_fcwnd_packets` | decimal, packets | 32 | First window for the network | Outside `min_cwnd_packets` and `max_cwnd_packets` |
-| `initial_ncwnd_packets` | decimal, packets | 64 | First window for the buffer of the receiver | Less than 1, more than `max_cwnd_packets` |
-| `recovery` | `"rack_tlp"`, `"distance"` | `"rack_tlp"` | How a loss is found | |
-| `rack_rtt_factor` | decimal | 0.25 | Additional wait before a packet counts as lost, in round trips | 0; 65,536 and more |
-| `tlp_rtt_factor` | decimal | 2 | Time without an answer before a probe, in round trips | 0; 65,536 and more |
+| `initial_fcwnd_packets` | packets | 32 | First window for the network | Outside the limits of Swift |
+| `initial_ncwnd_packets` | packets | 64 | First window for the buffer of the receiver | Below 1, above the limit of Swift |
+| `recovery` | text | `"rack_tlp"` | How a loss is found, or `"distance"` | Any other |
+| `rack_rtt_factor` | decimal | 0.25 | Additional wait before a packet counts as lost, in round trips | 0; from 65,536 |
+| `tlp_rtt_factor` | decimal | 2 | Time without an answer before a probe, in round trips | 0; from 65,536 |
 | `min_tlp_ns` | ns | 50,000 | Shortest time before a probe | 0 |
 | `ooo_threshold` | packets | 2 | Distance beyond which a packet counts as lost | More than 127 |
 | `tx_window_packets` | packets | 512 | Packets that the sender keeps track of | 0, more than 1,024 |
 | `rx_window_packets` | packets | 512 | Packets that the receiver keeps track of | 0, more than 512 |
 | `ack_request_log2` | integer | 4 | With `n`, every `2^n`-th packet asks for an ACK | More than 15 |
-| `ack_request_cwnd_packets` | decimal, packets | 2 | Up to this window, every packet asks for an ACK | More than `max_cwnd_packets` |
+| `ack_request_cwnd_packets` | packets | 2 | Up to this window, every packet asks for an ACK | Above the limit of Swift |
 | `ack_timeout_ns` | ns | 8,000 | Longest time that an ACK is held back | 0 |
-| `max_timeouts` | integer | 4,294,967,295 | How often one packet may be repeated after a timeout | 0 |
-| `max_early_retransmissions` | integer | 4,294,967,295 | How often one packet may be repeated without a timeout | 0 |
+| `max_timeouts` | integer | 2^32 − 1 | How often one packet may be repeated after a timeout | 0 |
+| `max_early_retransmissions` | integer | 2^32 − 1 | How often one packet may be repeated without a timeout | 0 |
 
 A flow that would exceed one of the last two limits stops for good. The other flows continue.
 
