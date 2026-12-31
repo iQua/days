@@ -3,3 +3,45 @@ title: Inside the four engines
 description: How the serial, multicore, Metal and CUDA engines handle the events of a run.
 ---
 
+All four engines start from the same image and return the same result. They differ in where the state of the processes lies, who handles an event, and what happens between two rounds.
+
+## The serial engine
+
+The serial engine keeps all pending events in one queue, ordered by their [keys](/docs/design/events#the-key-of-an-event). One thread takes the first event, handles it, puts the new events into the queue, and takes the next one, until none is left before the stop time. There are no rounds and nothing to coordinate.
+
+In the example with three hosts, it handles 146 events this way. For such a small network it is the fastest engine, because the events themselves cost less than starting threads and waiting for them. It is also the simplest engine, and therefore the one that all others are compared with.
+
+## The multicore engine
+
+The multicore engine starts one thread for each physical core, unless you ask for another number. Before the run it deals the processes out to these threads: it estimates how many packets each process will handle, from the routes and rates of the flows, and gives each thread about the same load. A thread keeps its processes for the whole run.
+
+In a round, each thread goes through those of its processes that have events before the safe horizon, and handles them. Each process has a queue of pending events of its own. An event for a process of another thread goes into a batch for that thread. At the end of the round, each thread sends its batches and says when its next event is. From these times, a coordinator computes the next safe horizon.
+
+The threads share no state that changes, and there is no lock around a process. All that passes between them are messages. This is the reason why the number of threads cannot change the result, and also the reason why its proof is possible.
+
+To handle one event, the multicore engine calls the same Rust functions as the serial engine. What is written a second time is only the way in which events are distributed and collected.
+
+## The Metal and CUDA engines
+
+A GPU runs thousands of threads, but they cannot ask for memory while they work, and they are slow when neighbouring threads do different things. Both facts shape these engines.
+
+**A round on the GPU.** Each process with events before the safe horizon gets one GPU thread, which handles its events of this round. Then the GPU itself delivers the new events, finds the earliest pending one, and computes the next safe horizon. It works through many rounds before the CPU looks at it again.
+
+**Few comparisons.** Packets that cross the same link arrive in the order in which they were sent. The GPU engines keep such events in a stream of their own, which is always in order. To find the next event, a process compares only the first ones of its streams. Timers have no such order and go into a small heap.
+
+**Memory is planned before the run.** From the image, Days computes how many packets, events and records each process can have at the same time, and reserves this space. If a plan does not fit into the memory of the GPU, the run is refused before it starts. Sometimes the estimate is too low. Then the GPU stops, Days throws away what this attempt has computed, [plans again with more space](/docs/run/gpu-memory), and starts from the beginning. So a full buffer costs time, but never an event.
+
+**Code of their own.** The rules of the protocols are written again for the GPU, once in the language of Metal and once in that of CUDA. The newer protocols have one text that both compile. CUDA can also [divide one network among several GPUs](/docs/run/several-gpus).
+
+## Side by side
+
+| | Serial | Multicore | Metal, CUDA |
+| --- | --- | --- | --- |
+| Works on | One CPU core | The cores of one computer | An Apple GPU, or one or more GPUs from NVIDIA |
+| At the same time | One event | One process for each thread | One process for each GPU thread |
+| Order between processes | One queue for all events | Rounds | Rounds |
+| Memory | Grows as needed | Grows as needed | Planned before the run, repeated with more if it was too little |
+| Code for an event | Rust | The same Rust functions | Written again for the GPU |
+| Why the result is right | [Proved](/docs/trust/proved) against the specifications | Proved to equal the serial engine | [Tested](/docs/trust/tests) against the serial engine |
+
+An engine has no settings that change the network. Options such as the number of threads or the space for events change only time and memory.
