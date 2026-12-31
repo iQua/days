@@ -255,7 +255,7 @@ Days does not reproduce these eight parts of SimAI. Every manifest lists them as
 
 `delay-only-nvlink` has a second effect. In a ring inside one server, each rank has its own timer. If all ranks start together, the finish is the same as with a timer for each step. But an early rank never waits for a late one, so a tensor-parallel rank that starts late does not delay the others.
 
-How much does this change the result? For one training step on 128 GPUs, Days finishes 1.05% earlier in simulated time than SimAI with a dense model, and 0.31% earlier with a mixture of experts. [AI workloads](/docs/how-we-measured#ai-workloads) has the comparisons.
+How far apart are the results? For one training step on 128 GPUs, Days finishes 1.05% earlier in simulated time than SimAI with a dense model. An earlier comparison traced most of this gap to the differences above and left a small part unexplained. With a mixture of experts, Days finishes 0.31% earlier, and we have not determined why. [AI workloads](/docs/how-we-measured#ai-workloads) has the comparison for the dense model.
 
 ## The run manifest
 
