@@ -1,5 +1,65 @@
 ---
 title: Use several GPUs
-description: Divide a network among the CUDA GPUs of one computer.
+description: How Days divides a network among several GPUs, what they exchange, and when this makes a run faster.
 ---
 
+If a network is too large for one GPU, or one GPU is too slow, Days can divide the network into **partitions** and give each GPU one of them. The result is the same, byte for byte, as with one GPU.
+
+```bash
+days scenario.toml --engine cuda --cuda-devices 0,1,2
+```
+
+This uses three GPUs of one computer. CUDA counts them from 0, and its order can differ from that of `nvidia-smi`. Partitions on several computers are not possible.
+
+## When it helps
+
+For one GPU, a round costs time even if little happens in it. With several GPUs, there is also an exchange after each round. Several GPUs therefore need large networks. We measured one training step of a mixture-of-experts model on 2,048 simulated GPUs, on a server with three NVIDIA RTX A4500:
+
+| Engine | Time |
+| --- | ---: |
+| `multicore`, 20 threads | 5,996 s |
+| `cuda`, three GPUs | 3,357 s |
+
+Each of these GPUs has 20 GB. For such a network, we recommend 15 GB on each of four GPUs, and for 7,168 simulated GPUs 75 GB on each of four. `--plan-only` tells what a scenario needs on each GPU of the list, before anything runs.
+
+## How the network is cut
+
+Days cuts between leaf switches. All hosts of a leaf switch stay together with it, and the groups are spread so that each GPU gets about the same number of hosts. The network needs at least as many leaf switches as there are GPUs.
+
+<Figure
+  src="/figures/partition-cut.svg"
+  height={416}
+  alt="Partition 0 on the left contains host 1, the two ports of switch L0, to host 1 and to S, and the port of switch S to L0. Partition 1 on the right contains host 3, the two ports of switch L1, to S and to host 3, and the port of switch S to L1. Switch S thus lies in both partitions. Arrows show the path of a packet: from host 1 to the port of L0 to S, from there across the cut to the port of S to L1, then to the port of L1 to host 3, and to host 3."
+/>
+
+The spine switch S is in both partitions, because Days divides [ports and not switches](/docs/design/packet). Each port of S goes with the leaf switch to which it sends. A packet between two leaf switches therefore crosses the cut once, and a packet below one leaf switch never does.
+
+## What the partitions exchange
+
+The partitions work in the same [rounds](/docs/design/rounds). To know how far a round may go, each needs the earliest event of the whole network. So after each round, every partition sends one message to every other one, with its earliest time and the packets that go there:
+
+<Figure
+  src="/figures/partition-exchange.svg"
+  height={434}
+  alt="Partition 0 and partition 1 do the same four steps side by side. In round r, each handles its events. Then each sends a message and receives one: partition 0 sends its earliest time and the events for partition 1, and partition 1 sends its earliest time and the events for partition 0. Each computes the next horizon, and both get the same one. In round r + 1, each handles its events again."
+/>
+
+Then all have the same times, take the smallest, and compute the same next round. Nobody has to coordinate them.
+
+The memory works as on [one GPU](/docs/run/gpu-memory). If one partition needs more than planned, all start again together. If a plan does not fit, the run stops before the first round and names the GPU:
+
+```text
+error: CUDA run failed: CUDA device 2 cannot hold its part of the run: the plan needs 20502511616 bytes and 16903045120 bytes are free
+```
+
+## Limits
+
+- [Some mechanisms](/docs/run/support) work on one GPU only, among them HPCC, link credits and selective recovery.
+- `--observe full` and the options for a warm start are refused.
+- That the result does not change is tested, not proved. The tests compare runs with one, two and three partitions with the result of the serial engine.
+
+## What the run prints
+
+There is one line `days_card` for each GPU and one line `days_cards` for the whole run. With `--timings`, `days_card` also says how long the GPU computed (`device_ns`), waited for the others (`wait_ns`) and copied data (`copy_ns`). If one GPU waits much longer than the others, the network is divided unevenly.
+
+[From Rust](/docs/run/library), you can also divide a network by its load, or run partitions on groups of processor threads.
