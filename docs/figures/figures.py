@@ -553,6 +553,32 @@ def collectives(E):
         text(E, x + w - 12, y + 226, names[1], second, align="right")
 
 
+def gpu_events(E):
+    # Where the events of one process wait on a GPU, with their times.
+    rows = (
+        ("From link A", ("120", "340", "500"), 6),
+        ("From link B", ("90", "410"), 6),
+        ("New packets", ("200",), 1),
+        ("Transmission", ("150",), 1),
+        ("Timers", ("700", "900"), 6),
+    )
+    left, w, h, step = 136, 58, 34, 50
+    middle = 2 * step + h / 2
+    right = left + 6 * w
+    for i, (name, times, slots) in enumerate(rows):
+        y = i * step
+        text(E, 0, y + h / 2, name, align="left")
+        for k in range(slots):
+            full = k < len(times)
+            role = "empty" if not full else "multicore" if times[k] == "90" else "plain"
+            tile(E, left + k * w, y, w - 6, h, role, times[k] if full else None, radius=4)
+        rule(E, right + 4, y + h / 2, right + 34, y + h / 2)
+    rule(E, right + 34, h / 2, right + 34, 4 * step + h / 2)
+    arrow(E, right + 34, middle, right + 66, middle)
+    x = right + 70
+    tile(E, x, middle - 38, WIDTH - x, 76, "plain", "First event:\n90, link B")
+
+
 FIGURES = {
     "collectives": collectives,
     "port": port,
@@ -566,6 +592,7 @@ FIGURES = {
     "visualization": visualization,
     "partition-cut": partition_cut,
     "partition-exchange": partition_exchange,
+    "gpu-events": gpu_events,
 }
 SVG = HERE.parent / "public/figures"
 

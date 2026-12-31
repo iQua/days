@@ -1,5 +1,76 @@
 ---
 title: Inside the GPU engines
-description: How memory is planned, how a round runs on the device, and how the result comes back.
+description: How the memory is planned, what happens in one round on the GPU, and how the result comes back.
 ---
 
+A GPU runs the same small program, a **kernel**, on thousands of threads. A kernel cannot ask for memory, follow references between Rust objects, or call Rust code. So the Metal and the CUDA engine turn the [image](/docs/design/overview) into plain arrays of 64-bit words, compute rounds on these arrays, and turn them back into Rust objects at the end.
+
+Two design rules keep the result equal to that of the serial engine:
+
+- One thread computes all events of a process in a round, in their order. No two threads write to the same process.
+- No atomic operation changes the result. Where threads bring values together, they take a minimum or a sum, which is the same in every order.
+
+## Plan the memory
+
+The planner runs on the CPU, before the first kernel. It counts what each part can need at most and gives each part a fixed place. The parts are called planes: one for the state of the processes, one for the events, one for the packets in queues, and so on. Without partitions, there are 29.
+
+For some parts, the count is exact. For others, the worst case is far larger than what a run needs. Such a part gets a limit for the first attempt:
+
+| Part | First attempt, at most |
+| --- | --- |
+| Events on their way over one link | 512 |
+| Packets in the queues of one port | 4,096 |
+| Timers and other events of one process | 16,384 |
+
+During the run, a kernel checks for space before it writes. If there is none, it notes the part and the number that it needed. All kernels after it do nothing, and the engine throws the attempt away. In general, it then doubles the larger of the two numbers, what was needed and what there was, and starts again at time zero. For links, it enlarges only those that were full.
+
+`device_sizing.rs` and `planner_capacity.rs` do the counting, `device_capacity.rs` decides on the new sizes.
+
+## Where events wait
+
+A CPU engine keeps the events of a process in a sorted structure. On a GPU, sorting is expensive, and most events need none. Packets that come over one link arrive in the order in which they were sent. A port ends its transmissions one after another. Each source sends its packets in order. Each of these groups is a **stream**: a new event goes to its end, and the first one is always the earliest. Only timers can come in any order. They go into a heap.
+
+<Figure src="/figures/gpu-events.svg" height={254} alt="Five places in which events of one process wait. From link A: 120, 340 and 500. From link B: 90 and 410. New packets: 200. Transmission: 150. Timers: 700 and 900. The first event is the one at 90 from link B." />
+
+The numbers are times in nanoseconds. To find the next event, the thread compares only the first one of each place: 120, 90, 200, 150 and 700. The next is the event at 90, from link B. With equal times, the rest of the [key](/docs/design/events) decides, as on every engine.
+
+An event in a stream also needs less space, because its place says what kind it is. A general event has 14 words. An event from a link has 11, a new packet 10, and an event of a transmission 5.
+
+## One round
+
+These kernels run one after the other. The names are the same for Metal and CUDA.
+
+| Kernel | Work |
+| --- | --- |
+| `days_horizon_sweep`, `days_horizon` | Find the earliest event of all processes, and from it the end of the round. List the processes that have an event before this end |
+| `days_round` | Each process of the list computes its events. Events for other processes are written directly into the stream of their link, but not yet published |
+| `days_round_control_sweep`, `days_round_control` | Look for errors and for processes that are not finished. Metal has only the second |
+| `days_exchange_merge` | Publish the new events, so that the next round sees them |
+
+A process computes at most 4,096 events in one start of `days_round`. If it has more, the kernel starts again within the same round.
+
+The CPU does not wait after each round, because that would take longer than the round. It gives the GPU 64 repetitions of this list at a time. Then it looks whether the run has ended. Kernels that start after the end return at once.
+
+After the exchange, `days_round_finalize_sweep` and `days_round_finalize` look for errors again and, with `--observe full`, check the space for the records of packets. CUDA leaves them out if neither is needed. `days_exchange_prefix` and `days_exchange_scatter` belong to a second path that puts all events into heaps. The tests compare it with the path that uses streams.
+
+### Fewer events in FIFO ports
+
+At a port, the end of a transmission is an event. In a plain FIFO port, it does only one thing: it allows the next packet to start. So the GPU keeps the time at which the port is free and creates no event. It still counts the event, so `event_count` is the same as on the other engines. Other schedulers, some protocols, `--observe full` and runs on several GPUs need the real event and keep it.
+
+## One program, many builds
+
+The rules of a protocol in a kernel cost time and registers even if a run does not use them. So `build.rs` compiles the kernels of CUDA 19 times, each with other protocols, and the engine chooses the build that fits the image. For Metal, the engine compiles the build that it needs when it first needs it. A list in `kernel_modules.rs` names all builds. An image whose mechanisms are in no build together must be refused by the validator.
+
+## Read the result back
+
+At the end, most of the planned space is empty. A port with space for 4,096 packets may hold three. So the CPU first reads how many entries each part has. From these numbers it gives each part its place in one dense array, and the kernel `days_compact_gather` copies the entries there. Only this array comes back.
+
+Then the CPU builds the same Rust states that the serial engine has at its end. This is why the [fingerprints](/docs/run/results#the-fingerprint) can be compared.
+
+## What a change must keep
+
+The rules on the GPU are a second text of the rules in Rust. They are not proved. So test each change against the serial engine, with `--observe full` as well, and with stops in the middle of the run. A test that only looks at the end can miss two errors that cancel each other.
+
+Change `metal_kernels.metal` and `cuda_kernels.cu` together. If the new code has no addresses of memory in it, write it once, in `kernels/`, and include it in both.
+
+For speed, measure on a real scenario after each step. More registers in one kernel can make all runs slower, also those that never reach the new lines.
