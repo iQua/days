@@ -1,5 +1,76 @@
 ---
 title: Choose an engine
-description: Which engine is fastest for your scenario, and the options that matter.
+description: Which engine is fastest for which scenario, how many threads to use, and why the choice does not change the result.
 ---
 
+Days has four engines, and `--engine` names the one that runs a scenario. If two engines both support a scenario, their results are the same byte for byte. So the choice is only a question of time and memory.
+
+| Engine | Runs on | Good for |
+| --- | --- | --- |
+| `serial` | One processor core | Small scenarios, and a first look at a new one |
+| `multicore` | All cores | Larger scenarios of every kind |
+| `metal` | The GPU of a Mac | Large networks with traffic everywhere |
+| `cuda` | One or several NVIDIA GPUs | The same, up to thousands of hosts and more |
+
+`metal` and `cuda` must be [built into the program](/docs/install), and they [do not support](/docs/run/support) weighted fair queueing. Days never changes to another engine by itself.
+
+## What decides
+
+The multicore engine and the GPU engines work in [rounds](/docs/design/rounds). In a round, they compute all events that cannot affect each other, and at its end the threads wait for one another. This wait costs time. It is only worth it if a round has many events.
+
+The multicore engine prints how many there are:
+
+```bash
+days configs/benchmarks/tcp/fattree_k16_tcp_reno_f1024.toml --engine multicore
+days configs/workloads/inkling-inference-ep2.toml --engine multicore
+```
+
+In the first scenario, 1,024 hosts send at the same time, and `mean_events_per_round` is 3,034. In the second, two GPUs exchange data, and it is 17.9. There, the serial engine finishes in a few milliseconds, and more threads only make the run slower.
+
+A GPU needs still larger rounds. On an RTX 4090, a round takes about 55 µs before it has computed any event, and then 0.62 ns for each event. With 3,000 events in a round, most of the time is the 55 µs. With 100,000 events, it is about half of the time.
+
+Three measured examples show the difference. Each line is one scenario on one computer:
+
+| Scenario | `multicore` | `cuda` |
+| --- | ---: | ---: |
+| 8,192 hosts, UDP at 10 % load | 10.6 s | 4.7 s |
+| 8,192 hosts, one TCP flow each | 1.57 s | 0.88 s |
+| One reduce-scatter in a ring of 16 GPUs | 3.5 s | 20.6 s |
+
+The first two ran on a processor with 24 cores and an RTX 4000 Ada, the last with 16 threads on a server with an RTX A4500. In the last one, only 16 hosts send, so the GPU has little to do in each round.
+
+Two things make rounds larger: more hosts and ports with traffic, and a longer delay of the links, because a round covers about as much simulated time as the shortest delay.
+
+If you are not sure, run a short part of the scenario on each engine and compare `run_ns`:
+
+```bash
+days scenario.toml --engine multicore --exclusive-horizon-ns 100000
+```
+
+This simulates only the first 100,000 ns.
+
+## Threads
+
+By default, the multicore engine uses one thread for each physical core that the program may use. `--workers` sets another number. For TCP on 8,192 hosts, the processor with 24 cores needed:
+
+| Threads | Time |
+| ---: | ---: |
+| 1 | 38.5 s |
+| 4 | 8.5 s |
+| 12 | 3.0 s |
+| 24 | 1.8 s |
+| 48 | 1.6 s |
+
+With 48 threads, two of them share a core. Here this was a little faster, for other scenarios it can be slower.
+
+On Linux, Days ties each thread to one core if there are as many threads as cores. The operating system can then not move them, and the times of two runs differ less. `--pin-workers=always` does this for every number of threads, `--pin-workers=never` for none.
+
+Threads that have finished their part wait for the slowest one. If another program takes one of the cores, all others wait for it in every round. On a busy computer, use fewer threads and `--pin-workers=never`. If you run several simulations at once, give each its own cores, for example with `taskset`. Days then uses as many threads as it was given cores.
+
+## Where the time goes
+
+`--timings` adds the time that the threads spent with events (`worker_busy_ns`) and without work (`worker_idle_ns`) to the printed line `days_multicore`. If most of it is without work, fewer threads or the serial engine may be as fast.
+
+For a run on a GPU, `days_device` has `rounds`, `transitions` (the events) and `device_ns`, the time in which the GPU was computing.
+
+`--observe full` keeps every packet in memory and makes all engines slower. The fingerprint also takes time in a large network, because it is computed from the whole result on one core. `--digest parallel` uses all cores and gives [another fingerprint](/docs/run/results#two-kinds-of-fingerprint).
