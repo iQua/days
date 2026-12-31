@@ -1,15 +1,36 @@
 ---
-title: CLI
-description: The days CLI, the LeanGuard tools, and the retained measurement binaries.
+title: Commands
+description: Which program of Days does what.
 ---
 
-User-facing entry points:
+You need only one program to simulate a network: `days`. The others check a run, show it in 3D, or measure.
 
-- [`days`](/docs/reference/cli/days) (package `days`): compile one scenario and run it on the Scalar, CPU, Metal, or CUDA engine of Days.
-- [`leanguard-run`](/docs/reference/cli/leanguard-run): generate or discover Days certificates and invoke the Lean checkers.
-- [`leanguard-testgen`](/docs/reference/cli/leanguard-testgen): generate, replay, and minimize checker corpora.
+| Program | What it does | Build |
+| --- | --- | --- |
+| [`days`](/docs/reference/cli/days) | Runs one scenario on the engine that you name | Part of the normal build. `metal` or `cuda` adds a GPU engine. |
+| [`leanguard-run`](/docs/reference/cli/leanguard-run) | Checks a recorded run with the LeanGuard checkers | Part of the normal build. The checkers need [Lean](/docs/verification/leanguard). |
+| [`leanguard-testgen`](/docs/reference/cli/leanguard-testgen) | Generates test data for the checkers, replays it, and makes failing cases smaller | Part of the normal build |
+| [`days-viz`](/docs/visualization/recorder) | Records a run for the 3D viewer, or sends it there while it computes | `--features viz` |
+| [`days-legacy`](/docs/reference/cli/days-legacy) | Runs the retired engine, Legacy Days | The package `days-legacy` |
+| [`device-sizing-report`](#device-sizing-report) | Prints how much GPU memory a scenario needs | Part of the normal build |
+| `sustained-benchmark` | Measures the speed of the GPU engines for the developers of Days | `--features metal` or `--features cuda` |
 
-The root package also has two measurement binaries. They are validation tools, not a stable general-purpose CLI:
+The last two are tools for developers, and their options and output can change.
 
-- `device-sizing-report [FIXTURE]`: lowers one fixture and prints the default device plan using host arithmetic only. It allocates no device memory and does not run the simulation. Each of the 29 `device_sizing_plane` records gives the plane's logical bytes and its physical (upload) bytes, which differ when an empty plane still occupies one word on the device. A `device_sizing_backend` record per backend gives Metal's and CUDA's adjustments to the shared plan and their totals, and `device_sizing_total` gives the shared total. The report is the uncapped projection of a default plan: streams enabled, Summary observation, the whole scenario, and no capacity caps. The planners compare a plan sized the same way against the device's memory limit, but the `days` CLI runs with its stock capacity caps (`STOCK_CAPACITY_CAPS` in `src/lib.rs`, for example 2,048 queued packets per LP), so a CLI device run can plan fewer bytes than the report shows.
-- `sustained-benchmark`: the timing harness for the sustained device fixtures. It builds only with `--features metal` or `--features cuda`.
+## `device-sizing-report`
+
+```bash
+cargo run --release --bin device-sizing-report -- [SCENARIO]
+```
+
+It compiles a scenario and computes the memory plan of a GPU engine. It needs no GPU, reserves no GPU memory and does not simulate. `SCENARIO` is a path from the root of the repository. Without it, the program takes a network of 48-port switches from `configs/benchmarks/width_via_load_k48_h16/`.
+
+| Record | Contents |
+| --- | --- |
+| `device_sizing_protocol` | The assumptions of the report |
+| `device_sizing_plane` | One line for each of the 29 tables of the plan, with the bytes of its contents and the bytes that it takes on the GPU. An empty table can still take one word there. |
+| `device_sizing_backend` | One line each for Metal and CUDA: what they add to the common plan, and the sum |
+| `device_sizing_arena` | The parts of the plan that hold a variable number of entries |
+| `device_sizing_total` | The sum of the common plan |
+
+**A run with `days` can need less.** The report is for a whole run without `--observe full` and without upper limits for the first attempt. `days` sets such limits, `STOCK_CAPACITY_CAPS` in `src/lib.rs`, for example 4,096 waiting packets for each process (a host or a switch port), and gives more only to a run that needs it. On a computer with an NVIDIA GPU, [`days --engine cuda --plan-only`](/docs/reference/cli/days#cuda-engine) shows what the first attempt needs.
