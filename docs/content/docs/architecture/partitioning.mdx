@@ -18,21 +18,15 @@ Partitions do not support every protocol. [Engines](/docs/architecture/executor-
 
 ## Where the cut goes
 
-Days sees a network as [logical processes](/docs/architecture/overview), here just called processes: one for each host and one for each egress port of a switch. A partition owns whole processes, and each process has exactly one owner.
+Days sees a network as [logical processes](/docs/architecture/overview#a-network-is-a-set-of-processes), here just called processes: one for each host and one for each egress port of a switch. A partition owns whole processes, and each process has exactly one owner.
 
 Take a network with two leaf switches, L0 and L1, and a spine switch S. Host 1 is attached to L0 and host 3 to L1. Days divides it between the leaf switches. This is the way of a packet from host 1 to host 3:
 
-```text
-partition 0                 │   partition 1
-                            │
-host 1                      │
-  ▼                         │
-port of L0 to S ────────────┼─► port of S to L1
-                            │     ▼
-                            │   port of L1 to host 3
-                            │     ▼
-                            │   host 3
-```
+<Figure
+  src="/figures/partition-cut.svg"
+  height={416}
+  alt="Partition 0 on the left contains host 1, the two ports of switch L0, to host 1 and to S, and the port of switch S to L0. Partition 1 on the right contains host 3, the two ports of switch L1, to S and to host 3, and the port of switch S to L1. Switch S thus lies in both partitions. Arrows show the way of a packet: from host 1 to the port of L0 to S, from there across the cut to the port of S to L1, then to the port of L1 to host 3, and to host 3."
+/>
 
 A packet from host 3 to host 1 takes the mirrored way, and crosses between the port of L1 to S and the port of S to L0. The two ports of S belong to different partitions, each to that of the leaf switch it sends to. So a packet changes the partition only once, between a leaf switch and the spine. Packets between hosts of the same leaf switch never leave their partition. On a [Spectrum-X](/docs/configuration/topology#spectrum-x) fabric, the GPUs of one server are attached to different leaf switches, so their NVLink messages can cross too.
 
@@ -49,18 +43,15 @@ The division depends only on the scenario, the number of partitions, the policy 
 
 ## Rounds and the exchange
 
-A parallel engine works in [rounds](/docs/architecture/overview). Each round handles the events before the safe horizon, which is the earliest pending event of the whole network plus the least delay between two processes. Partitions run the same rounds. Two things are new: an event can be for a process of another partition, and no partition alone knows the earliest event of the whole network.
+A parallel engine works in [rounds](/docs/architecture/overview#why-processes-can-run-at-the-same-time). Each round handles the events before the safe horizon, which is the earliest pending event of the whole network plus the least delay between two processes. Partitions run the same rounds. Two things are new: an event can be for a process of another partition, and no partition alone knows the earliest event of the whole network.
 
 One exchange after each round solves both:
 
-```text
-             partition 0                              partition 1
-round r      handles its events                       handles its events
-exchange     ───── its earliest time, events for 1 ─────►
-             ◄──── its earliest time, events for 0 ──────
-             computes the next horizon                computes the same horizon
-round r + 1  handles its events                       handles its events
-```
+<Figure
+  src="/figures/partition-exchange.svg"
+  height={434}
+  alt="Partition 0 and partition 1 do the same four steps side by side. In round r, each handles its events. Then each sends a message and receives one: partition 0 sends its earliest time and the events for partition 1, and partition 1 sends its earliest time and the events for partition 0. Each computes the next horizon, and both get the same one. In round r + 1, each handles its events again."
+/>
 
 Each partition is driven by a **runner**, a thread that owns its state. After round `r`, each runner sends one message to every other runner. It carries the status of the runner, the earliest time that is pending there or that it has just sent, and a [frame](#frames) with the events for the receiver. Then all runners have the same times. Each takes the smallest and computes the same next round, without a coordinator. The first exchange, before any round, carries only the times.
 
@@ -96,7 +87,7 @@ A record is one packet that arrives at another process, in the form in which the
  kind word (packet-kind code | ECN flag << 63), meta0, meta1, meta2]
 ```
 
-The first four words are the [key of the event](/docs/architecture/overview). The record does not name the receiving process, since the channel does. It does not name the kind of event either: only arrivals (`RemoteArrival`, phase 0) cross between processes. The three last words depend on the [kind of packet](/docs/components/packet).
+The first four words are the [key of the event](/docs/architecture/overview#every-event-has-its-place-in-one-order). The record does not name the receiving process, since the channel does. It does not name the kind of event either: only arrivals (`RemoteArrival`, phase 0) cross between processes. The three last words depend on the [kind of packet](/docs/components/packet).
 
 Both sides check what they write and read. A record with another phase is refused, and so is one whose last words cannot belong to its kind of packet, such as a retransmission flag above 1, a PFC priority above 7, or anything but zeros for a pacing timer or a stage notify. `Data` and `Feedback` packets do not use these words, and they are not checked.
 
