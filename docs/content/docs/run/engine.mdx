@@ -61,7 +61,7 @@ By default, the multicore engine uses one thread for each physical core that the
 | 24 | 1.8 s |
 | 48 | 1.6 s |
 
-With 48 threads, two of them share a core. Here this was a little faster, for other scenarios it can be slower.
+With 48 threads, two of them share a core. Here this was a little faster. For other scenarios it can be slower.
 
 On Linux, Days ties each thread to one core if there are as many threads as cores. The operating system can then not move them, and the times of two runs differ less. `--pin-workers=always` does this for every number of threads, `--pin-workers=never` for none.
 

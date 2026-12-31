@@ -60,7 +60,7 @@ At 510,565 ns, this happens once more. Eight packets are lost in all. The last d
 
 A flow starts with a window of two packets, or one with CUBIC. There is no handshake. In **slow start**, each acknowledgment adds as many bytes as it acknowledges, at most one packet. When the window reaches a threshold, at first 65,535 bytes, **congestion avoidance** begins:
 
-- **Reno** and **DCTCP** add one packet each time a whole window has been acknowledged.
+- **Reno** and **DCTCP** add one packet for each window that has been acknowledged.
 - **CUBIC** remembers the window at which the last loss happened. It approaches this window fast at first and then slowly, stays near it for a while, and then grows faster again to find out whether there is more room. If a sender like Reno would have a larger window by then, CUBIC takes that one.
 
 ### A lost packet

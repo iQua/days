@@ -59,7 +59,7 @@ after = "gradients"
 days step.toml --engine serial --observe full --output with-step
 ```
 
-The file `with-step/collective.csv` has a line for every step of progress. From its lines for `update`, one sees that the last host is finished at 716,330 ns. If all hosts compute for 100 µs, this happens at 660,576 ns. So the 50 µs of host 3 cost all four 56 µs: 50 µs for the waiting, and the rest because the messages in the ring now begin at different times and disturb each other.
+The file `with-step/collective.csv` has a line for every step of progress. Its lines for `update` show that the last host is finished at 716,330 ns. If all hosts compute for 100 µs, this happens at 660,576 ns. So the 50 µs of host 3 cost all four 56 µs: 50 µs for the waiting, and the rest because the messages in the ring now begin at different times and disturb each other.
 
 ## What waits for what
 

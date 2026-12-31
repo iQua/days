@@ -115,7 +115,7 @@ The rate is the packet size divided by the interval: 1,000 bytes every microseco
 | [HPCC](/docs/transport/hpcc) | RDMA with measurements from the switches | `"RoCE"`, `"hpcc"` | Everything from the gap on |
 | [Swift](/docs/transport/swift) | RDMA with measured delay | `"RoCE"`, `"swift"` | Everything from the gap on |
 | [NSCC](/docs/transport/nscc) | Ultra Ethernet | `"RoCE"`, `"nscc"` | Only what is missing |
-| [Falcon](/docs/transport/falcon) | Falcon with its own way to find losses | `"RoCE"`, `"falcon"` | Only what is missing |
+| [Falcon](/docs/transport/falcon) | Falcon, with its own rules for losses | `"RoCE"`, `"falcon"` | Only what is missing |
 | [RoCE without control](/docs/transport/roce) | A network card at full rate, usually with priority flow control | `"RoCE"`, `"none"` | Everything from the gap on, or only what is missing |
 | [Constant rate](#constant-rate) | Background traffic | `"PacketDistribution"` | Nothing happens |
 

@@ -16,7 +16,7 @@ The observer exists only in builds with the feature `viz`. The usual `days` does
 
 ## Why the viewer shows whole rounds
 
-While several threads compute, they are at different simulated times. One port may be at 90 ns and its neighbor still at 20 ns. A picture of both queues would show a state that never existed.
+While several threads compute, they are at different simulated times. One port may be at 90 ns and its neighbour still at 20 ns. A picture of both queues would show a state that never existed.
 
 At the end of a [round](/docs/design/rounds) this is different. All processes have handled every event before the end of the round, and no earlier one can arrive any more. So the queues belong to the same moment, and the counts of all links belong to the same interval. The viewer shows only such moments. This holds for any number of threads.
 

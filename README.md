@@ -1,6 +1,6 @@
 # Days: A Fast and Exact Discrete-Event Network Simulator on CPUs and GPUs
 
-Days simulates packet networks, from two hosts to a cluster with thousands of GPUs. You describe the network and its traffic in a TOML file, and Days follows every packet through every queue and link. It runs on one CPU core, on many, or on a GPU, and returns the same result each time.
+Days simulates packet networks, from two hosts to a cluster with thousands of GPUs. You describe the network and its traffic in a TOML file, and Days follows every packet through every queue and link. It runs on one CPU core, on many, or on a GPU, and always returns the same result.
 
 The fastest open-source packet-level network simulator, and the only provably correct one. ([Comparisons](https://days.sh/docs/speed/results))
 

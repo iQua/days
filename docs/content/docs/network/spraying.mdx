@@ -78,7 +78,7 @@ All choices are computed from the seed, the flow and the number of packets that 
 
 A receiver that knows only Go-back-N throws away every packet that comes out of order. Days therefore refuses to spray a RoCE flow without [selective recovery](/docs/transport/roce), which keeps such packets.
 
-TCP is allowed, but suffers. It takes three duplicate acknowledgments for a loss, and overtaken packets cause them as well. If the flows of the example use Reno, spraying sends 0.58 MB again although no packet is lost, and the last data arrives after 339 µs. With one path for each flow, nothing is sent again, and it takes 208 µs.
+TCP is allowed, but suffers. It treats three duplicate acknowledgments as a loss, and overtaken packets cause them as well. If the flows of the example use Reno, spraying sends 0.58 MB again although no packet is lost, and the last data arrives after 339 µs. With one path for each flow, nothing is sent again, and it takes 208 µs.
 
 ## Keys
 

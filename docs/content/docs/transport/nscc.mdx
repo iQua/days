@@ -108,7 +108,7 @@ Count the sending time at every link in `base_rtt_ns`. If the value is too small
 
 - Go-back-N, `window_bytes`, `variable_window` and the table of another congestion control are refused.
 - [Link credits](/docs/network/credits) are refused, and so is [HPCC](/docs/transport/hpcc) in the same scenario.
-- Metal and CUDA refuse it beside [Swift](/docs/transport/swift), [Falcon](/docs/transport/falcon), [protective load balancing](/docs/network/plb) or [TCP with selective acknowledgments](/docs/transport/tcp#selective-acknowledgments).
+- Metal and CUDA refuse it together with [Swift](/docs/transport/swift), [Falcon](/docs/transport/falcon), [protective load balancing](/docs/network/plb) or [TCP with selective acknowledgments](/docs/transport/tcp#selective-acknowledgments).
 - CUDA refuses it in a run that is [divided into partitions](/docs/run/several-gpus).
 - The simulated time can be at most 36 minutes (2^41 − 1 ns).
 

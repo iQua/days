@@ -49,7 +49,7 @@ These kernels run one after the other. The names are the same for Metal and CUDA
 
 A process computes at most 4,096 events in one start of `days_round`. If it has more, the kernel starts again within the same round.
 
-The CPU does not wait after each round, because that would take longer than the round. It gives the GPU 64 repetitions of this list at a time. Then it looks whether the run has ended. Kernels that start after the end return at once.
+The CPU does not wait after each round, because that would take longer than the round. It gives the GPU 64 repetitions of this list at a time. Then it checks whether the run has ended. Kernels that start after the end return at once.
 
 After the exchange, `days_round_finalize_sweep` and `days_round_finalize` look for errors again and, with `--observe full`, check the space for the records of packets. CUDA leaves them out if neither is needed. `days_exchange_prefix` and `days_exchange_scatter` belong to a second path that puts all events into heaps. The tests compare it with the path that uses streams.
 

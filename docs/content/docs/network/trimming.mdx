@@ -96,7 +96,7 @@ The data queue needs a limit, so `capacity = 0` is refused.
 ## Differences from its source
 
 - **Two queues instead of three.** Ultra Ethernet recommends a separate one for headers, but permits two.
-- **Strict priority.** Ultra Ethernet leaves open how the queues share the link.
+- **The high queue always goes first.** Ultra Ethernet leaves open how the queues share the link.
 - **Fixed limits.** Ultra Ethernet also recommends limits that follow the free memory of the switch.
 - **The kind of a packet decides, and not a number in its header.** Real switches read a code point.
 - **No checksum.** A receiver in Days answers every header with a NACK. In Ultra Ethernet, it can accept a packet that was shorter than the limit and is intact.

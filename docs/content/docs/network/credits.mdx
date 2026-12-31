@@ -59,7 +59,7 @@ The slow link needs 0.64 ms for the 4 MB. With 8 credits, it is always busy. Wit
 Room is counted in **units** of `unit_bytes`. A packet needs its size divided by the unit, rounded up.
 
 1. At the start, the sender of a link has `initial_credits` units.
-2. When it begins to send a packet, it spends the units of this packet. If it does not have enough, it waits. No smaller packet goes before this one.
+2. When it begins to send a packet, it spends the units of this packet. If it does not have enough, it waits. A smaller packet cannot overtake it.
 3. The packet waits in a queue of the next switch. When that switch begins to send it on, the room is free again.
 4. The switch sends the units back in a message of 64 bytes. The message does not wait behind other packets and needs no credits.
 

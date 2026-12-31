@@ -7,7 +7,7 @@ description: Simulate a training step from the trace that SimAI uses, on the sam
 
 ## Example
 
-The repository has a small trace: a dense model on 32 GPUs, divided so that 8 GPUs share each layer. The scenario, a file of the repository, names the trace, the settings of SimAI and the network. Run it from its place, because the paths in it are relative:
+The repository has a small trace: a dense model on 32 GPUs, divided so that 8 GPUs share each layer. The scenario names the trace, the settings of SimAI and the network:
 
 ```toml title="tests/fixtures/aicb/reduced-dense-simai.toml"
 seed = 7
@@ -42,7 +42,7 @@ nvls_enable = true
 pxn_enable = false
 ```
 
-The paths are relative to the scenario. Run it in the folder of the repository:
+The paths in it are relative to the scenario. Enter the command in the main folder of the repository:
 
 ```bash
 days tests/fixtures/aicb/reduced-dense-simai.toml --engine serial --observe full --output with-aicb

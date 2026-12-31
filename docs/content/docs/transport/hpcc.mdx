@@ -81,7 +81,7 @@ Then the window follows:
 
 The rate is the window divided by `T`. The flow must obey both: it waits the time of a packet at this rate, and it stops when a whole window is under way.
 
-The small amount `ai_bytes` makes flows fair to each other. If a link has `N` flows, the authors recommend at most `W` × (1 − target) / `N`, where `W` is the first window. For 42,500 bytes and 10 flows, this is 212 bytes. In the example, there is only one flow, and `ai_bytes = 1000` brings the end forward to 652 µs.
+The small amount `ai_bytes` makes flows fair to each other. If a link has `N` flows, the authors recommend at most `W` × (1 − target) / `N`, where `W` is the first window. For 42,500 bytes and 10 flows, this is 212 bytes. In the example, there is only one flow, and with `ai_bytes = 1000` the last data arrives after 652 µs.
 
 ### Losses
 

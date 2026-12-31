@@ -19,7 +19,7 @@ In a round, each thread goes through those of its processes that have events bef
 
 The threads share no state that changes, and there is no lock around a process. All that passes between them are messages. So the number of threads cannot change the result, and this is also what makes the proof possible.
 
-To handle one event, the multicore engine calls the same Rust functions as the serial engine. Only the way in which events are distributed and collected is written a second time.
+To handle one event, the multicore engine calls the same Rust functions as the serial engine. Only the code that distributes and collects events is written a second time.
 
 ## The Metal and CUDA engines
 

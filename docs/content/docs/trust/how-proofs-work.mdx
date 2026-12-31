@@ -56,7 +56,7 @@ theorem decrease_check_refines (s : DcqcnController) (t : U64)
 
 Read it like this. Take any state `s` of a sender whose α is not above 1, and any time `t`. Then the Rust function `decrease_check` returns without an error, does not change the configuration, and leaves the state that the specification `decreaseCheck` gives. This includes the target rate and the times of the next steps.
 
-**In a run**, the function is called when a timer is due. The theorems about the RoCE sender use this one each time, and the theorem about the whole run uses those. So in a serial run of any scenario that Days accepts, every step of DCQCN is the specified one, if the run ends without an error.
+**In a run**, the function is called when a timer is due. The theorems about the RoCE sender use it for each such call, and the theorem about the whole run uses theirs. So in a serial run of any scenario that Days accepts, every step of DCQCN is the specified one, if the run ends without an error.
 
 ## How we know that the proofs prove something
 

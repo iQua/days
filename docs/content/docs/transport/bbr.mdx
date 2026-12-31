@@ -66,7 +66,7 @@ With each acknowledgment, BBR divides the bytes that have arrived since the pack
 3. **ProbeBW.** This is the normal state. BBR sends at the bandwidth for most of the time. After two to three seconds, or after 63 round trips, or fewer on a path with room for fewer packets, it sends 1.25 times as fast to find out whether there is more room, and then 0.9 times as fast to remove the queue. The exact moment is [random](/docs/design/events#random-choices), so that several flows do not probe together.
 4. **ProbeRTT.** If the shortest round-trip time has not been seen again for ten seconds, it keeps only half as much under way for 200 ms, so that the queue empties and the time can be measured again.
 
-If more than 2 % of what was under way is lost in Startup or in a probe, BBR ends it and remembers the amount as a limit. In the times between, a loss lowers the rate and the amount under way until the next probe, but not below what has just arrived. Which packets are lost and when they are sent again follows the rules of [selective acknowledgments](/docs/transport/tcp#selective-acknowledgments).
+If more than 2 % of what was under way is lost in Startup or in a probe, BBR ends it and remembers the amount as a limit. In the times between, a loss lowers the rate and the amount under way until the next probe, but not below what has arrived in the last round trip. Which packets are lost and when they are sent again follows the rules of [selective acknowledgments](/docs/transport/tcp#selective-acknowledgments).
 
 ### Short paths
 
@@ -89,7 +89,7 @@ Without `initial_rtt_ns`, BBR assumes 1 ms until the first acknowledgment arrive
 
 - [Spraying](/docs/network/spraying) is refused, because BBR would treat packets that overtake each other as lost.
 - [Link credits](/docs/network/credits), a run that is [divided into partitions](/docs/run/several-gpus) and the [viewer](/docs/watch/viewer) refuse BBR.
-- Metal and CUDA refuse it in one scenario with the mechanisms that they [refuse beside selective acknowledgments](/docs/transport/tcp#what-it-does-not-work-with).
+- Metal and CUDA refuse it in one scenario with the mechanisms that they [refuse together with selective acknowledgments](/docs/transport/tcp#what-it-does-not-work-with).
 
 BBR ignores [ECN marks](/docs/network/ecn), but a switch marks its packets and does not drop them. A real switch would drop them, because BBR does not declare that it understands marks.
 

@@ -161,7 +161,7 @@ This file exists for every network with switches. If a queue is not FIFO, it sti
 | `enqueue`, `enqueue_high`, `trim` | A packet that enters the queue, the queue for headers, or the latter after it was cut |
 | `schedule`, `depart` | The start and the end of a transmission |
 | `select` | A packet that another scheduler has selected |
-| `external_depart`, `external_drop` | A packet that the process before this one has sent here, and that was admitted or dropped. `time_ns` is when it was sent |
+| `external_depart`, `external_drop` | A packet that the previous process has sent here, and that was admitted or dropped. `time_ns` is when it was sent |
 
 ## sp.csv
 
@@ -233,7 +233,7 @@ One row for each event that brings a message, or a computation, closer to its st
 | `group_size`, `rank`, `group_stages` | The number of hosts, the place of this host among them, and the number of all messages of the collective |
 | `declared_total_bytes`, `step`, `chunk_offset_bytes`, `chunk_bytes` | The size of the collective, the step from 1, and which part of the data this message carries |
 | `channel`, `channel_policy`, `chunk_policy` | The number of the channel, how the channels are ordered, and how the data is divided |
-| `seeded_matrix` | For an all-to-all with random experts: seed, number of the matrix, group, whether it is the way back, experts, experts for each token, tokens, bytes for each copy, and `uniform` or `zipf1` |
+| `seeded_matrix` | For an all-to-all with random experts: seed, number of the matrix, group, whether it is the return direction, experts, experts for each token, tokens, bytes for each copy, and `uniform` or `zipf1` |
 | `packet_size_bytes`, `interval_ns` | TCP: the segment and 0. RoCE: the packet and the time between two. Within a server: the size and the time before the last byte |
 | `duration_ns` | The time of a computation, or of a message within a server |
 | `local_predecessors`, `inbound_predecessors` | The messages of the same host, and those from others, for which it waits |

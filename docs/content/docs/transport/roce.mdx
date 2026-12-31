@@ -57,7 +57,7 @@ The table has this run and two others. They use Go-back-N, which is the default 
 
 The slow link needs 0.64 ms for 4 MB. Selective recovery sends each lost packet again and nothing else. Go-back-N repeats everything from the first lost packet on, and as it does so without regard to the queue, most of it is lost again. With the window, no more than 25,000 bytes are under way. That is a little more than the 21,000 that fit on the path, so the link is always busy, and nothing is lost.
 
-If Go-back-N also had the timeout of 0.1 ms, it would never finish. It would begin again at the same packet every 0.1 ms, find the queue still full, and lose this packet each time.
+If Go-back-N also had the timeout of 0.1 ms, it would never finish. It would begin again at the same packet every 0.1 ms, find the queue still full, and lose the packet again.
 
 ## Step by step
 
@@ -79,7 +79,7 @@ A NACK can only repair a loss if another packet of the same flow arrives later. 
 
 The receiver keeps every packet, in whatever order they arrive. Each ACK contains the first missing byte and a map of 64 packets near the one that it answers. A gap in this map does not mean that a packet is lost, because it may have taken another path. So the sender waits for its timeout and then sends all packets that are still missing.
 
-- **The timeout doubles** each time it expires. With a first value of 100 µs and no answer, it expires after 100, 300 and 700 µs. When an ACK moves the first missing byte forward, it has its first value again.
+- **The timeout doubles** whenever it expires. With a first value of 100 µs and no answer, it expires after 100, 300 and 700 µs. When an ACK moves the first missing byte forward, it has its first value again.
 - **The flow gives up** at the expiry that follows `retry_limit` others in a row. With 8, this is after 511 times the first value. The other flows of the run continue.
 - **A NACK** comes only after [trimming](/docs/network/trimming). The packet it names is repeated at once.
 
@@ -129,7 +129,7 @@ Without a timeout, a window can stop a flow for ever, if it closes before the re
 
 ## What it does not work with
 
-- **[Spraying](/docs/network/spraying)** needs selective recovery. Go-back-N would take every overtaken packet for a loss.
+- **[Spraying](/docs/network/spraying)** needs selective recovery. Go-back-N would treat every overtaken packet as lost.
 - **[Trimming](/docs/network/trimming)** has an effect only on flows with selective recovery.
 - **Metal and CUDA** refuse selective recovery and [TCP with selective acknowledgments](/docs/transport/tcp#selective-acknowledgments) in one scenario. CUDA refuses selective recovery in a run that is [divided into partitions](/docs/run/several-gpus).
 

@@ -41,13 +41,13 @@ The **engine** handles the events until none is left before the stop time. There
 - The **multicore** engine spreads the processes over the cores of a CPU.
 - The **Metal** engine runs on the GPU of a Mac, and the **CUDA** engine on GPUs from NVIDIA.
 
-The last three work in **rounds**. In a round, many processes handle their events at the same time, each only so far that no other process can still send it something earlier. How far that is follows from the [least delay](/docs/design/rounds) between two processes, 506 ns in the example.
+The last three work in **rounds**. In a round, many processes handle their events at the same time. A round ends before the earliest time at which one process could still affect another. Its length follows from the [least delay](/docs/design/rounds) between two processes, 506 ns in the example.
 
 ## One result comes out
 
 The **result** is the final state of every host and every port, together with the packets and events that are left at the stop time and the totals of packets sent, received and dropped. If you ask for it, Days also records every packet and every step of every protocol.
 
-All engines that accept a scenario return the same result, byte for byte. They can, because the three ideas above fit together: processes share no state, all events have one order, and no round goes so far that a late message could change it.
+All engines that accept a scenario return the same result, byte for byte. Three properties make this possible: processes share no state, all events have one order, and a round ends before a message that is sent in it can arrive.
 
 ## How sure is this?
 

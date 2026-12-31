@@ -39,7 +39,7 @@ cargo build --release --features metal --bin days
 days configs/tcp_sack.toml --engine metal
 ```
 
-macOS compiles the programs for the GPU at the first run, so this one takes longer than the next ones. The line with the fingerprint must be the same as above.
+macOS compiles the programs for the GPU at the first run, so the first run takes longer than later ones. The line with the fingerprint must be the same as above.
 
 | GPU | |
 | --- | --- |
@@ -49,7 +49,7 @@ macOS compiles the programs for the GPU at the first run, so this one takes long
 
 ## A computer with an NVIDIA GPU
 
-You need the CUDA 13 toolkit and a driver that fits it. The compiler `nvcc` must be in your `PATH`, or the variable `NVCC` must name it.
+You need the CUDA 13 toolkit and a driver for it. The compiler `nvcc` must be in your `PATH`, or the variable `NVCC` must name it.
 
 ```bash
 cargo build --release --features cuda --bin days

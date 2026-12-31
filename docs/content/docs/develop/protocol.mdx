@@ -49,7 +49,7 @@ Now the state needs an owner. Each host and each switch port is a [process](/doc
 
 Three places change:
 
-- **The image** (`executor/src/image.rs`) gets the fields with which a run starts. Everything that a run needs must be in the image, and everything that can change must be in the result. Otherwise a run could not be stopped and continued.
+- **The image** (`executor/src/image.rs`) gets fields for the state at the start. Everything that a run needs must be in the image, and everything that can change must be in the result. Otherwise a run could not be stopped and continued.
 - **The functions for events** (`executor/src/scalar.rs` and `scalar/`) call the rules. For PLB this is one call after Swift has handled an acknowledgment.
 - **A choice before the run.** Scenarios without the new protocol should run as fast as before. If the call lies on the path of every packet, `handlers` selects a loop that contains it only when it is needed.
 

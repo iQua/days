@@ -40,7 +40,7 @@ The last column is for one run on [several GPUs](/docs/run/several-gpus). With o
 ## What only the GPU engines refuse
 
 - **WFQ.** It needs fractions that no fixed number of bits can hold.
-- **Some pairs of transports in one scenario.** Falcon cannot stand beside NSCC, selective recovery or TCP with selective acknowledgments. NSCC cannot stand beside TCP with selective acknowledgments, PLB or Swift. TCP with selective acknowledgments cannot stand beside PLB, selective recovery, Swift or HPCC. The serial and the multicore engine run all these pairs.
+- **Some pairs of transports in one scenario.** Falcon cannot run together with NSCC, selective recovery or TCP with selective acknowledgments. NSCC cannot run together with TCP with selective acknowledgments, PLB or Swift. TCP with selective acknowledgments cannot run together with PLB, selective recovery, Swift or HPCC. The serial and the multicore engine run all these pairs.
 - **Queues for more than 4,294,967,295 packets.**
 - **Collectives where one step waits for more than 65,535 others** on the same host.
 
