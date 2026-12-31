@@ -63,5 +63,5 @@ In many runs with these protocols, the queues can still be checked. The [guide](
 | Proofs about the Rust code | `proofs/` |
 | Proofs about the model of the engines: rounds and order | `lean/DaysExecutor/` |
 | Checkers of LeanGuard | `lean/LeanGuard/Days/`, programs `days_*_check` |
-| Writers of the certificates | `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, `executor/src/mechanism_trace.rs` |
+| Writers of the certificates | `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, `executor/src/mechanism_trace.rs`; for tail drop and ECMP `executor/src/certificate_capture.rs`, for PLB `src/bin/leanguard-run/plb.rs` |
 | Comparison of all engines on many TCP scenarios | `validation/tests/tcp_corpora.rs` |

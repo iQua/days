@@ -28,7 +28,7 @@ Per-packet spraying has a checker too, but a run does not write its file. [`lean
 
 ## Keys and numbers
 
-Every row of an event has the complete key of this event in four columns:
+In all files except `plb_events.csv`, a row of an event has the complete key of this event in four columns:
 
 ```text
 (time_ns, event_phase, event_origin_node, event_origin_sequence)
@@ -40,11 +40,13 @@ Every row of an event has the complete key of this event in four columns:
 
 A row without an event leaves these columns empty. Such a row describes, for example, the state of a queue at the start.
 
+`plb_events.csv` has only `time_ns`. Its `flow` rows describe the flows and its `end` rows their final counters.
+
 No file has rounded decimal numbers. Values are integers, and those of weighted fair queueing that are not whole are fractions in lowest terms, such as `4000/3`. Semicolons separate the items of a list.
 
 ## The order of the rows
 
-The rows of a file are read in the order of their keys, whatever their order in the file. Some checkers sort them. Others require that they are in this order already and reject a row out of order. Two rows with the same key are rejected, except where one event can write several rows. [What is proved and checked](/docs/verification/design#the-order-of-the-rows) says which checker does what.
+The order that counts is that of the keys. Some checkers sort the rows. Others require that they are in this order already and reject a row out of order. Two rows with the same key are rejected, except where one event can write several rows. In `plb_events.csv`, the rows of a flow must be in the order of time. [What is proved and checked](/docs/verification/design#the-order-of-the-rows) says which checker does what.
 
 ## Line numbers in messages
 

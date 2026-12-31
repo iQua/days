@@ -136,6 +136,8 @@ Rows can be written in another order than the events had. The order that counts 
 | TCP, strict priority, ECN, PFC, DRR, WRR, WFQ, FIFO, collectives | It sorts them first and rejects a duplicate key. In a collective certificate, one event can write several rows, so a second number tells them apart. |
 | DCQCN | It rejects them. The rows must be in strictly increasing order of `(EventKey, flow_id)`, so rows of different flows may share a key. |
 | RoCE, TailDrop | It rejects them, and a duplicate key too. |
+| ECMP | It rejects them, and a duplicate key too, among the rows of the same kind. |
+| PLB | The file has the time and not the whole key. The checker rejects a row that is earlier than the one before it of the same flow, and a packet that is sent twice. |
 
 ### What a checker tests
 
@@ -200,4 +202,4 @@ CI compares the ECN and collective checkers with the slower references on every 
 | Theorems about the model | `lean/DaysExecutor/`; statements in `Statements.lean`, proofs in `Proofs.lean`, `RunComposition.lean`, `IntraRoundReordering.lean` |
 | Keys and rounds in Rust | `executor/src/event.rs`, `executor/src/safe_horizon.rs`; `run_scalar_rounds` there runs the rounds on one thread |
 | Checkers | `lean/LeanGuard/Days/` |
-| Writers of the certificates, from the diagnostic records of the serial and the multicore engine | `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, `executor/src/mechanism_trace.rs`; for tail drop and ECMP `executor/src/certificate_capture.rs` |
+| Writers of the certificates, from the diagnostic records of the serial and the multicore engine | `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, `executor/src/mechanism_trace.rs`; for tail drop and ECMP `executor/src/certificate_capture.rs`, for PLB `src/bin/leanguard-run/plb.rs` |
