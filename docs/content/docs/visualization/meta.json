@@ -3,7 +3,7 @@
   "pages": ["index", "architecture", "wire-format", "recorder", "viewer", "wan-overlays", "assets"],
   "index": "Overview",
   "architecture": "Architecture",
-  "wire-format": "Wire Format v1",
+  "wire-format": "Wire formats v1 and v2",
   "recorder": "Recording and Replay",
   "viewer": "Viewer",
   "wan-overlays": "WAN Overlays",
