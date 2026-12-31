@@ -1,5 +1,207 @@
 ---
 title: days
-description: Every option of the program, what it prints, and its exit codes.
+description: All options of the command days, every line that it prints, and its exit codes.
 ---
 
+`days` compiles one scenario and runs it on one engine.
+
+```text
+days [OPTIONS] --engine <ENGINE> <CONFIG>
+```
+
+```bash
+days configs/ci/executor_smoke.toml --engine serial
+```
+
+## Options for every engine
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `<CONFIG>` | The scenario, a TOML file | required |
+| `--engine` | `serial`, `multicore`, `metal` or `cuda` | required |
+| `--exclusive-horizon-ns T` | Stop before the simulated time `T`, in nanoseconds | the stop time of the scenario |
+| `--digest` | The fingerprint to print: `text`, `parallel` or `both` | `text` |
+| `--output DIR` | Save `state.txt` and `summary.json` in this folder. Needs `--digest text` or `both` | nothing is saved |
+| `--force` | Replace the result files in a folder that is not empty | such a folder is refused |
+| `--observe full` | Also save every packet, and on a CPU engine every protocol step. Needs `--output` | off |
+| `-q`, `--quiet` | No progress and no summary for people | off |
+| `-h`, `--help` | Show the options | |
+
+Earlier versions called the first two engines `scalar` and `cpu`, and these names are still accepted.
+
+## Options for the multicore engine
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--workers N` | Number of threads, at least 1 | one for each physical core that the process may use |
+| `--pin-workers` | Keep each thread on one core: `auto`, `always` or `never`. Works on Linux only | `auto`: if there are as many threads as cores |
+| `--static-partition` | How hosts and ports are given to the threads: `modulo` in turn, `route-load` by the load of the paths | `route-load` |
+| `--spin-before-park N` | How often a thread without work looks for new work before it sleeps | 4096 |
+| `--repetitions N` | Run the scenario N times | 1 |
+| `--timings` | Measure where the threads spend their time | off |
+
+## Options for the GPU engines
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--max-capacity-retries N` | How often a run may start again with more memory | 16 |
+| `--channel-events-per-stream N` | Space for events on each link in the first attempt | 512 |
+| `--dump-capacity-warm-start FILE` | Save the sizes that worked | |
+| `--capacity-warm-start FILE` | Begin with the sizes from such a file | |
+| `--round-threads-per-block N` | Threads in one group on the GPU | 64 for CUDA, 256 for Metal |
+| `--cuda-device N` | CUDA: the GPU to use | 0 |
+| `--cuda-devices N,N,…` | CUDA: several GPUs, one partition on each | |
+| `--plan-only` | CUDA: print the memory plan and stop | off |
+| `--timings` | CUDA with several GPUs: measure where each spends its time | off |
+
+With several GPUs, `--observe` and the two options for a file with sizes are not possible.
+
+An option that does not belong to the engine is an error:
+
+```text
+error: --workers is a multicore-engine option and does not apply to --engine serial
+```
+
+## What it prints
+
+Lines for people go to standard error. They show what is compiled, a progress bar in a terminal, and a summary. Results for programs go to standard output. Each is one line that begins with `record=` and has pairs `name=value`:
+
+| Engine | Lines, in this order |
+| --- | --- |
+| `serial` | `days_serial`, `days_result` |
+| `multicore` | `days_multicore`, `days_result`, for each repetition |
+| `metal`, `cuda` | `days_protocol`, `days_device`, `days_result` |
+| `cuda` with several GPUs | `days_protocol`, `days_card` for each GPU, `days_cards`, `days_result` |
+| `cuda` with `--plan-only` | `days_protocol`, `days_plan` for each GPU |
+
+If the scenario takes its work from [SimAI](/docs/workloads/aicb), a line `days_workload` comes first. With `--dump-capacity-warm-start`, `days_capacity_warm_start` is printed before `days_device`.
+
+Times that the clock measures, such as `wall_ns`, differ from run to run.
+
+### days_result
+
+| Field | Meaning |
+| --- | --- |
+| `engine` | The engine |
+| `lowering_ns`, `run_ns` | Measured time to compile the scenario and to run it |
+| `result_bytes`, `result_fnv1a64` | Size and [fingerprint](/docs/run/results#the-fingerprint) of the result as text. Not with `--digest parallel` |
+| `state_digest`, `digest_ns` | The parallel fingerprint and the time to compute it. Only with `--digest parallel` or `both` |
+| `pending_events` | Events that were waiting at the end |
+| `resident_packets` | Packets that a continued run would still need |
+| `sourced_packets`, `departed_packets`, `received_packets`, `dropped_packets` | Packets created, sent over a link (counted once for each link), received by hosts, dropped |
+
+### days_serial
+
+| Field | Meaning |
+| --- | --- |
+| `config` | The scenario |
+| `stop_time_ns` | The stop time in the scenario |
+| `next_pending_ns` | Time of the next event after the end, or `None` |
+| `pending_events` | Events that were waiting at the end |
+| `certified_lookahead_ns` | The least delay between two processes |
+| `events` | Events computed |
+| `sourced_packets`, `sourced_bytes`, `received_packets`, `received_bytes`, `dropped_packets`, `dropped_bytes` | Packets and bytes created, received and dropped |
+| `wall_ns` | Measured time of the run |
+
+### days_multicore
+
+| Field | Meaning |
+| --- | --- |
+| `config`, `repetition`, `mode` | The scenario, the number of the repetition from 0, always `multicore` |
+| `workers`, `pin_workers`, `static_partition`, `spin_before_park` | The settings that were used |
+| `rounds`, `events` | Rounds and events computed |
+| `mean_events_per_round`, `max_events_per_round` | Events in one round |
+| `mean_active_lps`, `max_active_lps` | Processes with an event in one round |
+| `max_lp_events` | The most events of one process in one round |
+| `mean_horizon_advance_ns` | Simulated time by which a round advances |
+| `remote_events` | Events for another process |
+| `same_time_continuations` | Events that were computed at once, without waiting in a queue |
+| `physical_lp_probes` | How often the threads looked at a process |
+| `owner_batches`, `owner_deliveries`, `owner_batches_merged`, `early_owner_batches_merged` | Groups of events that the threads exchanged. The last depends on the timing and can differ from run to run |
+| `worker_wakes`, `worker_completions`, `pool_messages_actual`, `mean_pool_messages_per_round` | Messages between the threads and the main thread |
+| `sourced_packets`, `received_packets`, `dropped_packets` | Packets created, received and dropped |
+| `wall_ns` | Measured time of the run |
+
+`--timings` adds these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `worker_busy_ns` | Time for computing and for putting in new events, all threads together |
+| `owner_merge_ns` | The part of it for putting in new events |
+| `worker_idle_ns` | The remaining time of all threads during the rounds |
+| `coordinator_partition_ns` | Time of the main thread for starting the rounds |
+| `worker_wait_ns` | Time from the start of a round to its last answer, all rounds together |
+
+### days_protocol
+
+The settings of a run on a GPU: `fixture` (the scenario), `engine`, `exclusive_horizon_ns`, `observation_mode` (`Summary` or `Full`), `capacity_caps` (the limits for the first attempt), `max_capacity_retries`, `channel_events_per_stream_override`, `round_threads_per_block`, `capacity_warm_start`, `dump_capacity_warm_start` and `cuda_device`.
+
+### days_device
+
+| Field | Meaning |
+| --- | --- |
+| `engine` | `metal` or `cuda` |
+| `wall_ns` | Measured time from the first command to the GPU until it is done. Planning and reading back are not in it |
+| `device_ns` | The part of it in which the GPU computed |
+| `rounds`, `transitions` | Rounds and events computed |
+| `continuation_relaunches` | How often a kernel started again within a round |
+| `retry_count`, `retry_trace` | How often the run started again with more memory, and why |
+| `grown_stream_count` | Links that got more space |
+| `channel_capacity_distribution` | The final sizes for links, as `size:number of links` |
+| `same_time_continuations` | Events that were computed at once |
+| `round_kernel` | `plain`, or `mechanisms` with the code of further protocols |
+
+### days_card and days_cards
+
+A run on several GPUs prints `days_card` for each GPU:
+
+| Field | Meaning |
+| --- | --- |
+| `device`, `lps`, `planned_bytes` | The GPU, the number of its processes, the size of its plan |
+| `device_ns`, `loop_ns`, `wait_ns`, `copy_ns`, `exchange_ns` | With `--timings`: time for computing, for all rounds, for waiting for the others, for copying, and for the exchange on the CPU |
+| `heap_peak` | The most events in one heap, and the size of the largest heap, as `peak/size` |
+| `channel_peak`, `channel_peaks` | The same for links, and the peak for each kind of link |
+
+`days_cards` is about all GPUs together: `engine`, `cards` (their number), `wall_ns`, `rounds`, `transitions`, `cross_records` (events from one GPU to another), `continuation_relaunches`, `retry_count` and `retry_trace`.
+
+### days_plan
+
+With `--plan-only`: `device`, `lps`, `planned_bytes`, `free_bytes`, and `fits`, which is `true` or `false`.
+
+### days_capacity_warm_start
+
+The file that was written (`path`), and how many sizes it has: `channels`, `tcp_receiver_classes` and `tcp_ledger_flows`.
+
+### days_workload
+
+What was read from the files of SimAI, and what follows from it:
+
+| Field | Meaning |
+| --- | --- |
+| `adapter` | `aicb` |
+| `trace`, `trace_sha256`, `records` | The trace, and the number of its records |
+| `tp`, `ep`, `pp`, `ga`, `all_gpus` | The numbers in the header of the trace |
+| `fidelity`, `expert_routing` | The settings of the scenario. With `imbalanced`, also `seed`, `experts`, `topk`, `tokens_per_rank` and `zipf` |
+| `simai_conf_sha256`, `simai_topology`, `simai_topology_sha256` | The other two files. `simai_topology=none` if there is no topology file |
+| `send_lat_us`, `nvls_enable`, `pxn_enable` | The environment variables of SimAI. Only `send_lat_us=none` if they are not set |
+| `mtu_bytes`, `window_bytes`, `queue_capacity_packets`, `queue_capacity_bytes` | Transport and buffers |
+| `ecn_ramp_by_rate` | For each rate of a link: `rate:kmin/kmax/pmax` |
+| `pfc_asw_xoff`, `pfc_asw_xon`, `pfc_psw_xoff`, `pfc_psw_xon` | When leaf switches (`asw`) and spine switches (`psw`) pause and resume |
+| `headroom_by_rate` | For each rate of a link: `rate:bytes` |
+| `collectives`, `operations` | Collectives in the trace, and operations in the compiled plan |
+| `fused_segments`, `fused_single_server_ops` | Times of computation, and collectives within a server that became part of them |
+| `fp_clamps`, `elided` | Sizes that were raised to 4,096 bytes, and collectives that were left out |
+| `hang_window_recorded` | Steps that would never end in SimAI because of their last packet |
+| `data_queue`, `data_queue_order` | The order in which a GPU starts its communication, and the names in this order |
+| `ecmp_ordinals` | `exact` if the messages are numbered as in SimAI, which decides their paths, otherwise `proxy` |
+| `divergences` | The known differences from SimAI, by name |
+
+## Exit codes
+
+| Code | When |
+| --- | --- |
+| 0 | The run succeeded |
+| 1 | The scenario is missing or wrong, the engine does not support it, the run failed, the output folder is not empty, or a plan does not fit |
+| 2 | An argument is missing or wrong, does not belong to the engine, or this program was built without the engine |
+
+Every error is a line on standard error that begins with `error:`.
