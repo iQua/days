@@ -1,75 +1,338 @@
 ---
 title: Native training workloads
-description: Configure a serial training step from model dimensions, layer applications and parallel groups.
+description: Describe a model and how it is divided over GPUs, and Days generates the traffic of one training step or of one inference batch.
 ---
 
-A `[workload.template]` scenario describes the network traffic of a parallel training strategy. It supplies model dimensions and collective groups directly. Use `configs/workloads/inkling-mini.toml` for a four-rank completion run. The Qwen-like and datacenter Inkling examples each lower a 1,024-rank step.
+You want to know how long a training step takes on a network, and you have no trace of it. A `[workload.template]` table describes the model (its layers, dimensions and parameters) and how it is divided over the GPUs. From this, Days generates the collectives and compute stages of one step and simulates them. A second kind of template does the same for inference with a fixed batch.
+
+If you have a trace, use [Workloads](/docs/configuration/workloads) instead.
+
+Four words are used throughout:
+
+- **TP**, tensor parallelism: `tp` GPUs share each layer.
+- **EP**, expert parallelism: the experts of a mixture-of-experts (MoE) layer are divided over `ep` TP groups.
+- **DP**, data parallelism: `dp` groups of GPUs each train on their own part of the batch.
+- **Microbatch**: the part of a batch that goes through the model at once.
+
+`tp × dp` is the number of GPUs, and each GPU is one rank.
+
+## A training step
+
+This model has two dense and two MoE layers. It is divided over four GPUs in two servers. Save it as `step.toml`:
+
+```toml
+seed = 7
+duration = 0.05
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 4
+gpus_per_server = 2
+nics_per_asw = 2
+psws = 2
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+capacity = 3729
+discipline = "FIFO"
+drop = "TailDrop"
+
+[workload.template]
+kind = "moe_training"
+layers = [{ first = 0, count = 2, kind = "dense" }, { first = 2, count = 2, kind = "moe" }]
+distinct_parameters = 3_000_000
+routed_expert_parameters = 1_000_000
+tp_replicas = { sum = 1_000, average = 0, other = 0 }
+hidden = 256
+vocab = 1000
+experts = 8
+top_k = 2
+sequence_length = 64
+micro_batch = 1
+global_batch = 4
+activation_bytes = 2
+parameter_bytes = 2
+gradient_bytes = 4
+parallelism = { tp = 2, ep = 2, pp = 1, dp = 2 }
+optimizer = { model_dtype = "bf16", loss_scaling = "none", clip_grad = 1.0, step = "steady", check_success = true, report_grad_norm = true, log_zeros = false }
+loss = { cross_entropy = "unfused", per_token_normalization = false }
+compute_ns = { dense = { fwd = 2000, ig = 2000, wg = 1000 }, moe = { fwd = 4000, ig = 4000, wg = 2000 } }
+
+[workload.template.transport]
+flow_type = "RoCE"
+priority = 3
+
+[workload.template.transport.traffic]
+initial_delay = 0.0
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
+
+[workload.template.transport.traffic.dcqcn]
+max_rate_gbps = 100.0
+
+[workload.template.transport.traffic.roce]
+retransmit_timeout_ns = 1000000
+feedback_priority = 0
+```
+
+```sh
+cargo run --release --bin days -- step.toml --engine scalar
+```
+
+Among the lines that it prints:
+
+```text
+Lowered 4 hosts, 4 switches, 20 directed links, 444 flows (RoCE with DCQCN)
+Completed 26316 events, 0 pending
+  Dropped   0 packets, 0 bytes
+Complete state 1743632 bytes, FNV-1a 0xa4a49ae9460b43f8
+```
+
+`0 pending` means that the step was complete before the stop time.
+
+For a real model, start from a file in `configs/workloads/`:
+
+| File | Model | GPUs |
+| --- | --- | ---: |
+| `inkling-mini.toml` | Mixture of experts, short sequence, for a run to the end | 4 |
+| `qwen3.toml` | Mixture of experts like Qwen3-30B-A3B, 48 layers | 1,024 |
+| `inkling-datacenter.toml` | The model of `inkling-mini.toml` with a sequence of 4,096 tokens | 1,024 |
+| `rubin-nvl72-*.toml` | The Vera Rubin scenarios; see [Topology](/docs/configuration/topology#vera-rubin-nvl72) | 72 or 1,152 |
+| `inkling-inference-ep2.toml`, `inkling-inference-ep32.toml` | [Inference](#fixed-schedule-moe-inference) | 2, 32 |
 
 ```sh
 cargo run --release --bin days -- configs/workloads/inkling-mini.toml --engine scalar
 ```
 
-The ordered `layers` ranges describe forward applications. A range with `repeat = 3` visits the same weights three times. Count those weights once in `distinct_parameters` and `routed_expert_parameters`. Set `activation_bytes`, `parameter_bytes` and `gradient_bytes` explicitly. The sequence axis must divide evenly across tensor-parallel ranks.
+## Keys for training
+
+A template scenario declares its fabric itself: `[topology] category = "SpectrumX"` with `[topology.spectrum_x]`, `[switch]`, and `[routing]` and `[link]` as you need them. It can also have `[[flow]]`, `[[collective]]` and `[[compute]]` tables, for example for background traffic. Only `[workload.aicb]` and `[workload.chakra]` cannot stand beside it.
+
+### The model
+
+All keys of `[workload.template]` are required unless the table says otherwise. An unknown key is refused.
+
+| Key | Meaning and rule |
+| --- | --- |
+| `kind` | `"moe_training"`. For `"moe_inference"` see [below](#fixed-schedule-moe-inference). |
+| `layers` | The layers in the order in which a token passes them, as ranges `{ first, count, kind, repeat }`. `kind` is `"dense"` or `"moe"`. With `repeat = 3` (default 1), the range runs three times with the same weights. A layer cannot be dense in one range and MoE in another. |
+| `distinct_parameters` | The parameters of the whole model. Count shared weights once, also with `repeat`. |
+| `routed_expert_parameters` | Those of them that belong to experts. Must divide evenly by `tp × ep`. |
+| `tp_replicas` | `{ sum, average, other }`: the parameters that every TP rank holds in full instead of a part. The gradients of `sum` are added over the TP group, those of `average` are averaged, and those of `other` need no exchange. The remaining ordinary parameters must divide evenly by `tp`. |
+| `hidden`, `vocab` | The width of the hidden state and the size of the vocabulary. |
+| `experts` | Experts per MoE layer, a multiple of `ep`. |
+| `top_k` | Experts per token, from 1 to `experts`. |
+| `shared_experts` | Optional. Only `0`. |
+| `sequence_length` | Tokens per sequence. Must divide evenly by `tp`. |
+| `micro_batch` | Sequences per microbatch in each DP group. |
+| `global_batch` | Sequences per step. Must be a multiple of `micro_batch × dp`; the quotient is the number of microbatches. |
+| `activation_bytes` | Bytes per activation: 1 or 2. |
+| `parameter_bytes` | Bytes per parameter: 2. |
+| `gradient_bytes` | Bytes per gradient: 2 or 4. |
+
+### Parallelism, schedule and compute times
+
+| Key | Meaning and rule |
+| --- | --- |
+| `parallelism.tp` | At least 2. The GPUs of a TP group are contiguous and must be in one server, so `tp` must divide `gpus_per_server`. Otherwise Days stops with `UnsupportedCrossServerTemplateTp`. |
+| `parallelism.ep` | At least 1. Must divide `dp`. |
+| `parallelism.pp` | Only `1`: no pipeline stages. |
+| `parallelism.dp` | `tp × dp` must equal `gpus` and be at most 4,096. |
+| `schedule` | Optional. `"serial"` (the default) or `"overlap"`; see [Serial schedule](#serial-schedule) and [Overlap schedule](#overlap-schedule). |
+| `compute_ns` | Optional. Either one number, the nanoseconds of each step between two collectives (default 1; counted twice in the backward pass, and not for the steps of the cross-entropy and the routing probabilities). Or a table with the times of one pass through a layer: `{ dense = { fwd, ig, wg }, moe = { fwd, ig, wg } }`, for the forward pass, the input gradient and the weight gradient. The table needs every kind that `layers` uses. |
+| `expert_routing` | Optional. `"uniform"` (the default) or `"imbalanced"`. |
+| `imbalanced` | `{ seed, zipf }`, only with `"imbalanced"`. `zipf` is `1` if the popularity of experts follows Zipf(1), and `0` if all are equally popular. |
+
+### Optimizer and loss
+
+These keys name what the traffic assumes. Each accepts one value, so that a scenario says what it models:
+
+| Key | Value |
+| --- | --- |
+| `optimizer.profile` | `"megatron_distributed_optimizer"` (the default); see [Gradient synchronization](#gradient-synchronization) |
+| `optimizer.model_dtype` | `"bf16"` |
+| `optimizer.loss_scaling` | `"none"` |
+| `optimizer.clip_grad` | `1.0` |
+| `optimizer.step` | `"steady"` |
+| `optimizer.check_success`, `optimizer.report_grad_norm` | `true` |
+| `optimizer.log_zeros` | `false` |
+| `loss.cross_entropy` | `"unfused"` |
+| `loss.per_token_normalization` | `false` |
+
+### Transport
+
+`[workload.template.transport]` is used for every message:
+
+| Key | Meaning |
+| --- | --- |
+| `flow_type` | `"TCP"` or `"RoCE"` |
+| `priority` | The class, 0 to 7 |
+| `traffic` | The same table as [`[collective.traffic]`](/docs/configuration/collectives#collective-fields), with its `tcp`, or `roce` and its controller. Leave out `size`; the template sets it |
+
+## What a training step sends
+
+In the table, `T` is `micro_batch × sequence_length`, the tokens that a TP group handles together, and `A` is `activation_bytes × T × hidden`, the bytes of their activations. Sizes are those of the whole collective.
+
+| Collective | Group | Bytes | In the backward pass |
+| --- | --- | --- | --- |
+| Before and after attention, before and after a dense layer: all-gather, then reduce-scatter | TP | `A` | None; see [Not modelled](#not-modelled) |
+| Number of tokens per expert: all-gather, 64-bit counts | TP × EP | `8 × experts × tp × ep` | None |
+| Dispatch to the experts and combine: all-to-all | EP | `A × top_k / tp` per rank | The same in reverse |
+| Routing probabilities, BF16: all-to-all, then all-gather | EP, TP | `2 × T × top_k / tp` per rank, then `2 × T × top_k` | Reduce-scatter, then all-to-all |
+| Inside an expert: all-gather, then reduce-scatter | TP | `A × top_k` | The same in reverse |
+| Before the loss: all-gather | TP | `A` | None |
+| Embedding weights: all-reduce | TP | `parameter_bytes × vocab × hidden` | None |
+| Cross-entropy: three all-reduces | TP | `4 × T` each | None |
+
+After the last backward pass follows the [gradient synchronization](#gradient-synchronization).
+
+- A forward collective of activations or embedding weights has at least 4,096 bytes, as in SimAI.
+- A collective inside one server only takes time. It becomes part of the compute stage around it, like the NVLink messages of [Spectrum-X](/docs/configuration/topology#nvlink-is-delay-only).
+- Each collective is followed by a delay of 100 ns, and each step by one of 1 ns.
+
+In the two examples with 1,024 GPUs, one dispatch of probabilities sends 32,768 bytes per rank over its EP group, and the all-gather after it has 65,536 bytes per TP group.
+
+**Uniform routing.** Every rank sends the same number of copies to every other rank of its EP group. The number of copies per rank, `T × top_k / tp`, must therefore divide evenly by `ep`, and the 4,096-byte minimum must also give whole copies. If a rank would receive part of a copy, Days stops with `UnsupportedFractionalUniformEpCopy`.
+
+**Imbalanced routing.** Each token selects `top_k` distinct experts at random, with the matrix of a [seeded all-to-all](/docs/configuration/collectives#seeded-all-to-all). The times inside an expert then follow the number of copies that each rank received, with those that it sent to itself.
 
 ## Serial schedule
 
-Set `schedule = "serial"` inside `[workload.template]` or omit the field to use the default serial schedule. The native planner uses `Fidelity::Megatron`. Its current steady BF16 profile supports PP1. Each microbatch finishes backward before the next starts. Trace-backed AICB fixtures verify the algorithms, groups, sizes and ordering of their common layer operations. Three differences affect the traffic or its release order.
+With `schedule = "serial"` or without the key, one thing happens after another. Each microbatch finishes its backward pass before the next one starts: with two microbatches F0, B0, F1, B1.
 
-| Difference | AICB trace | Native template |
+The groups are formed as in the fidelity `"megatron"` of an [AICB trace](/docs/configuration/workloads#fidelity), and the layers use the same algorithms, groups, sizes and order. Three things differ from a trace:
+
+| Difference | AICB trace | Template |
 | --- | --- | --- |
-| Routing probabilities | Hidden-state dispatch and combine only | Each routed copy carries a separate BF16 probability. Forward exchanges it over expert parallelism (EP) and gathers it over expert TP. Backward reduce-scatters over expert TP and exchanges over EP with the transposed splits. |
-| Successful rerun vote | No corresponding vote | One world int32 SUM after gradient synchronization and before the optimizer norm. Its logical size is 4 B. The existing ring uses a 4 KiB physical size and falls back to one channel when the normal split would elide the operation. |
-| Microbatch order | All forwards, then backwards in reverse order | With two microbatches the serial order is F0, B0, F1, B1. |
-
-For the two datacenter examples, one probability dispatch sends 32,768 B per source across its EP group. The following expert-TP gather has a 65,536 B group payload. The backward adjoints use the same payloads. The joint expert-TP × EP token-count gather carries 64-bit counts. Under imbalanced routing, each token selects distinct experts. Each rank's expert-TP activation and probability delays use the copies it received after dispatch, including copies routed to itself. Under uniform routing, the number of copies per source (microbatch size × sequence length × top-k / TP) must divide evenly among the EP ranks. Both activation and BF16 probability exchanges carry whole copies in forward and backward. The forward activation payload must still split into whole copies after the 4 KiB clamp. The compiler reports `UnsupportedFractionalUniformEpCopy` when a peer would receive a partial copy. [Dispatcher](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/transformer/moe/token_dispatcher.py#L719-L765) · [Gather adjoint](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/mappings.py#L356-L369) · [Exchange adjoint](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/mappings.py#L502-L515) · [PP1 schedule](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/pipeline_parallel/schedules.py#L809-L869) · [Rerun vote](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/rerun_state_machine.py#L269-L276)
+| Routing probabilities | Only the hidden states are dispatched and combined | Each copy also carries a BF16 probability, forward and back, as in the table above |
+| Vote on a rerun | None | One sum over all ranks after the gradients are synchronized and before the norm for the optimizer. It is 4 bytes, sent as a ring of 4,096 bytes. If these do not suffice for all channels of the ring, one channel is used |
+| Order of microbatches | All forward passes, then the backward passes in reverse order | F0, B0, F1, B1 |
 
 ## Overlap schedule
 
-Set `schedule = "overlap"` inside `[workload.template]` to opt into PP1 compute/communication overlap. `schedule = "overlap"` with `parallelism.pp > 1` is refused with `UnsupportedOverlapPipelineParallelism`.
+With `schedule = "overlap"`, a rank computes while its messages are on the way. Each rank has three streams:
 
-- **Streams.** Stream 0 carries compute and server-local TP delays. Stream 1 carries model communication (joint token-count gathers, EP activation/probability dispatch and combine). Stream 2 carries DP and optimizer synchronization. Every collective follows a direct compute gate and its previous operation on the same stream at every shared rank.
-- **Paired microbatches.** For `M` microbatches, `F(0)` runs alone, each `(B(i), F(i+1))` pair alternates across network boundaries starting with backward (draining both passes before advancing), and `B(M-1)` runs alone.
-- **Early gradient reduce-scatter.** When routed expert gradients use a separate non-singleton expert-DP communicator (`EP > 1`, `DP > EP`), `expert_grad_rs` launches asynchronously on Stream 2 at the end of the last contributing MoE backward visit so preceding dense and embedding backward compute overlaps with it. Ordinary `dense_grad_rs` launches at the end of local backward on Stream 2, and all gradient reductions join before `rerun_vote`, clipping, post-update child parameter all-gathers and final reports.
+| Stream | Content |
+| --- | --- |
+| 0 | Compute stages, with the TP collectives inside the server |
+| 1 | Communication of the model: token counts, dispatch of activations and probabilities, combine |
+| 2 | Synchronization of gradients and the optimizer |
+
+A collective waits for the compute stage that produces its data, and for the previous operation of its stream at each of its ranks.
+
+- **Microbatches in pairs.** With `M` microbatches, the forward pass F(0) runs alone. Then each backward pass B(i) runs together with F(i+1): they take turns at each collective on the network, B(i) first, and both must finish before the next pair starts. B(M-1) runs alone.
+- **Early gradients of the experts.** If the experts have their own DP groups of more than one rank (`ep > 1` and `dp > ep`), the reduce-scatter of their gradients starts when the last MoE layer of the last backward pass is done. The remaining dense layers and the embedding are computed meanwhile. The ordinary gradients follow at the end of the backward pass.
+- **One end.** All reductions of gradients finish before the vote on a rerun. Clipping, the all-gathers of the updated parameters and the final reports come after it.
+
+`parallelism.pp > 1` is refused with `UnsupportedOverlapPipelineParallelism`.
 
 ## Gradient synchronization
 
-Set `optimizer.profile = "megatron_distributed_optimizer"` inside the template. This is the sole supported strategy and the default. The profile groups ordinary and routed gradients by their data-parallel communicator. With EP1 and equal expert and model TP, expert weights join the ordinary buffer. With separate ordinary and expert buckets, the optimizer reduces gradients on each family's DP group, and each child optimizer gathers both families' parameters after its update. The `tp_replicas.sum` and `tp_replicas.average` counts size separate TP gradient reductions. The profile uses unfused cross-entropy, clipping and norm reporting with no loss scaler. [Parameter buffers](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/distributed/distributed_data_parallel.py#L682-L706) · [Optimizer updates](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/optimizer/distrib_optimizer.py#L3642-L3669)
+`optimizer.profile = "megatron_distributed_optimizer"` is the only profile and the default. After the last backward pass it runs, in this order:
+
+1. The reduce-scatter of the ordinary gradients over DP, and that of the expert gradients over the DP groups of the experts.
+2. The all-reduces of the `sum` and `average` gradients of `tp_replicas` over TP.
+3. The vote on a rerun and the sum for the gradient norm, over all ranks.
+4. The all-gathers of the updated parameters over the same DP groups. There are two optimizers, for ordinary and for expert parameters, and after its update each gathers the parameters of both. So these all-gathers run twice.
+5. Three small reports: the success of the update and the gradient norm over TP, and the loss over DP.
+
+The bytes of each of these collectives, except the vote, the norm and the reports, must divide evenly over the ranks of its group and the channels of its ring. Otherwise Days stops and names the collective. Parameters in `other` can make up the difference.
+
+With `ep = 1`, experts are divided like all other layers. Their gradients join the ordinary ones, and there is one optimizer. The step uses the unfused cross-entropy, clipping and a report of the norm, and no loss scaler.
 
 ## Not modelled
 
-The native profile requires every model-TP and expert-TP group to stay within one server. Both use contiguous groups of the configured TP width, so the number of GPUs per server must be a multiple of TP. The compiler reports `UnsupportedCrossServerTemplateTp` for a group crossing that boundary. On this supported placement, the operations below affect local delay. The table gives the **derived** change in fused communication delay on one rank over a training step if the pinned calls were included. All three have zero cross-server payload. The delay excludes compute, issue and post-collective processing.
+A TP group must fit in one server, so the three differences from Megatron in this table change only delays inside a server and send nothing over the network. The numbers are derived, not measured. They say by how much the communication delay of one rank would change over one training step if Megatron's calls were included, without compute times and other processing.
 
-| Difference | Qwen-like, 1,024 ranks | Inkling, 1,024 ranks |
+| Difference | Like Qwen3, 1,024 ranks | Inkling, 1,024 ranks |
 | --- | ---: | ---: |
-| Add backward TP collectives for attention, dense MLP and the final projection. Both examples have zero dense MLP visits. | +6,826,084 ns | +7,676,680 ns |
-| Replace the embedding-weight reduction before loss with lookup activation reduce-scatter and its backward gather. | −3,364,184 ns | −5,041,356 ns |
-| Broadcast tokens, labels, loss mask and positions within the TP group per microbatch. | +1,244 ns | +1,244 ns |
+| Add the TP collectives of the backward pass for attention, dense layers and the final projection. Neither example has dense layers. | +6,826,084 ns | +7,676,680 ns |
+| Replace the all-reduce of the embedding weights before the loss by a reduce-scatter of the looked-up activations and its gather in the backward pass. | −3,364,184 ns | −5,041,356 ns |
+| Broadcast tokens, labels, loss mask and positions in the TP group for each microbatch. | +1,244 ns | +1,244 ns |
 
-These estimates use the example topology's NVLink rate and propagation delay. [Backward TP](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/layers.py#L840-L883) · [Embedding lookup](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/layers.py#L495-L531) · [Batch broadcast](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/utils.py#L2388-L2399)
+They use the NVLink rate and propagation delay of the example topologies.
 
 ## Fixed-schedule MoE inference
 
-Set `kind = "moe_inference"` inside `[workload.template]` to lower a fixed-schedule colocated prefill and decode pass over one expert-parallel (EP) group with tensor parallelism `tp = 1`. Every rank holds the full attention weights, a contiguous shard of `experts / ep` routed experts, and the KV cache for its persistent `batch / ep` share of requests. Use `configs/workloads/inkling-inference-ep2.toml` for the two-server EP2 fixture and `configs/workloads/inkling-inference-ep32.toml` for the 32-GPU Spectrum-X fixture.
+`kind = "moe_inference"` generates the traffic of one batch of requests: a prefill pass over the prompts, then a number of decode steps, each with one new token per request. Prefill and decode run on the same GPUs. All ranks form one EP group without tensor parallelism. Each rank holds all attention weights, `experts / ep` of the experts, and the KV cache of its `batch / ep` requests, which stay with it.
 
 ```sh
 cargo run --release --bin days -- configs/workloads/inkling-inference-ep2.toml --engine scalar
 ```
 
-The template requires positive `batch`, `prompt_length`, `hidden` and `activation_bytes`, `decode_steps >= 0`, `1 <= top_k <= experts`, `ep >= 2`, `experts % ep == 0`, `batch % ep == 0`, `ep == topology.spectrum_x.gpus`, and a nonempty `layers` list with positive counts and repeats. Cross-server tensor parallelism is refused with `UnsupportedCrossServerTemplateTp`; other tensor-parallel widths are refused as unsupported for inference.
+`inkling-inference-ep2.toml` has two servers with one GPU each, and `inkling-inference-ep32.toml` has 32 GPUs on Spectrum-X.
 
-### Phase schedule and exact payloads
+### Keys for inference
 
-The ordered `layers` list runs once for prefill (`prompt_length` tokens per request) and once per decode step (one token per request per step), expanding repeated ranges in order on every pass. Each MoE application emits `Compute -> EP dispatch -> Compute -> EP combine` on stream 0 with monotonically increasing collective issue ordinals, and every phase ends with a final compute marker. Dense applications and local combine delays accumulate into the following compute stage; each phase takes its own `compute_ns.prefill` and `compute_ns.decode` durations (`dense`, `attention_router`, `expert`, `combine`, and `final`). Decode steps follow the previous phase's marker locally at each rank with no batch-wide synchronization fence.
+The keys `layers`, `hidden`, `experts`, `top_k`, `expert_routing`, `imbalanced` and `transport` mean the same as for training. The others:
 
-Each routed copy has width `W = hidden * activation_bytes`. Prefill routes `C = (batch / ep) * prompt_length * top_k` copies per source (`S = C * W` logical bytes), and each decode step routes `C = (batch / ep) * top_k` copies per source. Payloads use exact sizing with no 4 KiB forward clamp:
+| Key | Meaning and rule |
+| --- | --- |
+| `batch` | Requests. A multiple of `ep`. |
+| `prompt_length` | Tokens per prompt. |
+| `decode_steps` | Decode steps after the prefill, 0 or more. |
+| `activation_bytes` | Bytes per activation, positive. |
+| `parallelism` | `{ tp, ep }`. `tp` must be 1. A `tp` that does not fit in a server is refused with `UnsupportedCrossServerTemplateTp`, any other as unsupported. `ep` is at least 2, equals `gpus` and divides `experts`. |
+| `compute_ns.prefill` | Compute times of the prefill in nanoseconds: `{ dense, attention_router, expert, combine, final }`, each 0 if left out. |
+| `compute_ns.decode` | The same for one decode step. Required if `decode_steps` is positive. |
 
-- **`expert_routing = "uniform"`**: requires `C % ep == 0` for every executed phase so each ordered pair carries `(C / ep) * W` whole-copy bytes. Inputs with a fractional copy or zero byte quotient are refused with `UnsupportedFractionalUniformEpCopy`.
-- **`expert_routing = "imbalanced"`**: reuses the seeded integer router (`imbalanced = { seed, zipf }`, with `zipf` in `0..=1`), drawing `top_k` distinct experts per token with monotonically increasing matrix IDs across prefill and decode and transposed combines. Empty pairs emit no transfer; sparse ranks with empty outgoing rows and collectively empty exchanges retain their rank-local compute and inbound dependencies.
+If there are MoE layers, `expert` must be positive, and so must the compute time before every dispatch and at the end of a phase. `batch`, `prompt_length`, `hidden` and `experts` are positive, and `layers` must not be empty.
 
-Cross-server pairs generate ordinary RoCE packets and feedback, while same-server nonself pairs on Spectrum-X use delay-only NVLink stage notifications. Self-routed copies and local KV-cache accesses stay local (0 B of KV-cache traffic over the network; disaggregated prefill/decode KV transfer is not built).
+### What inference sends
 
-### Recorded divergences for the two-GB10 real-run check
+The layers run once for the prefill and once for each decode step, with every `repeat`. Each MoE layer computes, dispatches tokens to the experts, computes, and combines the results. A dense layer only adds its time to the next compute stage. Each phase ends with a compute stage, `final`. The next phase starts at each rank when this stage is done there, without waiting for the other ranks.
 
-- **One-leaf switch hop.** `configs/workloads/inkling-inference-ep2.toml` models the two one-GPU servers (`gpus = 2`, `gpus_per_server = 1`) attached to a single Spectrum-X leaf switch (`nics_per_asw = 2`, `asws = 1`, `psws = 1` unused) rather than a switchless direct ConnectX-7 RoCE cable. All data and feedback packets traverse one leaf switch pipeline and two host links (`Host -> ASW 0 -> Host`), adding one switch hop relative to a direct back-to-back link.
-- **Fixed payload and schedule profile.** The template sends one hidden vector per expert assignment and returns one expert output per assignment without extra runtime metadata, coalescing, speculation, request arrivals, or continuous batching.
+A copy of a token has `W = hidden × activation_bytes` bytes. Each rank sends `C` copies in a dispatch, those to itself included:
 
+- in the prefill, `C = (batch / ep) × prompt_length × top_k`;
+- in a decode step, `C = (batch / ep) × top_k`.
+
+So a dispatch has `C × W` bytes per rank, and the combine sends the same back. There is no minimum of 4,096 bytes here.
+
+- **`expert_routing = "uniform"`**: each ordered pair of ranks exchanges `C / ep` copies. This must be a whole number in every phase, or Days stops with `UnsupportedFractionalUniformEpCopy`.
+- **`expert_routing = "imbalanced"`**: `imbalanced = { seed, zipf }` as for training, with a new matrix for each MoE layer of each phase; the combine uses the transpose. A pair without copies sends nothing. A rank that sends nothing still computes, and still waits for what it receives.
+
+Between servers, these are ordinary messages with packets and feedback. Inside a server they only take time, like NVLink messages. Copies to the same rank and the KV cache cause no traffic. Days does not model prefill and decode on different GPUs with a transfer of the KV cache between them.
+
+### Compared with two real servers
+
+`inkling-inference-ep2.toml` describes two servers with one GPU each (`gpus = 2`, `gpus_per_server = 1`, GPU type `GB10`). A real pair differs in two ways:
+
+- **One switch more.** Two such servers can be connected directly, with a cable between their ConnectX-7 cards. In the scenario both are attached to one leaf switch (`nics_per_asw = 2`; the spine switch of `psws = 1` is not used). Every packet crosses two links and this switch.
+- **Only the hidden states.** A dispatch sends one hidden vector per assigned expert, and the combine one result. There are no metadata of a runtime, no merging of messages, no speculation, no arrivals of requests and no continuous batching.
+
+## Where this is in the code
+
+| Part | File |
+| --- | --- |
+| Keys and sizes | `src/workload/template/config.rs` |
+| Order of the collectives in a step | `src/workload/template/records.rs` |
+| Serial schedule | `src/workload/template/lower.rs` |
+| Overlap schedule | `src/workload/template/schedule/mod.rs` |
+| Inference | `src/workload/template/inference/` |
+| Comparison of the serial schedule with AICB traces | `tests/template_oracles.rs`, `tests/template_images.rs` |
+
+The order and the sizes follow Megatron-LM at `4753ce86`:
+
+| Subject | Source |
+| --- | --- |
+| Dispatch to the experts | [`token_dispatcher.py`](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/transformer/moe/token_dispatcher.py#L719-L765) |
+| Backward pass of the gather | [`mappings.py`, line 356](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/mappings.py#L356-L369) |
+| Backward pass of the exchange | [`mappings.py`, line 502](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/mappings.py#L502-L515) |
+| Schedule without pipeline stages | [`schedules.py`](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/pipeline_parallel/schedules.py#L809-L869) |
+| Vote on a rerun | [`rerun_state_machine.py`](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/rerun_state_machine.py#L269-L276) |
+| Buffers of parameters | [`distributed_data_parallel.py`](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/distributed/distributed_data_parallel.py#L682-L706) |
+| Updates of the optimizer | [`distrib_optimizer.py`](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/optimizer/distrib_optimizer.py#L3642-L3669) |
+| Not modelled: backward pass of TP | [`layers.py`, line 840](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/layers.py#L840-L883) |
+| Not modelled: lookup in the embedding | [`layers.py`, line 495](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/layers.py#L495-L531) |
+| Not modelled: broadcast of the batch | [`utils.py`](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/utils.py#L2388-L2399) |
