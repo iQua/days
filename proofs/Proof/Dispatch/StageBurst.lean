@@ -1,10 +1,11 @@
 import Proof.Dispatch.TcpBurst
 import Proof.Dispatch.StageRelease
+import Proof.Dispatch.BbrCalled
 
 /-! # The release of a TCP stage
 
 A TCP sender whose stage starts sends its first window at once. `burst` says that the release
-makes one plan of the sender, exactly as `Attempted` describes it, or as `Filled` does for a sender with SACK. The event that released the
+makes one plan of the sender, exactly as `Attempted` describes it, as `Filled` does for a sender with SACK, or as `Poured` does for a sender with BBR. The event that released the
 stage is the parent. The release writes its progress row between the plan and its publication. -/
 
 namespace DispatchProof.HostArm
@@ -50,38 +51,6 @@ theorem planned_whole {x v : Rust} {node : image.NodeDescriptor} {flow : event.F
   obtain ⟨hs, eq, _⟩ := L.back { SourceTick.view h0 g x.packets with
     generator := g', next_payload_seq := cursor, sourced_packets := sourced }
   exact (congrArg (fun z : Rust => z.local_node) eq).trans whole
-
-/-- `source_position` finds the sender in the index of its host. It may store the hosts again, with the same rows. -/
-theorem placed_at {x w : Rust} {node : image.NodeDescriptor} {flow : event.FlowId} {o : Option Usize} {h : image.HostState}
-    {i : stage_index.HostStageSlot} (whole : x.local_node = none) (hostAt : (states x.hosts)[node.state_slot.val]? = some h)
-    (slot : (indices x.hosts)[node.state_slot.val]? = some i)
-    (run : scalar.TransitionState.source_position x node flow = ok (.Ok o, w)) :
-    (∃ hs, w = { x with hosts := hs } ∧ states hs = states x.hosts ∧ layout hs = layout x.hosts) ∧
-      stage_index.HostStageIndex.first_generator i.index flow = ok (o, i.index) := by
-  unfold scalar.TransitionState.source_position at run
-  obtain ⟨r, place, run⟩ := bound run
-  simp only [scalar.TransitionState.local_state_slot, scalar.state_slot, whole, lift, bind_ok] at place
-  obtain rfl := same place
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  obtain ⟨⟨o', entry⟩, read, run⟩ := bound run
-  cases o' with
-  | none => simp at run
-  | some p =>
-  obtain ⟨h0, i0⟩ := p
-  have E := entered read
-  have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
-  have stateE := E.state
-  have indexE := E.index
-  rw [at'] at stateE indexE
-  obtain rfl := Option.some.inj (stateE.symm.trans hostAt)
-  obtain rfl := Option.some.inj (indexE.symm.trans slot)
-  simp only [stage_index.HostStageSlot.parts_mut, bind_ok, uncurry] at run
-  obtain ⟨⟨o1, index'⟩, first, run⟩ := bound run
-  obtain rfl := first_same first
-  cases same run
-  refine ⟨⟨_, rfl, ?_, E.kept h0⟩, first⟩
-  obtain ⟨inside, value⟩ := List.getElem?_eq_some_iff.mp E.state
-  exact (E.stored h0 i0).trans ((congrArg _ value.symm).trans (List.set_getElem_self inside))
 
 /-- **`sack_step` on the shipped code**, for every form of the host store: the step of the host, at the position that the index gives. -/
 theorem stepped {x v : Rust} {node : image.NodeDescriptor} {flow : event.FlowId} {now : U64} {input : scalar.sack.Input}
@@ -143,11 +112,17 @@ theorem burst {SPRAY : Bool} {x x1 x2 y : Rust} {work work1 work2 : scalar.stage
     (row : x1.local_node = none → Traced x1 x2)
     (publish : scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish SPRAY x2 work1 plan = ok (.Ok (), y, work2)) :
     work1 = work ∧ work2 = { work with children := work2.children } ∧
-      ((sacked s.tcp_receivers flow true = false ∧ ∃ h' g' choice nodes cursor sourced plan' sent ready,
+      ((sacked s.tcp_receivers flow true = false ∧ ¬ WithBbr (scores s.tcp_receivers) flow ∧ ∃ h' g' choice nodes cursor sourced plan' sent ready,
         Attempted SPRAY x y work.node work.parent flow scalar.tcp.Request.START s h' i place g g' choice nodes cursor sourced plan'
           sent ready work.children work2.children) ∨
-      ∃ h1 h' nodes step ready,
-        TcpBurst.Filled SPRAY x y work.node work.parent flow s h1 h' i place nodes step ready work.children work2.children) := by
+      (∃ h1 h' nodes step ready,
+        TcpBurst.Filled SPRAY x y work.node work.parent flow s h1 h' i place nodes step ready work.children work2.children) ∨
+      (WithBbr (scores s.tcp_receivers) flow ∧ ∃ position nodes h1 step, nodes.val = x.image.nodes.val.length ∧
+        stage_index.HostStageIndex.first_generator i.index flow = ok (some position, i.index) ∧
+        scalar.host.bbr.step { node := work.node.id, nodes := nodes, flow := flow, now := work.parent.key.time_ns } s position .Start = ok (.Ok step, h1) ∧
+        ((h1.queue = s.queue ∧ h1.in_service = s.in_service ∧ h1.tx_ready_pending = s.tx_ready_pending ∧ h1.next_origin_seq = s.next_origin_seq) →
+          (∀ c ∈ step.departure, c.target = work.node.id ∧ c.kind = .PacingTimer) → step.superseded = none →
+          ∃ h' ready, TcpBurst.Poured SPRAY x y work.node work.parent flow s h1 h' i place nodes step ready work.children work2.children))) := by
   unfold scalar.TransitionState.Insts.Days_executorScalarStageBatch.prepare at prepare
   obtain ⟨⟨r, x3⟩, act, run1⟩ := bound prepare
   clear prepare
@@ -186,6 +161,39 @@ theorem burst {SPRAY : Bool} {x x1 x2 y : Rust} {work work1 work2 : scalar.stage
     refine Prod.ext (slots.trans ?_) form
     obtain ⟨inside, value⟩ := List.getElem?_eq_some_iff.mp slot
     exact (congrArg _ value.symm).trans (List.set_getElem_self inside)
+  have hostE : (states hs)[work.node.state_slot.val]? = some s' := by rw [sameS]; exact host
+  obtain ⟨r0, asked, act4⟩ := bound act4
+  cases r0 with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at act4
+  | Ok hit =>
+  have paced := paced_probe (x := { x with hosts := hs }) whole hostE asked
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at act4
+  cases hit with
+  | true =>
+    simp only [ite_true] at act4
+    obtain ⟨⟨r2, x4⟩, began, act5⟩ := bound act4
+    cases r2 with
+    | Err e => simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at act5
+    | Ok step =>
+    simp only [uncurry, bind_ok] at act5
+    cases same act5
+    unfold scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish at publish
+    obtain ⟨⟨r3, y1, out⟩, install, last⟩ := bound publish
+    cases same last
+    obtain ⟨position, h1, nodes, size, found, steps, hs3, cs, rfl, lay3, hosts3, gone⟩ := bbr_stepped (x := { x with hosts := hs }) whole hostE
+      (by rw [show indices hs = indices x.hosts from congrArg Prod.fst sameI]; exact slot) (OnSpec.Bbr.stepped_ran began)
+    have eq := same (found.symm.trans first)
+    simp only [Prod.mk.injEq, Option.some.injEq, and_true] at eq
+    subst eq
+    obtain ⟨hs2, trace, rfl, hosts2, lay2⟩ := row whole
+    refine ⟨rfl, rfl, .inr (.inr ⟨paced.mp rfl, position, nodes, h1, step, size, found, steps, fun quiet departs kept => ?_⟩)⟩
+    obtain rfl : cs = x.superseded_timers := alloc.vec.Vec.ext _ _ (by rw [gone, kept]; simp)
+    obtain ⟨h', ready, left⟩ := poured_on (x := x) (h1 := h1) whole host store owner
+      (hosts2.trans (hosts3.trans (by rw [sameS]))) (lay2.trans (lay3.trans sameI)) quiet departs (OnSpec.Bbr.installed_ran install)
+    exact ⟨h', ready, { left with index := slot, first := first, board := paced.mp rfl, size := size, steps := steps }⟩
+  | false =>
+  have free : ¬ WithBbr (scores s'.tcp_receivers) flow := fun is => by cases paced.mpr is
+  simp only [Bool.false_eq_true, ite_false] at act4
   obtain ⟨⟨r2, x4⟩, attempts, act5⟩ := bound act4
   clear act4
   cases r2 with
@@ -195,7 +203,6 @@ theorem burst {SPRAY : Bool} {x x1 x2 y : Rust} {work work1 work2 : scalar.stage
   unfold scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish at publish
   obtain ⟨⟨r3, y1, out⟩, install, last⟩ := bound publish
   cases same last
-  have hostE : (states hs)[work.node.state_slot.val]? = some s' := by rw [sameS]; exact host
   rcases TcpSend.begun attempts with ⟨probe, attempts⟩ | ⟨probe, step, began, rfl⟩
   · obtain ⟨hs2, trace, rfl, hosts2, lay2⟩ := row (planned_whole (x := { x with hosts := hs }) whole attempts)
     obtain ⟨h', i2, position, g2, g', choice, nodes, cursor, sourced, sent, ready, A⟩ :=
@@ -207,7 +214,7 @@ theorem burst {SPRAY : Bool} {x x1 x2 y : Rust} {work work1 work2 : scalar.stage
     simp only [Prod.mk.injEq, Option.some.injEq, and_true] at eq
     subst eq
     obtain rfl : g2 = g1 := Option.some.inj (A.generator.symm.trans sender)
-    exact ⟨rfl, rfl, .inl ⟨sacked_probe (x := { x with hosts := hs }) whole hostE probe, h', g', choice, nodes, cursor, sourced, plan', sent, ready, A⟩⟩
+    exact ⟨rfl, rfl, .inl ⟨sacked_probe (x := { x with hosts := hs }) whole hostE probe, free, h', g', choice, nodes, cursor, sourced, plan', sent, ready, A⟩⟩
   · obtain ⟨position, h1, nodes, size, found, steps, hs3, rfl, lay3, hosts3⟩ := stepped (x := { x with hosts := hs }) whole hostE
       (by rw [show indices hs = indices x.hosts from congrArg Prod.fst sameI]; exact slot) began
     have eq := same (found.symm.trans first)
@@ -217,16 +224,17 @@ theorem burst {SPRAY : Bool} {x x1 x2 y : Rust} {work work1 work2 : scalar.stage
     obtain ⟨_, _, _, _, quiet⟩ := TcpTimeout.first_sender steps
     obtain ⟨h', ready, left⟩ := installed_on (x := x) (h1 := h1) whole host store owner
       (hosts2.trans (hosts3.trans (by rw [sameS]))) (lay2.trans (lay3.trans sameI)) quiet install
-    exact ⟨rfl, rfl, .inr ⟨h1, h', nodes, step, ready,
+    exact ⟨rfl, rfl, .inr (.inl ⟨h1, h', nodes, step, ready,
       { left with
-        index := slot, first := first, board := sacked_probe (x := { x with hosts := hs }) whole hostE probe, size := size, steps := steps }⟩⟩
+        index := slot, first := first, board := sacked_probe (x := { x with hosts := hs }) whole hostE probe, free := free, size := size
+        steps := steps }⟩)⟩
 
-/-- The rows of a wake and of a retransmission timer have the parts of their proposals. -/
+/-- The rows of a wake, a retransmission timer and a departure have the parts of their proposals. -/
 private theorem proposals {a : Raw} {ops : List scalar.ChildEmission} {rows : List Recorded} {seq : Nat}
     (wires : rows.map Recorded.wire = emits a seq ops)
-    (named : ∀ o ∈ ops, o.kind = .TxReady ∨ o.kind = .RetransmissionTimeout)
+    (named : ∀ o ∈ ops, o.kind = .TxReady ∨ o.kind = .RetransmissionTimeout ∨ o.kind = .PacingTimer)
     (all : ∀ row ∈ rows, row.event.target = a.target ∧ row.marked = false ∧
-      (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout)) :
+      (row.event.kind = .TxReady ∨ row.event.kind = .RetransmissionTimeout ∨ row.event.kind = .PacingTimer)) :
     rows.map proposed = ops.map fun o => (o.target, o.kind, o.payload, o.time_ns, false) := by
   have count : rows.length = ops.length := by simpa [emits] using congrArg List.length wires
   refine List.ext_getElem (by simpa using count) fun i one two => ?_
@@ -240,14 +248,14 @@ private theorem proposals {a : Raw} {ops : List scalar.ChildEmission} {rows : Li
   obtain ⟨⟨time, _, _, _⟩, target, same', payload, _⟩ := here
   simp only [List.getElem_map, proposed, Prod.mk.injEq]
   refine ⟨UScalar.eq_of_val_eq target, ?_, UScalar.eq_of_val_eq payload, UScalar.eq_of_val_eq time, plain⟩
-  rcases which with k | k <;> rcases which' with k' | k' <;> rw [k, k'] at same' ⊢ <;> cases same'
+  rcases which with k | k | k <;> rcases which' with k' | k' | k' <;> rw [k, k'] at same' ⊢ <;> cases same'
 
 section
 variable {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {h h1 h' : image.HostState}
-  {plan : scalar.TcpSendPlan} {sent : TcpLedger.Table} {ready : Option event.PayloadId} {blank out : Children}
+  {plan : scalar.TcpSendPlan} {sent : TcpLedger.Table} {ready : Option event.PayloadId} {ops : List scalar.ChildEmission} {blank out : Children}
 
 /-- **The segments of the window are stored**, and no other packet changes. -/
-theorem Installed.holds (A : Installed SPRAY x y node a h h1 h' plan sent ready blank out) : Holds' x y a plan.packets.val where
+theorem Installed.holds (A : Installed SPRAY x y node a h h1 h' plan sent ready ops blank out) : Holds' x y a plan.packets.val where
   store := A.store
   fresh p mem := ⟨A.absent p mem, by rw [A.enters]; exact TcpSend.Enter.here mem A.distinct⟩
   kept id other := by
@@ -258,15 +266,18 @@ theorem Installed.holds (A : Installed SPRAY x y node a h h1 h' plan sent ready 
   distinct := A.distinct
   lengths := A.lengths
 
-/-- **The events of the window**: the timer that the sender arms, then the wake of an idle
-    transmitter. -/
-theorem Installed.writes (A : Installed SPRAY x y node a h h1 h' plan sent ready blank out) : Writes a h.next_origin_seq h'.next_origin_seq blank out (TcpSend.issues a plan.timer ready) := by
+/-- **The events of the window**: the timer that the sender arms, the wake of an idle transmitter, and the next departure of a sender
+    with BBR. -/
+theorem Installed.writes (A : Installed SPRAY x y node a h h1 h' plan sent ready ops blank out)
+    (named : ∀ o ∈ ops, o.kind = .TxReady ∨ o.kind = .RetransmissionTimeout ∨ o.kind = .PacingTimer) :
+    Writes a h.next_origin_seq h'.next_origin_seq blank out ops := by
   obtain ⟨rows, batch, wires, all⟩ := A.sends
-  refine ⟨rows, batch, wires, proposals wires (fun o mem => ?_) all⟩
-  simp only [TcpSend.issues, List.mem_append, Option.mem_toList, Option.map_eq_some_iff] at mem
-  rcases mem with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩
-  · exact .inr rfl
-  · exact .inl rfl
+  exact ⟨rows, batch, wires, proposals wires named all⟩
+
+theorem window_kinds {node : event.NodeId} {flow : event.FlowId} {now next : U64} {g : image.FlowGeneratorState} {ps : List image.PacketDescriptor}
+    {timer : Option image.TcpTimerState} {ready : Option event.PayloadId} {tick : Option (event.PayloadId × U64)} :
+    ∀ o ∈ (windowOf node flow now g next ps timer ready tick).ops, o.kind = .TxReady ∨ o.kind = .RetransmissionTimeout ∨ o.kind = .PacingTimer := by
+  cases timer <;> cases ready <;> cases tick <;> simp [windowOf, Begun.ops, Begun.op, ringing, TcpBurst.ticking]
 
 end
 
@@ -283,7 +294,7 @@ theorem burst_took {SPRAY : Bool} {sel} {x x1 x2 y : Rust} {work work1 work2 : s
     (slot : (indices x.hosts)[work.node.state_slot.val]? = some i)
     (first : stage_index.HostStageIndex.first_generator i.index flow = ok (some place, i.index))
     (sender : s.generators.val[place.val]? = some g) (kind : g.kind = .Tcp t) (own : g.flow = flow)
-    (counted : Counted sel g) (on : keep flow = true) (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
+    (counted : Counted sel g) (agrees : Boarded [g] (scores s.tcp_receivers)) (on : keep flow = true) (sorted : TcpLedger.Ordered x.tcp_sent_segments.entries)
     (sole : ∀ g1 ∈ s.generators.val, g1.flow = flow → g1 = g)
     (older : ∀ o ∈ s.queue.contents, o.val % x.image.nodes.val.length = work.node.id.val →
       o.val / x.image.nodes.val.length < s.next_payload_seq.val)
@@ -291,51 +302,56 @@ theorem burst_took {SPRAY : Bool} {sel} {x x1 x2 y : Rust} {work work1 work2 : s
     (row : x1.local_node = none → Traced x1 x2)
     (publish : scalar.TransitionState.Insts.Days_executorScalarStageBatch.publish SPRAY x2 work1 plan = ok (.Ok (), y, work2)) :
     work1 = work ∧ work2 = { work with children := work2.children } ∧
-      ∃ m port q cursor timer ready, m = windowOf work.node.id flow work.parent.key.time_ns m.sender m.next m.burst timer ready ∧
+      ∃ m port q cursor timer ready tick, m = windowOf work.node.id flow work.parent.key.time_ns m.sender m.next m.burst timer ready tick ∧
         TcpBurst.Bursts work.node.id x.image.nodes.val.length flow work.parent.key.time_ns g m.sender s.next_payload_seq m.next
-          (TcpBurst.portOf keep x s) port m.burst timer ready ∧
+          (TcpBurst.portOf keep x s) port m.burst timer ready tick ∧
         let s' := { s with generators := s.generators.set place m.sender, next_payload_seq := m.next, queue := q
                            tx_ready_pending := port.wake, sourced_packets := port.sourced, next_origin_seq := cursor
                            tcp_receivers := rescored port.boards s.tcp_receivers }
         port = TcpBurst.portOf keep y s' ∧
         Rewritten x y work.node.state_slot.val s' i (drawing SPRAY m.burst) m.burst ∧ Holds' x y work.parent m.burst ∧
-        Writes work.parent s.next_origin_seq cursor work.children work2.children m.rings ∧
+        Writes work.parent s.next_origin_seq cursor work.children work2.children m.ops ∧
         TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments m.burst := by
   obtain ⟨one, two, way⟩ := burst whole store owner host slot first sender kind prepare row publish
   -- The part that does not depend on the rule of the window.
-  have all : ∀ {h1 h' : image.HostState} {g' : image.FlowGeneratorState} {plan' : scalar.TcpSendPlan} {sent ready},
-      Installed SPRAY x y work.node work.parent s h1 h' plan' sent ready work.children work2.children →
+  have all : ∀ {h1 h' : image.HostState} {g' : image.FlowGeneratorState} {plan' : scalar.TcpSendPlan} {sent ready ops tick},
+      Installed SPRAY x y work.node work.parent s h1 h' plan' sent ready ops work.children work2.children →
+      ops = ringing work.node.id work.parent.key.time_ns plan'.timer ready ++ (tick.map (TcpBurst.ticking work.node.id)).toList →
       TcpBurst.Bursts work.node.id x.image.nodes.val.length flow work.parent.key.time_ns g g' s.next_payload_seq h'.next_payload_seq
-        (TcpBurst.portOf keep x s) (TcpBurst.portOf keep y h') plan'.packets.val plan'.timer ready →
+        (TcpBurst.portOf keep x s) (TcpBurst.portOf keep y h') plan'.packets.val plan'.timer ready tick →
       { s with generators := s.generators.set place g', next_payload_seq := h'.next_payload_seq, queue := h'.queue
                tx_ready_pending := h'.tx_ready_pending, sourced_packets := h'.sourced_packets, next_origin_seq := h'.next_origin_seq
                tcp_receivers := rescored (scores h'.tcp_receivers) s.tcp_receivers } = h' →
       TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments plan'.packets.val →
-      ∃ m port q cursor timer ready, m = windowOf work.node.id flow work.parent.key.time_ns m.sender m.next m.burst timer ready ∧
+      ∃ m port q cursor timer ready tick, m = windowOf work.node.id flow work.parent.key.time_ns m.sender m.next m.burst timer ready tick ∧
         TcpBurst.Bursts work.node.id x.image.nodes.val.length flow work.parent.key.time_ns g m.sender s.next_payload_seq m.next
-          (TcpBurst.portOf keep x s) port m.burst timer ready ∧
+          (TcpBurst.portOf keep x s) port m.burst timer ready tick ∧
         let s' := { s with generators := s.generators.set place m.sender, next_payload_seq := m.next, queue := q
                            tx_ready_pending := port.wake, sourced_packets := port.sourced, next_origin_seq := cursor
                            tcp_receivers := rescored port.boards s.tcp_receivers }
         port = TcpBurst.portOf keep y s' ∧
         Rewritten x y work.node.state_slot.val s' i (drawing SPRAY m.burst) m.burst ∧ Holds' x y work.parent m.burst ∧
-        Writes work.parent s.next_origin_seq cursor work.children work2.children m.rings ∧
+        Writes work.parent s.next_origin_seq cursor work.children work2.children m.ops ∧
         TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments m.burst := by
-    intro h1 h' g' plan' sent ready A B row N
-    refine ⟨windowOf work.node.id flow work.parent.key.time_ns g' h'.next_payload_seq plan'.packets.val plan'.timer ready,
-      TcpBurst.portOf keep y h', h'.queue, h'.next_origin_seq, plan'.timer, ready, rfl, B, ?_⟩
+    intro h1 h' g' plan' sent ready ops tick A rings B row N
+    refine ⟨windowOf work.node.id flow work.parent.key.time_ns g' h'.next_payload_seq plan'.packets.val plan'.timer ready tick,
+      TcpBurst.portOf keep y h', h'.queue, h'.next_origin_seq, plan'.timer, ready, tick, rfl, B, ?_⟩
     have slots : indices y.hosts = (indices x.hosts).set work.node.state_slot.val i := by
       refine (congrArg Prod.fst A.slots).trans ?_
       obtain ⟨inside, value⟩ := List.getElem?_eq_some_iff.mp slot
       exact ((congrArg _ value.symm).trans (List.set_getElem_self inside)).symm
-    have writes := A.writes
-    rw [show TcpSend.issues work.parent plan'.timer ready = ringing work.node.id work.parent.key.time_ns plan'.timer ready by
-      unfold TcpSend.issues ringing; rw [owner]] at writes
+    have shows : ops = (windowOf work.node.id flow work.parent.key.time_ns g' h'.next_payload_seq plan'.packets.val plan'.timer ready tick).ops := by
+      rw [rings]; cases tick <;> rfl
+    subst shows
+    have writes := A.writes window_kinds
     intro s'
     have here : s' = h' := row
     clear_value s'
     subst here
     exact ⟨rfl, ⟨A.hosts, slots, congrArg Prod.snd A.slots, A.injects, A.books, A.other⟩, A.holds, writes, N⟩
+  have rings : ∀ {timer ready}, TcpSend.issues work.parent timer ready =
+      ringing work.node.id work.parent.key.time_ns timer ready ++ (Option.map (TcpBurst.ticking work.node.id) none).toList := by
+    intro timer ready; unfold TcpSend.issues ringing; rw [owner]; simp
   -- A waiting packet is older than each new segment.
   have away : ∀ {ps : List image.PacketDescriptor}, (∀ p ∈ ps, p.id.val % x.image.nodes.val.length = work.node.id.val ∧
       s.next_payload_seq.val ≤ p.id.val / x.image.nodes.val.length) → ∀ o ∈ s.queue.contents, ∀ p ∈ ps, o.val ≠ p.id.val := by
@@ -344,8 +360,9 @@ theorem burst_took {SPRAY : Bool} {sel} {x x1 x2 y : Rust} {work work1 work2 : s
     have below := older o waits (by rw [eq]; exact home)
     rw [eq] at below
     omega
-  rcases way with ⟨plain, h', g', choice, nodes, cursor, sourced, plan', sent, ready, A⟩ | ⟨h1, h', nodes, step, ready, A⟩
-  · refine ⟨one, two, all A.toInstalled (A.bursts on sorted plain (away fun p mem => ?_)) ?_
+  rcases way with ⟨plain, free, h', g', choice, nodes, cursor, sourced, plan', sent, ready, A⟩ | ⟨h1, h', nodes, step, ready, A⟩ |
+    ⟨_, position, nodes, h1, step, size, found, steps, pour⟩
+  · refine ⟨one, two, all A.toInstalled rings (A.bursts on sorted plain free (away fun p mem => ?_)) ?_
       (A.notes sorted own counted kind fun g1 mem t1 kind1 same' => by
         obtain rfl := sole g1 mem same'
         rw [kind] at kind1; cases kind1; rfl)⟩
@@ -367,7 +384,7 @@ theorem burst_took {SPRAY : Bool} {sel} {x x1 x2 y : Rust} {work work1 work2 : s
       exact ⟨this.1.within, this.1.valid.mss⟩) A.steps
     obtain rfl : k = g := Option.some.inj (B.sender.symm.trans sender)
     have small : work.node.id.val < nodes.val := by rw [A.size]; exact low
-    refine ⟨one, two, all A.toInstalled (A.bursts B (away fun p mem => ?_)) ?_ ?_⟩
+    refine ⟨one, two, all A.toInstalled rings (A.bursts B (away fun p mem => ?_)) ?_ ?_⟩
     · have := B.numbered small mem
       rw [A.size] at this
       exact ⟨this.1, this.2.1⟩
@@ -375,7 +392,23 @@ theorem burst_took {SPRAY : Bool} {sel} {x x1 x2 y : Rust} {work work1 work2 : s
       obtain ⟨q, pending, seq, shape⟩ := A.port
       obtain rfl : gens = s.generators.set place g' := alloc.vec.Vec.ext _ _ (by rw [set]; simp)
       rw [shape, frame]
-      simp only [board, rescored, scores, Option.getD_some]
+      simp only [board, rescored, scores, Option.map_some, Option.getD_some]
     · rw [A.segments]; exact .refl _ _ _
+  · obtain rfl : position = place := by simpa using same (found.symm.trans first)
+    have T := ((TcpCounts.counted_tcp kind).mp counted).1
+    obtain ⟨b, o, segments, rfl, rfl, _, W, _, kept⟩ := BbrCall.start_went sender own kind T.valid (fun e is => (T.timer e is).1) agrees steps
+    have frame := W.left.frame
+    obtain ⟨h', ready, A⟩ := pour (by rw [frame]; exact ⟨rfl, rfl, rfl, rfl⟩) (fun c is => by rw [(W.departs is).1]; exact ⟨rfl, rfl⟩) kept
+    have small : work.node.id.val < nodes.val := by rw [size]; exact low
+    obtain ⟨tick, departs, B⟩ := A.bursts (keep := keep) W (away fun p mem => by
+      have := W.numbered small mem
+      rw [show ({ node := work.node.id, nodes := nodes, flow := flow, now := work.parent.key.time_ns } : scalar.tcp.Source).nodes = nodes from rfl, size] at this
+      exact ⟨this.1, this.2.1⟩)
+    refine ⟨one, two, all A.toInstalled (tick := tick) ?_ B ?_ (by rw [A.segments]; exact .refl _ _ _)⟩
+    · rw [rings, departs]; simp
+    · obtain ⟨q, pending, seq, shape⟩ := A.port
+      obtain ⟨t, bbr, entries⟩ := W.rows.bbr
+      rw [shape, frame]
+      simp only [BbrProof.Host.place, W.rows.mode, rescored, scores, Option.getD_some, Option.map_some, BbrProof.Host.tableOf]
 
 end DispatchProof.HostArm

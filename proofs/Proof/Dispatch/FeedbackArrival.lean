@@ -433,8 +433,8 @@ theorem plain_feedback
     refine alone (SPRAY := SPRAY) (ops := []) (rows := []) (req := none) (timer := none)
       owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
-      (renewed_one generator rfl rfl rfl id id rfl (fun _ _ => .alike rfl rfl) (carded_one generator rfl rfl)
-        (fun old => by rw [alloc.vec.Vec.set_val_eq]; exact Boarded.write old generator rfl fun _ _ => .inl rfl)) trivial (by rw [Q.timers]; simp)
+      (renewed_one generator rfl rfl rfl id id rfl (fun _ _ => .alike rfl rfl rfl) (carded_one generator rfl rfl)
+        (fun old => by rw [alloc.vec.Vec.set_val_eq]; exact Boarded.write old generator rfl fun _ _ => .inl ⟨rfl, rfl⟩)) trivial (by rw [Q.timers]; simp)
       (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val) back named' (named' ▸ plainTimer)
         (host_state mem (Prod.mk.inj role).1.symm sync host) does others fun seq => ?_) ?_
       (ends := some .Feedback) (logged := ⟨e, stored, wrote⟩)

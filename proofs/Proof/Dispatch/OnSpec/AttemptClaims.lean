@@ -70,7 +70,7 @@ structure Basis (run : Setting HeapT M A Y) : Prop where
     ∀ {s}, run.net.host_states.val[slot]? = some s → ∀ {g}, g ∈ s.generators.val →
       ∀ {p}, tokenIn (fixedOf g) = some p → Pin run.image id g.flow p
   segments : run.image.tcpSegments = fun _ => Start.sentAt
-  attempts : ∀ p, run.image.tcpAttempt p = none
+  attempts : ∀ {p : event.PayloadId} {n}, run.image.tcpAttempt p.val = some n → ¬Missing run.net p
   listed : Listed run.image run.values.identity
   original : ∀ d ∈ run.net.initial_packets.val, kindOf d.kind = .data → Data run.image d.flow d.id
   absent : ∀ {p}, Missing run.net p → Absent run p

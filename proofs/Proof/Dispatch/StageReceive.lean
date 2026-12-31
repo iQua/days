@@ -317,6 +317,7 @@ theorem started_reply {S : Bool}
   have sel : s'.roce_selective = t₀.roce_selective := by rw [row']
   have gens' : s'.generators = t.generators := by rw [row']; exact gens
   have plans : s'.stages = keptStages stages := by rw [row']
+  have boards' : scores s'.tcp_receivers = scores t.tcp_receivers := by rw [row']; exact hears.boards
   -- The starts.
   have host1 : (states x1.hosts)[n.state_slot.val]? = some s' := by
     rw [F.hosts, List.getElem?_set_self (List.getElem?_eq_some_iff.mp F.host).1]
@@ -335,12 +336,12 @@ theorem started_reply {S : Bool}
     have : s'.next_payload_seq.val = t.next_payload_seq.val + 1 := by rw [row']; exact made.counter
     exact ⟨rfl, Nat.le_refl _, by omega⟩
   have K : Keeps' t.roce_selective (boardOf x t i noCauses) (boardOf x1 s' i' causes) :=
-    (inbound_keeps (b := boardOf x t i noCauses) counts).2.2.alike ⟨rfl, rfl, rfl⟩ ⟨gens', plans, rfl⟩
+    (inbound_keeps (b := boardOf x t i noCauses) counts).2.2.alike ⟨rfl, rfl, rfl, rfl⟩ ⟨gens', plans, rfl, congrArg tickersOf boards'⟩
   have old := supplied_start mem kindN begin'.nodes begin'.small begin'.lone sync still F.host slot
   have supplied := F.supplied old slot1 (by rw [gens']) K.table
     (by rw [row', show ({ s₁ with queue := s'.queue, next_origin_seq := s'.next_origin_seq } : RustTime.image.HostState).generators = t.generators from gens]
         exact fun g mem => (old.counted g mem).heard hears.selective)
-    (K.unreleased old.unreleased) (keys keyed_none) fun r is _ => by
+    (K.unreleased old.unreleased) (by rw [gens', boards']; exact old.agrees) (keys keyed_none) fun r is _ => by
       rw [show x.image.nodes.val.length = image.nodes.length from (congrArg (fun m : RustTime.image.SimulationImage => m.nodes.val.length) still.image).trans begin'.nodes]
       exact (shown1 r is).2.2
   obtain ⟨c, ms, q, last, S⟩ := stages_started supplied own host1 slot1 (stage_releases act)

@@ -26,6 +26,8 @@ structure Crossing (r : Setting H M A Y) (s : MachineState Rows) (f : Frame Rows
   result : ∃ y, Synced r.image r.shape y t
   canonical : CanonicalPending s.pending
   later : ∀ b ∈ t.pending, f.parent.key.timeNs ≤ b.key.timeNs
+  /-- An event for another node has a packet that goes over links. -/
+  links : ∀ c ∈ f.result.children, c.target ≠ f.node.id → (r.image.packetIdentity c.payload).kind.deliveryLane ≠ none
   pending : t.pending = (materializeScalarResult r.image f.node f.parent f.result s).pending
 
 theorem crossing {body : Body Rows} {cut : Option Nat} (stop : r.image.stopTimeNs = r.net.stop_time_ns.val)
@@ -33,7 +35,12 @@ theorem crossing {body : Body Rows} {cut : Option Nat} (stop : r.image.stopTimeN
   obtain ⟨step, valid, source, result, here, away⟩ := a
   obtain ⟨⟨least, _⟩, _, frame, input, _, _, rest, _⟩ := step
   have same : t.pending = (materializeScalarResult r.image f.node f.parent f.result s).pending := rest
-  refine ⟨frame.1, frame.2.1, least.1, least.2.1.1.trans_eq stop, input, here, away, source, result, valid.1, ?_, same⟩
+  refine ⟨frame.1, frame.2.1, least.1, least.2.1.1.trans_eq stop, input, here, away, source, result, valid.1, ?_, fun c child off none' => ?_, same⟩
+  swap
+  · obtain ⟨_, _, carries, _⟩ := (frame.2.2.2.2 c child).2.2.2 off
+    have lane := carries.2.2.2
+    rw [none'] at lane
+    cases lane
   rw [same]
   exact fun b mem => time_le (EventKey.lt_implies_le (strictly_later_pending valid.1 least
     (fun c child => (frame.2.2.2.2 c child).1) b mem))

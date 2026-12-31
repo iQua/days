@@ -298,6 +298,23 @@ def engine (ls : Array (TSyntax `Lean.Parser.Tactic.simpLemma)) : TacticM Unit :
   let turns := loops.map mkIdent
   evalTactic (← `(tactic| (engine_ev [$all,*]; repeat ((first $[| rewrite [$turns:ident]]*); engine_ev [$all,*]))))
 
+open Lean in
+/-- A part of a queue on one side of its wrap point. -/
+def atCut (t : Expr) : Bool := t.isAppOfArity ``List.take 3 || t.isAppOfArity ``List.drop 3
+
+open Lean Elab Tactic in
+/-- The part `t` of a queue with one packet, on each side of the wrap point. `go` closes the goal with the four facts of a side. -/
+def bothWays (t : Expr) (go : Array (TSyntax `Lean.Parser.Tactic.simpLemma) → TacticM Unit) : TacticM Unit := do
+  let place ← Term.exprToSyntax t.appFn!.appArg!
+  let packet ← Term.exprToSyntax t.appArg!.appFn!.appArg!
+  evalTactic (← `(tactic| rcases Nat.eq_zero_or_pos $place with h | h))
+  let [first, second] ← getUnsolvedGoals | throwError "no two cases"
+  let facts ← #[`h1, `h2, `h3, `h4].mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):term)
+  for (goal, rule) in [(first, ``front_zero), (second, ``front_one)] do
+    setGoals [goal]
+    evalTactic (← `(tactic| obtain ⟨$(mkIdent `h1), $(mkIdent `h2), $(mkIdent `h3), $(mkIdent `h4)⟩ := $(mkIdent rule) (by assumption) $packet))
+    go facts
+
 open Lean Elab Tactic Meta in
 /-- Evaluate the program in the goal. The clone of a queue has a wrap point of which nothing is known. Where the program looks at a
     queue with one packet, both places of the wrap point give the same value. -/
@@ -306,27 +323,19 @@ partial def finish (ls : Array (TSyntax `Lean.Parser.Tactic.simpLemma)) : Tactic
   let g :: _ ← getUnsolvedGoals | return
   g.withContext do
     let some (_, lhs, rhs) := (← instantiateMVars (← g.getType)).consumeMData.eq? | throwError "not an equation: {g}"
-    match lhs.find? fun t => t.isAppOfArity ``List.take 3 || t.isAppOfArity ``List.drop 3 with
+    match lhs.find? atCut with
     | none =>
       unless ← isDefEq lhs rhs do throwError "stuck at{indentExpr lhs}"
       g.assign (← mkEqRefl lhs)
       setGoals []
     | some t =>
       unless t.appArg!.isAppOfArity ``List.cons 3 do throwError "stuck at a queue{indentExpr t}"
-      let place ← Term.exprToSyntax t.appFn!.appArg!
-      let packet ← Term.exprToSyntax t.appArg!.appFn!.appArg!
-      evalTactic (← `(tactic| rcases Nat.eq_zero_or_pos $place with h | h))
-      let [first, second] ← getUnsolvedGoals | throwError "no two cases"
-      let facts ← #[`h1, `h2, `h3, `h4].mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):term)
-      for (goal, rule) in [(first, ``front_zero), (second, ``front_one)] do
-        setGoals [goal]
-        evalTactic (← `(tactic| obtain ⟨$(mkIdent `h1), $(mkIdent `h2), $(mkIdent `h3), $(mkIdent `h4)⟩ := $(mkIdent rule) (by assumption) $packet))
-        finish (ls ++ facts)
+      bothWays t fun facts => finish (ls ++ facts)
 
 open Lean Elab Tactic Meta in
 /-- Evaluate the program in the goal, one call after the other (`LocalCase.valueOf`). A step of the engine is too long for `simp` alone.
-    This fails at a queue whose wrap point decides which branch is taken. -/
-def stepwise (ls : Array (TSyntax `Lean.Parser.Tactic.simpLemma)) : TacticM Unit := withMainContext do
+    This fails at a queue whose wrap point decides which branch is taken: `cut` is then the queue. -/
+def stepwise (ls : Array (TSyntax `Lean.Parser.Tactic.simpLemma)) (cut : IO.Ref (Option Expr)) : TacticM Unit := withMainContext do
   let some (_, lhs, rhs) := (← instantiateMVars (← getMainTarget)).consumeMData.eq? | throwError "not an equation"
   let mut start := lhs.getUsedConstants
   for l in ls do
@@ -348,9 +357,20 @@ def stepwise (ls : Array (TSyntax `Lean.Parser.Tactic.simpLemma)) : TacticM Unit
       Meta.simpCore (← instantiateMVars e) ctx simprocs (s := { cache := ← cache.get }))
       fun f => throwError "{f.toMessageData}"
     cache.set s.cache
+    if (← cut.get).isNone then cut.set (r.expr.find? fun t => atCut t && t.appArg!.isAppOfArity ``List.cons 3)
     return (r.expr, ← r.getProof)
   unless ← isDefEq rhs (← mkAppM ``Result.ok #[a]) do throwError "another value: {a}"
   closeMainGoal `stepwise h
+
+open Lean Elab Tactic in
+/-- `stepwise`, on both sides of the wrap point where the program looks at a queue with one packet. -/
+partial def stepwiseCut (ls : Array (TSyntax `Lean.Parser.Tactic.simpLemma)) : TacticM Unit := do
+  let cut ← IO.mkRef none
+  let before ← saveState
+  tryCatchRuntimeEx (stepwise ls cut) fun e => do
+    let some t ← cut.get | throw e
+    before.restore
+    withMainContext (bothWays t fun facts => stepwiseCut (ls ++ facts))
 
 set_option hygiene false in
 /-- What each table of the image `compiled` of the open namespace is. The image itself stays folded: the state has it. -/
@@ -385,7 +405,7 @@ elab "evaluation " f:ident " := " e:term " using " "[" ls:Lean.Parser.Tactic.sim
   let ok' (v : Expr) := mkApp2 (mkConst ``Aeneas.Std.Result.ok ty.getAppFn.constLevels!) α v
   let goal ← mkFreshExprSyntheticOpaqueMVar (← mkEq e (ok' value))
   let own ← tables.mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):term)
-  let rest ← Tactic.run goal.mvarId! (tryCatchRuntimeEx (stepwise (own ++ ls.getElems)) fun e => do
+  let rest ← Tactic.run goal.mvarId! (tryCatchRuntimeEx (stepwiseCut (own ++ ls.getElems)) fun e => do
     trace[Meta.Tactic.simp] "{f.getId}: {e.toMessageData}"
     finish (own ++ ls.getElems))
   unless rest.isEmpty do throwError "{rest}"

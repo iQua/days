@@ -237,18 +237,14 @@ theorem feedback_eq {src : Source} {host : HostState} {pos : Usize} {a : Rows} (
 
 /-! ## What a step leaves behind -/
 
-/-- **After a step.** `s` is the sender of the specification after the event, and `list` are the packets that it sends. `old` is the
+/-- **What each step does around the rule**, whatever the rule decides. `list` are the packets that it sends, and `old` is the
 resend timer that ran before. -/
-structure Done (src : Source) (host : HostState) (pos : Usize) (a : Rows) (old : Option Timer) (live : Replies) (arrivals : ℕ)
-    (completed : Option TcpAckHeader) (n : ℕ) (s : Sender) (list : List Segment) (step : Step) (host' : HostState) (o : Rows) : Prop where
-  holds : Holds o.tcp o.board o.row (deadline o.tcp) n s
-  timed : Timed s
+structure Left (src : Source) (host : HostState) (pos : Usize) (a : Rows) (old : Option Timer) (live : Replies) (arrivals : ℕ)
+    (completed : Option TcpAckHeader) (list : List Segment) (step : Step) (host' : HostState) (o : Rows) : Prop where
   /-- One packet for each segment, with the next numbers of the host. -/
   length : step.plan.packets.val.length = list.length
   packet : ∀ i x, list[i]? = some x → ∃ p, step.plan.packets.val[i]? = some p ∧
     Carries src (src.node.val + src.nodes.val * (host.next_payload_seq.val + i)) x p
-  /-- An event for the next departure, unless the last one was set for the same time. -/
-  departure : step.departure.map (·.time_ns.val) = s.departure.filter (fun d => decide (d ≠ a.row.armed_ns.val))
   event : ∀ c ∈ step.departure, c = ⟨src.node, .PacingTimer, a.row.token, c.time_ns⟩
   armed : o.row.armed_ns = (step.departure.map (·.time_ns)).getD a.row.armed_ns
   /-- The old timer goes on, or it is withdrawn and the new one starts. -/
@@ -278,10 +274,19 @@ structure Done (src : Source) (host : HostState) (pos : Usize) (a : Rows) (old :
   others : o.boards = a.boards ∧ o.rows = a.rows
   frame : host' = place src host pos a live o.gen o.board o.row host'.next_payload_seq host'.sourced_packets
 
+/-- **After a step.** `s` is the sender of the specification after the event, and `list` are the packets that it sends. -/
+structure Done (src : Source) (host : HostState) (pos : Usize) (a : Rows) (old : Option Timer) (live : Replies) (arrivals : ℕ)
+    (completed : Option TcpAckHeader) (n : ℕ) (s : Sender) (list : List Segment) (step : Step) (host' : HostState) (o : Rows) : Prop
+    extends Left src host pos a old live arrivals completed list step host' o where
+  holds : Holds o.tcp o.board o.row (deadline o.tcp) n s
+  timed : Timed s
+  /-- An event for the next departure, unless the last one was set for the same time. -/
+  departure : step.departure.map (·.time_ns.val) = s.departure.filter (fun d => decide (d ≠ a.row.armed_ns.val))
+
 /-- The rows after a step are those of the flow. -/
-theorem Done.at {src : Source} {host host' : HostState} {pos : Usize} {a o : Rows} {old : Option Timer} {live : Replies} {arrivals n : ℕ}
-    {completed : Option TcpAckHeader} {s : Sender} {list : List Segment} {step : Step} (w : At src host pos a)
-    (d : Done src host pos a old live arrivals completed n s list step host' o) : At src host' pos o := by
+theorem Left.at {src : Source} {host host' : HostState} {pos : Usize} {a o : Rows} {old : Option Timer} {live : Replies} {arrivals : ℕ}
+    {completed : Option TcpAckHeader} {list : List Segment} {step : Step} (w : At src host pos a)
+    (d : Left src host pos a old live arrivals completed list step host' o) : At src host' pos o := by
   have lt : pos.val < host.generators.val.length := (List.getElem?_eq_some_iff.mp w.position).1
   have fr := d.frame
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -315,10 +320,53 @@ private theorem arm_deadline {src : Source} {g : Tcp} {timer : Option TcpTimerSt
       subst timer
       simp [armed, deadline, requested, h, le_of_not_gt live]
 
-theorem closing_spec {src : Source} {host host' : HostState} {pos : Usize} {a : Rows} {live : Replies} {gen : Generator}
+/-- `arm` writes the time of the event that it asks for. -/
+theorem arm_frame {g : Tcp} {b : Board} {row row' : Row} {o : Option U64} (run : sack.bbr.arm g b row = ok (o, row')) :
+    row' = { row with armed_ns := o.getD row.armed_ns } := by
+  unfold sack.bbr.arm at run
+  obtain ⟨d, -, run⟩ := stepped run
+  cases d with
+  | none => rw [ok.injEq, Prod.mk.injEq] at run; obtain ⟨rfl, rfl⟩ := run; rfl
+  | some t =>
+    dsimp only at run
+    split_ifs at run <;> (rw [ok.injEq, Prod.mk.injEq] at run; obtain ⟨rfl, rfl⟩ := run; rfl)
+
+/-- The end of a step hands over the timer that the rule withdrew. -/
+theorem closing_superseded {src : Source} {host host' : HostState} {pos : Usize} {a : Rows} {live : Replies} {gen : Generator}
     {sup : Option scalar.SupersededTimer} {completed : Option TcpAckHeader} {g : Tcp} {b : Board} {row : Row} {out : alloc.vec.Vec sack.Segment}
-    {n arrivals : ℕ} {s : Sender} {step : Step} {old : Option Timer}
-    (h : Holds g b row (requested src g) n s) (hn : n ≤ topBudget) (t : Timed s)
+    {step : Step} (run : closing src host pos a live gen sup completed g b row out = ok (.Ok step, host')) : step.superseded = sup := by
+  unfold closing at run
+  obtain ⟨⟨o3, row2⟩, -, run⟩ := stepped run
+  dsimp only at run
+  obtain ⟨⟨row3, departure⟩, -, run⟩ := stepped run
+  try dsimp only at run
+  obtain ⟨⟨result, gen1, g1, i⟩, -, run⟩ := stepped run
+  cases result with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok ps =>
+  simp only [uncurry, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
+  obtain ⟨⟨result, g2⟩, -, run⟩ := stepped run
+  cases result with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok timer =>
+  simp only [uncurry, bind_ok] at run
+  obtain ⟨gs, -, run⟩ := stepped run
+  simp only [scalar.tcp.store, lift, bind_ok] at run
+  obtain ⟨result, -, run⟩ := stepped run
+  cases result with
+  | Err e =>
+    simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok sourced =>
+  simp only [bind_ok, ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
+  rw [← run.1]
+
+/-- **The end of a step, on every successful call.** `g`, `b` and `row` are the rows after the rule. -/
+theorem closing_left {src : Source} {host host' : HostState} {pos : Usize} {a : Rows} {live : Replies} {gen : Generator}
+    {sup : Option scalar.SupersededTimer} {completed : Option TcpAckHeader} {g : Tcp} {b : Board} {row : Row} {out : alloc.vec.Vec sack.Segment}
+    {arrivals : ℕ} {step : Step} {old : Option Timer} (flight : g.bytes_in_flight.val = g.next_sequence.val - g.highest_ack.val)
     (kept : (g.active_timer = old ∧ sup = none) ∨ (g.active_timer = none ∧ sup = old.map fun t => ⟨src.node, t.attempt, t.deadline_ns⟩))
     (same : g.total_bytes = a.tcp.total_bytes ∧ g.mss_bytes = a.tcp.mss_bytes ∧ g.ack_size_bytes = a.tcp.ack_size_bytes)
     (last : g.last_attempt = a.tcp.last_attempt) (generation : g.timer_generation = a.tcp.timer_generation)
@@ -326,16 +374,20 @@ theorem closing_spec {src : Source} {host host' : HostState} {pos : Usize} {a : 
     (from' : gen = { a.gen with feedback.arrivals := gen.feedback.arrivals })
     (count : gen.feedback.arrivals.val = a.gen.feedback.arrivals.val + arrivals)
     (run : closing src host pos a live gen sup completed g b row out = ok (.Ok step, host')) :
-    ∃ o, Done src host pos a old live arrivals completed n s (out.val.map segmentOf) step host' o := by
+    ∃ o o3, Left src host pos a old live arrivals completed (out.val.map segmentOf) step host' o ∧ deadline o.tcp = requested src g ∧
+      o.tcp = { g with last_attempt := o.tcp.last_attempt, timer_generation := o.tcp.timer_generation, active_timer := o.tcp.active_timer } ∧
+      o.board = b ∧ sack.bbr.arm g b row = ok (o3, o.row) ∧ step.departure = tickOf src o.row o3 := by
   unfold closing at run
-  obtain ⟨o3, row2, r, frame, dep, armed'⟩ := arm_spec h hn
-  rw [r, bind_ok] at run
+  obtain ⟨⟨o3, row2⟩, r, run⟩ := stepped run
+  have frame := arm_frame r
+  have armed' : row2.armed_ns = o3.getD row.armed_ns := by rw [frame]
+  dsimp only at run
   obtain ⟨⟨row3, departure⟩, e, run⟩ := stepped run
   have e' : row3 = row2 ∧ departure = tickOf src row2 o3 := by
     cases o3 <;> (rw [ok.injEq, Prod.mk.injEq] at e; exact ⟨e.1.symm, e.2.symm⟩)
   obtain ⟨rfl, rfl⟩ := e'
   clear e
-  dsimp only at run
+  try dsimp only at run
   obtain ⟨⟨result, gen1, g1, i⟩, call, run⟩ := stepped run
   cases result with
   | Err e =>
@@ -362,9 +414,9 @@ theorem closing_spec {src : Source} {host host' : HostState} {pos : Usize} {a : 
   | Ok sourced =>
   simp only [bind_ok, ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at run
   obtain ⟨rfl, rfl⟩ := run
-  have flight : g1.bytes_in_flight.val = g1.next_sequence.val - g1.highest_ack.val := by
-    rw [sent.transport]; exact h.flight
-  obtain ⟨g2eq, clockEq⟩ := arm_ran flight arm
+  have flight1 : g1.bytes_in_flight.val = g1.next_sequence.val - g1.highest_ack.val := by
+    rw [sent.transport]; exact flight
+  obtain ⟨g2eq, clockEq⟩ := arm_ran flight1 arm
   have g1eq := sent.transport
   have time : deadline g2 = requested src g := by
     rw [g2eq, arm_deadline clockEq, g1eq]; rfl
@@ -376,21 +428,14 @@ theorem closing_spec {src : Source} {host host' : HostState} {pos : Usize} {a : 
     exact this.2
   have active : g1.active_timer = g.active_timer := by rw [g1eq]
   have generation' : g1.timer_generation = a.tcp.timer_generation := by rw [g1eq]; exact generation
-  refine ⟨⟨storeRow gen1 g2, g2, b, row3, tableOf src a live b row3, a.boards, a.rows⟩, ?_⟩
+  refine ⟨⟨storeRow gen1 g2, g2, b, row3, tableOf src a live b row3, a.boards, a.rows⟩, o3, ?_, time, ?_, rfl, r, rfl⟩
+  swap
+  · show g2 = _
+    rw [g2eq, g1eq]
+    cases timer <;> rfl
   constructor
-  case holds =>
-    show Holds g2 b row3 (deadline g2) n s
-    rw [time, frame, g2eq, g1eq]
-    cases timer with
-    | none => exact hosted (h.armed _) _ _ _
-    | some t' => exact hosted (h.armed _) _ _ _
-  case timed => exact t
   case length => exact sent.length
   case packet => exact sent.packet
-  case departure =>
-    show (tickOf src row3 o3).map _ = _
-    rw [← show row.armed_ns = a.row.armed_ns by rw [still], ← dep]
-    cases o3 <;> rfl
   case event =>
     intro c mem
     change (tickOf src row3 o3) = some c at mem
@@ -470,6 +515,27 @@ theorem closing_spec {src : Source} {host host' : HostState} {pos : Usize} {a : 
   case frame =>
     rw [gs']
     rfl
+
+theorem closing_spec {src : Source} {host host' : HostState} {pos : Usize} {a : Rows} {live : Replies} {gen : Generator}
+    {sup : Option scalar.SupersededTimer} {completed : Option TcpAckHeader} {g : Tcp} {b : Board} {row : Row} {out : alloc.vec.Vec sack.Segment}
+    {n arrivals : ℕ} {s : Sender} {step : Step} {old : Option Timer}
+    (h : Holds g b row (requested src g) n s) (hn : n ≤ topBudget) (t : Timed s)
+    (kept : (g.active_timer = old ∧ sup = none) ∨ (g.active_timer = none ∧ sup = old.map fun t => ⟨src.node, t.attempt, t.deadline_ns⟩))
+    (same : g.total_bytes = a.tcp.total_bytes ∧ g.mss_bytes = a.tcp.mss_bytes ∧ g.ack_size_bytes = a.tcp.ack_size_bytes)
+    (last : g.last_attempt = a.tcp.last_attempt) (generation : g.timer_generation = a.tcp.timer_generation)
+    (still : row = { a.row with state := row.state, first := row.first, «end» := row.end, packets := row.packets })
+    (from' : gen = { a.gen with feedback.arrivals := gen.feedback.arrivals })
+    (count : gen.feedback.arrivals.val = a.gen.feedback.arrivals.val + arrivals)
+    (run : closing src host pos a live gen sup completed g b row out = ok (.Ok step, host')) :
+    ∃ o, Done src host pos a old live arrivals completed n s (out.val.map segmentOf) step host' o := by
+  obtain ⟨o3, row2, r, frame, dep, -⟩ := arm_spec h hn
+  obtain ⟨o, o3', left, time, shape, rfl, r', event⟩ := closing_left h.flight kept same last generation still from' count run
+  obtain ⟨rfl, rfl⟩ : o3 = o3' ∧ row2 = o.row := by have := r.symm.trans r'; rwa [ok.injEq, Prod.mk.injEq] at this
+  refine ⟨o, { left with holds := ?_, timed := t, departure := ?_ }⟩
+  · rw [time, frame, shape]
+    exact hosted (h.armed _) _ _ _
+  · rw [event, ← show row.armed_ns = a.row.armed_ns by rw [still], ← dep]
+    cases o3 <;> rfl
 
 /-! ## The four steps -/
 

@@ -1,0 +1,40 @@
+# A packet of host 0 takes the one place in the queue to host 2. The first segment of the BBR flow is dropped there.
+seed = 17
+duration = 0.0002
+edges = [[0, 3], [1, 3], [2, 3]]
+hosts = [0, 1, 2]
+
+[switch]
+port_rate = 8_000_000_000
+capacity = 1
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 100
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 2]]
+priority = 0
+
+[flow.traffic]
+initial_delay = 0.0
+size = 1000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "TCP"
+graph = [[1, 2]]
+priority = 0
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "BBR"
+sack = true

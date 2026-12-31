@@ -140,7 +140,7 @@ theorem same_sprays {g : Start.State} {plan : spray.SprayImage} {y : scalar.Spra
 variable [Ord M] {HPCC SPRAY SWIFT TRIM : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {last' : Notes}
 
 /-- `same_result`, with the list of the calls of the serial engine. -/
-theorem same_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : SackOrdered im)
+theorem same_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last')
     -- the serial engine
     (new : scalar.TransitionState.new im .Summary = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t) (tables : Tables' last' t)
@@ -168,7 +168,7 @@ theorem same_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : S
     -- the multicore engine builds its result
     (multicore : cpu.end.assemble_result c.store.heap c.store.map im coordinator.lps .Summary = ok (.Ok r')) :
     r = r' := by
-  obtain ⟨net, mode, _, after, z, P, L⟩ := last_of_calls a ordered new o tables ops startup calls memory made owner full least ends fits pushes hears leads runs leading
+  obtain ⟨net, mode, _, after, z, P, L⟩ := last_of_calls a new o tables ops startup calls memory made owner full least ends fits pushes hears leads runs leading
     delivered
   obtain ⟨hs, rs, sp, hosts, resume, sprays, serial⟩ := finish_parts mode serial
   obtain ⟨g, hs', ws', rs', gathered, hosts', switches', merge, multicore⟩ := assemble_is multicore
@@ -234,8 +234,8 @@ theorem same_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : S
 
 /-- **The two engines return the same result**: all fields of `RunResult`, for an image that the validator accepts, in `Summary` mode. The premises up to
     `delivered` are those of `accepted_threads`. `last` and `final` are what the serial engine has at the end of its loop, and `coordinator` is the coordinator of the
-    multicore engine at the end of its loop. `ordered` is a fact about the type of a table of SACK blocks (`SackOrdered`). -/
-theorem same_result (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : SackOrdered im)
+    multicore engine at the end of its loop. -/
+theorem same_result (a : Accepted HPCC SPRAY SWIFT TRIM im last')
     -- the serial engine
     {hot : Bool} {copy : core.marker.Copy A} {callback : core.ops.function.FnMut Y (ObservationArgs Start.State) Unit} {horizon : Option U64} {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
     (new : scalar.TransitionState.new im .Summary = ok (.Ok x))
@@ -273,6 +273,6 @@ theorem same_result (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : Sac
     r = r' := by
   obtain ⟨log, t', o, tables', ⟨startup⟩, calls, memory'⟩ := looped (sides := sides) a (new_starts new) load loop memory tables tabled
   obtain ⟨⟨_, made⟩, owner⟩ := RoundProof.begun a every share all deals locates starts gives opens
-  exact same_of_calls a ordered new o tables' rfl startup calls memory' made owner full least ends fits pushes hears leads runs leading delivered sorts drained serial multicore
+  exact same_of_calls a new o tables' rfl startup calls memory' made owner full least ends fits pushes hears leads runs leading delivered sorts drained serial multicore
 
 end EndCode

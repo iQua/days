@@ -1,4 +1,5 @@
 import Proof.Bbr.Witness
+import Proof.Dispatch.BbrTimerWitness
 
 /-! Runs the specification of BBR on the lines of `tests/bbr_witness.rs`, or on longer files in the same form. -/
 
@@ -17,6 +18,7 @@ def main (args : List String) : IO Unit := do
   let mut events := 0
   let mut kinds : List (String × Nat) := []
   let mut seen : List (String × Nat × Nat × List String) := []
+  let mut withdrawn := 0
   for path in args do
     let mut tracks : List (String × Track) := []
     let mut scene := ""
@@ -36,6 +38,12 @@ def main (args : List String) : IO Unit := do
         match Track.first w state with
         | .error e => throw (IO.userError s!"{title} {flow} first state: {e}: {line}")
         | .ok t => tracks := (flow, t) :: tracks; flows := flows + 1
+      | "rule" :: head =>
+        let some step := DispatchProof.TimerWitness.read (head :: parts.tail!) | throw (IO.userError line)
+        ask' s!"{scene}: the rule of the run model refuses {line}" (DispatchProof.TimerWitness.accepts step)
+        withdrawn := withdrawn + 1
+        for (bad, step) in DispatchProof.TimerWitness.wrong step do
+          ask' s!"{scene}: the rule of the run model allows {bad}: {line}" !(DispatchProof.TimerWitness.accepts step)
       | what :: flow :: _ =>
         let some t := tracks.lookup flow | throw (IO.userError s!"{scene}: no flow {flow}")
         match t.event w state ticks made with
@@ -63,5 +71,7 @@ def main (args : List String) : IO Unit := do
   ask' "a wrong line was not refused" (wrong.all fun (_, r, a, _) => r = a)
   IO.println "PASS BBR witness: every state, SACK losses, rescue, timeouts, idle restart, stale departures and a waiting stage"
   IO.println s!"PASS BBR wrong lines: {wrong.length} of {wrong.length} kinds refused"
+  ask' "no departure event withdrew a resend timer" (part || withdrawn > 0)
+  IO.println s!"PASS BBR withdrawn timers: {withdrawn} steps, each accepted, and refused in 8 wrong forms"
 where
   ask' (label : String) (b : Bool) : IO Unit := unless b do throw (IO.userError label)

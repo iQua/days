@@ -411,7 +411,7 @@ set_option hygiene false in
 macro "unsacked_premise" : command => `(
 theorem sacked : Sacked compiled :=
   .off (by look [PortRows.Sacks]) ⟨Unit, Unit, answers _ _ (.Ok ()), answers _ _ (.Ok ()), (), (),
-      ⟨by look [Options.AckSize], Unit, answers _ _ (.Ok ()), (), ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, by compute,
+      ⟨Unit, answers _ _ (.Ok ()), (), ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, by compute,
         by compute [answers, alloc.collections.btree.map.BTreeMap.is_empty]⟩⟩ (by compute)
     ⟨⟨[]⟩, ⟨[]⟩, ⟨[]⟩, by compute⟩)
 

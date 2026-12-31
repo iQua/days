@@ -1,3 +1,4 @@
+import Mathlib.Tactic.IntervalCases
 import Proof.Bbr.Signals
 import Proof.Bbr.Filter
 

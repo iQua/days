@@ -81,6 +81,10 @@ theorem swift {t : DispatchProof.Tables run.d run.image} (machine : Machine run)
     exact c.follows (.joins call.joins (by rw [call.result, call.wires]; rfl)) (answered_follows call) (c.withSwift call.remote call.does)
   | HostPacingTimer =>
     rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · obtain ⟨_, _, _, _, does, follows⟩ := bbr_departs call
+      obtain ⟨_, _, ⟨_, _, _, _, _, _, _, call⟩, rfl, _⟩ := call
+      exact c.follows (.joins call.joins (by rw [call.result, call.wires]; rfl)) follows (c.departs does)
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
     · rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
       · exact c.falcon_alarm call
       · exact c.follows (.joins call.joins (by rw [call.result, call.wires]; rfl)) (queued_follows call) fun _ => c.falcon_ack call.does

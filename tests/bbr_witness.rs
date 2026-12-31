@@ -202,6 +202,94 @@ fn ack(p: &PacketDescriptor, known: &BTreeMap<PayloadId, SackReply>) -> Option<S
     })
 }
 
+/// A departure event that withdraws the resend timer of its flow, as the rule of the run model reads it. The parts are: the
+/// event with SND.UNA and SND.NXT, the timers of the host before and after, the packets in its queue and in service before,
+/// the same after, the timeouts that wait before, those that the event adds, and the data packets with flow and sequence.
+fn withdrawal(
+    image: &SimulationImage,
+    cut: &RunResult,
+    node: &NodeDescriptor,
+    event: &Event,
+    packets: &BTreeMap<PayloadId, PacketDescriptor>,
+) -> Option<String> {
+    let [before, after] =
+        [&image.host_states, &cut.host_states].map(|hosts| &hosts[node.state_slot as usize]);
+    let own = senders(before).find(|old| old.row.token == event.payload)?;
+    let timer = |host: &HostState, flow| {
+        let mut generators = host.generators.iter().filter(|g| g.flow == flow);
+        generators.find_map(|g| match &g.kind {
+            FlowGeneratorKind::Tcp(t) => t.active_timer,
+            _ => None,
+        })
+    };
+    let flow = own.generator.flow;
+    if own.tcp.active_timer.is_none() || own.tcp.active_timer == timer(after, flow) {
+        return None;
+    }
+    let timers = |host: &HostState| {
+        let rows = host.generators.iter().filter_map(|g| {
+            timer(host, g.flow).map(|t| words!(g.flow.0, t.attempt.0, t.deadline_ns))
+        });
+        joined(rows.collect::<Vec<_>>())
+    };
+    let timeouts = |events: &[Event]| -> Vec<_> {
+        let mut own: Vec<_> = events
+            .iter()
+            .filter(|e| e.target == node.id && e.kind == EventKind::RetransmissionTimeout)
+            .copied()
+            .collect();
+        own.sort_by_key(|e| e.key);
+        own
+    };
+    let written = |events: &[Event]| {
+        joined(
+            events
+                .iter()
+                .map(|e| words!(e.payload.0, e.key.time_ns, e.key.origin_seq)),
+        )
+    };
+    let waiting = timeouts(&image.initial_events);
+    let mut added = timeouts(&cut.pending_events);
+    added.retain(|e| !waiting.contains(e));
+    let ids = |ids: Vec<PayloadId>| joined(ids.iter().map(|id| id.0.to_string()));
+    // The state is that at the end of the instant, so a packet of the queue can be in service.
+    let held = |host: &HostState| {
+        let queue = host.queue.iter().copied();
+        ids(queue.chain(host.in_service).collect())
+    };
+    let all = packets.values().chain(
+        cut.resident_packets
+            .iter()
+            .filter(|p| !packets.contains_key(&p.id)),
+    );
+    let data = all.filter_map(|p| match p.kind {
+        PacketKind::TcpData(h) => Some(words!(p.id.0, p.flow.0, h.sequence)),
+        _ => None,
+    });
+    Some(
+        [
+            words!(
+                "rule",
+                flow.0,
+                event.key.time_ns,
+                event.payload.0,
+                own.tcp.highest_ack,
+                own.tcp.next_sequence,
+                image.stop_time_ns,
+                node.id.0
+            ),
+            timers(before),
+            timers(after),
+            held(before),
+            held(after),
+            written(&waiting),
+            written(&added),
+            joined(data),
+        ]
+        .join(" | "),
+    )
+}
+
 /// One run, from checkpoint to checkpoint.
 fn capture(name: &str, mut image: SimulationImage) -> String {
     let whole = run(&image, None);
@@ -247,6 +335,12 @@ fn capture(name: &str, mut image: SimulationImage) -> String {
         {
             let [before, after] = [&image.host_states, &cut.host_states]
                 .map(|hosts| &hosts[node.state_slot as usize]);
+            let mut here = events.iter().filter(|event| event.target == node.id);
+            if let (Some(event), None) = (here.next(), here.next()) {
+                if event.kind == EventKind::PacingTimer {
+                    out.extend(withdrawal(&image, &cut, node, event, &packets));
+                }
+            }
             for (old, new) in senders(before).zip(senders(after)) {
                 let flow = old.generator.flow;
                 let mut lines = Vec::new();

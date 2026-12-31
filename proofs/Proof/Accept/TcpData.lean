@@ -22,7 +22,8 @@ theorem Accepted.timer_transport (a : Accepted HPCC SPRAY SWIFT TRIM im last)
     (∃ r, d.kind = .RocePacingTimer ∧ g.kind = .Roce r) ∨
     (∃ q, d.kind = .HpccPacingTimer ∧ g.kind = .Hpcc q) ∨
     (∃ q, (d.kind = .SwiftPacingTimer ∨ d.kind = .SwiftDrainTimer) ∧ g.kind = .Swift q) ∨
-    (∃ h, (d.kind = .FalconPacingTimer ∨ d.kind = .FalconAckTimer) ∧ g.kind = .Falcon h) := by
+    (∃ h, (d.kind = .FalconPacingTimer ∨ d.kind = .FalconAckTimer) ∧ g.kind = .Falcon h) ∨
+    (∃ t, d.kind = .TcpPacingTimer ∧ g.kind = .Tcp t) := by
   obtain ⟨f, id, owns⟩ := a.packets.owned d md timer
   have single : ∀ t ∈ im.host_states.val, ∀ g' ∈ t.generators.val, g'.flow = f.id → g' = g :=
     fun _ ht _ mg' eq => (sender_once a.lone ht hs mg' mg (eq.trans (id.trans flow))).2
@@ -30,6 +31,7 @@ theorem Accepted.timer_transport (a : Accepted HPCC SPRAY SWIFT TRIM im last)
     obtain ⟨sender, look, rfl⟩ := Option.map_eq_some_iff.mp found
     obtain ⟨t, ht, _, mg', rfl, eq⟩ := sender_found look
     exact single t ht _ mg' eq ▸ rfl
+  have paced := fun kind => ownToken_bbr (im := im) (q := d) (f := f) kind owns
   unfold ownToken at owns
   cases kind : d.kind <;> rw [kind] at timer <;> simp only [kind] at owns <;> cases timer
   case SwiftDrainTimer =>
@@ -40,7 +42,11 @@ theorem Accepted.timer_transport (a : Accepted HPCC SPRAY SWIFT TRIM im last)
     exact .inr (.inr (.inl ⟨q', .inr rfl, single u hu g' mg' (own.trans eq.1) ▸ swift⟩))
   case FalconAckTimer =>
     obtain ⟨u, hu, g', mg', own, h, tag⟩ := a.falcons.senders a.lone d md (by rw [kind]; rfl)
-    exact .inr (.inr (.inr ⟨h, .inr rfl, single u hu g' mg' (own.trans id.symm) ▸ tag⟩))
+    exact .inr (.inr (.inr (.inl ⟨h, .inr rfl, single u hu g' mg' (own.trans id.symm) ▸ tag⟩)))
+  case TcpPacingTimer =>
+    obtain ⟨_, run, _⟩ := paced kind
+    obtain ⟨u, hu, g', mg', own, t, _, _, tcp, _⟩ := a.bbrs.owner a.hosts run
+    exact .inr (.inr (.inr (.inr ⟨t, rfl, single u hu g' mg' own ▸ tcp⟩)))
   all_goals
     cases found : (senderOf im f.id).map (·.1.kind) with
     | none => simp [found] at owns
@@ -52,7 +58,7 @@ theorem Accepted.attempt_data (a : Accepted HPCC SPRAY SWIFT TRIM im last)
   intro n s g q mq source flow
   have ms := List.mem_of_getElem? source.slot
   have mg := source.member
-  obtain ⟨t, tcp⟩ := source.tcp
+  obtain ⟨t, e, tcp, status, active, which⟩ := source.tcp
   have pos : im.nodes.val.length ≠ 0 := by
     intro empty
     have mem := source.node
@@ -77,7 +83,18 @@ theorem Accepted.attempt_data (a : Accepted HPCC SPRAY SWIFT TRIM im last)
     cases source.host.symm.trans role
   | rocePacingTimer =>
     rcases a.timer_transport ms mg mq flow.symm kind with
-      ⟨_, _, tag⟩ | ⟨_, _, tag⟩ | ⟨_, _, tag⟩ | ⟨_, _, tag⟩ <;> cases tcp.symm.trans tag
+      ⟨_, _, tag⟩ | ⟨_, _, tag⟩ | ⟨_, _, tag⟩ | ⟨_, _, tag⟩ | ⟨_, token, _⟩
+    iterate 4 cases tcp.symm.trans tag
+    -- The token of the departures of this sender is no attempt.
+    obtain ⟨f, id, owns⟩ := a.packets.owned q mq kind
+    obtain ⟨row, run, named⟩ := ownToken_bbr token owns
+    obtain ⟨u, hu, g', mg', own, t', _, _, tcp', checked⟩ := a.bbrs.owner a.hosts run
+    obtain ⟨_, rfl⟩ := sender_once a.lone ms hu mg mg' (flow.trans (id.symm.trans own.symm))
+    obtain rfl := image.FlowGeneratorKind.Tcp.inj (tcp.symm.trans tcp')
+    obtain ⟨one, two⟩ := checked.unclaimed active status mq token named
+    rcases which with is | is
+    · exact (one is).elim
+    · exact (two is).elim
   | stageNotify =>
     have notice : q.kind = .StageNotify := by
       cases k : q.kind <;> rw [k] at kind <;> cases kind

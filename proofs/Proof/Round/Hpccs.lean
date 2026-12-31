@@ -158,7 +158,7 @@ theorem paced_sends {S : Bool} {parent : Raw} {children c : alloc.vec.Vec event.
 
 /-- The packet of a pacing timer is a token, of RoCE or of HPCC, or the timer brings it. -/
 theorem Shipped.timed_hpcc (E : Shipped r t false) (T : Taken r false s before b f) (kind' : s.parent.kind = .PacingTimer) (q : Nat) :
-    (q = s.parent.payload.val ∧ ∃ x, packets s.before q = some x ∧ token x.descriptor.kind = false) ↔
+    (q = s.parent.payload.val ∧ ∃ x, packets s.before q = some x ∧ held x.descriptor.kind = false) ↔
       Brings (Left r) (project r.c.marks s.parent) ∧ q = (project r.c.marks s.parent).payload := by
   have during := during_of T.sync
   have due : project r.c.marks s.parent ∈ before.pending := T.least.1
@@ -176,7 +176,8 @@ theorem Shipped.timed_hpcc (E : Shipped r t false) (T : Taken r false s before b
       split at eq
       · cases eq
       · cases eq; cases here.symm.trans here'
-        rcases token with token | ⟨_, token⟩
+        rcases token with (token | ⟨_, token⟩) | token
+        · rw [show x.descriptor.kind = _ from token] at plain; cases plain
         · rw [show x.descriptor.kind = _ from token] at plain; cases plain
         · rw [show x.descriptor.kind = _ from token] at plain; cases plain
     · rcases brings with no | no | ⟨_, no⟩

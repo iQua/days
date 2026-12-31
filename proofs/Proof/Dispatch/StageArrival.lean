@@ -75,7 +75,7 @@ structure Told (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Ra
   follows : Ensues x.image node.id a.key.time_ns
     ⟨s.generators, keptStages stages, s.next_payload_seq, index, causes, TcpBurst.portOf (TcpTimeout.sends s) x s, s.roce_selective⟩ ms c
   keeps : Keeps' s.roce_selective (boardOf x s i noCauses) c
-  begins : AllBegin x.image node.id a.key.time_ns s.generators.val s.next_payload_seq ms c.next
+  begins : AllBegin (tickersOf (scores s.tcp_receivers)) x.image node.id a.key.time_ns s.generators.val s.next_payload_seq ms c.next
   begets : ∀ p ∈ ms.filterMap Begun.packet, Begets s.generators.val s.stages.val p.kind p.flow
   landed : Landed x y node.state_slot.val a s (c.host s q last) (ms.flatMap Begun.burst) (ms.filterMap Begun.packet)
     (some { i with index := c.index })
@@ -83,7 +83,7 @@ structure Told (SPRAY : Bool) (x y : Rust) (node : image.NodeDescriptor) (a : Ra
   notes : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments (ms.flatMap Begun.burst)
   issued : (boardOf x s i noCauses).Ids x.image.nodes.val.length → c.Ids x.image.nodes.val.length
   /-- The senders still agree with their scoreboards. -/
-  agreed : Boarded s.generators.val (scores s.tcp_receivers) → Boarded c.senders.val (scores (c.host s q last).tcp_receivers)
+  agreed : Boarded c.senders.val (scores (c.host s q last).tcp_receivers)
   injects : DrawsAll x y (drawing SPRAY (ms.flatMap Begun.burst))
   writes : Writes a s.next_origin_seq last blank out (ms.flatMap Begun.ops)
   timers : y.superseded_timers = x.superseded_timers
@@ -157,10 +157,10 @@ theorem told {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw}
     rw [look]
   -- The counters keep what the run says of the host.
   have K : Keeps' s.roce_selective (boardOf x s i noCauses) (boardOf z s1 i1 causes) :=
-    (inbound_keeps (b := boardOf x s i noCauses) counts').2.2.port _ _
+    (inbound_keeps (b := boardOf x s i noCauses) counts').2.2.port _ _ rfl rfl
   have R1 : Rewritten x z node.state_slot.val s1 i1 :=
     ⟨by rw [gens, payload, seq] at own; exact own, slots, form, ⟨rfl, rfl⟩, .silent rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  have supplied1 : Supplied z node.id s1 i1 causes := start.moved R1.moved store1 rfl K (keys keyed_none) start.sorted start.older
+  have supplied1 : Supplied z node.id s1 i1 causes := start.moved R1.moved store1 rfl K start.agrees (keys keyed_none) start.sorted start.older
   obtain ⟨host1, slot1⟩ := R1.here host slot
   obtain ⟨c, ms, q, last, S⟩ := stages_started supplied1 owner host1 slot1 (stage_releases run5)
   have L := landed (m := packets z) (ps := []) host whole R1.moved ⟨rfl, rfl⟩ (Nat.le_refl _) rfl ends (.refl _ a)
@@ -265,7 +265,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
       (sized _ (fitting p inside)))]
     exact ((T.landed.own p inside).resolve_left (by simp)).2.2
   obtain ⟨rings, brought⟩ := starts_ring (image := image) T.begins
-    (fun t ⟨g, inside, is⟩ => tokens.here still (List.mem_of_getElem? T.host) inside is) timed
+    (fun _ => tokens.ticks still (List.mem_of_getElem? T.host)) timed
   have mark : (reindexed x.hosts n.state_slot.val (some { i with index := c.index }))[n.state_slot.val]? = some { i with index := c.index } := by
     rw [reindexed_at, T.slot]; rfl
   have drawn : DrawnAll SPRAY x y (ms.flatMap Begun.burst) [] (Echoes x a.payload) :=
@@ -289,7 +289,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     obtain ⟨p, atP⟩ := List.mem_iff_getElem?.mp inside
     obtain ⟨q, atQ⟩ := List.mem_iff_getElem?.mp inside'
     exact other (lone.still still host T.host atP atQ flow).1
-  · exact T.keeps.renewed (sentBits := sentBits) (port := (boardOf x s i noCauses).port) T.slot mark rfl rfl T.follows.recovery (by simp only [receiversOf, Board.host, tcpRows_rescored]) (ids := T.issued) (agreed := T.agreed)
+  · exact T.keeps.renewed (sentBits := sentBits) (by rw [T.port]; rfl) T.slot mark rfl rfl T.follows.recovery (by simp only [receiversOf, Board.host, tcpRows_rescored]) (ids := T.issued) (agreed := fun _ => T.agreed)
   · exact T.notes.segments still lone.single T.host
   · intro R N l records options bitmaps
     have rests : N.rest = R.rest.after i c := after_starts mark T.keeps.fixed T.port (records rfl) (options (optionsOf_rescored _ _)) (bitmaps rfl)

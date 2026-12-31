@@ -145,4 +145,5 @@ results = [
   "SetupProof.target_slot",
   "RoundProof.Shipped.initial_prior",
   "RoundProof.falcon_timeout_sends",
+  "SetupProof.departs_at",
 ]

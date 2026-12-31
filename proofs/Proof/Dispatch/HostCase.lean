@@ -299,17 +299,19 @@ theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.H
     (fixed : fixedOf g' = fixedOf g) (idle : Idle g → Idle g')
     (counted : Counted s.roce_selective g → Counted s.roce_selective g')
     (receivers : receiversOf s' = receiversOf s)
-    (keeps : ∀ t, g.kind = .Tcp t → TcpKept net.nodes.val.length s.next_payload_seq.val s'.next_payload_seq.val g g')
+    (keeps : ∀ t, g.kind = .Tcp t → TcpKept (scores s.tcp_receivers) net.nodes.val.length s.next_payload_seq.val s'.next_payload_seq.val g g')
     (card : Carded (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest)
     (boarded : Boarded s.generators.val (scores s.tcp_receivers) → Boarded s'.generators.val (scores s'.tcp_receivers))
     (stages : Progress s.stages.val s'.stages.val := by rfl) (finds : tableAt indices' slot = tableAt indices slot := by rfl)
-    (indexed : Agreeing (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by exact .still rfl rfl) :
+    (indexed : Agreeing (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by exact .still rfl rfl)
+    (tickers : tickersOf (scores s'.tcp_receivers) = tickersOf (scores s.tcp_receivers) := by rfl) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by
   have list : s'.generators.val = s.generators.val.set position.val g' := by rw [write]; simp
   obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
   refine .sends (fun i g0 old done => ?_) (fun all g0 mem => ?_) ?_ (congrArg recorded sel) finds
     (by change receiversOf (erase s') = receiversOf (erase s); rw [receivers_erased, receivers_erased, receivers])
     (fun i g0 g1 old now tcp => ?_) card (by simpa only [row, erase, scores_withoutOptions] using boarded) stages indexed
+    (by simpa only [row, erase, scores_withoutOptions] using tickers)
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
     rw [list]
@@ -338,6 +340,7 @@ theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.H
     · subst eq
       obtain rfl := Option.some.inj (at'.symm.trans old)
       obtain rfl := Option.some.inj ((List.getElem?_set_self inside).symm.trans now)
+      simp only [row, erase, scores_withoutOptions]
       exact tcp.elim fun t kind => keeps t kind
     · rw [List.getElem?_set_ne eq] at now
       obtain rfl := Option.some.inj (old.symm.trans now)
@@ -426,9 +429,12 @@ theorem Reception.renewed {sentBits : SentBits} {indices indices' : List stage_i
   fixed := congrArg (·.val.map fixedOf) own.senders
   records := congrArg Prod.snd own.selective
   planned := own.stages.planned
+  tickers := by
+    change tickersOf (scores (withoutOptions s'.tcp_receivers)) = tickersOf (scores (withoutOptions s.tcp_receivers))
+    rw [scores_withoutOptions, scores_withoutOptions, own.boards]
   unreleased := by
-    change _ → Unreleased s'.generators.val s'.stages.val
-    rw [own.senders]
+    change Unreleased (scores (withoutOptions s.tcp_receivers)) _ _ → Unreleased (scores (withoutOptions s'.tcp_receivers)) s'.generators.val s'.stages.val
+    rw [scores_withoutOptions, scores_withoutOptions, own.senders, own.boards]
     exact fun old => old.progress own.stages
   table := finds
   indexed := indexed

@@ -92,15 +92,17 @@ def Covered (hosts : Slice image.HostState) (switches : Slice image.SwitchState)
   match n.kind with
   | .Host => ∀ s, hosts.val[(UScalar.cast .Usize n.state_slot).val]? = some s → (∀ j, Has (HostArm.optionsOf s.tcp_receivers) j → Present live j false) ∧
       (∀ j, Has (HostArm.bitmapsOf s.swift_receivers) j → Present live j true) ∧
-      (HostArm.bitmapsOf s.swift_receivers).entries.Pairwise (·.1.val < ·.1.val)
-  | .Switch => ∀ s, switches.val[(UScalar.cast .Usize n.state_slot).val]? = some s → ∀ u ∈ s.queues.val, Compatible u.pfc ∧ ∀ j, Has (SwitchArm.optionsOf u.pfc) j → Present live j false
+      (HostArm.bitmapsOf s.swift_receivers).entries.Pairwise (·.1.val < ·.1.val) ∧
+      (HostArm.optionsOf s.tcp_receivers).entries.Pairwise (·.1.val < ·.1.val)
+  | .Switch => ∀ s, switches.val[(UScalar.cast .Usize n.state_slot).val]? = some s → ∀ u ∈ s.queues.val, Compatible u.pfc ∧
+      (∀ j, Has (SwitchArm.optionsOf u.pfc) j → Present live j false) ∧ (SwitchArm.optionsOf u.pfc).entries.Pairwise (·.1.val < ·.1.val)
 
 private theorem Covered.more {hosts : Slice image.HostState} {switches : Slice image.SwitchState} {n : image.NodeDescriptor} {live live' : Live}
     (c : Covered hosts switches n live) (keeps : Keeps live live') : Covered hosts switches n live' := by
   unfold Covered at c ⊢
   cases h : n.kind with
   | Host => rw [h] at c; exact fun s a => ⟨fun j b => keeps j _ ((c s a).1 j b), fun j b => keeps j _ ((c s a).2.1 j b), (c s a).2.2⟩
-  | Switch => rw [h] at c; exact fun s a u m => ⟨(c s a u m).1, fun j b => keeps j _ ((c s a u m).2 j b)⟩
+  | Switch => rw [h] at c; exact fun s a u m => ⟨(c s a u m).1, fun j b => keeps j _ ((c s a u m).2.1 j b), (c s a u m).2.2⟩
 
 private theorem none_of {V : Type} {k : ℕ} : ¬ Has (V := V) ⟨[]⟩ k := by simp [Has]
 
@@ -129,25 +131,26 @@ private theorem collect_run {hosts : Slice image.HostState} {switches : Slice im
           let o ← validate.sack.host_table s
           let (r, after) ← validate.sack.add o n.id mid
           ok (r, ports, after)) = ok (.Ok (), ports', live')) :
-        Keeps mid live' ∧ ∀ j, Has (HostArm.optionsOf s.tcp_receivers) j → Present live' j false := by
+        Keeps mid live' ∧ (∀ j, Has (HostArm.optionsOf s.tcp_receivers) j → Present live' j false) ∧
+          (HostArm.optionsOf s.tcp_receivers).entries.Pairwise (·.1.val < ·.1.val) := by
       obtain ⟨o, table, tail⟩ := bound tail
       obtain ⟨⟨r, after⟩, add, tail⟩ := bound tail
       cases same tail
       obtain ⟨keeps, all⟩ := add_run add
-      refine ⟨keeps, fun j has => ?_⟩
+      refine ⟨keeps, ?_⟩
       unfold validate.sack.host_table image.TcpReceivers.sack at table
       cases rows : s.tcp_receivers with
-      | Plain _ => rw [rows] at has; exact absurd has none_of
+      | Plain _ => exact ⟨fun j has => absurd has none_of, .nil⟩
       | WithSack t =>
-        rw [rows] at table has
+        rw [rows] at table
         rw [bind_ok] at table
-        exact all _ (same table).symm j has
+        exact all _ (same table).symm
     cases ends with
     | none =>
-      obtain ⟨keeps, sacks⟩ := rest (mid := live) run
+      obtain ⟨keeps, sacks, sorted⟩ := rest (mid := live) run
       refine ⟨keeps, fun s' at' => ?_⟩
       cases Option.some.inj ((Route.slice_at read).symm.trans at')
-      exact ⟨sacks, fun j has => absurd (bitmap ▸ has) none_of, by rw [bitmap]; exact .nil⟩
+      exact ⟨sacks, fun j has => absurd (bitmap ▸ has) none_of, by rw [bitmap]; exact .nil, sorted⟩
     | some e =>
       simp only at run
       obtain ⟨⟨good, mid⟩, take, run⟩ := bound run
@@ -155,11 +158,11 @@ private theorem collect_run {hosts : Slice image.HostState} {switches : Slice im
       | false => simp at run
       | true =>
         obtain ⟨before, bits, order⟩ := taken take
-        obtain ⟨after, sacks⟩ := rest (mid := mid) run
+        obtain ⟨after, sacks, sorted⟩ := rest (mid := mid) run
         refine ⟨before.trans after, fun s' at' => ?_⟩
         cases Option.some.inj ((Route.slice_at read).symm.trans at')
         exact ⟨sacks, fun j has => after j true (bits j (by rw [bitmap] at has; exact has)),
-          by rw [bitmap]; exact order rfl⟩
+          by rw [bitmap]; exact order, sorted⟩
   | Switch =>
     rw [kind] at run
     simp only at run ⊢
@@ -177,14 +180,14 @@ private theorem collect_run {hosts : Slice image.HostState} {switches : Slice im
       refine ⟨keeps, fun s' at' u mem => ?_⟩
       cases Option.some.inj ((Route.slice_at read).symm.trans at')
       cases pfc : u.pfc with
-      | none => exact ⟨trivial, fun j has => absurd has none_of⟩
+      | none => exact ⟨trivial, fun j has => absurd has none_of, .nil⟩
       | some control =>
         cases control with
         | Sack port =>
           obtain ⟨k, look⟩ := List.mem_iff_getElem?.mp mem
           obtain ⟨rfl, mix⟩ := seated_run _ rfl seat k u port (Nat.zero_le _) (whole _ ▸ look) pfc
-          exact ⟨pfc ▸ mix, fun j has => all _ (port_table_run table (whole _ ▸ look) pfc) j has⟩
-        | _ => exact ⟨trivial, fun j has => absurd has none_of⟩
+          exact ⟨pfc ▸ mix, all _ (port_table_run table (whole _ ▸ look) pfc)⟩
+        | _ => exact ⟨trivial, fun j has => absurd has none_of, .nil⟩
 
 theorem gather_run {nodes : Slice image.NodeDescriptor} {hosts : Slice image.HostState} {switches : Slice image.SwitchState} (left : ℕ) :
     ∀ {ports ports' live live'} {i : Usize}, nodes.val.length - i.val = left →

@@ -36,7 +36,7 @@ theorem due_timer_ignored (on : a.kind = .RetransmissionTimeout) (paired : Paire
     (ignored : res.nextState = input) : Refused r id slot a mark input res := by
   rintro ⟨seq, number, row⟩
   rcases row.rows (by simp [FalconOnly, on, paired]) with ⟨_, row⟩ | ⟨kind, _⟩ | ⟨kind, _⟩ | ⟨kind, _⟩ | ⟨_, unpaired⟩
-  · exact due_timeout_not_ignored on paired.1 flow sole (.swift swift due own) ignored ⟨seq, number, row⟩
+  · exact due_timeout_not_ignored on (pair_timed paired) flow sole (.swift swift due own) ignored ⟨seq, number, row⟩
   · cases on.symm.trans kind
   · cases on.symm.trans kind
   · cases on.symm.trans kind

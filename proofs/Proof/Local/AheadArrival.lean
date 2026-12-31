@@ -72,6 +72,12 @@ set_option maxHeartbeats 800000 in
   unfold scalar.host.TransitionState.host_sack_ack
   walk
 
+@[agree] theorem bbr_ack_follow {packet : Packet} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
+    Follow (Steps fun _ _ x y => ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.bbr.TransitionState.host_bbr_ack false g n parent packet children)
+      (scalar.host.bbr.TransitionState.host_bbr_ack false k n parent packet children) := by
+  unfold scalar.host.bbr.TransitionState.host_bbr_ack
+  walk
+
 @[agree] theorem attach_sack_follow {ack : Packet} {blocks} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.sack.TransitionState.attach_sack g n ack blocks) (scalar.sack.TransitionState.attach_sack k n ack blocks) := by
   unfold scalar.sack.TransitionState.attach_sack

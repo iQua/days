@@ -181,7 +181,7 @@ theorem claims : Claims compiled := by unfold Claims; look [kindOf]
 theorem made : ∀ q ∈ compiled.initial_packets.val, ∀ d ∈ compiled.nodes.val, d.id.val = q.id.val % compiled.nodes.val.length →
     q.id.val / compiled.nodes.val.length < nextId compiled d := by look [nextId]
 
-theorem unreleased : ∀ s ∈ compiled.host_states.val, HostArm.Unreleased s.generators.val s.stages.val := by
+theorem unreleased : ∀ s ∈ compiled.host_states.val, HostArm.Unreleased (HostArm.scores s.tcp_receivers) s.generators.val s.stages.val := by
   look [HostArm.Unreleased]
 
 theorem boarded : ∀ s ∈ compiled.host_states.val, HostArm.Boarded s.generators.val (HostArm.scores s.tcp_receivers) := by
@@ -397,6 +397,7 @@ theorem approved : SwiftApproved false compiled where
   few := few
   slots := slots
   tokens := tokens
+  ticking := ⟨by look [HostArm.scores, HostArm.tickersOf], by look []⟩
   reserved := reserved
   bound := bound
   paced := paced

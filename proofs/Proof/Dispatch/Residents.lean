@@ -103,6 +103,25 @@ theorem spare {k : Nat} (spare : Spare l.setting.image l.setting.facts l.x k) :
   obtain ⟨u, was, bit⟩ := start.spare_bit spare
   exact ⟨u, ((during.rests.idle k spare).1.trans was :), bit⟩
 
+include E in
+/-- **No pacing timer has a TCP attempt**: it carries a token, or a packet of a compute stage, or a notice. -/
+theorem untimed : ∀ b ∈ after.pending, b.kind = .pacingTimer → l.setting.image.tcpAttempt b.payload = none := by
+  intro b mem kind
+  obtain ⟨_, _, _, _, _, _, _, during⟩ := E.keeps
+  by_contra some'
+  obtain ⟨n, found⟩ := Option.ne_none_iff_exists'.mp some'
+  obtain ⟨t, known, data, edge⟩ := runImage_attempted found
+  have named : (l.setting.image.packetIdentity b.payload).kind = .data :=
+    (congrArg PacketIdentity.kind ((runImage_listed (sides := l.sides) (values := l.setting.values) (im := l.im) (x₀ := l.x)).packet known)).trans data
+  obtain ⟨u, now, _, _, later⟩ := during.carries b mem ⟨kind, .inl named⟩
+  obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp (show (SwitchArm.packets final b.payload).bind _ = some u from now)
+  split at is <;> cases is
+  have same := during.known b.payload _ (show l.setting.facts.identity final b.payload = some ((factsOf e.descriptor).original l.im) by
+    change (SwitchArm.packets final b.payload).map _ = _; rw [stored]; rfl)
+  obtain rfl := Option.some.inj (same.symm.trans known)
+  apply edge
+  rcases later with k | k <;> change e.descriptor.kind = _ at k <;> simp [Facts.original, factsOf, edgeOf, k, kindOf]
+
 include E start in
 /-- **A packet in service is in the store**: its completion is not due, so it arrives later. -/
 theorem serves {n : NodeDescriptor} (declared : n ∈ l.setting.image.nodes) {k : Nat}
@@ -411,7 +430,7 @@ theorem Passed.residents [Ord M] {l : Launch HeapT M A Y} {mode : scalar.Observa
     refine Listing.sorted_ext ?_ gathered_sorted fun d => ?_
     · exact List.pairwise_map.mpr (List.pairwise_map.mp increasing)
     change _ ↔ d ∈ gatherResidents _ _ _ _ _ _
-    rw [mem_gathered (fun _ => rfl) (identity_id l) (fun q mem => by
+    rw [mem_gathered E.untimed (identity_id l) (fun q mem => by
       obtain ⟨e, inside, rfl⟩ := List.mem_map.mp mem
       obtain ⟨n, declared, inside⟩ := List.mem_flatMap.mp inside
       exact ((E.wf.2.2.2.2.1 n declared).2.2 e inside).2.2) (fun k => (runImage_oracle (valued_whole whole) k).2.2) (fun s mem => by

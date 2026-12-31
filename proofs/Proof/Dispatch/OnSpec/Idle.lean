@@ -320,6 +320,27 @@ private theorem sack_started {src : scalar.tcp.Source} {g g' : image.FlowGenerat
   simp only [alloc.vec.Vec.set_val_eq] at set
   exact (congrArg image.FlowGeneratorState.kind (Option.some.inj set)).symm
 
+/-- A sender with BBR that starts is a TCP sender. -/
+theorem paced_started {src : scalar.tcp.Source} {next next' sourced sourced' : U64} {o o' : Scores} {step : scalar.host.bbr.Step}
+    (run : scalar.host.bbr.step src (TcpTimeout.lone g next sourced o) 0#usize .Start = ok (.Ok step, TcpTimeout.lone g' next' sourced' o')) :
+    ∃ t, g'.kind = .Tcp t := by
+  have all : Sizes.Holds (scalar.host.bbr.step src (TcpTimeout.lone g next sourced o) 0#usize .Start) fun res => ∀ step, res.1 = .Ok step →
+      ∃ g', res.2.generators.val[0]? = some g' ∧ ∃ t, g'.kind = .Tcp t := by
+    have lent : alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice image.FlowGeneratorState)
+        (TcpTimeout.lone g next sourced o).generators 0#usize = ok (g, fun x => (TcpTimeout.lone g next sourced o).generators.set 0#usize x) := by
+      rw [StoreProof.vindex_mut _ _ (by simp [TcpTimeout.lone])]; rfl
+    unfold scalar.host.bbr.step
+    simp only [lent, bind_ok, uncurry]
+    unwind
+    all_goals intro step made
+    all_goals first
+      | (simp at made; done)
+      | (rename scalar.tcp.store _ _ = ok _ => store
+         unfold scalar.tcp.store at store; cases same store; exact ⟨_, rfl, _, rfl⟩)
+  obtain ⟨_, first, is⟩ := all _ run step rfl
+  obtain rfl := Option.some.inj first
+  exact is
+
 /-- A sender that starts does not wait: its first turn is a tick, or it is no queue pair. -/
 theorem started_other {flow : event.FlowId} {stage : Option image.CollectiveStage} {b : Board} {m : Begun} {port : TcpBurst.Port}
     (S : HostArm.Starts net node flow now g stage b m port) : scalar.card.waits m.sender ≠ ok true := by
@@ -350,8 +371,9 @@ theorem started_other {flow : event.FlowId} {stage : Option image.CollectiveStag
   | window kind sends _ =>
     obtain ⟨_, is⟩ : ∃ t, _ := by
       cases sends.plans with
-      | plain _ _ prepares => exact tcp_prepared prepares
-      | sack _ _ steps => exact sack_started steps
+      | plain _ _ _ _ prepares => exact tcp_prepared prepares
+      | sack _ _ _ _ steps => exact sack_started steps
+      | paced _ _ steps => exact paced_started steps
     rcases waits_pair waits with (⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩) | ⟨_, is'⟩ <;> cases is.symm.trans is'
 
 theorem _root_.DispatchProof.HostArm.Opens.rouses {m : Begun} (one : Opens net node now b c m) : PortStarts b [m] c := by
@@ -363,7 +385,7 @@ theorem _root_.DispatchProof.HostArm.Opens.rouses {m : Begun} (one : Opens net n
     exact .set at' fun waits => absurd waits (started_other start)
   cases start with
   | plain _ stays => exact ⟨by rw [stays], by rw [stays]; exact id, fun _ off _ => ⟨by rw [← stays]; exact off, by rw [stays]⟩, fun on => by rw [stays]; simp [on], fun on => .inl (by rw [← stays]; exact on), alike⟩
-  | @window t timer ready _ sends made =>
+  | @window t timer ready _ _ sends made =>
     refine ⟨sends.busy, fun even => ?_, fun idle off even => ?_, fun on => by rw [sends.wake]; simp [on], fun on => ?_, alike⟩
     · rw [sends.queue]; exact (line_longer even).2.trans (line_longer even).1.symm
     · have off := sends.wake.symm.trans off
@@ -590,18 +612,8 @@ theorem injects_attends {brings : Raw → Seen} {marks : Mark} (even : input.pri
     cases does with
     | preloaded => exact wake
     | constant => obtain ⟨o, mem, is⟩ := wake; exact ⟨o, List.mem_append_right _ mem, is⟩
-    | tcp _ _ _ _ _ _ _ _ _ _ head | sack _ _ _ _ _ _ _ _ head => exact rung head
-
-/-- **The timeout of the TCP senders of a host.** -/
-theorem expiry_attends (does : TcpTimeout.Timeouts input a plan) : Attends a input plan := by
-  cases does with
-  | stale => exact .calm id id rfl rfl rfl rfl .refl
-  | @due _ _ _ _ _ _ _ _ _ o ready _ R wakes =>
-    exact .claims (fun idle even => joined_claims (ps := [o.packet]) idle even (by simp) wakes)
-      fun on => (woken on).imp_right fun ⟨p, is⟩ => issues_token is
-  | @repairs _ _ _ _ _ _ packet ready R wakes =>
-    exact .claims (fun idle even => joined_claims (ps := [packet]) idle even (by simp) wakes)
-      fun on => (woken on).imp_right fun ⟨p, is⟩ => issues_token is
+    | tcp _ _ _ _ _ _ _ _ _ _ _ head | sack _ _ _ _ _ _ _ _ _ head => exact rung head
+    | paced _ _ _ _ _ _ _ _ _ _ head => obtain ⟨o, mem, is⟩ := rung head; exact ⟨o, List.mem_append_left _ mem, is⟩
 
 /-- A child that wakes the port is the event `TxReady`. -/
 theorem waking_sent {ops : List scalar.ChildEmission} (on : ops.any waking = true) : ∃ o ∈ ops, o.kind = .TxReady := by
@@ -645,7 +657,7 @@ theorem stage_attends {slot : Nat} (now : OccursAt net slot input.privateState.r
   have rung : (ms.flatMap Begun.rings).any waking = true → (op.toList ++ ms.flatMap Begun.ops).any waking = true := fun on => by
     obtain ⟨o, mem, is⟩ := List.any_eq_true.mp on
     obtain ⟨m, inside, mem⟩ := List.mem_flatMap.mp mem
-    exact List.any_eq_true.mpr ⟨o, List.mem_append_right _ (List.mem_flatMap.mpr ⟨m, inside, List.mem_append_right _ mem⟩), is⟩
+    exact List.any_eq_true.mpr ⟨o, List.mem_append_right _ (List.mem_flatMap.mpr ⟨m, inside, List.mem_append_left _ mem⟩), is⟩
   have quiet : (input.privateState.wake || (op.toList ++ ms.flatMap Begun.ops).any waking) = false → input.privateState.wake = false ∧ c.port.wake = false := by
     intro off
     obtain ⟨was, none'⟩ := Bool.or_eq_false_iff.mp off
@@ -816,6 +828,43 @@ theorem Attends.advances {state' : image.HostState} {table : TcpLedger.Table} {p
   obtain rfl := nobody_joined (l := (input.serviceQueue, input.privateState.waiting)) idle was even wakes.symm
   exact ⟨was, even, fun s' link' alike' seats before => (takes_same (s := input.privateState.rest.state) (link'.trans link) (alike.trans alike') seats).trans before⟩
 
+/-- A sender with BBR takes a step, and no sender with a turn is new. -/
+theorem NoneNew.stepped {s s' : image.HostState} {pos : Usize} {g g' : image.FlowGeneratorState} {t : image.TcpGenerator}
+    (at' : s.generators.val[pos.val]? = some g) (gens : s'.generators = s.generators.set pos g') (kind : g'.kind = .Tcp t)
+    (rows : s'.roce_selective = s.roce_selective) : NoneNew s.roce_selective s'.roce_selective s.generators.val s'.generators.val := by
+  rw [gens, rows, alloc.vec.Vec.set_val_eq]
+  exact .other at' (not_tcp kind)
+
+/-- **A sender with BBR takes a step at one of its timers**, and queues at most one packet. -/
+theorem Attends.paces {next : image.HostState} {step : scalar.host.bbr.Step}
+    (wakes : ready.map (·.val) = TcpTimeout.wakes input.committedService input.privateState.wake
+      (line a.key.time_ns (input.serviceQueue, input.privateState.waiting) step.plan.packets.val).1) (link : next.pfc = input.privateState.rest.state.pfc)
+    (alike : NoneNew input.privateState.rest.state.roce_selective next.roce_selective input.privateState.rest.state.generators.val next.generators.val) :
+    Attends a input (TcpTimeout.pacing input a next step ready) :=
+  have A := Attends.advances (state' := next) (table := ⟨input.privateState.rest.segments⟩) (t := step.plan.timer) wakes link alike
+  ⟨A.quiet, fun on => (A.rings on).imp_right fun ⟨o, mem, is⟩ => ⟨o, List.mem_append_left _ mem, is⟩⟩
+
+/-- **The timeout of the TCP senders of a host.** -/
+theorem expiry_attends (now : Occurs net input.privateState.rest) (does : TcpTimeout.Timeouts input a plan) : Attends a input plan := by
+  cases does with
+  | stale => exact .calm id id rfl rfl rfl rfl .refl
+  | @due _ _ _ _ _ _ _ _ _ o ready _ R wakes =>
+    exact .claims (fun idle even => joined_claims (ps := [o.packet]) idle even (by simp) wakes)
+      fun on => (woken on).imp_right fun ⟨p, is⟩ => issues_token is
+  | @paced _ _ _ _ _ _ ready R leaves wakes =>
+    obtain ⟨_, _, _, W, at', gens⟩ := R.went now
+    exact .paces wakes (by rw [W.left.frame]; rfl) (.stepped at' gens W.kind (by rw [W.left.frame]; rfl))
+  | @repairs _ _ _ _ _ _ packet ready _ R wakes =>
+    exact .claims (fun idle even => joined_claims (ps := [packet]) idle even (by simp) wakes)
+      fun on => (woken on).imp_right fun ⟨p, is⟩ => issues_token is
+
+/-- **A departure event of a sender with BBR.** -/
+theorem departure_attends {flow : event.FlowId} {req : Option scalar.SupersededTimer} (now : Occurs net input.privateState.rest)
+    (does : TcpTimeout.Turns flow .Tick input a plan req) : Attends a input plan := by
+  obtain ⟨_, _, _, _, _, ready, T, _, wakes, _, rfl⟩ := does
+  obtain ⟨_, _, _, W, at', gens⟩ := T.went now
+  exact .paces wakes (by rw [W.left.frame]; rfl) (.stepped at' gens W.kind (by rw [W.left.frame]; rfl))
+
 /-- **A packet from a link.** -/
 theorem replies_attend {HPCC : Bool} {slot : Nat} (now : OccursAt net slot input.privateState.rest) (gates : Gates input.privateState.rest.state.pfc) (remote : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
     (does : hostReplies HPCC content carried .host input a plan timer) : Attends a input plan := by
@@ -842,12 +891,21 @@ theorem replies_attend {HPCC : Bool} {slot : Nat} (now : OccursAt net slot input
       rw [alloc.vec.Vec.set_val_eq, alloc.vec.Vec.set_val_eq, List.set_set]
       exact .other hears.sender (not_tcp (tcp_prepared prepares).choose_spec)
   | sackAck =>
-    obtain ⟨_, i, position, _, _, next, ready, _, _, _, _, _, role, on, index, finds, _, run, wakes, rfl, _, all, rfl, _⟩ := does
-    obtain ⟨_, o, _, pre, W, gens⟩ := sack_fed now role on index finds run
-    refine .starts (.advances wakes rfl ?_) (all.rouses.board (b := boardAfter input _ i)) rfl rfl
-    change NoneNew _ _ _ next.generators.val
-    rw [gens, alloc.vec.Vec.set_val_eq]
-    exact .other pre.position (not_tcp (t := o.tcp) (by rw [W.generator]; rfl))
+    obtain ⟨_, i, position, _, _, _, _, _, next, ready, _, _, _, _, _, role, on, index, finds, _, run, wakes, rfl, _, all, rfl, _⟩ := does
+    refine .starts ?_ (all.rouses.board (b := boardAfter input _ i)) rfl rfl
+    cases run with
+    | plain free run =>
+      obtain ⟨_, o, _, pre, W, gens⟩ := sack_fed now role on index finds run
+      refine .more (.advances wakes (by rfl) ?_) _
+      change NoneNew _ _ _ next.generators.val
+      rw [gens, alloc.vec.Vec.set_val_eq]
+      exact .other pre.position (not_tcp (t := o.tcp) (by rw [W.generator]; rfl))
+    | paced _ run =>
+      obtain ⟨_, _, _, _, _, W, at', gens⟩ := bbr_fed now (fun _ => now.occurs.named index finds) run
+      refine .more (.advances wakes (by rfl) ?_) _
+      change NoneNew _ _ _ next.generators.val
+      rw [gens, alloc.vec.Vec.set_val_eq]
+      exact .other at' (not_tcp W.kind)
   | header =>
     obtain ⟨_, _, _, _, out, next, _, _, _, busy, run, rfl, _⟩ := does
     obtain ⟨_, _, _, _, _, step⟩ := trimmed_reply run
@@ -1091,13 +1149,17 @@ theorem host_attends (now : OccursAt r.net slot input.privateState.rest) (staffe
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact alarms_attend call
     · have does := queued_follows call
-      exact (expiry_attends call.does).call does call.ready (does.sends ▸ ready_home call.joins call.wires)
+      exact (expiry_attends now.occurs call.does).call does call.ready (does.sends ▸ ready_home call.joins call.wires)
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     have does := answered_follows call
     exact (replies_attend now old.gates call.remote (heeds.phase' call.remote) call.does).call does (by rw [call.remote]; simp) (does.sends ▸ ready_home call.joins call.wires)
   | HostPacingTimer =>
-    rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
+    rcases call with ⟨_, call⟩ | ⟨_, ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩⟩
+    · obtain ⟨_, r0, ⟨p, q, busy, marks, _, _, plan, call⟩, rfl, _, _⟩ := call
+      have does := queued_follows call
+      obtain ⟨_, _, turn⟩ := call.does
+      exact (departure_attends now.occurs turn).call (timer := Model.retired _) ⟨does.state, does.sends, rfl⟩ call.ready (does.sends ▸ ready_home call.joins call.wires)
     · exact alarms_attend call
     · have does := queued_follows call
       exact (paces_attends now staffed call.does).call does call.ready (does.sends ▸ ready_home call.joins call.wires)
@@ -1116,14 +1178,18 @@ theorem swift_attends (now : OccursAt r.net slot input.privateState.rest) (staff
     · exact falcon_rings_attend call
     · exact alarms_attend call
     · have does := queued_follows call
-      exact (expiry_attends call.does).call does call.ready (does.sends ▸ ready_home call.joins call.wires)
+      exact (expiry_attends now.occurs call.does).call does call.ready (does.sends ▸ ready_home call.joins call.wires)
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
     have does := answered_follows call
     exact (swift_replies_attend now old.gates call.remote (heeds.phase' call.remote) call.does).call does (by rw [call.remote]; simp) (does.sends ▸ ready_home call.joins call.wires)
   | HostPacingTimer =>
-    rcases call with ⟨_, (⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩)⟩ |
-      ⟨_, (⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩)⟩
+    rcases call with ⟨_, call⟩ | ⟨_, ⟨_, (⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩)⟩ |
+      ⟨_, (⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩)⟩⟩
+    · obtain ⟨_, r0, ⟨p, q, busy, marks, _, _, plan, call⟩, rfl, _, _⟩ := call
+      have does := queued_follows call
+      obtain ⟨_, _, turn⟩ := call.does
+      exact (departure_attends now.occurs turn).call (timer := Model.retired _) ⟨does.state, does.sends, rfl⟩ call.ready (does.sends ▸ ready_home call.joins call.wires)
     · exact falcon_rings_attend call
     · have does := queued_follows call
       exact (falcon_ack_attends call.does).call does call.ready (does.sends ▸ ready_home call.joins call.wires)

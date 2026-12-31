@@ -57,7 +57,7 @@ end
 variable [Ord M] {HPCC SPRAY SWIFT TRIM : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
 
 /-- `accepted_last`, with the list of the calls of the serial engine. -/
-theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : SackOrdered im)
+theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last')
     -- the serial engine
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t) (tables : Tables' last' t)
@@ -85,7 +85,7 @@ theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : S
   obtain ⟨_, V⟩ := a.passed
   have start : Start.Starts im mode x := new_starts new
   have stays : ∀ p ∈ imported im, (RoundProof.Left r p.id.val ↔ Loose im p) := fun p mem => V.spare_iff (l := Start.first HPCC SPRAY TRIM c d sides im x log) start Start.first_whole mem
-  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := threads_of_calls a ordered new o tables ops startup calls memory made owner full least ends fits pushes hears leads
+  obtain ⟨y, reads, after, z, P, W, holds, dealt', nodes⟩ := threads_of_calls a new o tables ops startup calls memory made owner full least ends fits pushes hears leads
     runs leading delivered
   obtain ⟨before, init, P₀, E⟩ := accepted_shipped a start o tables ops startup calls memory
   obtain ⟨⟨it, resident, segments, locals, _⟩, _⟩ := SetupProof.started a stays made reads
@@ -164,8 +164,8 @@ theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : S
         simp [source]
       · cases is }
 
-/-- **At the end of the threads the coordinator has the last state of the serial engine** (`Last`), under the premises of `accepted_threads`. `ordered` is a fact about the type of a table of SACK blocks (`SackOrdered`). -/
-theorem accepted_last (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : SackOrdered im)
+/-- **At the end of the threads the coordinator has the last state of the serial engine** (`Last`), under the premises of `accepted_threads`. -/
+theorem accepted_last (a : Accepted HPCC SPRAY SWIFT TRIM im last')
     -- the serial engine
     {hot : Bool} {copy : core.marker.Copy A} {callback : core.ops.function.FnMut Y (ObservationArgs Start.State) Unit} {horizon : Option U64} {q last : Queue HeapT M} {y₀ : Y} {final : Start.State}
     (new : scalar.TransitionState.new im mode = ok (.Ok x))
@@ -200,7 +200,7 @@ theorem accepted_last (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : S
       ∃ o after z, Point r last final final after [] ∧ Last c' (RoundProof.Left r) (pinOf (together parts)) o final after.pending z coordinator.lps.val := by
   obtain ⟨log, t', o, tables', ⟨startup⟩, calls, memory'⟩ := looped (sides := sides) a (new_starts new) load loop memory tables tabled
   obtain ⟨⟨_, made⟩, owner⟩ := begun a every share all deals locates starts gives opens
-  obtain ⟨net, mode', rest⟩ := last_of_calls a ordered new o tables' rfl startup calls memory' made owner full least ends fits pushes hears leads runs leading delivered
+  obtain ⟨net, mode', rest⟩ := last_of_calls a new o tables' rfl startup calls memory' made owner full least ends fits pushes hears leads runs leading delivered
   exact ⟨net, mode', log, calls, rest⟩
 
 end EndCode

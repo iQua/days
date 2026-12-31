@@ -52,7 +52,7 @@ theorem source_other {born : Born} {time : Option Nat}
     cases get
     obtain ⟨_, plain⟩ := constant_made step
     cases plain.symm.trans tag
-  | tcp _ tcp | sack _ tcp =>
+  | tcp _ tcp | sack _ tcp | paced _ tcp =>
     change d.kind = .TcpData _ at tcp
     rw [tcp] at watched
     contradiction

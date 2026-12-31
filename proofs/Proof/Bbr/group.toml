@@ -3,6 +3,7 @@ checks = [
   { test = "bbr_witness", expect = [
     "PASS BBR witness: every state, SACK losses, rescue, timeouts, idle restart, stale departures and a waiting stage",
     "PASS BBR wrong lines: 61 of 61 kinds refused",
+    "PASS BBR withdrawn timers: 2 steps, each accepted, and refused in 8 wrong forms",
   ] },
 ]
 imports = [
@@ -62,4 +63,7 @@ results = [
   "DispatchProof.OnSpec.Bbr.departs",
   "DispatchProof.OnSpec.Bbr.fresh_dormant",
   "DispatchProof.OnSpec.Bbr.first_packet",
+  "BbrProof.Host.closing_left",
+  "BbrProof.rep_entered",
+  "BbrProof.rep_told",
 ]

@@ -47,22 +47,6 @@ theorem Passed.host (p : Passed im via) {q : Packet} (mem : q ∈ im.initial_pac
   obtain ⟨n, mn, _, kind⟩ := flows_start run f (by simpa using (Wiring.flow_known found).1)
   exact ⟨n, mn, kind⟩
 
-/-- A timer token goes nowhere. -/
-theorem Passed.token_loose (p : Passed im via) {d : Packet} (mem : d ∈ im.initial_packets.val) (kind : kindOf d.kind = .rocePacingTimer) :
-    Loose im d := by
-  have same {q : Packet} (mq : q ∈ im.initial_packets.val) (id : q.id.val = d.id.val) : q = d :=
-    List.inj_on_of_nodup_map p.packets mq mem id
-  refine ⟨fun n mn own => ?_, fun e me is eq => ?_⟩
-  · obtain ⟨q, mq, id, path, terminal, step, way, leaves⟩ := p.stands.held n mn _ own
-    obtain rfl := same mq id
-    rcases way.lane (leaving_some leaves) with lane | ⟨h, frame⟩
-    · rw [kind] at lane; cases lane
-    · rw [kind] at frame; cases frame
-  · rcases is with is | is | ⟨_, later⟩
-    · exact p.lanes.tokens e me (.inl is) d mem (UScalar.eq_of_val_eq eq.symm) kind
-    · exact p.lanes.tokens e me (.inr is) d mem (UScalar.eq_of_val_eq eq.symm) kind
-    · rw [kind] at later; rcases later with k | k <;> cases k
-
 variable {l : Launch HeapT M A Y} {mode : scalar.ObservationMode}
   (p : Passed l.im via) (start : Starts l.im mode l.x) (whole : ∀ t : SwitchArm.Facts, l.fits t → t.kind ≠ .roceTrimmed)
 

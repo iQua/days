@@ -90,6 +90,7 @@ theorem constant_sends {brings : Raw → Seen} {marks : Mark} {carried : Nat →
   | preloaded alone => cases found_once alone found
   | tcp _ kind => exact absurd kind (plain _)
   | sack _ kind => exact absurd kind (plain _)
+  | paced _ kind => exact absurd kind (plain _)
   | @constant place g g' nodes next count generators out finds _ at' size step counted stored =>
     cases found_once finds found
     have flow := now.occurs.named finds.choose_spec.1 finds.choose_spec.2 at'

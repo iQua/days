@@ -443,7 +443,7 @@ theorem Starts.still (h : Starts im mode x)
     (counted : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, HostArm.Counted s.roce_selective g)
     (received : ∀ s ∈ im.host_states.val, ∀ r ∈ (HostArm.receiversOf s).roce,
       HostArm.Edged im r.flow r.expected_psn.val)
-    (unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased s.generators.val s.stages.val)
+    (unreleased : ∀ s ∈ im.host_states.val, HostArm.Unreleased (HostArm.scores s.tcp_receivers) s.generators.val s.stages.val)
     (attended : ∀ s ∈ im.host_states.val, HostArm.Attended im s.generators.val (HostArm.waitingOf s.pfc) ∧
       HostArm.turnsOf s.generators.val.length s.pfc = true)
     (issued : ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, HostArm.IdsIssued im.nodes.val.length s.next_payload_seq.val g)
@@ -480,7 +480,22 @@ theorem Starts.still (h : Starts im mode x)
     obtain ⟨H', here', copy⟩ := h.host there
     cases here.symm.trans here'
     rw [show s.stages = H.stages from congrArg (·.stages) copy.1]
-    exact unreleased H (List.mem_of_getElem? here)
+    have same : HostArm.scores s.tcp_receivers = HostArm.scores H.tcp_receivers := by rw [show s.tcp_receivers = H.tcp_receivers from congrArg (·.tcp_receivers) copy.1]
+    change HostArm.Unreleased (HostArm.scores s.tcp_receivers) _ _
+    rw [same]; exact unreleased H (List.mem_of_getElem? here)
+  tickers := by
+    rw [show (HostArm.others x).map (fun o => HostArm.tickersOf o.boards) =
+        (HostArm.states x.hosts).map fun s => HostArm.tickersOf (HostArm.scores s.tcp_receivers) by
+      unfold HostArm.others
+      refine List.ext_getElem? fun j => ?_
+      simp only [List.getElem?_map, List.getElem?_mapIdx, Option.map_map]
+      rfl]
+    have copied := h.hosts
+    generalize HostArm.states x.hosts = l at copied ⊢
+    generalize im.host_states.val = k at copied ⊢
+    induction copied with
+    | nil => rfl
+    | cons one _ ih => rw [List.map_cons, List.map_cons, ih, one.1]
   attended := by
     refine ⟨fun {slot l o} at' other => ?_⟩
     rw [h.senders, List.getElem?_map] at at'

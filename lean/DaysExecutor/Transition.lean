@@ -241,7 +241,9 @@ instance
 /-- A sender replaces its own arm. A host completion only wakes the card.
 The next ready event can name the *previous* packet, so use the frame the
 card actually committed (host_tx_ready and pair::build_frame). A BBR
-departure instead queues a fresh retry at SND.UNA (sack::bbr::on_tick).
+departure instead queues a fresh retry at SND.UNA (sack::bbr::on_tick). Its
+rule, like that of an ACK (`FeedbackTimerEffect`), does not ask who issued the
+event or whether the timers of the host name different packets.
 Only Falcon drops a replacement past the inclusive stop (falcon::settle). -/
 def TickTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (state : RoleState State node.kind)
@@ -255,18 +257,19 @@ def TickTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     let flow := (image.packetIdentity pin).flow
     let next := image.armedTimer node result.nextState flow
     let emitted := result.children.filter fun child => child.kind == .retransmissionTimeout
-    node.kind = .host ∧ event.target = node.id ∧ event.key.originNode = node.id ∧
+    node.kind = .host ∧ event.target = node.id ∧
       timerTokenOwned image node state flow (.roce pin) = true ∧
       image.armedTimer node state flow = some old ∧
-      senderTimersValid image node state = true ∧
-      senderTimersValid image node result.nextState = true ∧
       releasedTcpTimersMatch image node state result.nextState flow [] = true ∧
       (∀ child ∈ emitted, event.key.timeNs < child.key.timeNs) ∧
       timerScheduleMatches node.id (some old) next emitted = true ∧
       ServiceDecisionChildrenMatch image result ∧
       match image.tickSenders.lookup flow, old.token with
       | some (.falcon token dueNs), .roce p =>
-        event.kind = .txReady ∧ p = token ∧ old.deadlineNs ≤ image.stopTimeNs ∧
+        event.kind = .txReady ∧ event.key.originNode = node.id ∧
+        senderTimersValid image node state = true ∧
+        senderTimersValid image node result.nextState = true ∧
+        p = token ∧ old.deadlineNs ≤ image.stopTimeNs ∧
         (∃ frame ∈ result.nextState.committedService,
           result.decisions = [⟨node.id, event.key, frame, true⟩] ∧
           (image.packetIdentity frame).kind = .data ∧ (image.packetIdentity frame).flow = flow ∧

@@ -6,6 +6,7 @@ import Proof.Dispatch.HostCard
 import Proof.Dispatch.SackRow
 import Proof.Dispatch.OnSpec.SackStep
 import Proof.Tcp.HostBase
+import Proof.Dispatch.BbrRow
 
 /-! # What the arms read from a Rust state for the facts of the run
 
@@ -331,13 +332,30 @@ theorem Progress.released {l l' : List (Option image.CollectiveStage)} (same : P
     have same : uncounted s = uncounted s' := Option.some.inj eq
     exact ⟨s, was, (congrArg (·.activated) same : (uncounted s).activated = (uncounted s').activated)⟩
 
+/-- The sender waits for its stage and, if it is TCP, has sent nothing. -/
+def Unsent (g : image.FlowGeneratorState) : Prop :=
+  g.next_emission.status = .Blocked ∧ ∀ t, g.kind = .Tcp t → t.next_sequence.val = 0
+
+/-- A sender with BBR that has data in flight has a timer. -/
+def Watched (g : image.FlowGeneratorState) : Prop := ∀ t, g.kind = .Tcp t → t.active_timer = none → t.bytes_in_flight.val = 0
+
+/-- What the start of a TCP sender needs of it: it waits and has sent nothing, or it has BBR and is `Watched`. -/
+def AtRest (o : Scores) (g : image.FlowGeneratorState) : Prop :=
+  (¬ WithBbr o g.flow → Unsent g) ∧ (WithBbr o g.flow → Watched g)
+
+/-- The step of a sender without BBR. -/
+theorem AtRest.plain {o o' : Scores} {g g' : image.FlowGeneratorState} (free : ¬ WithBbr o g.flow) (flow : g'.flow = g.flow)
+    (step : Unsent g → Unsent g') (old : AtRest o g) (same : tickersOf o' = tickersOf o := by rfl) : AtRest o' g' := by
+  unfold AtRest WithBbr at *
+  rw [same, flow]
+  exact ⟨fun _ => step (old.1 free), fun on => absurd on free⟩
+
 /-- **A TCP sender whose stage is not released waits and has sent nothing.** `l` and `stages`
     are the two tables of one host. With `Counted` such a sender has no timer either
     (`Unreleased.unarmed`). -/
-def Unreleased (l : List image.FlowGeneratorState) (stages : List (Option image.CollectiveStage)) : Prop :=
+def Unreleased (o : Scores) (l : List image.FlowGeneratorState) (stages : List (Option image.CollectiveStage)) : Prop :=
   ∀ (i : Nat) (g : image.FlowGeneratorState) (s : image.CollectiveStage) (t : image.TcpGenerator),
-    l[i]? = some g → stages[i]? = some (some s) → s.activated = false → g.kind = .Tcp t →
-    g.next_emission.status = .Blocked ∧ t.next_sequence.val = 0
+    l[i]? = some g → stages[i]? = some (some s) → s.activated = false → g.kind = .Tcp t → AtRest o g
 
 /-- **The host issued the ids that a TCP sender holds.** `nodes` is the number of LPs, and `next` the counter of
     the host for packets. A sender whose first packet waits for its event has reserved the id of this packet, and has
@@ -475,35 +493,51 @@ def wires (states : List image.SwitchState) : List (List (Option event.LinkId ×
   states.map fun s => wiresOf s.queues.val
 
 /-- **Each sender with a SACK row agrees with its scoreboard.** The specification of a step asks for this (`Sack.StepInputs`). A flow has one
-    row, and the validator bounds the bytes of the flow. -/
+    row, and the validator bounds the bytes of the flow. A sender with BBR has a scoreboard too. -/
 def Boarded (senders : List image.FlowGeneratorState) (o : Scores) : Prop := ∀ rows, o = some rows →
-  (rows.entries.map Prod.fst).Nodup ∧ ∀ g ∈ senders, ∀ s b, g.kind = .Tcp s → (g.flow, b) ∈ rows.entries →
-    SackProof.Rep s b (OnSpec.Sack.deadline s) ∧ 2 * s.total_bytes.val + 3 ≤ Usize.max
+  (rows.senders.entries.map Prod.fst).Nodup ∧ (∀ g ∈ senders, ∀ s b, g.kind = .Tcp s → (g.flow, b) ∈ rows.senders.entries →
+    SackProof.Rep s b (OnSpec.Sack.deadline s) ∧ 2 * s.total_bytes.val + 3 ≤ Usize.max) ∧
+  ∀ host, rows.bbr = some host → (host.senders.entries.map Prod.fst).Nodup ∧
+    ∀ g ∈ senders, ∀ s row, g.kind = .Tcp s → (g.flow, row) ∈ host.senders.entries →
+      ∃ b, (g.flow, b) ∈ rows.senders.entries ∧ BbrCall.Steady g s b
 
 /-- No row of the scoreboards is for the flow. -/
-def Unboarded (o : Scores) (flow : event.FlowId) : Prop := ∀ rows b, o = some rows → (flow, b) ∉ rows.entries
+def Unboarded (o : Scores) (flow : event.FlowId) : Prop := ∀ rows b, o = some rows → (flow, b) ∉ rows.senders.entries
 
 /-- A call keeps the agreement if it writes no scoreboard, and no TCP sender with one. -/
 theorem Boarded.kept {l l' : List image.FlowGeneratorState} {o o' : Scores} (old : Boarded l o) (same : o' = o)
     (fixed : l'.map fixedOf = l.map fixedOf)
     (each : ∀ (i : Nat) (g g' : image.FlowGeneratorState), l[i]? = some g → l'[i]? = some g' → ∀ t, g.kind = .Tcp t →
-      g'.kind = g.kind ∨ Unboarded o g.flow) : Boarded l' o' := by
+      (g'.kind = g.kind ∧ g'.next_emission = g.next_emission) ∨ Unboarded o g.flow) : Boarded l' o' := by
   subst same
   intro rows is
-  obtain ⟨alone, agree⟩ := old rows is
-  refine ⟨alone, fun g' inside s b kind row => ?_⟩
-  obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp inside
-  have there := congrArg (·[i]?) fixed
-  simp only [List.getElem?_map, at', Option.map_some] at there
-  obtain ⟨g, before, eq⟩ := Option.map_eq_some_iff.mp there.symm
-  have flow : g.flow = g'.flow := congrArg Prod.fst eq
-  have kinds := congrArg Prod.snd eq
-  simp only [fixedOf, kind] at kinds
-  cases was : g.kind <;> rw [was] at kinds <;> try cases kinds
-  rename_i t
-  rcases each i g g' before at' t was with keeps | none'
-  · exact agree g (List.mem_of_getElem? before) s b (keeps ▸ kind) (flow ▸ row)
-  · exact absurd (flow ▸ row) (none' rows b is)
+  obtain ⟨alone, agree, paced⟩ := old rows is
+  -- Each TCP sender was there before.
+  have back : ∀ g' ∈ l', ∀ s, g'.kind = .Tcp s → ∃ g ∈ l, g.flow = g'.flow ∧ (∃ t, g.kind = .Tcp t) ∧
+      ((g.kind = .Tcp s ∧ g'.next_emission = g.next_emission) ∨ Unboarded (some rows) g'.flow) := by
+    intro g' inside s kind
+    obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp inside
+    have there := congrArg (·[i]?) fixed
+    simp only [List.getElem?_map, at', Option.map_some] at there
+    obtain ⟨g, before, eq⟩ := Option.map_eq_some_iff.mp there.symm
+    have flow : g.flow = g'.flow := congrArg Prod.fst eq
+    have kinds := congrArg Prod.snd eq
+    simp only [fixedOf, kind] at kinds
+    cases was : g.kind <;> rw [was] at kinds <;> try cases kinds
+    rename_i t
+    refine ⟨g, List.mem_of_getElem? before, flow, ⟨t, was⟩, ?_⟩
+    rcases each i g g' before at' t was with keeps | none'
+    · exact .inl ⟨keeps.1.symm.trans kind, keeps.2⟩
+    · exact .inr (is ▸ flow ▸ none')
+  refine ⟨alone, fun g' inside s b kind row => ?_, fun host has => ⟨(paced host has).1, fun g' inside s row kind mem => ?_⟩⟩
+  · obtain ⟨g, before, flow, -, ⟨same, -⟩ | none'⟩ := back g' inside s kind
+    · exact agree g before s b same (flow ▸ row)
+    · exact absurd row (none' rows b rfl)
+  · obtain ⟨g, before, flow, ⟨t, was⟩, ⟨same, next⟩ | none'⟩ := back g' inside s kind
+    · obtain ⟨b, own, steady⟩ := (paced host has).2 g before s row same (flow ▸ mem)
+      exact ⟨b, flow ▸ own, steady.kept, steady.calm, next ▸ steady.first⟩
+    · obtain ⟨b, own, -⟩ := (paced host has).2 g before t row was (flow ▸ mem)
+      exact absurd (flow ▸ own) (none' rows b rfl)
 
 /-- **What a state of the run says besides its rows.** `net` is the run's image. The
     fields `fixed` to `switches` are parts that no call changes. A call that writes a
@@ -521,7 +555,9 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   records : (others x).map (recorded ·.selective) = net.host_states.val.map fun s => recorded s.roce_selective
   replies : (others x).map (·.receivers.fixed) = net.host_states.val.map fun s => (receiversOf s).fixed
   planned : (others x).map (HostArm.planned ·.stages) = net.host_states.val.map fun s => HostArm.planned s.stages.val
-  unreleased : Each (fun l o => Unreleased l o.stages) x
+  /-- The senders with BBR and the packets of their departure events. -/
+  tickers : (others x).map (tickersOf ·.boards) = net.host_states.val.map fun s => tickersOf (scores s.tcp_receivers)
+  unreleased : Each (fun l o => Unreleased o.boards l o.stages) x
   finds : Each (fun l o => Finds l o.table) x
   /-- The stage index of each host agrees with its stage records. -/
   indexed : Each (Viewing net.stage_joins.deref) x
@@ -644,7 +680,7 @@ theorem set_view {A B : Type} {l : List A} {slot : Nat} {a b : A} (old : l[slot]
 /-- A call that writes one sender keeps the agreement, if this is no TCP sender with a scoreboard. -/
 theorem Boarded.write {l : List image.FlowGeneratorState} {o : Scores} (old : Boarded l o) {i : Nat} {g g' : image.FlowGeneratorState}
     (at' : l[i]? = some g) (fixed : fixedOf g' = fixedOf g)
-    (free : ∀ t, g.kind = .Tcp t → g'.kind = g.kind ∨ Unboarded o g.flow) : Boarded (l.set i g') o := by
+    (free : ∀ t, g.kind = .Tcp t → (g'.kind = g.kind ∧ g'.next_emission = g.next_emission) ∨ Unboarded o g.flow) : Boarded (l.set i g') o := by
   obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
   refine old.kept rfl (set_view at' _ fixed) fun j k k' was now t kind => ?_
   by_cases eq : i = j
@@ -655,7 +691,7 @@ theorem Boarded.write {l : List image.FlowGeneratorState} {o : Scores} (old : Bo
     exact free t kind
   · rw [List.getElem?_set_ne eq] at now
     obtain rfl := Option.some.inj (was.symm.trans now)
-    exact .inl rfl
+    exact .inl ⟨rfl, rfl⟩
 
 /-- A sender of the host that is done stays at its place, with its flow, and is done. -/
 def Rests (before after : Kept) : Prop :=
@@ -663,24 +699,25 @@ def Rests (before after : Kept) : Prop :=
     ∃ g' : image.FlowGeneratorState, after.state.generators.val[i]? = some g' ∧ g'.flow = g.flow ∧ Idle g'
 
 /-- Progress releases no stage. -/
-theorem Unreleased.progress {l : List image.FlowGeneratorState} {stages stages' : List (Option image.CollectiveStage)}
-    (old : Unreleased l stages) (same : Progress stages stages') : Unreleased l stages' := by
+theorem Unreleased.progress {o : Scores} {l : List image.FlowGeneratorState} {stages stages' : List (Option image.CollectiveStage)}
+    (old : Unreleased o l stages) (same : Progress stages stages') : Unreleased o l stages' := by
   intro i g s t at' stage off is
   obtain ⟨s0, was, eq⟩ := same.released stage
   exact old i g s0 t at' was (eq.trans off) is
 
-/-- The sender waits for its stage and, if it is TCP, has sent nothing. -/
-def Unsent (g : image.FlowGeneratorState) : Prop :=
-  g.next_emission.status = .Blocked ∧ ∀ t, g.kind = .Tcp t → t.next_sequence.val = 0
+/-- The fact names only which senders have BBR. -/
+theorem Unreleased.tickers {o o' : Scores} {l : List image.FlowGeneratorState} {stages : List (Option image.CollectiveStage)}
+    (old : Unreleased o l stages) (same : tickersOf o' = tickersOf o) : Unreleased o' l stages := by
+  unfold Unreleased AtRest WithBbr at *; rw [same]; exact old
 
-/-- A TCP sender that waits and has sent nothing still does after the call. -/
-def Waits (l l' : List image.FlowGeneratorState) : Prop :=
+/-- A TCP sender at rest is still after the call. -/
+def Waits (o : Scores) (l l' : List image.FlowGeneratorState) : Prop :=
   ∀ (i : Nat) (g g' : image.FlowGeneratorState), l[i]? = some g → l'[i]? = some g' → (∃ t, g.kind = .Tcp t) →
-    Unsent g → Unsent g'
+    AtRest o g → AtRest o g'
 
-theorem Unreleased.waits {l l' : List image.FlowGeneratorState} {stages : List (Option image.CollectiveStage)}
-    (old : Unreleased l stages) (fixed : l'.map fixedOf = l.map fixedOf) (waits : Waits l l') :
-    Unreleased l' stages := by
+theorem Unreleased.waits {o : Scores} {l l' : List image.FlowGeneratorState} {stages : List (Option image.CollectiveStage)}
+    (old : Unreleased o l stages) (fixed : l'.map fixedOf = l.map fixedOf) (waits : Waits o l l') :
+    Unreleased o l' stages := by
   intro i g' s t' at' stage off is
   have there := congrArg (·[i]?) fixed
   simp only [List.getElem?_map, at', Option.map_some] at there
@@ -689,39 +726,46 @@ theorem Unreleased.waits {l l' : List image.FlowGeneratorState} {stages : List (
   simp only [fixedOf, is] at eq
   cases kind : g.kind <;> rw [kind] at eq <;> try cases eq
   rename_i t
-  obtain ⟨blocked, none'⟩ := old i g s t before stage off kind
-  obtain ⟨blocked', none''⟩ := waits i g g' before at' ⟨t, kind⟩
-    ⟨blocked, fun u other => image.FlowGeneratorKind.Tcp.inj (kind.symm.trans other) ▸ none'⟩
-  exact ⟨blocked', none'' _ is⟩
+  exact waits i g g' before at' ⟨t, kind⟩ (old i g s t before stage off kind)
 
-/-- **What a call owes for one TCP sender**: a sender that waits and has sent nothing still does, and the ids of the
+/-- **What a call owes for one TCP sender**: a sender at rest still is, and the ids of the
     sender are of the host's counter, which goes from `next` to `next'`. -/
-def TcpKept (nodes next next' : Nat) (g g' : image.FlowGeneratorState) : Prop :=
-  (Unsent g → Unsent g') ∧ (next ≤ next' → IdsIssued nodes next g → IdsIssued nodes next' g')
+def TcpKept (o : Scores) (nodes next next' : Nat) (g g' : image.FlowGeneratorState) : Prop :=
+  (AtRest o g → AtRest o g') ∧ (next ≤ next' → IdsIssued nodes next g → IdsIssued nodes next' g')
 
-theorem TcpKept.same {nodes next next' : Nat} {g : image.FlowGeneratorState} : TcpKept nodes next next' g g :=
+theorem TcpKept.same {o : Scores} {nodes next next' : Nat} {g : image.FlowGeneratorState} : TcpKept o nodes next next' g g :=
   ⟨id, fun grows old => old.later grows⟩
 
 /-- A call that writes neither the state of the transport nor the next departure. -/
-theorem TcpKept.alike {nodes next next' : Nat} {g g' : image.FlowGeneratorState} (kind : g'.kind = g.kind)
-    (emission : g'.next_emission = g.next_emission) : TcpKept nodes next next' g g' := by
-  unfold TcpKept Unsent IdsIssued
-  rw [kind, emission]
+theorem TcpKept.alike {o : Scores} {nodes next next' : Nat} {g g' : image.FlowGeneratorState} (flow : g'.flow = g.flow) (kind : g'.kind = g.kind)
+    (emission : g'.next_emission = g.next_emission) : TcpKept o nodes next next' g g' := by
+  unfold TcpKept AtRest Unsent Watched IdsIssued
+  rw [flow, kind, emission]
   exact ⟨id, fun grows old => IdsIssued.later old grows⟩
 
+/-- A step of a sender without BBR. -/
+theorem TcpKept.plain {o : Scores} {nodes next next' : Nat} {g g' : image.FlowGeneratorState} (off : ¬ WithBbr o g.flow) (flow : g'.flow = g.flow)
+    (waits : Unsent g → Unsent g') (ids : next ≤ next' → IdsIssued nodes next g → IdsIssued nodes next' g') : TcpKept o nodes next next' g g' :=
+  ⟨fun old => ⟨fun _ => waits (old.1 off), fun on => absurd (flow ▸ on) off⟩, ids⟩
+
+/-- A step of a sender with BBR. -/
+theorem TcpKept.paced {o : Scores} {nodes next next' : Nat} {g g' : image.FlowGeneratorState} (on : WithBbr o g.flow) (flow : g'.flow = g.flow)
+    (calm : Watched g') (ids : next ≤ next' → IdsIssued nodes next g → IdsIssued nodes next' g') : TcpKept o nodes next next' g g' :=
+  ⟨fun _ => ⟨fun off => absurd on (flow ▸ off), fun _ => calm⟩, ids⟩
+
 /-- Every TCP sender of the host keeps this. -/
-def TcpKeeps (nodes next next' : Nat) (l l' : List image.FlowGeneratorState) : Prop :=
+def TcpKeeps (o : Scores) (nodes next next' : Nat) (l l' : List image.FlowGeneratorState) : Prop :=
   ∀ (i : Nat) (g g' : image.FlowGeneratorState), l[i]? = some g → l'[i]? = some g' → (∃ t, g.kind = .Tcp t) →
-    TcpKept nodes next next' g g'
+    TcpKept o nodes next next' g g'
 
 /-- No sender changes. -/
-theorem TcpKeeps.same {nodes next next' : Nat} {l : List image.FlowGeneratorState} : TcpKeeps nodes next next' l l :=
+theorem TcpKeeps.same {o : Scores} {nodes next next' : Nat} {l : List image.FlowGeneratorState} : TcpKeeps o nodes next next' l l :=
   fun _ _ _ at' now _ => Option.some.inj (at'.symm.trans now) ▸ .same
 
-theorem TcpKeeps.waits {nodes next next' : Nat} {l l' : List image.FlowGeneratorState} (keeps : TcpKeeps nodes next next' l l') :
-    Waits l l' := fun i g g' at' now tcp => (keeps i g g' at' now tcp).1
+theorem TcpKeeps.waits {o : Scores} {nodes next next' : Nat} {l l' : List image.FlowGeneratorState} (keeps : TcpKeeps o nodes next next' l l') :
+    Waits o l l' := fun i g g' at' now tcp => (keeps i g g' at' now tcp).1
 
-theorem TcpKeeps.issued {nodes next next' : Nat} {l l' : List image.FlowGeneratorState} (keeps : TcpKeeps nodes next next' l l')
+theorem TcpKeeps.issued {o : Scores} {nodes next next' : Nat} {l l' : List image.FlowGeneratorState} (keeps : TcpKeeps o nodes next next' l l')
     (fixed : l'.map fixedOf = l.map fixedOf) (grows : next ≤ next') (old : ∀ g ∈ l, IdsIssued nodes next g) :
     ∀ g ∈ l', IdsIssued nodes next' g := by
   intro g' inside t' is
@@ -792,8 +836,10 @@ structure Renewed (before after : Kept) : Prop where
   fixed : after.state.generators.val.map fixedOf = before.state.generators.val.map fixedOf
   records : recorded after.state.roce_selective = recorded before.state.roce_selective
   planned : HostArm.planned after.state.stages.val = HostArm.planned before.state.stages.val
-  unreleased : Unreleased before.state.generators.val before.state.stages.val →
-    Unreleased after.state.generators.val after.state.stages.val
+  /-- The senders with BBR and their departure events stay. -/
+  tickers : tickersOf (scores after.state.tcp_receivers) = tickersOf (scores before.state.tcp_receivers)
+  unreleased : Unreleased (scores before.state.tcp_receivers) before.state.generators.val before.state.stages.val →
+    Unreleased (scores after.state.tcp_receivers) after.state.generators.val after.state.stages.val
   /-- The set of stages that wait for a release may change, the table of the senders not. -/
   table : (othersOf after).table = (othersOf before).table
   indexed : Agreeing before after
@@ -817,13 +863,14 @@ theorem Renewed.sends {before after : Kept} (rests : Rests before after)
     (fixed : after.state.generators.val.map fixedOf = before.state.generators.val.map fixedOf)
     (records : recorded after.state.roce_selective = recorded before.state.roce_selective)
     (index : (othersOf after).table = (othersOf before).table) (same : receiversOf after.state = receiversOf before.state)
-    (keeps : TcpKeeps before.net.nodes.val.length before.payloads after.payloads before.state.generators.val after.state.generators.val)
+    (keeps : TcpKeeps (scores before.state.tcp_receivers) before.net.nodes.val.length before.payloads after.payloads before.state.generators.val after.state.generators.val)
     (card : Carded before after)
     (boarded : Boarded before.state.generators.val (scores before.state.tcp_receivers) →
       Boarded after.state.generators.val (scores after.state.tcp_receivers))
     (stages : Progress before.state.stages.val after.state.stages.val := by rfl)
-    (indexed : Agreeing before after := by exact .still rfl rfl) : Renewed before after :=
-  ⟨rests, counted, fixed, records, stages.planned, fun old => (old.waits fixed keeps.waits).progress stages, index, indexed, by rw [same]; exact id, by rw [same],
+    (indexed : Agreeing before after := by exact .still rfl rfl)
+    (tickers : tickersOf (scores after.state.tcp_receivers) = tickersOf (scores before.state.tcp_receivers) := by rfl) : Renewed before after :=
+  ⟨rests, counted, fixed, records, stages.planned, tickers, fun old => ((old.waits fixed keeps.waits).progress stages).tickers tickers, index, indexed, by rw [same]; exact id, by rw [same],
     keeps.issued fixed, card, boarded⟩
 
 /-- A call that writes no sender owes the last two. -/
@@ -841,7 +888,8 @@ theorem Renewed.receives {before after : Kept} (senders : after.state.generators
   fixed := by rw [senders]
   records := by rw [selective]
   planned := stages.planned
-  unreleased := by rw [senders]; exact fun old => old.progress stages
+  tickers := by rw [boards]
+  unreleased := by rw [senders, boards]; exact fun old => old.progress stages
   table := index
   indexed := indexed
   received := received
@@ -894,6 +942,9 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
   planned := by
     rw [← still.planned, others_rows bits, others_rows bits, own, List.map_map, List.map_map]
     exact set_view old _ renewed.planned
+  tickers := by
+    rw [← still.tickers, others_rows bits, others_rows bits, own, List.map_map, List.map_map]
+    exact set_view old _ renewed.tickers
   unreleased := still.unreleased.set own (renewed.unreleased (still.unreleased.row old))
   finds := still.finds.set own (by rw [renewed.table]; exact Finds.kept (still.finds.row old) renewed.fixed)
   heard := still.heard.set own (by
@@ -933,6 +984,7 @@ theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still ne
   counted := ⟨fun at' other => still.counted.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   fixed := quiet.senders ▸ still.fixed
   records := quiet.others ▸ still.records
+  tickers := quiet.others ▸ still.tickers
   received := ⟨fun at' other => still.received.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   replies := quiet.others ▸ still.replies
   planned := quiet.others ▸ still.planned
@@ -1269,6 +1321,17 @@ theorem noted_kept {answers : U64 → Prop} (paths : KeepsPaths x y answers) (ch
 theorem noted_same (paths : KeepsPaths x y) (choosing : Choosing x) {p : Nat} (now : Noted y p) : Noted x p :=
   (noted_kept paths choosing now).resolve_right fun ⟨_, _, new⟩ => new
 
+/-- The next id that an LP makes: a host counts its packets, a switch all its events. -/
+def _root_.DispatchProof.Start.nextId (im : RustTime.image.SimulationImage) (d : RustTime.image.NodeDescriptor) : Nat :=
+  match d.kind with
+  | .Host => (im.host_states.val[d.state_slot.val]?).elim 0 (·.next_payload_seq.val)
+  | .Switch => (im.switch_states.val[d.state_slot.val]?).elim 0 (·.next_origin_seq.val)
+
+/-- **The numbers that the image has given away**: those of its packets, and those that an LP counted before the cut. -/
+def Allotted (net : RustTime.image.SimulationImage) (p : Nat) : Prop :=
+  (∃ d ∈ net.initial_packets.val, d.id.val = p) ∨
+    ∃ d ∈ net.nodes.val, d.id.val = p % net.nodes.val.length ∧ p / net.nodes.val.length < Start.nextId net d
+
 /-- **What the facts of a run read from a Rust state.** `net` is the run's image.
     Each packet of the image ends at a packet boundary. `fits` is the condition on
     a new packet. Its size is for the validator's channel check, which takes the
@@ -1277,7 +1340,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
     (payloads : RoleState (family (Role H)) .host → Nat) :
     Reads (family (Role H)) Rust Facts SideRecords (Option spray.DecodedPath) where
   mode := net.spray.isSome = true → SPRAY = true
-  reserved p := ∃ d ∈ net.initial_packets.val, d.id.val = p
+  reserved := Allotted net
   timers x := x.superseded_timers.val
   still := Still net
   mark y p := (packets y p).any fun e => e.descriptor.ecn_marked

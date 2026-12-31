@@ -234,7 +234,7 @@ theorem Shipped.timed (E : Shipped r t false) (off : r.HPCC = false) (T : Taken 
   rcases (during.begins _ due).timer timer with is | later
   · obtain ⟨left, away, u, there, token⟩ := E.tokens _ is
     simp only [Bool.false_eq_true, ite_false, off] at token
-    have token : u.2.kind = .RocePacingTimer := token.resolve_right nofun
+    have token : u.2.kind = .RocePacingTimer ∨ u.2.kind = .TcpPacingTimer := token.imp_left (·.resolve_right nofun)
     have now : SwitchArm.content s.before s.parent.payload.val = some u := during.tokens _ u there away fun no => by
       change Deferred (r.image.packetIdentity s.parent.payload.val).kind at no
       rw [show (r.image.packetIdentity s.parent.payload.val).kind = .rocePacingTimer from is] at no
@@ -245,7 +245,7 @@ theorem Shipped.timed (E : Shipped r t false) (off : r.HPCC = false) (T : Taken 
       split at eq
       · cases eq
       · cases eq; cases here.symm.trans here'
-        rw [show x.descriptor.kind = .RocePacingTimer from token] at plain; cases plain
+        rcases token with token | token <;> rw [show x.descriptor.kind = _ from token] at plain <;> cases plain
     · rcases brings with no | no | ⟨_, no⟩
       · cases timer.symm.trans no
       · cases timer.symm.trans no

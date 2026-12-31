@@ -31,8 +31,8 @@ theorem same_step {k : NodeKind} {id' slot' : Nat} {a' : Raw} {mark' : Bool} {in
 /-- **The rows of a retransmission timer at a host.** -/
 theorem timeout_rows {input : RoleState Rows .host} {res : TransitionResult Rows .host} (on : a.kind = .RetransmissionTimeout)
     (row : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩) :
-    ¬Ticks r.image a ∧ TcpTimeout a mark seq input res ∨ PairTimeout r.image r.net a seq input res ∨ PairStale r.image a seq input res ∨
-      ¬Ticks r.image a ∧ ∀ g ∈ input.privateState.rest.state.generators.val, TcpProof.Host.fires a g = false := by
+    ¬PairTimed r.image r.values.loaded a ∧ TcpTimeout a mark seq input res ∨ PairTimeout r.image r.net a seq input res ∨ PairStale r.image a seq input res ∨
+      ¬PairTimed r.image r.values.loaded a ∧ ∀ g ∈ input.privateState.rest.state.generators.val, TcpProof.Host.fires a g = false := by
   generalize eq : (⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ : Frame Rows) = f at row
   cases row
   case hostIdle why =>
@@ -56,7 +56,8 @@ theorem timeout_rows {input : RoleState Rows .host} {res : TransitionResult Rows
 /-- **The rows of a pacing timer at a host.** -/
 theorem pacing_rows {input : RoleState Rows .host} {res : TransitionResult Rows .host} (on : a.kind = .PacingTimer)
     (row : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩) :
-    PairTick r.image r.net a seq input res ∨ ¬Ticks r.image a ∧ StageTimer r.net r.values.timed a mark seq input res := by
+    PairTick r.image r.net a seq input res ∨ ¬Ticks r.image a ∧ StageTimer r.net r.values.timed a mark seq input res ∨
+      TimedBy r.image r.values.loaded .TcpPacingTimer a ∧ BbrDeparts r.image a mark seq input res := by
   generalize eq : (⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ : Frame Rows) = f at row
   cases row
   case hostIdle why =>
@@ -68,7 +69,10 @@ theorem pacing_rows {input : RoleState Rows .host} {res : TransitionResult Rows 
     exact .inl row
   case stageTimer unpaired row =>
     obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq
-    exact .inr ⟨unpaired, row⟩
+    exact .inr (.inl ⟨unpaired, row⟩)
+  case bbrDeparts owned row =>
+    obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq
+    exact .inr (.inr ⟨owned, row⟩)
   all_goals first
     | (injection eq with node; cases node; done)
     | (obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq; cases on.symm.trans ‹_›)
@@ -123,6 +127,8 @@ inductive Arrives (r : Setting HeapT M A Y) (a : Raw) (mark : Bool) (seq : U64) 
   | stagedAck {header} (kind : packet.kind = .TcpAck header) (row : StagedAck r.net r.values.content a mark seq input res)
   | sackAck {header} (kind : packet.kind = .TcpAck header) (row : SackAcked r.net r.values.content r.values.carried a mark seq input res)
   | sackBlocks {header} (kind : packet.kind = .TcpSackAck header) (row : SackAcked r.net r.values.content r.values.carried a mark seq input res)
+  | bbrAck {header} (kind : packet.kind = .TcpAck header) (row : BbrAcked r.net r.values.content r.values.carried a mark seq input res)
+  | bbrBlocks {header} (kind : packet.kind = .TcpSackAck header) (row : BbrAcked r.net r.values.content r.values.carried a mark seq input res)
   | trimmedSegment {header} (kind : packet.kind = .RoceTrimmed header) (row : TrimmedSegment r.net r.values.content a mark seq input res)
   | roceData {header} (kind : packet.kind = .RoceData header) (row : RoceData r.net r.values.content a mark seq input res ∨
       StagedRoce r.net r.values.content a mark seq input res ∨ SelectiveSegment r.net r.values.content a mark seq input res ∨
@@ -150,10 +156,15 @@ theorem arrival_rows {input : RoleState Rows .host} {res : TransitionResult Rows
     | wake kind | sent kind | stale kind | preloaded kind => cases on.symm.trans kind
   case sackAcked row =>
     obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq
-    have ⟨p, _, _, _, ⟨_, _, _, _, _, _, _, came, _, _, inputs, _⟩, _⟩ := row
+    have ⟨p, _, _, _, ⟨_, _, _, _, _, _, _, came, _, _, _, inputs, _⟩, _⟩ := row
     obtain rfl := brought.once came
     rcases inputs.branch.2 with ⟨_, kind⟩ | ⟨_, kind⟩
     exacts [.sackAck kind row, .sackBlocks kind row]
+  case bbrAcked row =>
+    obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq
+    have ⟨p, _, _, _, ⟨_, _, _, _, _, came, role, _⟩, _⟩ := row
+    obtain rfl := brought.once came
+    cases kind : packet.kind <;> rw [kind] at role <;> first | exact .bbrAck kind row | exact .bbrBlocks kind row | cases role
   case' trimmedSegment _ row => have ⟨p, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := row
   case' tcpSegment _ flat row => have ⟨p, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := row
   case' stagedSegment _ flat row => have ⟨p, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, _⟩ := row
@@ -218,9 +229,9 @@ private theorem swift_backs {c : SwiftSpec.SenderConfig} {s t : SwiftSpec.Sender
     split_ifs at applied <;> (obtain ⟨_, rfl⟩ := bound_ok applied; exact ⟨rfl, rfl⟩)
 
 /-- **W1. A due timeout of a queue pair cannot be ignored.** The event is the timeout that the pair `g` has set, `g` is of any of the four
-    transports, and the host has no other sender of its flow. -/
+    transports, and the host has no other sender of its flow. `token`: the event has a token of a pair, and not the packet of a sender with BBR. -/
 theorem due_timeout_not_ignored {input : RoleState Rows .host} {res : TransitionResult Rows .host} {g : image.FlowGeneratorState}
-    (on : a.kind = .RetransmissionTimeout) (token : Ticks r.image a) (flow : g.flow.val = tokenFlow r.image a)
+    (on : a.kind = .RetransmissionTimeout) (token : PairTimed r.image r.values.loaded a) (flow : g.flow.val = tokenFlow r.image a)
     (sole : ∀ g' ∈ input.privateState.rest.state.generators.val, g'.flow = g.flow → g' = g)
     (due : PairLive input.privateState.rest.state.roce_selective g a) (ignored : res.nextState = input) :
     ¬Numbered (OnSpec r) ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
@@ -338,7 +349,7 @@ theorem tcp_answer_not_lost {input : RoleState Rows .host} {res : TransitionResu
   | delivered plain => rw [kind] at plain; exact plain
   | tally tallied => rw [kind] at tallied; exact tallied
   | reply said => rw [kind] at said; exact said
-  | tcpAck is | stagedAck is | sackAck is | sackBlocks is | trimmedSegment is | roceData is | hpccData is | notice is | command is | refund is =>
+  | tcpAck is | stagedAck is | sackAck is | sackBlocks is | bbrAck is | bbrBlocks is | trimmedSegment is | roceData is | hpccData is | notice is | command is | refund is =>
     cases kind.symm.trans is
 
 /-- **An in-window header elicits a NACK for that attempt.** Dropping it, changing its reason or
@@ -384,12 +395,13 @@ theorem header_nack_not_lost {input : RoleState Rows .host} {res : TransitionRes
   | _ tag => cases kind.symm.trans tag
 
 /-- **A SACK sender must record new blocks.** Suppose that the carried ranges change the scoreboard
-    according to `onAck` and the flow stays open. A host that keeps its old scoreboards has no row. -/
+    according to `onAck` and the flow stays open, and that the sender is none with BBR. A host that keeps its old scoreboards has no row. -/
 theorem sack_blocks_not_ignored {input : RoleState Rows .host} {res : TransitionResult Rows .host}
     {packet : image.PacketDescriptor} {header : image.TcpSackAckHeader} {table : image.SackHost} {blocks : image.SackReply}
     (on : a.kind = .RemoteArrival) (brought : Brings r.values.content a packet) (kind : packet.kind = .TcpSackAck header)
     (active : sacked input.privateState.rest.state.tcp_receivers packet.flow true = true)
     (mode : input.privateState.rest.state.tcp_receivers = .WithSack table)
+    (free : ¬WithBbr (scores input.privateState.rest.state.tcp_receivers) packet.flow)
     (carried : (r.values.carried a.payload.val a.target.val).2 = some blocks)
     (changes : ∀ g ∈ input.privateState.rest.state.generators.val, g.flow = packet.flow → ∀ s, g.kind = .Tcp s →
       ∀ b, (packet.flow, b) ∈ table.senders.entries →
@@ -403,7 +415,7 @@ theorem sack_blocks_not_ignored {input : RoleState Rows .host} {res : Transition
   cases arrival_rows on brought row with
   | sackBlocks _ row =>
     obtain ⟨_, step, _, _, hears, result⟩ := row
-    obtain ⟨position, nodes, rows, next, o, _, _, came, _, _, pre, written, _, rfl, _⟩ := hears
+    obtain ⟨position, nodes, rows, next, o, _, _, came, _, _, _, pre, written, _, rfl, _⟩ := hears
     obtain rfl := brought.once came
     have table' := pre.mode
     simp only [withReply, mode, carried, Option.map_some, Option.toList_some, image.TcpReceivers.WithSack.injEq] at table'
@@ -429,23 +441,29 @@ theorem sack_blocks_not_ignored {input : RoleState Rows .host} {res : Transition
     have none' : step.completed = none := by rw [completed]; simp [Sack.completion, open']
     rcases result with ⟨_, follows⟩ | ⟨ended, _⟩
     · rw [follows.rest, mode] at unchanged
-      change scores (withoutOptions next.tcp_receivers) = some table.senders at unchanged
+      change scores (withoutOptions next.tcp_receivers) = some ⟨table.senders, table.bbr⟩ at unchanged
       rw [scores_withoutOptions, written.frame] at unchanged
       have same : rows.before ++ (packet.flow, o.board) :: rows.after = table.senders.entries := by
         rw [← show rows.gen.flow = packet.flow from pre.flow]
-        exact congrArg (·.entries) (Option.some.inj unchanged)
+        exact congrArg (·.senders.entries) (Option.some.inj unchanged)
       rw [entries] at same
       have equal := (List.cons.inj (List.append_cancel_left same)).1
       exact diff.2 (congrArg (fun b : sack.SackSender => SackProof.Ring.view b.ranges) (Prod.mk.inj equal).2)
     · exact ended none'
+  | bbrBlocks _ row =>
+    obtain ⟨_, _, _, _, ⟨_, _, _, _, _, came, _, _, on, _⟩, _⟩ := row
+    obtain rfl := brought.once came
+    exact free on
   | tally tag => rw [kind, Tallied, active] at tag; cases tag
   | reply tag | delivered tag => rw [kind] at tag; exact tag
   | _ tag => cases kind.symm.trans tag
 
-/-- **P2. The segment that a TCP timeout sends again joins the queue.** The host has only TCP senders, and the timer of one of them is due. -/
+/-- **P2. The segment that a TCP timeout sends again joins the queue.** The host has only TCP senders, and none with BBR,
+    which waits when its pacing rate allows no packet yet. The timer of one of them is due. -/
 theorem tcp_retry_not_lost {input : RoleState Rows .host} {res : TransitionResult Rows .host} {g : image.FlowGeneratorState}
     (on : a.kind = .RetransmissionTimeout) (tcp : ∀ g ∈ input.privateState.rest.state.generators.val, ∃ s, g.kind = .Tcp s)
     (mem : g ∈ input.privateState.rest.state.generators.val) (due : TcpProof.Host.fires a g = true)
+    (free : ∀ flow, ¬WithBbr (scores input.privateState.rest.state.tcp_receivers) flow)
     (even : input.serviceQueue.length = input.privateState.waiting.length) (lost : res.nextState.serviceQueue = input.serviceQueue) :
     ¬OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
   have other {place : Usize} {g' : image.FlowGeneratorState} (at' : input.privateState.rest.state.generators.val[place.val]? = some g')
@@ -454,7 +472,7 @@ theorem tcp_retry_not_lost {input : RoleState Rows .host} {res : TransitionResul
     rcases pair with ⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩ <;> cases tcp.symm.trans is
   intro row
   rcases timeout_rows on row with ⟨_, row⟩ | row | row | row
-  · have longer := row.queued even
+  · have longer := row.queued free even
     rw [lost] at longer
     omega
   · obtain ⟨_, _, _, at', _, live, _⟩ := row
@@ -505,7 +523,7 @@ theorem sent_not_lost {input : RoleState Rows .host} {res : TransitionResult Row
     | wake kind | sent kind | stale kind | delivered kind => cases on.symm.trans kind
   case tcpFirst row =>
     obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, _, rfl⟩, follows⟩ := row
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, _, rfl⟩, follows⟩ := row
     exact joins follows
   case constantSends row =>
     obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq
@@ -923,7 +941,7 @@ theorem receiver_not_reconfigured {input : RoleState Rows .host} {res : Transiti
   | delivered plain => rw [kind] at plain; exact plain
   | tally tallied => rw [kind] at tallied; simp_all [Tallied]
   | reply said => rw [kind] at said; exact said
-  | tcpSegment is | stagedSegment is | tcpAck is | stagedAck is | sackAck is | sackBlocks is | trimmedSegment is | hpccData is | notice is | command is | refund is =>
+  | tcpSegment is | stagedSegment is | tcpAck is | stagedAck is | sackAck is | sackBlocks is | bbrAck is | bbrBlocks is | trimmedSegment is | hpccData is | notice is | command is | refund is =>
     cases kind.symm.trans is
 
 /-- **R2. A credit return keeps the telemetry of HPCC.** If a credit return arrives at a host with HPCC and credits and the link of the host
@@ -945,7 +963,7 @@ theorem telemetry_not_lost {input : RoleState Rows .host} {res : TransitionResul
   | delivered plain => rw [kind] at plain; exact plain
   | tally tallied => rw [kind] at tallied; simp_all [Tallied]
   | reply said => rw [kind] at said; exact said
-  | tcpSegment is | stagedSegment is | tcpAck is | stagedAck is | sackAck is | sackBlocks is | trimmedSegment is | roceData is | hpccData is | notice is | command is =>
+  | tcpSegment is | stagedSegment is | tcpAck is | stagedAck is | sackAck is | sackBlocks is | bbrAck is | bbrBlocks is | trimmedSegment is | roceData is | hpccData is | notice is | command is =>
     cases kind.symm.trans is
 
 /-- **R3. A pause frame or a credit return changes no sender.** If one arrives and the senders of the host are others afterwards, the step has
@@ -965,7 +983,7 @@ theorem senders_not_changed {input : RoleState Rows .host} {res : TransitionResu
   | delivered plain => rcases kind with ⟨h, at'⟩ | ⟨h, at'⟩ <;> rw [at'] at plain <;> exact plain
   | tally tallied => rcases kind with ⟨h, at'⟩ | ⟨h, at'⟩ <;> rw [at'] at tallied <;> simp_all [Tallied]
   | reply said => rcases kind with ⟨h, at'⟩ | ⟨h, at'⟩ <;> rw [at'] at said <;> exact said
-  | tcpSegment is | stagedSegment is | tcpAck is | stagedAck is | sackAck is | sackBlocks is | trimmedSegment is | roceData is | hpccData is | notice is =>
+  | tcpSegment is | stagedSegment is | tcpAck is | stagedAck is | sackAck is | sackBlocks is | bbrAck is | bbrBlocks is | trimmedSegment is | roceData is | hpccData is | notice is =>
     exact no is (by simp) (by simp)
 
 /-- **R5. The end of a pause wakes the card.** If a resume frame opens a class of an idle host, and the card would then take somebody, the step
@@ -996,7 +1014,7 @@ theorem pause_end_not_ignored {input : RoleState Rows .host} {res : TransitionRe
   | delivered plain => rw [kind] at plain; exact plain
   | tally tallied => rw [kind] at tallied; exact tallied
   | reply said => rw [kind] at said; exact said
-  | tcpSegment is | stagedSegment is | tcpAck is | stagedAck is | sackAck is | sackBlocks is | trimmedSegment is | roceData is | hpccData is | notice is | refund is =>
+  | tcpSegment is | stagedSegment is | tcpAck is | stagedAck is | sackAck is | sackBlocks is | bbrAck is | bbrBlocks is | trimmedSegment is | roceData is | hpccData is | notice is | refund is =>
     cases kind.symm.trans is
 
 private theorem fixed_go_back_n {g g' : image.FlowGeneratorState} {x x' : image.RoceGenerator} (kind : g.kind = .Roce x)

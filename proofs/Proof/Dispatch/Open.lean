@@ -31,9 +31,9 @@ noncomputable def bodies (r : Setting HeapT M A Y) : model.TransitionHandler →
   | .HostTxReady | .SwitchTxReady => Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port
   | .HostTxComplete | .SwitchTxComplete => Completes r.image (ports finishing)
   | .HostPacketArrival => Queues r.image (Injects r.brings r.values.marks r.values.carried)
-  | .HostRetransmissionTimeout => Timeout r.image
+  | .HostRetransmissionTimeout => Timeout r.image r.values.loaded
   | .HostRemoteArrival => Answers r.image r.replies
-  | .HostPacingTimer => Pacing r.image r.values.timed
+  | .HostPacingTimer => Pacing r.image r.values.loaded r.values.timed
   | .SwitchRemoteArrival => Lands r.image (SwitchArrive.landings (pathsOf r.values.chosen) r.values.content r.values.carried)
 
 /-- **The wiring that a ready arm asks for**, from the accepted tables and routes
@@ -88,7 +88,7 @@ theorem packet_arrival (m : Machine r) {choice : Choice Rows} (s : MachineState 
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have comes := fun {x s} {a : Raw} => comes listed run (x := x) (s := s) (a := a)
   have calls : Routes w.d .HostPacketArrival (scalar.host.TransitionState.host_packet_arrival r.SPRAY) := w.routed Into.packet_arrival
-  exact spray_arrival_arm m.owned m.ids m.oracle m.distinct listed (OneSender.single given.one) o.full given.count given.small
+  exact spray_arrival_arm m.owned m.ids m.oracle m.distinct listed given.steady (OneSender.single given.one) o.full given.count given.small
     (mapped.together listed) calls o.sprayer.on o.sprayer.charted (fun there => has_table (still there).form)
     (fun there => given.lone (still there)) (fun there at' one two flow => (OneSender.still given.one (still there) at' at' one two flow).2)
     (fun there => given.filled (still there)) comes o.sized run w.buffer w.held w.rest

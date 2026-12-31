@@ -47,15 +47,9 @@ theorem swift_pairs (a : Accepted HPCC SPRAY SWIFT TRIM im last') (start : Start
     k.elim (fun swift => .inl (a.swift_typed start mem sender is held swift))
       (fun falcon => .inr (a.falcon_typed start mem sender is held falcon))⟩
 
-/-- **Each table of SACK blocks in the image lists its replies in ascending order of the packet.** In Rust the table is a `BTreeMap`, which has no other order. Here
-    it is a list, so a theorem about a run has to say it. -/
-def SackOrdered (im : Image) : Prop :=
-  (∀ h ∈ im.host_states.val, (LocalProof.hostRows h false).entries.Pairwise (·.1.val < ·.1.val)) ∧
-    ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, (LocalProof.portRows q).entries.Pairwise (·.1.val < ·.1.val)
-
 omit [Ord M] in
 /-- **At the start no blocks and no telemetry records are on their way.** -/
-theorem accepted_clear (a : Accepted HPCC SPRAY SWIFT TRIM im last') (start : Start.Starts im mode x) (ordered : SackOrdered im) : Clear HPCC x := by
+theorem accepted_clear (a : Accepted HPCC SPRAY SWIFT TRIM im last') (start : Start.Starts im mode x) : Clear HPCC x := by
   have match' {α β : Type} {R : α → β → Prop} {xs : List α} {ys : List β} (h : List.Forall₂ R xs ys) {i : Nat} {b : β} (at' : ys[i]? = some b) : ∃ c ∈ xs, R c b := by
     obtain ⟨inside, rfl⟩ := List.getElem?_eq_some_iff.mp at'
     exact ⟨xs[i]'(h.length_eq ▸ inside), List.getElem_mem _, List.forall₂_iff_get.mp h |>.2 i _ _⟩
@@ -64,7 +58,7 @@ theorem accepted_clear (a : Accepted HPCC SPRAY SWIFT TRIM im last') (start : St
     rw [copy]
     intro bitmap
     cases bitmap with
-    | false => exact ordered.1 h inside
+    | false => exact a.option_order.1 h inside
     | true => exact a.bitmap_order h inside
   · obtain ⟨w, inside, _, queues⟩ := match' start.switches here
     obtain ⟨u, inside', copy, _⟩ := match' queues first
@@ -72,7 +66,7 @@ theorem accepted_clear (a : Accepted HPCC SPRAY SWIFT TRIM im last') (start : St
       rw [copy]
       change SwitchArm.optionsOf (u.pfc.map _) = SwitchArm.optionsOf u.pfc
       rcases u.pfc with _ | _ | _ | _ | _ | _ <;> rfl
-    rw [same']; exact ordered.2 w inside u inside'
+    rw [same']; exact a.option_order.2 w inside u inside'
 
 /-- **The multicore engine ends in the state of the serial engine**, for an accepted image.
 
@@ -80,8 +74,8 @@ theorem accepted_clear (a : Accepted HPCC SPRAY SWIFT TRIM im last') (start : St
     `y n` for the packets that the loader gives it (`Handed`), and the worker has the events of the image for `n`. The workers make rounds until `next_horizon` returns no further horizon, and
     then they have `w`. Then all workers together have the last state of the serial engine, with its pending events and its records.
 
-    `full` says that the run goes to the stop time. `ordered` is a fact about the type of a table of SACK blocks (`SackOrdered`). -/
-theorem accepted_multicore (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered : SackOrdered im)
+    `full` says that the run goes to the stop time. -/
+theorem accepted_multicore (a : Accepted HPCC SPRAY SWIFT TRIM im last')
     -- the serial engine
     (new : scalar.TransitionState.new im mode = ok (.Ok x)) {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
     (o : Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t) (tables : Tables' last' t)
@@ -109,6 +103,6 @@ theorem accepted_multicore (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordere
     rw [init.1, show c.marks = _ from E.machine.marks]
     exact congrArg canonicalizeEvents (List.map_congr_left fun e mem => congrArg (EventProof.wire e) (start.bits mem)).symm
   rw [← same] at rounds
-  exact E.multicore (accepted_clear a start ordered) full pinned (least.trans least_delay.symm) ends rounds P (E.initial_prior P init) W form fun _ => swift_pairs a start
+  exact E.multicore (accepted_clear a start) full pinned (least.trans least_delay.symm) ends rounds P (E.initial_prior P init) W form fun _ => swift_pairs a start
 
 end RoundProof

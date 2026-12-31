@@ -66,13 +66,15 @@ for one sender of the specification.
 
 `tests/bbr_witness.rs` computes all of these premises on captured runs, compares each state, packet
 and event with the specification, and checks that it refuses 61 kinds of wrong lines.
+It also checks each departure event that withdraws the resend timer of its flow against the rule of the
+run model, and eight wrong forms of it ([BbrTimerWitness](../Dispatch/BbrTimerWitness.lean)).
 
 ## What the caller supplies
 
 - **The run.** An event comes at its time and not later than any other of the flow, and the event
   list keeps the timer and the departure events until then. The theorems of the history have this as
-  premises (`later`, `front`, `due`). It is to be proved for a whole run in the groups `Dispatch` and
-  `Round`, which do not know BBR yet.
+  premises (`later`, `front`, `due`). For a whole run of an accepted image they are proved:
+  [`accepted_bbr_on_spec`](../Accept/RunBbr.lean) has no such premise.
 - **The first state.** The theorem uses `bbr::accept`, which the validator calls before, that a flow
   has at least one octet (`validate/tcp.rs`), and that its size plus 5 fits into a `usize`
   (`validate/sack.rs`). Both checks are read and not extracted.
@@ -87,5 +89,5 @@ and event with the specification, and checks that it refuses 61 kinds of wrong l
   are not extracted. A test compiles the kernel text as C++ and compares it with the Rust, the whole
   state after each call.
 
-`proofs/mutate-bbr.sh` plants forty-four errors in the Rust. Each must fail at its theorem. They have not
+`proofs/mutate-bbr.sh` plants forty-five errors in the Rust. Each must fail at its theorem. They have not
 been run yet.

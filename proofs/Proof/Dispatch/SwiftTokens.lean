@@ -4,8 +4,8 @@ import Proof.Dispatch.TimeoutRoute
 /-! # The packet of a timer in a run with Swift
 
 A timer of a queue pair carries the packet that was loaded for it at the start. In a run with Swift
-this may be a packet of RoCE, a Swift sender or receiver timer, or one of the two
-Falcon timers. No call changes it. -/
+this may be a packet of RoCE, a Swift sender or receiver timer, one of the two
+Falcon timers, or the packet of a departure event of BBR. No call changes it. -/
 
 namespace DispatchProof.HostArm
 
@@ -16,12 +16,7 @@ variable {sentBits : SentBits}
 
 /-- The packet of a timer of a queue pair or of a Swift receiver, in a run without HPCC. -/
 def SwiftToken (k : RustTime.image.PacketKind) : Prop :=
-  k = .SwiftPacingTimer ∨ k = .SwiftDrainTimer ∨ Token false k ∨ k = .FalconPacingTimer ∨ k = .FalconAckTimer
-
-/-- A timer identified by its immutable loaded packet. -/
-def TimedBy (image : SimulationImage (family (Role Kept))) (loaded : Nat → Option Content)
-    (kind : RustTime.image.PacketKind) (a : Raw) : Prop :=
-  Ticks image a ∧ ∃ u, loaded a.payload.val = some u ∧ u.2.kind = kind
+  k = .SwiftPacingTimer ∨ k = .SwiftDrainTimer ∨ Token false k ∨ k = .FalconPacingTimer ∨ k = .FalconAckTimer ∨ k = .TcpPacingTimer
 
 def FalconTimed (image : SimulationImage (family (Role Kept))) (loaded : Nat → Option Content) (a : Raw) : Prop :=
   TimedBy image loaded .FalconPacingTimer a ∨ TimedBy image loaded .FalconAckTimer a

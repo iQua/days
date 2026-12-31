@@ -89,10 +89,10 @@ theorem Passed.ack_tokens {via : Wiring.Choices} (p : Passed l.im via) (start : 
   exact eq' ▸ acked.known p start whole s0 (List.mem_of_getElem? first) r0 inside
 
 /-- The packets that carry a timer in a run with Swift: the tokens of a RoCE and of a Swift
-    pair, and the packet of a drain timer. -/
+    pair, the packet of a drain timer, and the packet of BBR's departure events. -/
 def Swiftly (kind : image.PacketKind) : Prop :=
   kind = .RocePacingTimer ∨ kind = .SwiftPacingTimer ∨ kind = .SwiftDrainTimer ∨
-    kind = .FalconPacingTimer ∨ kind = .FalconAckTimer
+    kind = .FalconPacingTimer ∨ kind = .FalconAckTimer ∨ kind = .TcpPacingTimer
 
 omit [Ord M] in
 /-- **The run starts with each timer packet**, one of RoCE or Swift. `plain` says that an image

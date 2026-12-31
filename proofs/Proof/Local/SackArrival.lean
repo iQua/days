@@ -42,6 +42,13 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State} {parent : eve
   have push := @grew scalar.SupersededTimer
   walk <;> (have same' := (Logged.refl ‹Twin n A o _ _›).cut; exact same')
 
+/-- An acknowledgment arrives at a sender with BBR. -/
+@[agree] theorem bbr_ack_agree (T : Twin n A o g l) (host : n.kind = .Host) :
+    Agree (Step fun _ _ x y => Alongside n A o x y)
+      (scalar.host.bbr.TransitionState.host_bbr_ack S g n parent p children) (scalar.host.bbr.TransitionState.host_bbr_ack S l n parent p children) := by
+  unfold scalar.host.bbr.TransitionState.host_bbr_ack
+  walk
+
 /-! ## The dispatcher of a host with SACK -/
 
 /-- An error passes `?` as it is. -/
@@ -54,6 +61,15 @@ macro "forms" l:(Lean.Parser.Tactic.location)? : tactic => `(tactic| simp (maxSt
 
 abbrev Out := (core.result.Result Unit scalar.ExecutionError) × State × (alloc.vec.Vec event.Event)
 
+/-- The step of the sender that hears an acknowledgment, with BBR or without. -/
+def heard (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out := do
+  let r ← scalar.host.bbr.TransitionState.bbr_endpoint x n p.flow
+  match r with
+  | .Err e => ok (.Err e, x, children)
+  | .Ok paces =>
+    if paces = true then scalar.host.bbr.TransitionState.host_bbr_ack SPRAY x n parent p children
+    else scalar.host.TransitionState.host_sack_ack SPRAY x n parent p children
+
 /-- The sender of a flow with SACK takes an acknowledgment. -/
 def answered (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out := do
   let (r, y) ← if p.ecn_marked = true then scalar.host.TransitionState.note_marked_choice SPRAY x p parent else ok ((.Ok (), x) : core.result.Result Unit scalar.ExecutionError × State)
@@ -63,7 +79,7 @@ def answered (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (p : P
     let (r, z) ← scalar.host.TransitionState.deliver SPRAY y n.id parent p .Feedback
     match r with
     | .Err e => ok (.Err e, z, children)
-    | .Ok _ => scalar.host.TransitionState.host_sack_ack SPRAY z n parent p children
+    | .Ok _ => heard SPRAY z n parent p children
 
 /-- An acknowledgment at a host with SACK. -/
 def back (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (p : Packet) (children : alloc.vec.Vec event.Event) :
@@ -82,7 +98,7 @@ theorem back_eq {x : State} (ack : (∃ h, p.kind = .TcpAck h) ∨ ∃ h, p.kind
     scalar.host.TransitionState.try_sack_arrival S x n parent p children = back S x n parent p children := by
   obtain ⟨id, flow, size, ecn, kind⟩ := p
   dsimp only at ack
-  unfold scalar.host.TransitionState.try_sack_arrival back answered
+  unfold scalar.host.TransitionState.try_sack_arrival back answered heard
   rcases ack with ⟨h, rfl⟩ | ⟨h, rfl⟩
   all_goals
     refine congrArg (Std.bind _) (funext fun r => ?_)
@@ -93,27 +109,29 @@ theorem back_eq {x : State} (ack : (∃ h, p.kind = .TcpAck h) ∨ ∃ h, p.kind
       · forms; simp only [Std.bind_assoc]
         refine congrArg (Std.bind _) (funext fun r => ?_)
         obtain ⟨_ | _, _⟩ := r <;> forms
+        simp only [Std.bind_assoc]
         refine congrArg (Std.bind _) (funext fun r => ?_)
-        obtain ⟨_ | _, _⟩ := r <;> forms
+        rcases r with (_ | _) | _ <;> forms <;> try rfl
+        all_goals
+          refine congrArg (Std.bind _) (funext fun r => ?_)
+          obtain ⟨_ | _, _⟩ := r <;> forms
       · forms; simp only [Std.bind_assoc]
         refine congrArg (Std.bind _) (funext fun r => ?_)
         obtain ⟨_ | _, _⟩ := r <;> forms
         simp only [Std.bind_assoc]
         refine congrArg (Std.bind _) (funext fun r => ?_)
         obtain ⟨_ | _, _⟩ := r <;> forms
+        simp only [Std.bind_assoc]
         refine congrArg (Std.bind _) (funext fun r => ?_)
-        obtain ⟨_ | _, _⟩ := r <;> forms
+        rcases r with (_ | _) | _ <;> forms <;> try rfl
+        all_goals
+          refine congrArg (Std.bind _) (funext fun r => ?_)
+          obtain ⟨_ | _, _⟩ := r <;> forms
     · forms
 
-/-- A step of a sender with SACK succeeds only at the host where the flow starts. -/
-theorem step_owned {x y : State} {flow now input a} (T : Twin n A o g l) (same' : x.hosts = l.hosts) (mine : x.local_node = some n)
-    (run : scalar.sack.TransitionState.sack_step x n flow now input = ok (.Ok a, y)) : owns o.1.image n flow = true := by
-  unfold scalar.sack.TransitionState.sack_step at run
-  obtain ⟨_, _, run⟩ := bound run
-  obtain ⟨⟨r, z⟩, find, run⟩ := bound run
-  rcases r with v | e <;> forms at run
-  swap
-  · cases same run
+/-- A host finds a sender only for a flow that starts there. -/
+theorem position_owned {x z : State} {flow i} (T : Twin n A o g l) (same' : x.hosts = l.hosts) (mine : x.local_node = some n)
+    (find : scalar.TransitionState.source_position x n flow = ok (.Ok (some i), z)) : owns o.1.image n flow = true := by
   unfold scalar.TransitionState.source_position at find
   obtain ⟨r, slot, find⟩ := bound find
   rw [show scalar.TransitionState.local_state_slot x n = ok (.Ok 0#usize) by unfold scalar.TransitionState.local_state_slot; rw [mine, local_slot_self]] at slot
@@ -125,17 +143,41 @@ theorem step_owned {x y : State} {flow now input a} (T : Twin n A o g l) (same' 
   cases same open'
   obtain ⟨⟨o', j⟩, first, find⟩ := bound find
   cases same find
+  exact owned T (HostArm.entered (same' ▸ lent)) first
+
+/-- A step of a sender with SACK succeeds only at the host where the flow starts. -/
+theorem step_owned {x y : State} {flow now input a} (T : Twin n A o g l) (same' : x.hosts = l.hosts) (mine : x.local_node = some n)
+    (run : scalar.sack.TransitionState.sack_step x n flow now input = ok (.Ok a, y)) : owns o.1.image n flow = true := by
+  unfold scalar.sack.TransitionState.sack_step at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨⟨r, z⟩, find, run⟩ := bound run
+  rcases r with v | e <;> forms at run
+  swap
+  · cases same run
   cases v with
   | none =>
     simp only [core.option.Option.ok_or, bind_ok] at run; forms at run
     cases same run
-  | some p => exact owned T (HostArm.entered (same' ▸ lent)) first
+  | some p => exact position_owned T same' mine find
+
+/-- So does a step of a sender with BBR. -/
+theorem bbr_step_owned {x y : State} {flow now input a} (T : Twin n A o g l) (same' : x.hosts = l.hosts) (mine : x.local_node = some n)
+    (run : scalar.host.bbr.TransitionState.bbr_step x n flow now input = ok (.Ok a, y)) : owns o.1.image n flow = true := by
+  unfold scalar.host.bbr.TransitionState.bbr_step at run
+  obtain ⟨_, _, run⟩ := bound run
+  obtain ⟨⟨r, z⟩, find, run⟩ := bound run
+  rcases r with v | e <;> forms at run
+  swap
+  · cases same run
+  cases v with
+  | none => cases same run
+  | some p => exact position_owned T same' mine find
 
 @[agree] theorem answered_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l)
     (on : S = o.1.spray.isSome) :
     Agree (Step fun _ _ x y => Alongside n A o x y) (answered S g n parent p children) (answered S l n parent p children) := by
   have main : (S = false ∨ owns o.1.image n p.flow = true) → Agree (Step fun _ _ x y => Alongside n A o x y) (answered S g n parent p children) (answered S l n parent p children) := fun own => by
-    unfold answered
+    unfold answered heard
     walk
     exact out
   cases S with
@@ -157,9 +199,16 @@ theorem step_owned {x y : State} {flow now input a} (T : Twin n A o g l) (same' 
     swap
     · cases same two
     obtain ⟨⟨_, ⟨_, _, _, _, _, rfl⟩, _, _, rfl⟩, -⟩ := HostReply.delivered (.inr rfl) (kept.2.2 ▸ T.lstore) ends
-    unfold scalar.host.TransitionState.host_sack_ack at two
-    obtain ⟨⟨_ | _, w⟩, step, two⟩ := bound two <;> forms at two
-    · exact step_owned T (by exact kept.1) (by exact kept.2.1.trans T.mine) step
+    unfold heard at two
+    obtain ⟨(_ | _) | _, _, two⟩ := bound two <;> forms at two
+    · unfold scalar.host.TransitionState.host_sack_ack at two
+      obtain ⟨⟨_ | _, w⟩, step, two⟩ := bound two <;> forms at two
+      · exact step_owned T (by exact kept.1) (by exact kept.2.1.trans T.mine) step
+      · cases same two
+    · unfold scalar.host.bbr.TransitionState.host_bbr_ack at two
+      obtain ⟨⟨_ | _, w⟩, step, two⟩ := bound two <;> forms at two
+      · exact bbr_step_owned T (by exact kept.1) (by exact kept.2.1.trans T.mine) step
+      · cases same two
     · cases same two
 
 /-- A host with SACK handles the packets of its flows with SACK, and leaves the others. -/

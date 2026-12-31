@@ -10,10 +10,10 @@ namespace DispatchProof.Accept.SackHosts
 open Aeneas Aeneas.Std Result RustTime
 open SackProof (Holds Ring.view)
 
-private theorem ready {c : tcp.TcpCongestionControl} (h : (TcpProof.controlOf c).Admitted) : SackProof.Ready (SackProof.controlOf c) := by
+theorem ready {c : tcp.TcpCongestionControl} (h : (TcpProof.controlOf c).Admitted) : SackProof.Ready (SackProof.controlOf c) := by
   cases c <;> exact h
 
-private theorem mss {c : tcp.TcpCongestionControl} {n : ℕ} (h : (TcpProof.controlOf c).smss = n) : n = (SackProof.controlOf c).smss := by
+theorem mss {c : tcp.TcpCongestionControl} {n : ℕ} (h : (TcpProof.controlOf c).smss = n) : n = (SackProof.controlOf c).smss := by
   subst h; cases c <;> rfl
 
 /-- **Each scoreboard of a host agrees with its TCP sender.** `validate::sack` asks `sack::sender` for each sender with a row. The invariant of a

@@ -103,24 +103,24 @@ theorem initial_control_spec (smss : U64) (least : 1 ≤ smss.val) (most : smss.
 
 variable {g : Gen} {b : Board} {row : Row}
 
-/-- **A sender that passes the comparison has the first state.** `accepted` is `bbr::accept`, which the validator calls before. `good` and
-`store` say that the two ring buffers are well-formed. A sender of the compiler has none yet, and a saved one is written by them. -/
+/-- **A sender that passes the comparison has the first state.** `accepted` is `bbr::accept`, which the validator calls before. `good` says
+that the ring buffer of the scoreboard is well-formed. A sender of the compiler has none yet, and a saved one is written by them. -/
 theorem fresh_opens (run : validate.bbr.fresh g b row = ok true)
     (accepted : bbr.accept g.mss_bytes g.total_bytes row.initial_rtt_ns = ok (.Ok ()))
     (octets : 0 < g.total_bytes.val) (memory : g.total_bytes.val + 5 ≤ Usize.max)
-    (good : SackProof.Ring.Good b.ranges) (store : Ring row.packets 0 0) :
+    (good : SackProof.Ring.Good b.ranges) :
     Opens g b row false ∧ g.active_timer = none ∧ row.armed_ns.val = 0 := by
   obtain ⟨x, call, is⟩ := success (accept_spec g.mss_bytes g.total_bytes row.initial_rtt_ns)
   obtain rfl := CardProof.same (accepted.symm.trans call)
   have admitted := is.mp rfl
   obtain ⟨r, r1, v1⟩ := initial_control_spec g.mss_bytes admitted.1 admitted.2.1
   unfold validate.bbr.fresh at run
-  simp only [r1, bind_ok, image.TcpGenerator.new, sack.ring.RangeRing.is_empty, field, and_then] at run
-  obtain ⟨armed, first, end_, tcp, empty, again, high, rescue, limited, timer, marked⟩ := run
+  simp only [r1, bind_ok, image.TcpGenerator.new, sack.ring.RangeRing.is_empty, bbr.packets.Packets.capacity, field, and_then] at run
+  obtain ⟨armed, first, end_, places, tcp, empty, again, high, rescue, limited, timer, marked⟩ := run
   have tcp := tcp_same rfl rfl tcp
   have marked : b.marked = 0#u64 := by simpa using marked
   have empty : b.ranges.len = 0#usize := by simpa using empty
-  refine ⟨⟨admitted, octets, memory, ?_, ?_, ?_, ?_, ⟨?_, ?_⟩, ?_, good, ?_, ⟨?_, ?_, ?_, ?_, ?_, ?_⟩, ⟨?_, ?_⟩, store⟩, ?_, ?_⟩
+  refine ⟨⟨admitted, octets, memory, ?_, ?_, ?_, ?_, ⟨?_, ?_⟩, ?_, good, ?_, ⟨?_, ?_, ?_, ?_, ?_, ?_⟩, ⟨?_, ?_⟩, .inl ⟨by have := congrArg (·.val) places; simpa using this, le_rfl⟩⟩, ?_, ?_⟩
   · rw [show g.control = .Reno r by rw [tcp]]; exact v1
   · rw [tcp]; try rfl
   · rw [tcp]; try rfl

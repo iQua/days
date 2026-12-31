@@ -40,7 +40,7 @@ inductive Rests (r : Setting HeapT M A Y) (a : Raw) (mark : Bool) (seq : U64) (i
       (if (takes input.privateState.rest.net input.privateState.rest.state input.privateState.waiting).isSome
         then some a.payload.val else none) input.privateState.rest res)
   /-- A timer that is not one of a queue pair, and that no TCP sender of the host waits for. -/
-  | stale (kind : a.kind = .RetransmissionTimeout) (unpaired : ¬Ticks r.image a)
+  | stale (kind : a.kind = .RetransmissionTimeout) (unpaired : ¬PairTimed r.image r.values.loaded a)
       (none' : ∀ g ∈ input.privateState.rest.state.generators.val, TcpProof.Host.fires a g = false)
       (follows : Follows input a mark seq (still input input.privateState.rest) res)
   /-- The host counts data without a transport. In a run without Swift or without HPCC this holds

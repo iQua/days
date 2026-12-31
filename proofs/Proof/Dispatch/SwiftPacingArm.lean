@@ -23,8 +23,8 @@ abbrev SwiftPacing (image : SimulationImage (family (Role Kept))) (loaded timed 
   Split (fun _ a _ => Paired image loaded a) (Alarms image (Renews (tokenFlow image) tickQp)) (Queues image (SwiftPaces image timed))
 
 /-- **The arm of `HostPacingTimer` in a run with Swift**, which may also have RoCE, constant sources and
-    stages, and flows with PLB. It excludes HPCC. -/
-theorem swift_pacing_arm {image : SimulationImage (family (Role Kept))} {SPRAY TRIM : Bool} {A Y : Type} {d : Driver A Rust Y}
+    stages, and flows with PLB. It excludes HPCC. `d` is the driver of the run, and `e` its calls for these timers. -/
+theorem swift_pacing_arm {image : SimulationImage (family (Role Kept))} {SPRAY TRIM : Bool} {A Y : Type} {d e : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {fits : SwitchArm.Facts → Prop}
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
@@ -33,6 +33,8 @@ theorem swift_pacing_arm {image : SimulationImage (family (Role Kept))} {SPRAY T
     (listed : Listed image fix.identity)
     (nodes : net.nodes.val.length = image.nodes.length) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
     (enters : Into.Enters d (Into.swiftly SPRAY TRIM))
+    (outer : ∀ {x y n a old out}, e.ops.dispatch_into x n .HostPacingTimer a old = ok (.Ok (), y, out) →
+      ¬FalconTimed image fix.loaded a ∧ ¬TimedBy image fix.loaded .TcpPacingTimer a ∧ d.ops.dispatch_into x n .HostPacingTimer a old = ok (.Ok (), y, out))
     (start : SwiftLoaded image fix.loaded) (pins : FalconPins net fix.loaded)
     (away : ∀ p, (image.packetIdentity p).kind = .rocePacingTimer → course p = [])
     (alone : ∀ {x s} {slot p q : Nat} {h : RustTime.image.HostState} {g g' : RustTime.image.FlowGeneratorState}, reached x s →
@@ -47,8 +49,8 @@ theorem swift_pacing_arm {image : SimulationImage (family (Role Kept))} {SPRAY T
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
     (filled : ∀ {x s}, reached x s → Filled sentBits image x)
     (lone : OneSender net) (timers : EmptyTimers net) (sized : ∀ t, Edges.Fits net t → fits t)
-    (run : InRun (d.only fun _ _ a => ¬FalconTimed image fix.loaded a) image (reads SPRAY net fits payloads) course fix .HostPacingTimer (SwiftPacing image fix.loaded fix.timed) reached)
-    (buf : TimerBuffer (d.only fun _ _ a => ¬FalconTimed image fix.loaded a) (view (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)))
+    (run : InRun e image (reads SPRAY net fits payloads) course fix .HostPacingTimer (SwiftPacing image fix.loaded fix.timed) reached)
+    (buf : TimerBuffer e (view (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (SwitchArm.Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (SwiftPacing image fix.loaded fix.timed) fix.marks .HostPacingTimer := by
@@ -61,7 +63,7 @@ theorem swift_pacing_arm {image : SimulationImage (family (Role Kept))} {SPRAY T
     refine queue_pair_ticks owned ids oracle distinct steady (fun {x _ _ n a _ _} there live due real host ran => ?_) listed
       (run.only fun _ _ on call => .inl ⟨on, call⟩) (buf.only _) held rest'
     obtain ⟨⟨ticks, u, loaded, kind⟩, ran⟩ := Driver.only_ran ran
-    obtain ⟨outside, ran⟩ := Driver.only_ran ran
+    obtain ⟨outside, _, ran⟩ := outer ran
     obtain ⟨u', e, loaded', stored, eq, _⟩ := token there ticks
     obtain rfl := Option.some.inj (loaded.symm.trans loaded')
     rw [← eq] at kind
@@ -78,16 +80,18 @@ theorem swift_pacing_arm {image : SimulationImage (family (Role Kept))} {SPRAY T
       exact ⟨blank, e, empty, stored, by rcases kind with kind | ⟨_, kind⟩ <;> simp [kind, kindOf],
         ordinary, (paced real stored ran).1 (kind.imp_right And.right)⟩
   -- A token without a queue pair is that of a drain timer.
-  have drains : ∀ {x s} {a : Raw}, reached x s → ¬Paired image fix.loaded a → ¬FalconTimed image fix.loaded a → Ticks image a → DrainTimed x a := by
-    intro x s a there off outside ticks
+  have drains : ∀ {x s} {a : Raw}, reached x s → ¬Paired image fix.loaded a → ¬FalconTimed image fix.loaded a →
+      ¬TimedBy image fix.loaded .TcpPacingTimer a → Ticks image a → DrainTimed x a := by
+    intro x s a there off outside other ticks
     obtain ⟨u, e, loaded, stored, eq, kind⟩ := token there ticks
-    rcases kind with kind | kind | kind | kind | kind
+    rcases kind with kind | kind | kind | kind | kind | kind
     · exact absurd ⟨ticks, u, loaded, .inl kind⟩ off
     · exact ⟨e, stored, eq ▸ kind⟩
     · exact absurd ⟨ticks, u, loaded, .inr kind⟩ off
     · exact False.elim <| outside (.inl ⟨ticks, u, loaded, kind⟩)
     · exact False.elim <| outside (.inr ⟨ticks, u, loaded, kind⟩)
-  let d' := (d.only fun _ _ a => ¬FalconTimed image fix.loaded a).only fun _ _ a => ¬Paired image fix.loaded a
+    · exact False.elim <| other ⟨ticks, u, loaded, kind⟩
+  let d' := e.only fun _ _ a => ¬Paired image fix.loaded a
   let buf' := buf.only fun _ _ a => ¬Paired image fix.loaded a
   have run' : InRun d' image (reads SPRAY net fits payloads) course fix .HostPacingTimer (Queues image (SwiftPaces image fix.timed)) reached :=
     run.only fun _ _ off call => .inr ⟨off, call⟩
@@ -99,9 +103,9 @@ theorem swift_pacing_arm {image : SimulationImage (family (Role Kept))} {SPRAY T
       steady staffed ways starts filled lone timers sized (run'.only fun _ _ _ => Queues.widen Paces.swift) (buf'.only _) held rest'))
         fun _ _ _ _ => Queues.widen Paces.swift
     · obtain ⟨is, ran⟩ := Driver.only_ran ran
-      exact Into.commonly enters Into.pacing is (Driver.only_ran (Driver.only_ran ran).2).2
+      exact Into.commonly enters Into.pacing is (outer (Driver.only_ran ran).2).2.2
     · obtain ⟨is, ran⟩ := Driver.only_ran ran
-      obtain ⟨e, stored, kind⟩ := drains there (Driver.only_ran ran).1 (Driver.only_ran (Driver.only_ran ran).2).1 ticks
+      obtain ⟨e, stored, kind⟩ := drains there (Driver.only_ran ran).1 (outer (Driver.only_ran ran).2).1 (outer (Driver.only_ran ran).2).2.1 ticks
       have hostly : n.kind = .Host := hosted_by host.symm
       cases is with
       | switch here => rw [here] at hostly; cases hostly
@@ -121,7 +125,7 @@ theorem swift_pacing_arm {image : SimulationImage (family (Role Kept))} {SPRAY T
         ⟨a.payload.val, e.descriptor.flow.val, e.descriptor.size_bytes.val, kindOf e.descriptor.kind⟩ :=
       listed.packet (t := factsOf e.descriptor) (run.known there a.payload.val _ (identity_whole stored (by rw [kind]; decide)))
     obtain ⟨h', b, fit, turn, does, renewed⟩ := drain_step real owner stateAt stored named kind
-      (Into.swift_drain enters (hosted_by (Prod.mk.inj called.role).1) kindA real.store stored kind (Driver.only_ran (Driver.only_ran ran).2).2)
+      (Into.swift_drain enters (hosted_by (Prod.mk.inj called.role).1) kindA real.store stored kind (outer (Driver.only_ran ran).2).2.2)
     exact ⟨_, h', none, b, none, false, none, rfl, fit, turn.stays, nofun, ⟨none, b, none, does, rfl⟩, renewed⟩
   intro x shown before n h a old children slot eq sync wf live mem owner role call read ran
   subst eq
@@ -136,7 +140,7 @@ theorem swift_pacing_arm {image : SimulationImage (family (Role Kept))} {SPRAY T
   refine .inl (.timer kindA ⟨real.store, ?_⟩)
   have ticks : (project fix.marks a).kind = .pacingTimer := congrArg EventProof.kind kindA
   rcases (run.begins there _ live.1).timer ticks with token | later
-  · exact absurd (drains there (Driver.only_ran ran).1 (Driver.only_ran (Driver.only_ran ran).2).1 token) drain
+  · exact absurd (drains there (Driver.only_ran ran).1 (outer (Driver.only_ran ran).2).1 (outer (Driver.only_ran ran).2).2.1 token) drain
   · obtain ⟨u, now, _, kind⟩ := run.carried there _ live.1 ⟨ticks, later⟩
     obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp now
     split at is <;> cases is

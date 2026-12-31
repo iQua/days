@@ -55,13 +55,14 @@ theorem Item.owned (B : Basis run) (clean : Clean run.net input) (item : Item ru
   · rw [eq, timerTokenOwned, decide_eq_true_eq]
     intro present
     rcases tcp with ⟨missing, _⟩ | ⟨_, data⟩
-    · rw [B.attempts, B.segments] at present
+    · rw [B.segments] at present
       obtain ⟨wire, sent⟩ := clean missing
       rcases present with first | now | listed | active
       · exact absurd first (B.absent missing).1
       · exact absurd now wire
       · exact absurd listed sent
-      · cases active
+      · obtain ⟨n, found⟩ := Option.isSome_iff_exists.mp active
+        exact absurd missing (B.attempts found)
     · exact data
   · rw [eq, timerTokenOwned, decide_eq_true_eq]
     exact ⟨pin.pinned, pin.named, pin.kind⟩

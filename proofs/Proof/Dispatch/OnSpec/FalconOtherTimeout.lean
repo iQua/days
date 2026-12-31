@@ -1,3 +1,5 @@
+import Proof.Dispatch.OnSpec.AttemptBbr
+import Proof.Dispatch.OnSpec.BbrDeparture
 import Proof.Dispatch.OnSpec.FalconBeside
 
 /-! # A timeout of another sender at a host with Falcon -/
@@ -12,7 +14,7 @@ open FalconProof (senderAt receiverAt endsOf)
 variable {g g' g'' : image.FlowGeneratorState} {h : image.FalconHandle}
   {gs hs js : List image.FlowGeneratorState} {stages stages' stages'' : Records}
   {q q' q'' : List Seen} {ps : List image.PacketDescriptor}
-  {s s' : image.HostState} {d : image.PacketDescriptor} {i : Nat} {now : U64}
+  {s s' : image.HostState} {d : image.PacketDescriptor} {i : Nat} {now now' : U64}
   {net : image.SimulationImage} {a : Raw} {slot : Nat} {input : RoleState Rows .host}
   {plan : Plan HostArm.Kept} {res : TransitionResult Rows .host} {timer : Option ArmedTimer}
   {mark : Bool} {seq : U64} {content : Sent} {carried : Carried}
@@ -36,13 +38,43 @@ private theorem inserted {packet : image.PacketDescriptor} (flow : packet.flow =
   ⟨some now.val, { packet with ecn_marked := false },
     (List.perm_insertIdx _ _ (spot_le packet now q)).mem_iff.mpr (.head _), rfl, flow, kind⟩
 
+/-- **A step of a sender with BBR** changes no pair, and each attempt that the sender claims is an old one or has its packet in the queue. -/
+theorem paced (now : Occurs net input.privateState.rest) {src : scalar.tcp.Source} {host next after : image.HostState} {pos : Usize}
+    {r o : BbrProof.Host.Rows} {old live n completed} {step : scalar.host.bbr.Step} {out : List sack.Segment} {time : U64} {l : List Nat}
+    (W : BbrCall.Went src host pos r old live n completed step next o out)
+    (boards : scores host.tcp_receivers = scores input.privateState.rest.state.tcp_receivers)
+    (at' : input.privateState.rest.state.generators.val[pos.val]? = some r.gen)
+    (gens : after.generators = input.privateState.rest.state.generators.set pos o.gen)
+    (stages : after.stages = input.privateState.rest.state.stages) (ends : after.swift_receivers = input.privateState.rest.state.swift_receivers) :
+    Apart now' input.privateState.rest.state after q (HostArm.line time (l, q) step.plan.packets.val).2 := by
+  have mem := List.mem_of_getElem? at'
+  have agreed := now.agreed
+  rw [← boards] at agreed
+  have steady := BbrCall.steady_at agreed W.rows mem
+  have T := ((TcpCounts.counted_tcp W.rows.kind).mp (now.counted _ mem)).1
+  refine Apart.set at' (tcp_other W.kind) (Attempts.went_bbr W T fun some' is => some' (steady.first is)) ?_ stages
+    (congrArg FalconProof.endsOf ends) (.line fun d mem => ?_)
+  · rw [gens]; exact alloc.vec.Vec.set_val_eq ..
+  · obtain ⟨_, ⟨_, kind⟩, _⟩ := W.each mem
+    rw [kind]; rfl
+
+/-- A departure event of a sender with BBR. -/
+theorem departure {flow : event.FlowId} {req} (now : Occurs net input.privateState.rest) (does : TcpTimeout.Turns flow .Tick input a plan req) :
+    Ordinary input a plan := by
+  obtain ⟨_, _, _, _, _, _, T, _, _, _, rfl⟩ := does
+  obtain ⟨_, _, _, W, at', gens⟩ := T.went now
+  exact ⟨paced now W rfl at' gens (by rw [W.left.frame]; rfl) (by rw [W.left.frame]; rfl), rfl⟩
+
 theorem tcp_timeout (now : Occurs net input.privateState.rest) (one : OneSender net)
     (does : TcpTimeout.Timeouts input a plan) : Ordinary input a plan := by
   have good : ∀ g ∈ input.privateState.rest.state.generators.val, ∀ s, g.kind = .Tcp s → TcpProof.Host.Valid s :=
     fun g mem s kind => ((TcpCounts.counted_tcp kind).mp (now.counted g mem)).1.valid
   cases does with
   | stale => exact ⟨.same rfl rfl rfl (.refl _), rfl⟩
-  | @repairs flow i position nodes step next packet ready R _ =>
+  | paced R =>
+    obtain ⟨_, _, _, W, at', gens⟩ := R.went now
+    exact ⟨paced now W rfl at' gens (by rw [W.left.frame]; rfl) (by rw [W.left.frame]; rfl), rfl⟩
+  | @repairs flow i position nodes step next packet ready _ R _ =>
     obtain ⟨g, g', s, m, s', z, p, L⟩ := TcpTimeout.lapsed
       (fun g s at' kind => (good g (List.mem_of_getElem? at') s kind).control) R.steps
     have own := now.named R.index R.finds L.sender

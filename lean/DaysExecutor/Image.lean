@@ -329,8 +329,8 @@ structure SimulationImage (State : StateFamily) where
   armedTimers : (node : NodeDescriptor) → RoleState State node.kind →
     List (FlowId × ArmedTimer) := fun _ _ => []
   /-- `tcpSegments` and `tcpAttempt` determine which TCP packets a result lists at a cut
-  (`gatherResidents`); `WireWitness.lean` fills them in, and the proofs about the shipped Rust
-  leave them at their defaults. This field has the host's normalized unacknowledged segments. Their
+  (`gatherResidents`); `WireWitness.lean` fills them in. In the proofs about the shipped Rust
+  `tcpAttempt` holds the packets of senders with BBR. This field has the host's normalized unacknowledged segments. Their
   size may reflect a partial ACK, unlike the wire attempt (`record` and `acknowledge` in
   `executor/src/tcp_ledger.rs`). -/
   tcpSegments : (node : NodeDescriptor) → RoleState State node.kind →

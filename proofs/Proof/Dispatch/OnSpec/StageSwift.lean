@@ -21,6 +21,9 @@ theorem swift_sent_on {n : NodeDescriptor} {input : RoleState Rows n.kind} {res 
   | HostTxReady => exact .wakes stamped_writes call
   | HostPacingTimer =>
     rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · obtain ⟨_, _, ⟨_, _, _, _, _, _, _, call⟩, rfl, _⟩ := call
+      exact .joins call.joins (by rw [call.result, call.wires]; rfl)
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
     · rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
       · exact .alarms call
       · exact .joins call.joins (by rw [call.result, call.wires]; rfl)
@@ -97,6 +100,9 @@ theorem Adds.swift_step (sources : FalconSources r.net) (now : OccursAt r.net sl
     · rw [call.result]; exact .expires now awake.tcps tame call.does
   | HostPacingTimer =>
     rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · obtain ⟨_, _, _, _, does, follows⟩ := bbr_departs call
+      rw [follows.rest, follows.waiting]; exact .departs now awake.tcps tame does
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
     · rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
       · exact .falcon_alarm tame call
       · rw [call.result]; exact .falcon_ack now one sources waiting tame call.does
@@ -130,6 +136,9 @@ theorem swift_at_switch {input : RoleState Rows .switch} {res : TransitionResult
     · exact absurd call.host (by simp)
   | HostPacingTimer =>
     rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · obtain ⟨_, _, ⟨_, _, _, _, _, _, _, call⟩, _⟩ := call
+      exact absurd call.host (by simp)
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
     · rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
       · exact absurd call.2.2.2.2.1 (by simp)
       · exact absurd call.host (by simp)
@@ -152,6 +161,9 @@ theorem swift_owned {n : NodeDescriptor} {input : RoleState Rows n.kind} {res : 
     · exact owner
     · exact call.owner
   | HostPacingTimer =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · obtain ⟨_, _, ⟨_, _, _, _, _, _, _, call⟩, _⟩ := call
+      exact call.owner
     rcases call with ⟨_, call⟩ | ⟨_, call⟩
     · rcases call with ⟨_, _, owner, _⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
       · exact owner

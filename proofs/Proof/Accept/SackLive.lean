@@ -86,13 +86,13 @@ private def Ascends (previous : Option U64) (l : List (event.PayloadId × image.
 private theorem take_run {node : event.NodeId} {bit : Bool} {l : List (event.PayloadId × image.SackReply)}
     {previous : Option U64} {live live' : Live}
     (run : validate.sack.take_loop ⟨l⟩ node live bit previous = ok (true, live')) :
-    Keeps live live' ∧ (∀ e ∈ l, Present live' e.1.val bit) ∧ (bit = true → Ascends previous l) := by
+    Keeps live live' ∧ (∀ e ∈ l, Present live' e.1.val bit) ∧ Ascends previous l := by
   induction l generalizing live previous with
   | nil =>
     rw [validate.sack.take_loop] at run
     simp only [alloc.collections.btree.map.Range.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.next, bind_ok, List.head?_nil] at run
     cases same run
-    exact ⟨fun _ _ h => h, by simp, fun _ => ⟨by simp, .nil⟩⟩
+    exact ⟨fun _ _ h => h, by simp, by simp, .nil⟩
   | cons e l ih =>
     rw [validate.sack.take_loop] at run
     simp only [alloc.collections.btree.map.Range.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.next,
@@ -102,8 +102,8 @@ private theorem take_run {node : event.NodeId} {bit : Bool} {l : List (event.Pay
           event.PayloadId.Insts.CoreCmpOrd live e.1 (node, e.2) = ok (o, mid))
         (rest : (if core.option.Option.is_some o then ok (false, mid)
           else validate.sack.take_loop ⟨l⟩ node mid bit next) = ok (true, live'))
-        (order : bit = true → next = some e.1 ∧ ∀ p ∈ previous, p.val < e.1.val) :
-        Keeps live live' ∧ (∀ a ∈ e :: l, Present live' a.1.val bit) ∧ (bit = true → Ascends previous (e :: l)) := by
+        (order : next = some e.1 ∧ ∀ p ∈ previous, p.val < e.1.val) :
+        Keeps live live' ∧ (∀ a ∈ e :: l, Present live' a.1.val bit) ∧ Ascends previous (e :: l) := by
       split at rest
       · simp at rest
       rename_i fresh
@@ -114,53 +114,64 @@ private theorem take_run {node : event.NodeId} {bit : Bool} {l : List (event.Pay
         rcases List.mem_cons.mp mem with rfl | mem
         · exact after _ _ here
         · exact all a mem
-      · intro on
-        obtain ⟨rfl, above⟩ := order on
-        obtain ⟨higher, sorted⟩ := asc on
+      · obtain ⟨rfl, above⟩ := order
+        obtain ⟨higher, sorted⟩ := asc
         have first := higher e.1 rfl
         refine ⟨fun p mp x mx => ?_, List.pairwise_cons.mpr ⟨first, sorted⟩⟩
         rcases List.mem_cons.mp mx with rfl | mx
         · exact above p mp
         · exact (above p mp).trans (first x mx)
+    -- The comparison with the key before, and the rest of the loop.
+    have tail (check : bit = true → e.2.is_bitmap = ok true)
+        (run : (do
+          let (rows2, id1, b) ← match previous with
+            | none => ok ((⟨l⟩ : alloc.collections.btree.map.Range event.PayloadId image.SackReply), e.1, false)
+            | some last => do
+              let b1 ← if last ≥ e.1 then ok true else ok false
+              ok (⟨l⟩, e.1, b1)
+          if b then ok (false, live)
+          else do
+            let (o, mid) ← alloc.collections.btree.map.BTreeMap.insert alloc.alloc.Global.Insts.CoreAllocAllocatorClone
+              event.PayloadId.Insts.CoreCmpOrd live id1 (node, e.2)
+            if core.option.Option.is_some o then ok (false, mid)
+            else validate.sack.take_loop rows2 node mid bit (some id1)) = ok (true, live')) :
+        Keeps live live' ∧ (∀ a ∈ e :: l, Present live' a.1.val bit) ∧ Ascends previous (e :: l) := by
+      cases previous with
+      | none =>
+        simp only [bind_ok, uncurry, Bool.false_eq_true, ↓reduceIte] at run
+        obtain ⟨⟨o, mid⟩, insert, run⟩ := bound run
+        exact step check insert run ⟨rfl, by simp⟩
+      | some p =>
+        by_cases bad : p ≥ e.1
+        · simp [bad] at run
+        simp only [bad, bind_ok, uncurry, Bool.false_eq_true, ↓reduceIte] at run
+        obtain ⟨⟨o, mid⟩, insert, run⟩ := bound run
+        refine step check insert run ⟨rfl, ?_⟩
+        intro q eq
+        cases eq
+        exact (UScalar.lt_equiv _ _).mp (lt_of_not_ge bad)
     cases bit with
     | true =>
       simp only [ite_true] at run
       obtain ⟨b, check, run⟩ := bound run
       cases b with
       | false => simp at run
-      | true =>
-        cases previous with
-        | none =>
-          simp only [ite_true, bind_ok] at run
-          obtain ⟨⟨o, mid⟩, insert, run⟩ := bound run
-          exact step (fun _ => check) insert run (fun _ => ⟨rfl, by simp⟩)
-        | some p =>
-          by_cases bad : p ≥ e.1
-          · simp [bad] at run
-          simp only [ite_true, bad, ite_false, bind_ok] at run
-          obtain ⟨⟨o, mid⟩, insert, run⟩ := bound run
-          refine step (fun _ => check) insert run fun _ => ⟨rfl, ?_⟩
-          intro q eq
-          cases eq
-          exact (UScalar.lt_equiv _ _).mp (lt_of_not_ge bad)
-    | false =>
-      simp only [Bool.false_eq_true, ite_false] at run
-      obtain ⟨⟨o, mid⟩, insert, run⟩ := bound run
-      exact step nofun insert run nofun
+      | true => exact tail (fun _ => check) run
+    | false => exact tail nofun run
 
 theorem taken {node : event.NodeId} {bit : Bool} {table : ReplyTable} {live live' : Live}
     (take : validate.sack.take table node live bit = ok (true, live')) :
     Keeps live live' ∧ (∀ j, Has table j → Present live' j bit) ∧
-      (bit = true → table.entries.Pairwise (·.1.val < ·.1.val)) := by
+      table.entries.Pairwise (·.1.val < ·.1.val) := by
   unfold validate.sack.take alloc.collections.btree.map.BTreeMap.range at take
   simp only [core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.start_bound,
     core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.end_bound, bind_ok, all_from_zero] at take
   obtain ⟨keeps, all, sorted⟩ := take_run take
-  exact ⟨keeps, fun j ⟨e, mem, eq⟩ => eq ▸ all e mem, fun bit => (sorted bit).2⟩
+  exact ⟨keeps, fun j ⟨e, mem, eq⟩ => eq ▸ all e mem, sorted.2⟩
 
 theorem add_run {rows : Option ReplyTable} {node : event.NodeId} {live live' : Live}
     (run : validate.sack.add rows node live = ok (.Ok (), live')) :
-    Keeps live live' ∧ ∀ table, rows = some table → ∀ j, Has table j → Present live' j false := by
+    Keeps live live' ∧ ∀ table, rows = some table → (∀ j, Has table j → Present live' j false) ∧ table.entries.Pairwise (·.1.val < ·.1.val) := by
   unfold validate.sack.add at run
   cases rows with
   | none =>
@@ -178,7 +189,7 @@ theorem add_run {rows : Option ReplyTable} {node : event.NodeId} {live live' : L
       rw [uncurry] at run
       simp only [↓reduceIte] at run
       cases same run
-      obtain ⟨keeps, all, _⟩ := taken take
+      obtain ⟨keeps, all⟩ := taken take
       refine ⟨keeps, fun t is => ?_⟩
       cases Option.some.inj is
       exact all

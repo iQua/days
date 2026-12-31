@@ -23,7 +23,7 @@ links_premise
 /-- The SACK pass also checks Falcon bitmap tables. None have a live row initially. -/
 theorem sacked : Sacked compiled where
   options := ⟨Unit, Unit, answers _ _ (.Ok ()), answers _ _ (.Ok ()), (), (),
-    ⟨by look [Options.AckSize], Unit, answers _ _ (.Ok ()), (),
+    ⟨Unit, answers _ _ (.Ok ()), (),
       ⟨[5#u64, 8#u64, 10#u64]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩,
       by compute [alloc.collections.btree.set.BTreeSet.remove, Entries.remove, Entries.others, alloc.collections.btree.set.BTreeSet.units],
       by compute [answers, alloc.collections.btree.map.BTreeMap.is_empty]⟩⟩

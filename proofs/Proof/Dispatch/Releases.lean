@@ -37,7 +37,9 @@ structure Keeps' (sel : Option roce_selective.HostSelectiveRoceState) (b c : Boa
   counted : (∀ g ∈ b.senders.val, Counted sel g) → ∀ g ∈ c.senders.val, Counted sel g
   fixed : c.senders.val.map fixedOf = b.senders.val.map fixedOf
   planned : HostArm.planned c.stages.val = HostArm.planned b.stages.val
-  unreleased : Unreleased b.senders.val b.stages.val → Unreleased c.senders.val c.stages.val
+  /-- The senders with BBR and their departure events stay. -/
+  tickers : tickersOf c.port.boards = tickersOf b.port.boards
+  unreleased : Unreleased b.port.boards b.senders.val b.stages.val → Unreleased c.port.boards c.senders.val c.stages.val
   table : c.index.generators_by_flow = b.index.generators_by_flow
   indexed : ∀ joins, StageIndexed joins b.senders.val.length b.stages.val b.index →
     StageIndexed joins c.senders.val.length c.stages.val c.index
@@ -46,7 +48,7 @@ structure Keeps' (sel : Option roce_selective.HostSelectiveRoceState) (b c : Boa
   stands : c.senders.val.map standing = b.senders.val.map standing
 
 theorem Keeps'.refl {sel} (b : Board) : Keeps' sel b b :=
-  ⟨fun _ g at' idle => ⟨g, at', rfl, idle⟩, id, rfl, rfl, id, rfl, fun _ => id, rfl, rfl⟩
+  ⟨fun _ g at' idle => ⟨g, at', rfl, idle⟩, id, rfl, rfl, rfl, id, rfl, fun _ => id, rfl, rfl⟩
 
 theorem Keeps'.trans {sel} {b c d : Board} (one : Keeps' sel b c) (two : Keeps' sel c d) : Keeps' sel b d where
   rests i g at' idle := by
@@ -56,25 +58,27 @@ theorem Keeps'.trans {sel} {b c d : Board} (one : Keeps' sel b c) (two : Keeps' 
   counted := two.counted ∘ one.counted
   fixed := two.fixed.trans one.fixed
   planned := two.planned.trans one.planned
+  tickers := two.tickers.trans one.tickers
   unreleased := two.unreleased ∘ one.unreleased
   table := two.table.trans one.table
   indexed joins := two.indexed joins ∘ one.indexed joins
   heard := two.heard.trans one.heard
   stands := two.stands.trans one.stands
 
-/-- The counter, the causes and the sending side of the host are no part of this. -/
-theorem Keeps'.alike {sel} {b c b' c' : Board} (one : Keeps' sel b c) (old : b'.senders = b.senders ∧ b'.stages = b.stages ∧ b'.index = b.index)
-    (new : c'.senders = c.senders ∧ c'.stages = c.stages ∧ c'.index = c.index) : Keeps' sel b' c' := by
-  obtain ⟨rests, counted, fixed, planned, unreleased, table, indexed, heard, stands⟩ := one
-  obtain ⟨a1, a2, a3⟩ := old
-  obtain ⟨b1, b2, b3⟩ := new
+/-- The counter, the causes and, but for the senders with BBR, the sending side of the host are no part of this. -/
+theorem Keeps'.alike {sel} {b c b' c' : Board} (one : Keeps' sel b c)
+    (old : b'.senders = b.senders ∧ b'.stages = b.stages ∧ b'.index = b.index ∧ tickersOf b'.port.boards = tickersOf b.port.boards)
+    (new : c'.senders = c.senders ∧ c'.stages = c.stages ∧ c'.index = c.index ∧ tickersOf c'.port.boards = tickersOf c.port.boards) : Keeps' sel b' c' := by
+  obtain ⟨rests, counted, fixed, planned, tickers, unreleased, table, indexed, heard, stands⟩ := one
+  obtain ⟨a1, a2, a3, a4⟩ := old
+  obtain ⟨b1, b2, b3, b4⟩ := new
   exact ⟨by rw [a1, b1]; exact rests, by rw [a1, b1]; exact counted, by rw [a1, b1]; exact fixed, by rw [a2, b2]; exact planned,
-    by rw [a1, b1, a2, b2]; exact unreleased, by rw [a3, b3]; exact table, by rw [a1, b1, a2, b2, a3, b3]; exact indexed,
-    by rw [a3, b3]; exact heard, by rw [a1, b1]; exact stands⟩
+    b4.trans (tickers.trans a4.symm), fun was => by rw [b1, b2]; exact (unreleased (by rw [a1, a2] at was; exact was.tickers a4.symm)).tickers b4,
+    by rw [a3, b3]; exact table, by rw [a1, b1, a2, b2, a3, b3]; exact indexed, by rw [a3, b3]; exact heard, by rw [a1, b1]; exact stands⟩
 
-theorem Keeps'.port {sel} {b c : Board} (one : Keeps' sel b c) (p q : TcpBurst.Port) :
-    Keeps' sel { b with port := p } { c with port := q } :=
-  one.alike ⟨rfl, rfl, rfl⟩ ⟨rfl, rfl, rfl⟩
+theorem Keeps'.port {sel} {b c : Board} (one : Keeps' sel b c) (p q : TcpBurst.Port) (old : tickersOf p.boards = tickersOf b.port.boards)
+    (new : tickersOf q.boards = tickersOf c.port.boards) : Keeps' sel { b with port := p } { c with port := q } :=
+  one.alike ⟨rfl, rfl, rfl, old⟩ ⟨rfl, rfl, rfl, new⟩
 
 /-- A sender with the same armed timer, at its place. -/
 theorem armed_set {sel} {l : List image.FlowGeneratorState} {i : Nat} {g g' : image.FlowGeneratorState} (at' : l[i]? = some g)
@@ -218,8 +222,8 @@ theorem refresh_heard {i i' : stage_index.HostStageIndex} {position : Usize} {st
 
 /-- **What the start of a sender made**: nothing, one new packet with its timer, the first
     pacing tick of a queue pair, or the first window of a TCP sender. The timer of a window is due later and
-    carries the id of a segment of the window. -/
-inductive Begins (net : image.SimulationImage) (node : event.NodeId) (flow : event.FlowId) (now : U64) (g : image.FlowGeneratorState) (seq : U64) (m : Begun) : Prop
+    carries the id of a segment of the window. `T` are the senders with BBR and the packets of their departure events. -/
+inductive Begins (T : List (event.FlowId × event.PayloadId)) (net : image.SimulationImage) (node : event.NodeId) (flow : event.FlowId) (now : U64) (g : image.FlowGeneratorState) (seq : U64) (m : Begun) : Prop
   | nothing (child : m.child = none) (next : m.next = seq) (bare : m.burst = [] ∧ m.rings = [] ∧ m.armed = [] := by exact ⟨rfl, rfl, rfl⟩)
   | packet {p : image.PacketDescriptor} {count : U64} (child : m.child = some (some p, ⟨node, .PacingTimer, p.id, m.sender.next_emission.departure_time_ns⟩))
     (nodes : ControlFrame.nodes net = some count) (id : event.PayloadId.from_node_sequence node count seq = ok (some p.id))
@@ -227,12 +231,12 @@ inductive Begins (net : image.SimulationImage) (node : event.NodeId) (flow : eve
     (bare : m.burst = [] ∧ m.rings = [] ∧ m.armed = [] := by exact ⟨rfl, rfl, rfl⟩)
   | pace {token time : U64} (child : m.child = some (none, ⟨node, .PacingTimer, token, time⟩)) (own : tokenIn (fixedOf g) = some token)
     (next : m.next = seq) (bare : m.burst = [] ∧ m.rings = [] ∧ m.armed = [] := by exact ⟨rfl, rfl, rfl⟩)
-  | window {t : image.TcpGenerator} {timer : Option image.TcpTimerState} {ready : Option event.PayloadId} (kind : g.kind = .Tcp t)
-    (made : m = windowOf node flow now m.sender m.next m.burst timer ready) (next : m.next.val = seq.val + m.burst.length)
+  | window {t : image.TcpGenerator} {timer : Option image.TcpTimerState} {ready : Option event.PayloadId} {tick : Option (event.PayloadId × U64)}
+    (kind : g.kind = .Tcp t) (made : m = windowOf node flow now m.sender m.next m.burst timer ready tick) (next : m.next.val = seq.val + m.burst.length)
     (numbered : ∀ q ∈ m.burst, q.id.val % net.nodes.val.length = node.val ∧ seq.val ≤ q.id.val / net.nodes.val.length ∧
       q.id.val / net.nodes.val.length < m.next.val ∧ q.flow = flow ∧ (∃ h, q.kind = .TcpData h) ∧ q.ecn_marked = false)
     (inside : ∀ q ∈ m.burst, TcpLedger.Inside t.total_bytes q)
-    (due : ∀ e, timer = some e → now.val < e.deadline_ns.val ∧ ∃ q ∈ m.burst, q.id = e.attempt)
+    (due : ∀ e, timer = some e → now.val < e.deadline_ns.val ∧ ∃ q ∈ m.burst, q.id = e.attempt) (ticks : ∀ k ∈ tick, (flow, k.1) ∈ T)
 
 private theorem result_some {α : Type} {m : Result α} {a : α} (h : ControlFrame.result m = some a) : m = ok a := by
   cases m <;> simp_all [ControlFrame.result]
@@ -262,11 +266,13 @@ private theorem paced_kept {sel} {g g' : image.FlowGeneratorState}
     simp only [Counted, is, is', bytes] at old ⊢
     exact old.imp (busy on) (And.imp id (And.imp id (And.imp id fun _ waits => absurd waits (armed_free (.inr ⟨_, is', rfl⟩)))))
 
+variable {T : List (event.FlowId × event.PayloadId)}
+
 /-- **The start of a sender that waited** keeps what the run says of it. -/
 theorem opened_kept {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
     {g : image.FlowGeneratorState} {stage : Option image.CollectiveStage} {seq : U64} {m : Begun}
     (run : opened net node flow now g stage seq = some m) :
-    fixedOf m.sender = fixedOf g ∧ armedOf sel m.sender = armedOf sel g ∧ (Counted sel g → Counted sel m.sender) ∧ Begins net node flow now g seq m := by
+    fixedOf m.sender = fixedOf g ∧ armedOf sel m.sender = armedOf sel g ∧ (Counted sel g → Counted sel m.sender) ∧ Begins T net node flow now g seq m := by
   unfold opened at run
   simp only [Option.bind_eq_bind] at run
   obtain ⟨opening, opens, run⟩ := Option.bind_eq_some_iff.mp run
@@ -416,30 +422,29 @@ theorem Arms.host {sel} {g g' : image.FlowGeneratorState} {armed : List (Nat × 
 theorem Starts.kept {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {sel}
     {g : image.FlowGeneratorState} {stage : Option image.CollectiveStage} {b : Board} {m : Begun} {port : TcpBurst.Port}
     (S : Starts net node flow now g stage b m port) (low : node.val < net.nodes.val.length) (mine : g.flow = flow) (counted : Counted sel g)
-    (unsent : ∀ t, g.kind = .Tcp t → t.next_sequence.val = 0 ∧ t.active_timer = none) :
-    fixedOf m.sender = fixedOf g ∧ Counted sel m.sender ∧ Arms sel g m.sender m.armed ∧ Begins net node flow now g b.next m := by
+    (agrees : Boarded [g] b.port.boards) (calm : Watched g) :
+    fixedOf m.sender = fixedOf g ∧ Counted sel m.sender ∧ Arms sel g m.sender m.armed ∧
+      Begins (tickersOf b.port.boards) net node flow now g b.next m ∧ tickersOf port.boards = tickersOf b.port.boards := by
   cases S with
-  | plain run _ =>
+  | plain run stays =>
     obtain ⟨fixed, armed, counts, made⟩ := opened_kept run
-    exact ⟨fixed, counts counted, .inl ⟨armed, (opened_bare run).2.2⟩, made⟩
-  | @window t timer ready kind B made =>
-    obtain ⟨zero, off⟩ := unsent t kind
-    obtain ⟨counts, fixed⟩ := B.kept counted
-    have flight : t.bytes_in_flight.val = 0 := by
-      have := ((TcpCounts.counted_tcp kind).mp counted).1.flight
-      omega
-    obtain ⟨_, _, _, names⟩ := B.names counted low kind ⟨fun some' => absurd flight some', fun e is => by rw [off] at is; cases is⟩
-    obtain ⟨t', kind', timed⟩ := B.timed counted kind
-    obtain ⟨next, numbered⟩ := B.minted counted low
-    refine ⟨fixed, counts, .inr ⟨by simp [armedOf, kind, off], ?_⟩, .window kind made next numbered (B.inside counted kind) fun e is => ?_⟩
+    exact ⟨fixed, counts counted, .inl ⟨armed, (opened_bare run).2.2⟩, made, by rw [stays]⟩
+  | @window t timer ready tick kind B made =>
+    obtain ⟨counts, fixed⟩ := B.kept mine counted agrees kind
+    obtain ⟨t', kind', timed⟩ := B.timed mine counted agrees kind
+    obtain ⟨next, numbered⟩ := B.minted mine counted agrees kind low
+    refine ⟨fixed, counts, ?_, .window kind made next numbered (B.inside mine counted agrees kind) (fun e is => ?_) (B.ticks mine counted agrees kind),
+      B.tickers mine counted agrees kind⟩
     · have own : m.sender.flow = flow := (congrArg Prod.fst fixed).trans mine
       rw [made]
-      rcases timed with ⟨none', same'⟩ | ⟨e, some', _, same', _⟩
-      · rw [none']; simp [windowOf, armedOf, kind', same', off]
-      · rw [some']; simp [windowOf, armedOf, kind', same', own]
-    · rcases timed with ⟨none', _⟩ | ⟨e', some', _, _, later⟩
+      rcases timed with ⟨none', same'⟩ | ⟨e, some', off, same', _⟩
+      · rw [none']; exact .inl ⟨by simp [windowOf, armedOf, kind, kind', same'], by simp [windowOf]⟩
+      · rw [some']; exact .inr ⟨by simp [armedOf, kind, off], by simp [windowOf, armedOf, kind', same', own]⟩
+    · rcases timed with ⟨none', _⟩ | ⟨e', some', off, _, later⟩
       · rw [none'] at is; cases is
       · obtain rfl := Option.some.inj (some'.symm.trans is)
+        have flight := calm t kind off
+        obtain ⟨_, _, _, names⟩ := B.names mine counted agrees low kind ⟨fun some' => absurd flight some', fun e is => by rw [off] at is; cases is⟩
         exact ⟨later, names flight _ is⟩
 
 /-- A stage that can start has all its inputs and has not started. -/
@@ -450,13 +455,17 @@ theorem releasable {stage : image.CollectiveStage} (full : stage_index.releasabl
   have full := same full
   simpa only [Option.any_some, StageSpec.member, Bool.and_eq_true, Bool.not_eq_true'] using full
 
+/-- **The senders of the tables `b` agree with their scoreboards.** -/
+def Board.Agrees (b : Board) : Prop := Boarded b.senders.val b.port.boards
+
 /-- **One release keeps** what the run says, and the sender that starts is the one of the ready stage. The new
     timers of the host are those of the start. -/
 theorem Opens.kept {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {m : Begun}
     (one : Opens net node now b c m) (sound : Sound b) (low : node.val < net.nodes.val.length)
-    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val) :
+    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.port.boards b.senders.val b.stages.val)
+    (agrees : b.Agrees) :
     Keeps' sel b c ∧ Sound c ∧ (armedIn sel c.senders.val).Perm (armedIn sel b.senders.val ++ m.armed) ∧
-      ∃ g ∈ b.senders.val, ¬Idle g ∧ Begins net node g.flow now g b.next m := by
+      ∃ g ∈ b.senders.val, ¬Idle g ∧ Begins (tickersOf b.port.boards) net node g.flow now g b.next m := by
   have viewed := fun joins => one.indexed (joins := joins)
   obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next, _⟩ := one
   obtain ⟨own, keyed⟩ := cause_taken sound.keyed take
@@ -474,14 +483,15 @@ theorem Opens.kept {net : image.SimulationImage} {node : event.NodeId} {now : U6
     obtain rfl : some stage = o := eq
     exact (releasable full).1
   have known := counted g (List.mem_of_getElem? at2)
-  obtain ⟨fixed, counts, arms, made⟩ := start.kept low flow known fun t kind =>
-    ⟨(unreleased _ _ _ _ at2 at' off kind).2, unreleased.unarmed at2 at' off kind known⟩
+  have member := List.mem_of_getElem? at2
+  obtain ⟨fixed, counts, arms, made, tickers⟩ := start.kept low flow known (BbrCall.lone_boarded agrees member) fun t kind =>
+    (unreleased _ _ _ _ at2 at' off kind).calm known t kind
   obtain ⟨inside, value⟩ := List.getElem?_eq_some_iff.mp at2
   obtain ⟨inside', value'⟩ := List.getElem?_eq_some_iff.mp at'
   have list : c.senders.val = b.senders.val.set position.val m.sender := by rw [senders, ← here]; simp
   have records : c.stages.val = b.stages.val.set position.val (some (started stage)) := by rw [stages]; simp
   have K : Keeps' sel b c := by
-    refine ⟨fun i h there idle => ?_, fun all h mem => ?_, ?_, ?_, fun old i h s t there there' off is => ?_, table, viewed, refresh_heard refresh,
+    refine ⟨fun i h there idle => ?_, fun all h mem => ?_, ?_, ?_, tickers, fun old => Unreleased.tickers (fun i h s t there there' off is => ?_) tickers, table, viewed, refresh_heard refresh,
       by rw [list]; exact set_view at2 _ (start.stands (ready_waits ready wait) fixed)⟩
     · by_cases eq : position.val = i
       · subst eq
@@ -567,12 +577,12 @@ def SendsIn (l : List image.FlowGeneratorState) (f : event.FlowId) : Prop := ∃
 
 /-- What the starts of `ms` made, in order, each with the next free number for a packet. Each sender that starts was
     not done, and its fixed part is the one of the host's sender. -/
-inductive AllBegin (net : image.SimulationImage) (node : event.NodeId) (now : U64) (senders : List image.FlowGeneratorState) :
+inductive AllBegin (T : List (event.FlowId × event.PayloadId)) (net : image.SimulationImage) (node : event.NodeId) (now : U64) (senders : List image.FlowGeneratorState) :
     U64 → List Begun → U64 → Prop
-  | nil {seq} : AllBegin net node now senders seq [] seq
+  | nil {seq} : AllBegin T net node now senders seq [] seq
   | cons {g seq m ms last} (flow : SendsIn senders g.flow) (own : ∀ t, tokenIn (fixedOf g) = some t → TokenIn senders t)
-    (live : ∃ g0 ∈ senders, fixedOf g0 = fixedOf g ∧ ¬Idle g0) (one : Begins net node g.flow now g seq m) (rest : AllBegin net node now senders m.next ms last) :
-    AllBegin net node now senders seq (m :: ms) last
+    (live : ∃ g0 ∈ senders, fixedOf g0 = fixedOf g ∧ ¬Idle g0) (one : Begins T net node g.flow now g seq m) (rest : AllBegin T net node now senders m.next ms last) :
+    AllBegin T net node now senders seq (m :: ms) last
 
 /-- Equal fixed parts, equal tokens. -/
 theorem tokens_fixed {l l' : List image.FlowGeneratorState} (fixed : l'.map fixedOf = l.map fixedOf) {t : event.PayloadId}
@@ -590,8 +600,8 @@ theorem sends_fixed {l l' : List image.FlowGeneratorState} (fixed : l'.map fixed
   exact ⟨g', List.mem_of_getElem? there, (congrArg Prod.fst same').symm.trans own⟩
 
 theorem AllBegin.earlier {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} (K : Keeps' sel b c)
-    {seq last : U64} {ms : List Begun} (h : AllBegin net node now c.senders.val seq ms last) :
-    AllBegin net node now b.senders.val seq ms last := by
+    {seq last : U64} {ms : List Begun} (h : AllBegin T net node now c.senders.val seq ms last) :
+    AllBegin T net node now b.senders.val seq ms last := by
   induction h with
   | nil => exact .nil
   | cons flow own live one _ ih =>
@@ -604,101 +614,11 @@ theorem AllBegin.earlier {net : image.SimulationImage} {node : event.NodeId} {no
     obtain rfl := Option.some.inj (at2.symm.trans (List.getElem?_eq_getElem inside))
     exact busy idle2
 
-/-- The packets of a start: the one of a timer, or a first window. -/
-def Begun.made (m : Begun) : List image.PacketDescriptor := m.packet.toList ++ m.burst
-
-/-- **All releases of one event keep** what the run says of the host, and make their packets with
-    consecutive numbers. The new timers of the host are those of the starts. -/
-theorem Openings.kept {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
-    (all : Openings net node now b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
-    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val) :
-    Keeps' sel b c ∧ Sound c ∧ AllBegin net node now b.senders.val b.next ms c.next ∧
-      (armedIn sel c.senders.val).Perm (armedIn sel b.senders.val ++ ms.flatMap Begun.armed) := by
-  induction all with
-  | done _ => exact ⟨.refl _, sound, .nil, by simp⟩
-  | more one _ ih =>
-    obtain ⟨K, sound1, timers, g, mem, busy, made⟩ := one.kept sound low counted unreleased
-    obtain ⟨K', sound2, rest, timers'⟩ := ih sound1 (K.counted counted) (K.unreleased unreleased)
-    refine ⟨K.trans K', sound2, .cons (g := g) ⟨g, mem, rfl⟩ (fun t own => ⟨g, mem, own⟩) ⟨g, mem, rfl, busy⟩ made ?_, ?_⟩
-    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, next, _⟩ := one
-      rw [← next]
-      exact rest.earlier K
-    · rw [List.flatMap_cons, ← List.append_assoc]
-      exact timers'.trans (timers.append_right _)
-
-/-- **The host issued the ids that its TCP senders hold**, for the tables `b` of the host. `nodes` is the number of LPs. -/
-def Board.Ids (nodes : Nat) (b : Board) : Prop := ∀ g ∈ b.senders.val, IdsIssued nodes b.next.val g
-
-theorem Begins.grows {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {g : image.FlowGeneratorState}
-    {seq : U64} {m : Begun} (B : Begins net node flow now g seq m) : seq.val ≤ m.next.val := by
-  cases B with
-  | nothing _ next => rw [next]
-  | packet _ _ _ next => omega
-  | pace _ _ next => rw [next]
-  | window _ _ next => omega
-
-/-- **One release keeps the ids of the TCP senders issued.** A TCP sender starts with ids of the host's counter. -/
-theorem Opens.issued {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {m : Begun}
-    (one : Opens net node now b c m) (sound : Sound b) (low : node.val < net.nodes.val.length)
-    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val)
-    (old : b.Ids net.nodes.val.length) : c.Ids net.nodes.val.length := by
-  have grows : b.next.val ≤ c.next.val := by
-    obtain ⟨_, _, _, _, _, _, begins⟩ := one.kept sound low counted unreleased
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, next, _⟩ := one
-    rw [next]; exact begins.grows
-  obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next, _⟩ := one
-  have flow : g.flow = cause.flow := by
-    have := first_position_of first
-    rw [refresh_table refresh] at this
-    exact sound.finds rfl this at2
-  have here : place.val = position.val := sound.sole at2 wait (flow.trans ((cause_taken sound.keyed take).1 _ rfl))
-  rw [here] at at2
-  obtain rfl := Option.some.inj (at2.symm.trans wait)
-  have waits := ready_waits ready wait
-  have mine := old g (List.mem_of_getElem? at2)
-  intro k mem
-  rw [senders, alloc.vec.Vec.set_val_eq] at mem
-  rcases List.mem_or_eq_of_mem_set mem with there | rfl
-  · exact (old k there).later grows
-  · rw [next] at grows ⊢
-    cases start with
-    | plain run _ =>
-      intro t is
-      obtain ⟨t', kind⟩ := tcp_fixed (opened_kept (sel := none) run).1 is
-      rw [opened_tcp kind] at run; cases run
-    | window kind B _ =>
-      have waiting := TcpIssued.unreserved (g := g) (by rw [waits]; simp)
-      cases B.plans with
-      | @sack nodes _ _ many steps =>
-        obtain ⟨_, _, _, _, S⟩ := TcpBurst.first_begun (counted g (List.mem_of_getElem? at2)) steps
-        have := S.issued (by change _ < nodes.val; rw [many]; exact low) (counted g (List.mem_of_getElem? at2))
-          (by change IdsIssued nodes.val _ _; rw [many]; exact mine)
-        change IdsIssued nodes.val _ _ at this
-        rw [many] at this; exact this
-      | @plain nodes plan _ many prepares =>
-      have := TcpIssued.planned (x := { node := node, nodes := nodes, flow := cause.flow, now := now }) (by change _ < nodes.val; rw [many]; exact low)
-        kind (TcpIssued.unreserved (by rw [waits]; simp)) grows (by change IdsIssued nodes.val _ _; rw [many]; exact mine) prepares
-      change IdsIssued nodes.val _ _ at this
-      rw [many] at this; exact this
-
-theorem Openings.issued {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
-    (all : Openings net node now b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
-    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val)
-    (old : b.Ids net.nodes.val.length) : c.Ids net.nodes.val.length := by
-  induction all with
-  | done _ => exact old
-  | more one _ ih =>
-    obtain ⟨K, sound1, _⟩ := one.kept sound low counted unreleased
-    exact ih sound1 (K.counted counted) (K.unreleased unreleased) (one.issued sound low counted unreleased old)
-
-/-- **The senders of the tables `b` agree with their scoreboards.** -/
-def Board.Agrees (b : Board) : Prop := Boarded b.senders.val b.port.boards
-
 open OnSpec.Sack in
 /-- **One release keeps the agreement.** The first window of a SACK sender is a step of the specification. -/
 theorem Opens.agreed {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {m : Begun}
     (one : Opens net node now b c m) (sound : Sound b)
-    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val)
+    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.port.boards b.senders.val b.stages.val)
     (old : b.Agrees) : c.Agrees := by
   obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next, _⟩ := one
   have flow : g.flow = cause.flow := by
@@ -720,50 +640,151 @@ theorem Opens.agreed {net : image.SimulationImage} {node : event.NodeId} {now : 
   cases start with
   | plain run stays =>
     rw [stays]
-    exact old.write at1 (opened_kept (sel := none) run).1 fun t kind => by rw [opened_tcp kind] at run; cases run
+    exact old.write at1 (opened_kept (T := []) (sel := none) run).1 fun t kind => by rw [opened_tcp kind] at run; cases run
   | window kind B _ =>
-    have fixed := (B.kept known).2
+    have mine := BbrCall.lone_boarded old (List.mem_of_getElem? at2)
+    have fixed := (B.kept flow known mine kind).2
     cases B.plans with
-    | plain none' _ _ _ _ _ keeps =>
+    | paced _ _ steps =>
+      obtain ⟨_, _, _, rfl, rfl, new, _, W, _⟩ := TcpBurst.first_went kind flow known mine steps
+      rw [← new] at W ⊢
+      have := BbrCall.boarded (l := b.senders.val) (by simpa [TcpTimeout.lone] using old) W at1 fun j k at3 same' => sound.sole at3 at1 (same'.trans flow.symm)
+      simpa [TcpTimeout.lone] using this
+    | plain none' _ _ _ _ _ _ _ keeps =>
       rw [keeps]
       refine old.write at1 fixed fun _ _ => .inr ?_
       have := unsacked_sender none'
       rw [scores_scored] at this
       exact flow ▸ this
-    | @sack nodes step on _ steps =>
+    | @sack nodes step on free _ _ steps =>
       have alone : TcpTimeout.Boards (TcpTimeout.lone g b.next b.port.sourced b.port.boards) :=
-        TcpTimeout.Boards.boarded.mpr fun rows is =>
-          have ⟨keys, agree⟩ := old rows (by simpa [TcpTimeout.lone] using is)
-          ⟨keys, fun k inside => agree k (by
-            obtain rfl : k = g := by simpa [TcpTimeout.lone] using inside
-            exact List.mem_of_getElem? at2)⟩
+        TcpTimeout.Boards.boarded (by simpa [TcpTimeout.lone] using mine)
       obtain ⟨rows, own, _, pre⟩ := alone.takes (position := 0#usize) (g := g) (input := .Start)
         (src := { node := node, nodes := nodes, flow := cause.flow, now := now }) on rfl flow kind
         ((TcpCounts.counted_tcp kind).mp known).1.valid (by
           change deadline _ = none
-          rw [deadline, unreleased.unarmed at2 at' off kind known]; rfl)
+          rw [deadline, ((unreleased _ _ _ _ at2 at' off kind).1 (flow ▸ free)).unarmed kind known]; rfl)
       obtain ⟨out, kept, W⟩ := step_spec pre steps
       have new : (TcpTimeout.lone m.sender m.next c.port.sourced c.port.boards).generators.val =
           (TcpTimeout.lone g b.next b.port.sourced b.port.boards).generators.val.set (0#usize).val out.gen := by
         rw [W.frame]; exact alloc.vec.Vec.set_val_eq ..
       have new : m.sender = out.gen := (List.cons.inj new).1
-      have := old.stepped pre W (by simp [TcpTimeout.lone]) (own ▸ at1) fun j k at3 same' => sound.sole at3 at1 (same'.trans flow.symm)
+      have := old.stepped pre W (by simp [TcpTimeout.lone]) (own ▸ at1) (fun j k at3 same' => sound.sole at3 at1 (same'.trans flow.symm)) free
       rw [new]
       simpa [TcpTimeout.lone] using this
 
+/-- The packets of a start: the one of a timer, or a first window. -/
+def Begun.made (m : Begun) : List image.PacketDescriptor := m.packet.toList ++ m.burst
+
+/-- **All releases of one event keep** what the run says of the host, and make their packets with
+    consecutive numbers. The new timers of the host are those of the starts. -/
+theorem Openings.kept {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
+    (all : Openings net node now b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
+    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.port.boards b.senders.val b.stages.val)
+    (agrees : b.Agrees) :
+    Keeps' sel b c ∧ Sound c ∧ AllBegin (tickersOf b.port.boards) net node now b.senders.val b.next ms c.next ∧
+      (armedIn sel c.senders.val).Perm (armedIn sel b.senders.val ++ ms.flatMap Begun.armed) := by
+  induction all with
+  | done _ => exact ⟨.refl _, sound, .nil, by simp⟩
+  | more one _ ih =>
+    obtain ⟨K, sound1, timers, g, mem, busy, made⟩ := one.kept sound low counted unreleased agrees
+    obtain ⟨K', sound2, rest, timers'⟩ := ih sound1 (K.counted counted) (K.unreleased unreleased) (one.agreed sound counted unreleased agrees)
+    refine ⟨K.trans K', sound2, .cons (g := g) ⟨g, mem, rfl⟩ (fun t own => ⟨g, mem, own⟩) ⟨g, mem, rfl, busy⟩ made ?_, ?_⟩
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, next, _⟩ := one
+      rw [← next]
+      rw [← K.tickers]
+      exact rest.earlier K
+    · rw [List.flatMap_cons, ← List.append_assoc]
+      exact timers'.trans (timers.append_right _)
+
+/-- **The host issued the ids that its TCP senders hold**, for the tables `b` of the host. `nodes` is the number of LPs. -/
+def Board.Ids (nodes : Nat) (b : Board) : Prop := ∀ g ∈ b.senders.val, IdsIssued nodes b.next.val g
+
+theorem Begins.grows {net : image.SimulationImage} {node : event.NodeId} {flow : event.FlowId} {now : U64} {g : image.FlowGeneratorState}
+    {seq : U64} {m : Begun} (B : Begins T net node flow now g seq m) : seq.val ≤ m.next.val := by
+  cases B with
+  | nothing _ next => rw [next]
+  | packet _ _ _ next => omega
+  | pace _ _ next => rw [next]
+  | window _ _ next => omega
+
+/-- **One release keeps the ids of the TCP senders issued.** A TCP sender starts with ids of the host's counter. -/
+theorem Opens.issued {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {m : Begun}
+    (one : Opens net node now b c m) (sound : Sound b) (low : node.val < net.nodes.val.length)
+    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.port.boards b.senders.val b.stages.val)
+    (agrees : b.Agrees)
+    (old : b.Ids net.nodes.val.length) : c.Ids net.nodes.val.length := by
+  have grows : b.next.val ≤ c.next.val := by
+    obtain ⟨_, _, _, _, _, _, begins⟩ := one.kept sound low counted unreleased agrees
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, next, _⟩ := one
+    rw [next]; exact begins.grows
+  obtain ⟨position, place, stage, waiting, g, cause, ready, at', wait, refresh, take, first, at2, stages, start, senders, next, _⟩ := one
+  have flow : g.flow = cause.flow := by
+    have := first_position_of first
+    rw [refresh_table refresh] at this
+    exact sound.finds rfl this at2
+  have here : place.val = position.val := sound.sole at2 wait (flow.trans ((cause_taken sound.keyed take).1 _ rfl))
+  rw [here] at at2
+  obtain rfl := Option.some.inj (at2.symm.trans wait)
+  have waits := ready_waits ready wait
+  have mine := old g (List.mem_of_getElem? at2)
+  intro k mem
+  rw [senders, alloc.vec.Vec.set_val_eq] at mem
+  rcases List.mem_or_eq_of_mem_set mem with there | rfl
+  · exact (old k there).later grows
+  · rw [next] at grows ⊢
+    cases start with
+    | plain run _ =>
+      intro t is
+      obtain ⟨t', kind⟩ := tcp_fixed (opened_kept (T := []) (sel := none) run).1 is
+      rw [opened_tcp kind] at run; cases run
+    | window kind B _ =>
+      have waiting := TcpIssued.unreserved (g := g) (by rw [waits]; simp)
+      cases B.plans with
+      | @paced nodes _ _ many steps =>
+        have known := counted g (List.mem_of_getElem? at2)
+        obtain ⟨a, _, _, rfl, rfl, new, _, W, _⟩ := TcpBurst.first_went kind flow known (BbrCall.lone_boarded agrees (List.mem_of_getElem? at2)) steps
+        rw [← new] at W ⊢
+        have := W.issued (by change _ < nodes.val; rw [many]; exact low) ((TcpCounts.counted_tcp kind).mp known).1.valid.flight
+          (fun is => by rw [waits] at is; cases is) (by change IdsIssued nodes.val _ _; rw [many]; exact mine)
+        change IdsIssued nodes.val _ _ at this
+        rw [many] at this; exact this
+      | @sack nodes _ _ _ _ many steps =>
+        obtain ⟨_, _, _, _, S⟩ := TcpBurst.first_begun (counted g (List.mem_of_getElem? at2)) steps
+        have := S.issued (by change _ < nodes.val; rw [many]; exact low) (counted g (List.mem_of_getElem? at2))
+          (by change IdsIssued nodes.val _ _; rw [many]; exact mine)
+        change IdsIssued nodes.val _ _ at this
+        rw [many] at this; exact this
+      | @plain nodes plan _ _ _ many prepares =>
+      have := TcpIssued.planned (x := { node := node, nodes := nodes, flow := cause.flow, now := now }) (by change _ < nodes.val; rw [many]; exact low)
+        kind (TcpIssued.unreserved (by rw [waits]; simp)) grows (by change IdsIssued nodes.val _ _; rw [many]; exact mine) prepares
+      change IdsIssued nodes.val _ _ at this
+      rw [many] at this; exact this
+
+theorem Openings.issued {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
+    (all : Openings net node now b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
+    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.port.boards b.senders.val b.stages.val)
+    (agrees : b.Agrees)
+    (old : b.Ids net.nodes.val.length) : c.Ids net.nodes.val.length := by
+  induction all with
+  | done _ => exact old
+  | more one _ ih =>
+    obtain ⟨K, sound1, _⟩ := one.kept sound low counted unreleased agrees
+    exact ih sound1 (K.counted counted) (K.unreleased unreleased) (one.agreed sound counted unreleased agrees) (one.issued sound low counted unreleased agrees old)
+
 theorem Openings.agreed {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
     (all : Openings net node now b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
-    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val)
+    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.port.boards b.senders.val b.stages.val)
     (old : b.Agrees) : c.Agrees := by
   induction all with
   | done _ => exact old
   | more one _ ih =>
-    obtain ⟨K, sound1, _⟩ := one.kept sound low counted unreleased
+    obtain ⟨K, sound1, _⟩ := one.kept sound low counted unreleased old
     exact ih sound1 (K.counted counted) (K.unreleased unreleased) (one.agreed sound counted unreleased old)
 
 /-- **Each new packet has its own number** between the old and the new counter of the host. -/
 theorem AllBegin.minted {net : image.SimulationImage} {node : event.NodeId} {l : List image.FlowGeneratorState}
-    {seq last : U64} {ms : List Begun} (h : AllBegin net node now l seq ms last) :
+    {seq last : U64} {ms : List Begun} (h : AllBegin T net node now l seq ms last) :
     seq.val ≤ last.val ∧ ∀ p ∈ ms.filterMap Begun.packet, ∃ count number, ControlFrame.nodes net = some count ∧
       event.PayloadId.from_node_sequence node count number = ok (some p.id) ∧ seq.val ≤ number.val ∧ number.val < last.val ∧
       (p.kind = .Data ∨ p.kind = .StageNotify) ∧ p.ecn_marked = false ∧ SendsIn l p.flow := by
@@ -786,34 +807,49 @@ theorem AllBegin.minted {net : image.SimulationImage} {node : event.NodeId} {l :
     cases one with
     | nothing child _ => simp only [Begun.packet, child, Option.bind_none] at mem; exact later mem
     | pace child _ _ => simp only [Begun.packet, child, Option.bind_some] at mem; exact later mem
-    | window _ made => rw [show m.packet = none by rw [made]; rfl] at mem; exact later mem
+    | @window _ _ _ tick _ made => rw [show m.packet = none by rw [made]; cases tick <;> rfl] at mem; exact later mem
     | packet child nodes id next kind unmarked own =>
       simp only [Begun.packet, child, Option.bind_some, List.mem_cons] at mem
       rcases mem with rfl | mem
       · exact ⟨_, seq, nodes, id, Nat.le_refl _, by omega, kind, unmarked, own ▸ flow⟩
       · exact later mem
 
+/-- The token of a queue pair of `l`, or of a sender with BBR of `T`. -/
+def TimerToken (l : List image.FlowGeneratorState) (T : List (event.FlowId × event.PayloadId)) (t : event.PayloadId) : Prop :=
+  TokenIn l t ∨ ∃ flow, (flow, t) ∈ T
+
 /-- What a list of events brings, if `later` tells the packets of the timers. -/
 def bringsOp (later : event.PayloadId → Prop) [DecidablePred later] (o : scalar.ChildEmission) : Option Nat :=
   if later o.payload then some o.payload.val else none
 
 /-- **Each new packet comes with one event**, in the same order, and every event is a pacing timer at
-    this host, for a new packet or for a queue pair. -/
+    this host, for a new packet, for a queue pair, or for a sender with BBR. -/
 theorem AllBegin.events {net : image.SimulationImage} {node : event.NodeId} {l : List image.FlowGeneratorState}
-    {seq last : U64} {ms : List Begun} (h : AllBegin net node now l seq ms last) (later : event.PayloadId → Prop) [DecidablePred later]
-    (new : ∀ p ∈ ms.filterMap Begun.packet, later p.id) (old : ∀ t, TokenIn l t → ¬later t) :
+    {seq last : U64} {ms : List Begun} (h : AllBegin T net node now l seq ms last) (later : event.PayloadId → Prop) [DecidablePred later]
+    (new : ∀ p ∈ ms.filterMap Begun.packet, later p.id) (old : ∀ t, TimerToken l T t → ¬later t) :
     (ms.filterMap Begun.op).filterMap (bringsOp later) = (ms.filterMap Begun.packet).map (·.id.val) ∧
       ∀ o ∈ ms.filterMap Begun.op, o.target = node ∧ o.kind = .PacingTimer ∧
-        ((∃ p ∈ ms.filterMap Begun.packet, p.id = o.payload) ∨ TokenIn l o.payload) := by
+        ((∃ p ∈ ms.filterMap Begun.packet, p.id = o.payload) ∨ TimerToken l T o.payload) := by
   induction h with
   | nil => simp
   | @cons g seq m ms last flow own live one rest ih =>
     cases one with
-    | window _ made =>
-      have p : m.packet = none := by rw [made]; rfl
-      have o : m.op = none := by rw [made]; rfl
-      simp only [List.filterMap_cons, p, o] at new ⊢
-      exact ih new
+    | @window t timer ready tick _ made _ _ _ _ ticks =>
+      have p : m.packet = none := by rw [made]; cases tick <;> rfl
+      cases tick with
+      | none =>
+        have o : m.op = none := by rw [made]; rfl
+        simp only [List.filterMap_cons, p, o] at new ⊢
+        exact ih new
+      | some k =>
+        have o : m.op = some (TcpBurst.ticking node k) := by rw [made]; rfl
+        have mine : TimerToken l T k.1 := .inr ⟨_, ticks k rfl⟩
+        simp only [List.filterMap_cons, p, o] at new ⊢
+        obtain ⟨same', each⟩ := ih new
+        refine ⟨by simp only [bringsOp, TcpBurst.ticking, old _ mine, if_false]; exact same', fun q mem => ?_⟩
+        rcases List.mem_cons.mp mem with rfl | mem
+        · exact ⟨rfl, rfl, .inr mine⟩
+        · exact each q mem
     | nothing child _ =>
       have p : m.packet = none := by simp [Begun.packet, child]
       have o : m.op = none := by simp [Begun.op, child]
@@ -824,9 +860,9 @@ theorem AllBegin.events {net : image.SimulationImage} {node : event.NodeId} {l :
       have o : m.op = some ⟨node, .PacingTimer, token, time⟩ := by simp [Begun.op, child]
       simp only [List.filterMap_cons, p, o] at new ⊢
       obtain ⟨same', each⟩ := ih new
-      refine ⟨by simp only [bringsOp, old _ (own _ mine), if_false]; exact same', fun q mem => ?_⟩
+      refine ⟨by simp only [bringsOp, old _ (.inl (own _ mine)), if_false]; exact same', fun q mem => ?_⟩
       rcases List.mem_cons.mp mem with rfl | mem
-      · exact ⟨rfl, rfl, .inr (own _ mine)⟩
+      · exact ⟨rfl, rfl, .inr (.inl (own _ mine))⟩
       · exact each q mem
     | @packet d count child _ _ _ _ _ _ =>
       have p : m.packet = some d := by simp [Begun.packet, child]
@@ -841,7 +877,7 @@ theorem AllBegin.events {net : image.SimulationImage} {node : event.NodeId} {l :
 
 /-- The other events of the starts are those of first windows: the timers of the senders, and the wakes. -/
 theorem AllBegin.wakes {net : image.SimulationImage} {node : event.NodeId} {now : U64} {l : List image.FlowGeneratorState}
-    {seq last : U64} {ms : List Begun} (h : AllBegin net node now l seq ms last) :
+    {seq last : U64} {ms : List Begun} (h : AllBegin T net node now l seq ms last) :
     (∀ o ∈ ms.flatMap Begun.ops, o ∈ ms.filterMap Begun.op ∨
       o.target = node ∧ (o.kind = .TxReady ∨ o.kind = .RetransmissionTimeout)) ∧
     ∀ {β : Type} (f : scalar.ChildEmission → Option β), (∀ o, o.kind = .TxReady ∨ o.kind = .RetransmissionTimeout → f o = none) →
@@ -855,7 +891,7 @@ theorem AllBegin.wakes {net : image.SimulationImage} {node : event.NodeId} {now 
       | nothing _ _ bare => rw [bare.2.1]; simp
       | packet _ _ _ _ _ _ _ bare => rw [bare.2.1]; simp
       | pace _ _ _ bare => rw [bare.2.1]; simp
-      | @window t timer ready _ made _ _ _ _ =>
+      | @window t timer ready tick _ made _ _ _ _ _ =>
         rw [made]
         intro o mem
         cases timer <;> cases ready <;> simp [windowOf, ringing] at mem <;> rcases mem with rfl | rfl <;> simp
@@ -863,18 +899,18 @@ theorem AllBegin.wakes {net : image.SimulationImage} {node : event.NodeId} {now 
     · rw [List.flatMap_cons, List.mem_append, Begun.ops, List.mem_append] at mem
       rw [List.mem_filterMap]
       rcases mem with (mem | mem) | mem
-      · exact .inl ⟨m, List.mem_cons_self .., Option.mem_toList.mp mem⟩
       · exact .inr (rings o mem)
+      · exact .inl ⟨m, List.mem_cons_self .., Option.mem_toList.mp mem⟩
       · refine (each o mem).imp_left fun mem => ?_
         obtain ⟨m', inside, is⟩ := List.mem_filterMap.mp mem
         exact ⟨m', List.mem_cons_of_mem _ inside, is⟩
     · have none' : m.rings.filterMap f = [] := List.filterMap_eq_nil_iff.mpr fun o mem => silent o (rings o mem).2
-      rw [List.flatMap_cons, Begun.ops, List.filterMap_append, List.filterMap_append, none', same' f silent, List.append_nil,
+      rw [List.flatMap_cons, Begun.ops, List.filterMap_append, List.filterMap_append, none', same' f silent, List.nil_append,
         show (m :: ms).filterMap Begun.op = m.op.toList ++ ms.filterMap Begun.op by cases eq : m.op <;> simp [eq], List.filterMap_append]
 
 /-- **The wake of a first window is due at once.** -/
 theorem AllBegin.due {net : image.SimulationImage} {node : event.NodeId} {now : U64} {l : List image.FlowGeneratorState}
-    {seq last : U64} {ms : List Begun} (h : AllBegin net node now l seq ms last) :
+    {seq last : U64} {ms : List Begun} (h : AllBegin T net node now l seq ms last) :
     ∀ o ∈ ms.flatMap Begun.ops, o.kind = .TxReady → o.time_ns = now := by
   induction h with
   | nil => intro o inside; cases inside
@@ -887,14 +923,10 @@ theorem AllBegin.due {net : image.SimulationImage} {node : event.NodeId} {now : 
     | nothing child _ bare => rw [child, bare.2.1] at inside; cases inside
     | packet child _ _ _ _ _ _ bare => rw [child, bare.2.1] at inside; simp at inside; subst inside; cases is
     | pace child _ _ bare => rw [child, bare.2.1] at inside; simp at inside; subst inside; cases is
-    | @window t timer ready _ made _ _ _ _ =>
+    | @window t timer ready tick _ made _ _ _ _ _ =>
       rw [made] at inside
-      cases timer <;> cases ready <;> simp [windowOf, ringing] at inside
-      · subst inside; rfl
-      · subst inside; cases is
-      · rcases inside with rfl | rfl
-        · cases is
-        · rfl
+      cases timer <;> cases ready <;> cases tick <;> simp [windowOf, ringing, TcpBurst.ticking] at inside <;>
+        (first | subst inside | (rcases inside with rfl | rfl | rfl) | (rcases inside with rfl | rfl)) <;> first | rfl | cases is
 
 /-- The packets of the starts: those of first windows, and those of timers. -/
 theorem made_perm (ms : List Begun) :
@@ -948,7 +980,7 @@ theorem Openings.names {net : image.SimulationImage} {node : event.NodeId} {now 
       refine (line_perm even').mem_iff.mpr (List.mem_append_left _ ?_)
       cases start with
       | plain run _ => rw [(opened_bare run).2.1] at mem; cases mem
-      | @window t timer ready _ B made =>
+      | @window t timer ready tick _ B made =>
         rw [made] at mem
         have wakes := B.wakes
         unfold TcpTimeout.wakes at wakes
@@ -968,7 +1000,7 @@ theorem Openings.names {net : image.SimulationImage} {node : event.NodeId} {now 
 
 /-- The event of a start that is no first window is a pacing timer. -/
 theorem AllBegin.paces {net : image.SimulationImage} {node : event.NodeId} {now : U64} {l : List image.FlowGeneratorState}
-    {seq last : U64} {ms : List Begun} (h : AllBegin net node now l seq ms last) : ∀ o ∈ ms.filterMap Begun.op, o.kind = .PacingTimer := by
+    {seq last : U64} {ms : List Begun} (h : AllBegin T net node now l seq ms last) : ∀ o ∈ ms.filterMap Begun.op, o.kind = .PacingTimer := by
   induction h with
   | nil => intro o mem; cases mem
   | @cons g seq m ms last flow own live one rest ih =>
@@ -980,17 +1012,19 @@ theorem AllBegin.paces {net : image.SimulationImage} {node : event.NodeId} {now 
       | nothing child _ _ => rw [child] at is; cases is; try rfl
       | packet child _ _ _ _ _ _ _ => rw [child] at is; cases is; rfl
       | pace child _ _ _ => rw [child] at is; cases is; rfl
-      | window _ made => rw [made] at is; cases is
+      | @window _ _ _ tick _ made => rw [made] at is; cases tick with
+        | none => cases is
+        | some k => cases is; rfl
     · exact ih o (List.mem_filterMap.mpr ⟨m', inside, is⟩)
 
 /-- **Each wake of the starts is for a packet of the queue.** -/
 theorem Openings.woken {net : image.SimulationImage} {node : event.NodeId} {now : U64} {b c : Board} {ms : List Begun}
     (all : Openings net node now b ms c) (even : b.port.queue.1.length = b.port.queue.2.length) {l : List image.FlowGeneratorState}
-    {seq last : U64} (begins : AllBegin net node now l seq ms last) :
+    {seq last : U64} (begins : AllBegin T net node now l seq ms last) :
     ∀ o ∈ ms.flatMap Begun.ops, o.kind = .TxReady → o.payload.val ∈ c.port.queue.1 := by
   intro o mem is
   obtain ⟨m, inside, mem⟩ := List.mem_flatMap.mp mem
-  rcases List.mem_append.mp mem with mem | mem
+  rcases (List.mem_append.mp mem).symm with mem | mem
   · have := begins.paces o (List.mem_filterMap.mpr ⟨m, inside, Option.mem_toList.mp mem⟩)
     rw [this] at is; cases is
   · exact all.names even o (List.mem_flatMap.mpr ⟨m, inside, mem⟩) is
@@ -998,7 +1032,7 @@ theorem Openings.woken {net : image.SimulationImage} {node : event.NodeId} {now 
 /-- **The segments of the first windows.** Each has its own number, is data without a mark, and lies within the flow
     of a sender of this host that was not done. -/
 theorem AllBegin.windows {net : image.SimulationImage} {node : event.NodeId} {now : U64} {l : List image.FlowGeneratorState}
-    {seq last : U64} {ms : List Begun} (h : AllBegin net node now l seq ms last) : ∀ q ∈ ms.flatMap Begun.burst,
+    {seq last : U64} {ms : List Begun} (h : AllBegin T net node now l seq ms last) : ∀ q ∈ ms.flatMap Begun.burst,
       (q.id.val % net.nodes.val.length = node.val ∧ seq.val ≤ q.id.val / net.nodes.val.length ∧
         q.id.val / net.nodes.val.length < last.val) ∧ q.ecn_marked = false ∧
       ∃ g ∈ l, ∃ t, g.kind = .Tcp t ∧ ¬Idle g ∧ q.flow = g.flow ∧ TcpLedger.Inside t.total_bytes q := by
@@ -1040,7 +1074,7 @@ def armedBy (flow : Nat → Nat) (o : scalar.ChildEmission) : Nat × ArmedTimer 
 /-- **The timers of the starts.** Their events are the timers that the senders arm. Each is due later, and carries the
     id of a segment of the same start. `flow` is the flow of a packet. -/
 theorem AllBegin.alarms {net : image.SimulationImage} {node : event.NodeId} {now : U64} {l : List image.FlowGeneratorState}
-    {seq last : U64} {ms : List Begun} (h : AllBegin net node now l seq ms last) {flow : Nat → Nat}
+    {seq last : U64} {ms : List Begun} (h : AllBegin T net node now l seq ms last) {flow : Nat → Nat}
     (flows : ∀ q ∈ ms.flatMap Begun.burst, flow q.id.val = q.flow.val) :
     ((ms.flatMap Begun.ops).filter alarming).map (armedBy flow) = ms.flatMap Begun.armed ∧
       ∀ o ∈ ms.flatMap Begun.ops, o.kind = .RetransmissionTimeout →
@@ -1055,11 +1089,17 @@ theorem AllBegin.alarms {net : image.SimulationImage} {node : event.NodeId} {now
       | nothing child _ bare => simp [Begun.ops, Begun.op, child, bare, alarming]
       | packet child _ _ _ _ _ _ bare => simp [Begun.ops, Begun.op, child, bare, alarming]
       | pace child _ _ bare => simp [Begun.ops, Begun.op, child, bare, alarming]
-      | @window t timer ready _ made _ numbered _ due =>
-        have none' : m.op = none := by rw [made]; rfl
+      | @window t timer ready tick _ made _ numbered _ due _ =>
+        have paces : m.op.toList.filter alarming = [] ∧ ∀ o ∈ m.op.toList, o.kind = .PacingTimer := by
+          rw [made]; cases tick <;> simp [windowOf, Begun.op, TcpBurst.ticking, alarming]
+        have less : ∀ {o}, o ∈ m.ops → o.kind = .RetransmissionTimeout → o ∈ m.rings := fun {o} mem timer =>
+          (List.mem_append.mp mem).elim id fun mem => by rw [paces.2 o mem] at timer; cases timer
         have rings : m.rings = ringing node now timer ready := by rw [made]; rfl
         have armed : m.armed = (timer.map fun e => (g.flow.val, (⟨.tcp e.attempt.val, e.deadline_ns.val⟩ : ArmedTimer))).toList := by rw [made]; rfl
-        rw [Begun.ops, none', rings, armed]
+        refine (?_ : (m.rings.filter alarming).map (armedBy flow) = m.armed ∧ ∀ o ∈ m.rings, o.kind = .RetransmissionTimeout →
+          o.target = node ∧ now.val < o.time_ns.val ∧ ∃ q ∈ m.burst, q.id = o.payload).imp
+          (fun h => by rw [Begun.ops, List.filter_append, paces.1, List.append_nil]; exact h) (fun h o mem timer => h o (less mem timer) timer)
+        rw [rings, armed]
         cases timer with
         | none => cases ready <;> simp [ringing, alarming]
         | some e =>
@@ -1159,7 +1199,9 @@ structure Supplied (x : Rust) (node : event.NodeId) (s : image.HostState) (i : s
   older : ∀ o ∈ s.queue.contents, o.val % x.image.nodes.val.length = node.val →
     o.val / x.image.nodes.val.length < s.next_payload_seq.val
   counted : ∀ g ∈ s.generators.val, Counted s.roce_selective g
-  unreleased : Unreleased s.generators.val s.stages.val
+  unreleased : Unreleased (scores s.tcp_receivers) s.generators.val s.stages.val
+  /-- Each sender agrees with its scoreboard. -/
+  agrees : Boarded s.generators.val (scores s.tcp_receivers)
   sound : Sound (boardOf x s i causes)
 
 /-- **What `stage::activate` did**, from any state and after any events: the releases, their new
@@ -1237,9 +1279,10 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
     have net1 : x1.image = x.image := R1.image
     have port0 : TcpBurst.portOf (TcpTimeout.sends s0) x1 { s0 with stages := s0.stages.set position (some (started stage)) } =
         TcpBurst.portOf (TcpTimeout.sends s0) x s0 := same1.port rfl rfl rfl rfl rfl
-    obtain ⟨rfl, work5, m, port, q, cursor, timer, rings, made, B, ends, R2, H, W, N⟩ :=
+    obtain ⟨rfl, work5, m, port, q, cursor, timer, rings, tick, made, B, ends, R2, H, W, N⟩ :=
       burst_took (work := { work with causes := causes1 }) (keep := TcpTimeout.sends s0) whole1 (by rw [same1.1]; exact supplied.store)
-        owner (by rw [net1]; exact supplied.low) host1 slot1 found there kind flow (supplied.counted g (List.mem_of_getElem? there)) on
+        owner (by rw [net1]; exact supplied.low) host1 slot1 found there kind flow (supplied.counted g (List.mem_of_getElem? there))
+        (BbrCall.lone_boarded supplied.agrees (List.mem_of_getElem? there)) on
         (by rw [same1.2]; exact supplied.sorted) sole (by rw [net1]; exact supplied.older) prepare T publish
     rw [port0, net1] at B
     refine ⟨⟨s0.generators.set place m.sender, s0.stages.set position (some (started stage)), m.next, index1, causes1, port, s0.roce_selective⟩, m, q, cursor,
@@ -1247,9 +1290,9 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
         .plain _ _ _ (fun _ h => by rw [kind] at h; cases h)⟩,
       work5, R1.trans R2, ends, ?_, ?_, by rw [← same1.2]; exact N⟩
     · have eq : packets x1 = packets x := by rw [packets, packets, same1.1]
-      rw [Begun.made, show m.packet = none by rw [made]; rfl]
+      rw [Begun.made, show m.packet = none by rw [made]; cases tick <;> rfl]
       exact ⟨H.store, fun p mem => by rw [← eq]; exact H.fresh p mem, fun id other => by rw [← eq]; exact H.kept id other, H.distinct, by rw [← same1.1]; exact H.lengths⟩
-    · rw [Begun.ops, show m.op = none by rw [made]; rfl]; exact W
+    · exact W
   · obtain ⟨s2, i2, place, g, m, pairs, host2, slot2, found, sender, start, is, rfl, same2, table, R2⟩ :=
       prepare_took (work := { work with causes := causes1 }) whole1 (by
         intro s2 i2 place g t h2 j2 found there is
@@ -1275,11 +1318,11 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
       exact ⟨H1.store, fun p mem => by rw [← eq]; exact H1.fresh p mem, fun id other => by rw [← eq]; exact H1.kept id other, H1.distinct, by rw [← S.1]; exact H1.lengths⟩
     have apart : ∀ o ∈ s0.queue.contents, ∀ p ∈ m.packet.toList, p.id.val ≠ o.val := by
       intro o waits p mem
-      obtain ⟨_, _, _, B⟩ := opened_kept (sel := none) start
+      obtain ⟨_, _, _, B⟩ := opened_kept (T := []) (sel := none) start
       cases B with
       | nothing child _ => simp [Begun.packet, child] at mem
       | pace child _ _ => simp [Begun.packet, child] at mem
-      | window _ made => rw [show m.packet = none by rw [made]; rfl] at mem; cases mem
+      | @window _ _ _ tick _ made => rw [show m.packet = none by rw [made]; cases tick <;> rfl] at mem; cases mem
       | packet child nodes id _ _ _ _ =>
         obtain rfl : p = _ := by simpa [Begun.packet, child] using mem
         refine older1 o waits s0.next_payload_seq (Nat.le_refl _) _ ?_
@@ -1288,7 +1331,7 @@ theorem round {SPRAY : Bool} {x x1 x2 x3 x4 : Rust} {work work1 work2 work3 work
     refine ⟨⟨s0.generators.set place m.sender, s0.stages.set position (some (started stage)), m.next, index1, causes1,
       TcpBurst.portOf (TcpTimeout.sends s0) x s0, pairs⟩, m, s0.queue, last1,
       ⟨position, place, stage, waiting, g, cause, first', at', wait, refresh, take, found, sender, rfl, .plain start rfl, rfl, rfl, table⟩,
-      rfl, by rw [bare1, drawing_nil, Board.host_same rfl]; exact R, ?_, by rw [Begun.made, bare1, List.append_nil]; exact H0, by rw [Begun.ops, bare2, List.append_nil]; exact W1,
+      rfl, by rw [bare1, drawing_nil, Board.host_same rfl]; exact R, ?_, by rw [Begun.made, bare1, List.append_nil]; exact H0, by rw [Begun.ops, bare2, List.nil_append]; exact W1,
       by rw [ledger, S.2]; exact .refl _ _ _⟩
     rw [Board.host_same rfl]
     exact (H0.port (ledger.trans S.2) apart).symm
@@ -1313,15 +1356,16 @@ theorem Supplied.next {x y : Rust} {node : event.NodeId} {a : Raw} {s : image.Ho
     (port : c.port = TcpBurst.portOf (TcpTimeout.sends s) y (c.host s q cursor)) (H : Holds' x y a m.made)
     (N : TcpBurst.Notes s.generators.val x.tcp_sent_segments y.tcp_sent_segments m.burst) :
     Supplied y node (c.host s q cursor) { i with index := c.index } c.causes := by
-  obtain ⟨K, sound1, _⟩ := one.kept supplied.sound supplied.low supplied.counted supplied.unreleased
+  obtain ⟨K, sound1, _⟩ := one.kept supplied.sound supplied.low supplied.counted supplied.unreleased supplied.agrees
   have net := R.image
+  have same' : scores (c.host s q cursor).tcp_receivers = c.port.boards := (congrArg (·.boards) port).symm
   refine ⟨R.whole supplied.whole, H.store, by rw [net]; exact supplied.low, N.order supplied.sorted, ?_,
     fun g mem => (K.counted supplied.counted g mem).of_record (one.recovery.record _),
-    K.unreleased supplied.unreleased, ⟨sound1.keyed, sound1.finds, sound1.sole⟩⟩
+    same' ▸ K.unreleased supplied.unreleased, same' ▸ one.agreed supplied.sound supplied.counted supplied.unreleased supplied.agrees, ⟨sound1.keyed, sound1.finds, sound1.sole⟩⟩
   intro o waits home
   rw [net] at home ⊢
   have there : o.val ∈ c.port.queue.1 := by rw [port]; exact List.mem_map_of_mem waits
-  obtain ⟨_, _, _, _, g, _, _, _, _, _, _, _, there0, _, start, _, next, _⟩ := one
+  obtain ⟨_, _, _, _, g, _, _, _, _, refresh0, _, first0, there0, _, start, _, next, _⟩ := one
   change o.val / _ < c.next.val
   rw [next]
   cases start with
@@ -1330,7 +1374,7 @@ theorem Supplied.next {x y : Rust} {node : event.NodeId} {a : Raw} {s : image.Ho
     obtain ⟨o', was, eq⟩ := List.mem_map.mp there
     have below := supplied.older o' was (by rw [eq]; exact home)
     rw [eq] at below
-    obtain ⟨_, _, _, B⟩ := opened_kept (sel := none) run
+    obtain ⟨_, _, _, B⟩ := opened_kept (T := []) (sel := none) run
     have grows : s.next_payload_seq.val ≤ m.next.val := by
       cases B with
       | nothing _ next => rw [next]; exact Nat.le_refl _
@@ -1339,7 +1383,9 @@ theorem Supplied.next {x y : Rust} {node : event.NodeId} {a : Raw} {s : image.Ho
       | window _ _ next => exact next ▸ Nat.le_add_right _ _
     omega
   | window kind B _ =>
-    obtain ⟨used, each⟩ := B.minted (supplied.counted g (List.mem_of_getElem? there0)) supplied.low
+    have flow0 := supplied.sound.finds rfl (by have := first_position_of first0; rwa [refresh_table refresh0] at this) there0
+    obtain ⟨used, each⟩ := B.minted flow0 (supplied.counted g (List.mem_of_getElem? there0))
+      (BbrCall.lone_boarded supplied.agrees (List.mem_of_getElem? there0)) kind supplied.low
     have used : m.next.val = s.next_payload_seq.val + m.burst.length := used
     rcases List.mem_append.mp ((B.joins (by simp [boardOf, TcpBurst.portOf])).mem_iff.mp there) with was | isNew
     · obtain ⟨o', was, eq⟩ := List.mem_map.mp was
@@ -1413,7 +1459,7 @@ theorem launched {SPRAY : Bool} {x y : Rust} {work work' : scalar.stage.Work} {f
   | some next =>
   simp only [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run5
   obtain ⟨b1, m, q1, last1, one, work5, R, port, H1, W1, N1⟩ := round supplied owner host index ready prepare record publish
-  obtain ⟨K, _⟩ := one.kept supplied.sound supplied.low supplied.counted supplied.unreleased
+  obtain ⟨K, _⟩ := one.kept supplied.sound supplied.low supplied.counted supplied.unreleased supplied.agrees
   obtain ⟨host4, slot4⟩ := R.here host index
   have supplied' := supplied.next one R port H1 N1
   -- The board of the next round is the one that this round left.

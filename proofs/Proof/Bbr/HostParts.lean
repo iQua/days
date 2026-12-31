@@ -418,6 +418,38 @@ theorem read_ack_spec {table table' : SackHost} {p : Packet} {header : TcpAckHea
       exact ⟨rfl, .inr ⟨h, row, kind, found, rfl, rfl, count_cast _, rfl⟩⟩
   | _ => rw [kind] at run; simp at run
 
+/-- The read asks only for the option of its packet. -/
+theorem read_ack_moved {table table' : SackHost} {p : Packet} {header : TcpAckHeader} {blocks : sack.SackBlocks} {live : Replies}
+    (run : scalar.host.bbr.read_ack table p = ok (.Ok (header, blocks), table')) (same : readOption live p.id = readOption table.live p.id) :
+    ∃ live', scalar.host.bbr.read_ack { table with live } p = ok (.Ok (header, blocks), { table with live := live' }) := by
+  unfold scalar.host.bbr.read_ack at run ⊢
+  cases kind : p.kind with
+  | TcpAck h =>
+    rw [kind] at run
+    dsimp only at run ⊢
+    rw [plain_blocks, bind_ok] at run ⊢
+    rw [ok.injEq, Prod.mk.injEq] at run
+    exact ⟨live, by rw [run.1]⟩
+  | TcpSackAck h =>
+    rw [kind] at run
+    dsimp only at run ⊢
+    rw [remove_reply, bind_ok] at run ⊢
+    rw [same]
+    cases found : readOption table.live p.id with
+    | none => rw [found] at run; simp at run
+    | some row =>
+      rw [found] at run
+      change (do
+        let i ← ok (UScalar.cast .Usize h.block_count)
+        ok (core.result.Result.Ok (_, _), _)) = _ at run
+      rw [bind_tc_ok, ok.injEq, Prod.mk.injEq] at run
+      refine ⟨consume live p.id, ?_⟩
+      change (do
+        let i ← ok (UScalar.cast .Usize h.block_count)
+        ok (core.result.Result.Ok (_, _), _)) = _
+      rw [bind_tc_ok, run.1]
+  | _ => rw [kind] at run; simp at run
+
 /-! ## The timer that a step ends -/
 
 def retained (old : Option Timer) : sack.TimerAction → Option Timer

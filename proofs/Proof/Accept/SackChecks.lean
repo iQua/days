@@ -22,7 +22,7 @@ set_option maxHeartbeats 4000000
 def tcpOf (g : image.FlowGeneratorState) : Option image.TcpGenerator := match g.kind with | .Tcp t => some t | _ => none
 
 /-- `usize` is a word of 32 or 64 bits, so the bound of the validator is not a literal. Both widths leave room for 100000 bytes. -/
-private theorem room (f : U64 → Result Bool) (small : ∀ h : U64, 100000 ≤ h.val → f h = ok true) :
+theorem room (f : U64 → Result Bool) (small : ∀ h : U64, 100000 ≤ h.val → f h = ok true) :
     (do let a ← (UScalar.cast .U64 core.num.Usize.MAX : U64) - 3#u64; let h ← a / 2#u64; f h) = ok true := by
   have large : 2 ^ 32 - 1 ≤ (UScalar.cast .U64 core.num.Usize.MAX : U64).val := by
     rw [UScalar.cast_val_eq, show core.num.Usize.MAX.val = Usize.max from rfl, Nat.mod_eq_of_lt (by simp only [Usize.max, Usize.numBits]; rcases System.Platform.numBits_eq with h | h <;> simp [h, UScalarTy.numBits])]; scalar_tac
@@ -42,7 +42,7 @@ theorem senders : ∀ s ∈ compiled.host_states.val, ∀ g ∈ s.generators.val
     compute [freshSender, emptyRanges]
     exact room (fun h => if h.val < 100000 then ok false else ok true) fun h le => ite_eq_right (by omega)
 
-private theorem nothing (s : Slice sack.Range) (none' : s.val = []) : core.slice.Slice.sort_unstable_by_key
+theorem nothing (s : Slice sack.Range) (none' : s.val = []) : core.slice.Slice.sort_unstable_by_key
     validate.sack.receiver.closure.Insts.CoreOpsFunctionFnMutTupleShared1RangeU64 core.cmp.OrdU64 s () = ok (lit []) := by
   obtain ⟨t, run, perm, _⟩ := EndCode.by_key (key := validate.sack.receiver.closure.Insts.CoreOpsFunctionFnMutTupleShared1RangeU64) (ord := core.cmp.OrdU64)
     (f := ()) (k := fun r : sack.Range => r.start) (le := fun _ _ => True) (fun _ => rfl) (fun a b => ⟨_, rfl, fun _ => trivial, fun _ => trivial⟩) (fun _ _ => trivial) s
@@ -90,7 +90,7 @@ theorem settles : validate.sack.settle (fine _) (fine _) (fine _) compiled.initi
   compute [fine, alloc.collections.btree.map.BTreeMap.is_empty]
 
 theorem checked : Options.Checked (fine _) (fine _) compiled () () :=
-  ⟨by look [Options.AckSize], Unit, fine _, (), _, _, _, _, gathers, settles⟩
+  ⟨Unit, fine _, (), _, _, _, _, gathers, settles⟩
 
 /-- The ports that carry options are not those of an image with trimming, but the driver sets the same flag. -/
 theorem raises_flag : scalar.port_options compiled = ok true := by compute [core.slice.Slice.first, core.option.Option.Insts.CoreOpsTry_traitTry.branch,

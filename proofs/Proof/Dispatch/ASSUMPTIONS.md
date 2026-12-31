@@ -75,6 +75,12 @@ in every mode and, in Full observation, the recorded packets, the departures and
     through both header writes. The model image still gives it the feedback lane. For a new NSCC ACK,
     `Edges.Fits` names a selective receiver in the original image. The receiver arm proves this from
     the table that it updates, using `Still.records`. The other reply arms rule out the NSCC tag.
+- *`Bbr.whole_on_spec`* ([BbrWhole.lean](OnSpec/BbrWhole.lean)) follows one TCP flow with BBR in the same way: each ACK, timeout and departure
+  event of the flow is the step of the specification with this name.
+  - `Placed` says where the sender of the flow is, that no other sender has this flow, and that the token of its departure events is a packet of the
+    image that belongs to no other sender. [RunBbr.lean](../Accept/RunBbr.lean) proves it for an accepted image.
+  - `initial` is the history at the first cut. For a flow that has sent nothing, `Found.initial` proves it.
+  - `Leaves` lists the limits at which the history ends. [Accept](../Accept/ASSUMPTIONS.md) gives them in numbers.
 - *The general rows* hold only if no protocol has a step due. `hostIdle` takes a timer only if it is not one of a queue pair and no TCP
   sender waits for it, and a wake-up only if the card takes nobody. In a run
   without HPCC each row of a switch that sends or takes a packet names the kind of the port. With HPCC, `SwitchStep` fixes the step.
@@ -193,7 +199,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Orders`, only in `Screened.residents`: the sort returns the same packets in the order of their ids | Contract | - |
 | `Containers`, `StorageOK`: map, heap and bins work; the event queue fits into memory | Contract | - |
 | `Screened.separatePackets` excludes foreign data or feedback for a Falcon sender | [Accepted.separate_packets](../Accept/FalconPackets.lean) from the packet and sender checks | [Falcon](../Accept/Falcon.lean) |
-| *Only `first_run`* uses `plainPackets` and `ticks`. There are no Falcon packets. A pacing token is for RoCE, or for HPCC in a run with HPCC | Validator and the dispatcher's choice of handlers | A |
+| *Only `first_run`* uses `plainPackets` and `ticks`. There are no Falcon packets. A pacing token is for RoCE, for HPCC in a run with HPCC, or for the departure events of BBR | Validator and the dispatcher's choice of handlers | A |
 | *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift or Falcon | - |
 | *Only `first_swift_run`* uses `acked`, `pacing`, `sources` for the timer owners and the source of every Falcon pair | [FalconRows](../Accept/FalconRows.lean), including the validator's endpoint counts and timer checks | [Falcon](../Accept/Falcon.lean) |
 | *Only `first_swift_run`* uses `boot` when a Falcon generator occurs. It supplies the initial rows, windows, card status, deadline and packet checks for the handlers | [FalconBoot](../Accept/FalconBoot.lean) from [the accepted checks](../Accept/ASSUMPTIONS.md) | [Falcon](../Accept/Falcon.lean) |
@@ -586,8 +592,13 @@ Neither has a port that trims or a flow with SACK, so they show only that these 
    compute or notify timer of the image names (`Loose`). `Passed.pins`
    ([Pins.lean](Pins.lean)) proves that these are the packets that `Residing` keeps
    apart (`Spare`). `tcpSegments` is the table of sent segments of the host, in the order
-   in which `resumable_packets` reads it. `tcpAttempt` stays empty: the theorems do
-   not cover the timer ownership of TCP attempts.
+   in which `resumable_packets` reads it. `tcpAttempt` holds the first octet of each
+   data packet of a flow with BBR, and nothing for any other packet: the theorems do
+   not cover the timer ownership of other TCP attempts. A departure event of BBR can
+   withdraw the resend timer of its flow. The rule for this (`TickTimerEffect`) does not
+   say that the event comes from the host itself, nor that the timers of the senders of
+   the host name different packets. The rule for an ACK of a TCP sender
+   (`FeedbackTimerEffect`) does not say this either.
    [RunStart.lean](RunStart.lean) proves for the state that `new` returns that
    this image satisfies `Imports` (`Starts.imports`), that its origin counters
    are reserved (`runImage_reserved`) and that it is well formed

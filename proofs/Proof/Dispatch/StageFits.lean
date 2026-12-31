@@ -135,14 +135,14 @@ theorem Opens.begets {net : image.SimulationImage} {node : event.NodeId} {now : 
   rw [stages, here] at start
   simp only [alloc.vec.Vec.set_val_eq, List.getElem?_set_self inside, Option.join_some] at start
   cases start with
-  | window _ _ window => rw [show m.packet = none by rw [window]; rfl] at made; cases made
+  | @window _ _ _ tick _ _ window => rw [show m.packet = none by rw [window]; cases tick <;> rfl] at made; cases made
   | plain start _ =>
   have role : StartedBy p.kind stage.role := opened_role start made
   have named : p.flow = cause.flow := by
-    obtain ⟨_, _, _, one⟩ := opened_kept (sel := none) start
+    obtain ⟨_, _, _, one⟩ := opened_kept (T := []) (sel := none) start
     cases one with
     | nothing child _ => simp [Begun.packet, child] at made
-    | window _ window => rw [show m.packet = none by rw [window]; rfl] at made; cases made
+    | @window _ _ _ tick _ window => rw [show m.packet = none by rw [window]; cases tick <;> rfl] at made; cases made
     | packet child _ _ _ _ _ own =>
       simp only [Begun.packet, child, Option.bind_some, Option.some.injEq] at made
       exact made ▸ own
@@ -154,17 +154,17 @@ theorem Opens.begets {net : image.SimulationImage} {node : event.NodeId} {now : 
 /-- **All releases of one event**, for the packets that they make. -/
 theorem Openings.begets {net : image.SimulationImage} {node : event.NodeId} {now : U64} {sel} {b c : Board} {ms : List Begun}
     (all : Openings net node now b ms c) (sound : Sound b) (low : node.val < net.nodes.val.length)
-    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.senders.val b.stages.val) :
+    (counted : ∀ g ∈ b.senders.val, Counted sel g) (unreleased : Unreleased b.port.boards b.senders.val b.stages.val) (agrees : b.Agrees) :
     ∀ p ∈ ms.filterMap Begun.packet, Begets b.senders.val b.stages.val p.kind p.flow := by
   induction all with
   | done => simp
   | more one _ ih =>
     intro p inside
     obtain ⟨m, member, made⟩ := List.mem_filterMap.mp inside
-    obtain ⟨K, sound', _⟩ := one.kept sound low counted unreleased
+    obtain ⟨K, sound', _⟩ := one.kept sound low counted unreleased agrees
     rcases List.mem_cons.mp member with rfl | member
     · exact one.begets sound made
-    · exact (ih sound' (K.counted counted) (K.unreleased unreleased) p (List.mem_filterMap.mpr ⟨m, member, made⟩)).earlier
+    · exact (ih sound' (K.counted counted) (K.unreleased unreleased) (one.agreed sound counted unreleased agrees) p (List.mem_filterMap.mpr ⟨m, member, made⟩)).earlier
         K.rests K.fixed K.planned
 
 /-- **Each packet that a start makes meets `Edges.Fits`.** `s` is the host before the call. -/
@@ -210,7 +210,7 @@ theorem AllBegin.windows_fit {net net' : image.SimulationImage} {node : event.No
     (still : Still net x) (single : Edges.Single net) {slot : Nat} {s : image.HostState} (host : (states x.hosts)[slot]? = some s)
     {l : List image.FlowGeneratorState} (rests : ∀ (i : Nat) (g : image.FlowGeneratorState), s.generators.val[i]? = some g → Idle g →
       ∃ g' : image.FlowGeneratorState, l[i]? = some g' ∧ g'.flow = g.flow ∧ Idle g')
-    (fixed : l.map fixedOf = s.generators.val.map fixedOf) (begins : AllBegin net' node now l seq ms last) : ∀ q ∈ ms.flatMap Begun.burst, Edges.Fits net (factsOf q) := by
+    (fixed : l.map fixedOf = s.generators.val.map fixedOf) {T : List (event.FlowId × event.PayloadId)} (begins : AllBegin T net' node now l seq ms last) : ∀ q ∈ ms.flatMap Begun.burst, Edges.Fits net (factsOf q) := by
   intro q mem
   obtain ⟨_, _, g, inside, t, kind, busy, flow, full, header, data, ends⟩ := begins.windows q mem
   obtain ⟨i, there⟩ := List.mem_iff_getElem?.mp inside

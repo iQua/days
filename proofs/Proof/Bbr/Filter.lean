@@ -1,4 +1,5 @@
-import Mathlib
+import Mathlib.Data.List.Basic
+import Mathlib.Order.MinMax
 
 /-!
 # A windowed maximum in a ring

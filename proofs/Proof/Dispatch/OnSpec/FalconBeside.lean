@@ -106,7 +106,8 @@ theorem beside_launch (first : StageSpec.First (Eligible u) (some i)) (at' : u.s
       | pair _ stands =>
         rcases stands.pair with ⟨_, k⟩ | ⟨_, k⟩ | ⟨_, k⟩ <;> cases kind.symm.trans k
       | window => cases kind
-      | sack _ _ began => cases kind.symm.trans began.kind'
+      | sack _ _ _ began => cases kind.symm.trans began.kind'
+      | paced _ kind' => cases kind.symm.trans kind'
     · rw [List.getElem?_set_ne eq] at written
       exact .inl ⟨written, by unfold OnSpec.Dormant; rw [List.getElem?_set_ne eq]⟩
   · cases launch with
@@ -116,7 +117,12 @@ theorem beside_launch (first : StageSpec.First (Eligible u) (some i)) (at' : u.s
       refine .line fun d mem => ?_
       obtain ⟨_, _, kind⟩ := TcpTimeout.planned_data batch d mem
       rw [kind]; rfl
-    | sack _ _ began queue =>
+    | paced _ _ _ _ _ steps _ queue =>
+      rw [queue]
+      refine .line fun d mem => ?_
+      obtain ⟨_, _, _, _, _, _, ⟨_, kind, _⟩⟩ := (BbrCall.start_tables rfl steps).2.2.2.2 d mem
+      rw [kind]; rfl
+    | sack _ _ _ began queue =>
       rw [queue]
       refine .line fun d mem => ?_
       obtain ⟨_, ⟨_, kind⟩, _⟩ := began.each mem

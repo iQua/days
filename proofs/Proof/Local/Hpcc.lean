@@ -55,7 +55,7 @@ inductive Fits (n : Node) (g l : State) (parent : event.Event) : model.Transitio
   | hostArrival : n.kind = .Host → Chosen n g → (∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0) → parent.payload.val ∉ waiting l →
       Fits n g l parent .HostRemoteArrival (arrival parent.payload)
   | pacing : n.kind = .Host → (∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0) → parent.payload.val ∉ waiting l →
-      Fits n g l parent .HostPacingTimer (starting fun p => p = parent.payload.val ∧ ∃ x, packets g p = some x ∧ token x.descriptor.kind = false)
+      Fits n g l parent .HostPacingTimer (starting fun p => p = parent.payload.val ∧ ∃ x, packets g p = some x ∧ held x.descriptor.kind = false)
   | timeout : n.kind = .Host → Chosen n g →
       (∀ x, packets g parent.payload.val = some x → token x.descriptor.kind = true → packets l parent.payload.val ≠ none) →
       Fits n g l parent .HostRetransmissionTimeout nothing
@@ -128,7 +128,7 @@ theorem dispatch_hpcc_same {out out' : Outgoing} {o o' : Option Outgoing} (P : P
     obtain ⟨⟨r, x, a⟩, run, one⟩ := bound serial
     obtain ⟨⟨r', x', a'⟩, run', two⟩ := bound local'
     cases same one; cases same two
-    have ⟨T, e⟩ := pacing_agree (P.twin (starting fun p => p = parent.payload.val ∧ ∃ x, packets g p = some x ∧ token x.descriptor.kind = false)
+    have ⟨T, e⟩ := pacing_agree (P.twin (starting fun p => p = parent.payload.val ∧ ∃ x, packets g p = some x ∧ held x.descriptor.kind = false)
       fun _ (h : _ ∧ _) => h.1 ▸ fresh) host out' on
       (fun x here tok => have own := ⟨rfl, x, here, tok⟩; ⟨own, own, by dsimp only; rw [off]; rfl⟩) _ _ run run' _ _ rfl rfl
     exact ⟨e, ⟨_, rfl, T.scans⟩, .none⟩

@@ -23,8 +23,8 @@ variable {a : Rows}
 theorem fresh_dormant (run : validate.bbr.fresh a.tcp a.board a.row = ok true)
     (accepted : bbr.accept a.tcp.mss_bytes a.tcp.total_bytes a.row.initial_rtt_ns = ok (.Ok ()))
     (octets : 0 < a.tcp.total_bytes.val) (memory : a.tcp.total_bytes.val + 5 ≤ Usize.max)
-    (good : SackProof.Ring.Good a.board.ranges) (store : Ring a.row.packets 0 0) : Dormant a false :=
-  have ⟨opens, timer, armed⟩ := fresh_opens run accepted octets memory good store
+    (good : SackProof.Ring.Good a.board.ranges) : Dormant a false :=
+  have ⟨opens, timer, armed⟩ := fresh_opens run accepted octets memory good
   ⟨opens, timer, armed⟩
 
 /-! ## The first packet of a flow that starts at once -/

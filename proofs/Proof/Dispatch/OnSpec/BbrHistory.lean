@@ -160,10 +160,11 @@ theorem begins {sent : Bool} (w : At src host pos a) (d : Dormant a sent) (early
     (pace : Paces (opens a.tcp a.row src.now.val) src.now.val)
     (run : scalar.host.bbr.step src host pos .Start = ok (.Ok step, host')) :
     let r := BbrSpec.Sender.begin a.row.seed.val a.row.key.val a.tcp.mss_bytes.val a.tcp.total_bytes.val (knownOf a.row) src.now.val
-    ∃ list o n, before a.tcp sent ++ list = r.2 ∧ Done src host pos a none a.table.live 0 none n r.1 list step host' o ∧ At src host' pos o ∧
+    let n := startBudget a.tcp.mss_bytes.val + a.tcp.mss_bytes.val + 1
+    ∃ list o, before a.tcp sent ++ list = r.2 ∧ Done src host pos a none a.table.live 0 none n r.1 list step host' o ∧ At src host' pos o ∧
       Known src.now.val o (added step) n r.1 := by
   obtain ⟨list, o, sends, done⟩ := start_spec w d.opens d.timer early pace run
-  refine ⟨list, o, _, sends, done, done.at w, ?_⟩
+  refine ⟨list, o, sends, done, done.at w, ?_⟩
   refine known_of (left := []) done (Ticks.after (s := opens a.tcp a.row src.now.val) (by simp) ?_ ?_ ?_)
   · rw [d.armed]; simp
   · exact .inr (by rw [d.armed]; omega)

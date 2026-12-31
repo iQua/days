@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Plant forty-four errors in BBR. Each must change the extracted program and fail at the named theorem.
+# Plant forty-five errors in BBR. Each must change the extracted program and fail at the named theorem.
 # The expected messages are empty until the first run has shown them.
 set -euo pipefail
 # shellcheck source=compiler-mutation.sh
@@ -135,4 +135,8 @@ mutate first_records "$check" First.fresh_opens \
   '' ''
 mutate first_rescue "$check" First.fresh_opens \
   $'        && board.rescue == 0\n' \
+  '' ''
+# An empty scoreboard goes with an empty store of records.
+mutate first_slots "$check" First.fresh_opens \
+  $'        && row.packets.capacity() == 0\n' \
   '' ''

@@ -120,15 +120,15 @@ The main theorem joins these parts:
      pins it;
    - each packet that an event of the image brings to the LP (`brings`);
    - only packets that the serial engine keeps too (`known`);
-   - for a host, the timer packets of its queue pairs, pinned (`tokens`), and the TCP segments of its flows (`segments`);
+   - for a host, the timer packets of its queue pairs and of its senders with BBR, pinned (`tokens`), and the TCP segments of its flows (`segments`);
    - a pinned packet is there, and nothing sends it anywhere (`pins`). With spraying, only hosts pin packets (`hosts`).
 
    `loaded_multicore` has the calls of the loader in the place of this premise and of the next one.
 2. **`new_local` returned the states of the workers**, for an iterator that returns the packets of the LP one after the other (`locals`).
-3. **Each table of SACK blocks in the image lists its replies in ascending order of the packet** (`ordered`, `SackOrdered` in [Multicore.lean](Multicore.lean)). In Rust the table is a
-   `BTreeMap`, which has no other order. The extracted code has a list there, so a theorem about a run has to say it. [Accept](../Accept/ASSUMPTIONS.md) has the same premise for a `BTreeSet`.
-   The theorems that begin at the loader, at the threads and at the results have it too. The image of
-   `configs/tcp_sack.toml` has such tables and meets this premise and the acceptance (`sack_covered`, [SackImage.lean](SackImage.lean)).
+
+Each table of SACK blocks lists its replies in ascending order of the packet. This is not a premise: `sack::take` in the validator compares neighbouring keys, and
+`Accepted.option_order` ([AcceptedOptions.lean](../Accept/AcceptedOptions.lean)) reads the order from it. The image of `configs/tcp_sack.toml` has such tables
+(`sack_covered`, [SackImage.lean](SackImage.lean)).
 
 There is no premise on the number of packets. A packet store takes at most 2^30 packets, and one more insertion panics. So if `new` or `new_local` returned, each insertion had room
 (`StoreProof.store_insert_room`).
@@ -144,8 +144,8 @@ These tokens stay at their owners even when no such timer is armed. The handler 
 destination follows from the receiver table. `falcon_targets` obtains the row both for a generator
 and for a saved packet.
 
-The old `SackOrdered` condition covers the TCP host tables and the shared switch tables. At a host
-the Falcon bitmap table is separate. `Accepted.bitmap_order` proves its order from the validator.
+`Accepted.option_order` covers the TCP host tables and the shared switch tables. At a host
+the Falcon bitmap table is separate, and `Accepted.bitmap_order` proves its order.
 `accepted_clear` uses the two facts to start the filters on the mail.
 
 `Shipped.initial_prior` derives an empty prefix at startup. `Shipped.steps` and `Shipped.course` carry
@@ -180,7 +180,7 @@ these shares and so makes the processes. All functions of both parts are transla
 | The workers together have one process for each node, each with the state that `new_local` returned for its share | `SetupProof.built` (`Complete`), `SetupProof.node_order` |
 | An LP has the packets that an event brings it, that wait there or that it transmits, and those that it pins | `SetupProof.Share` (`has`, `pins`) |
 | Its event list got each event of the image for this LP by one call of `insert`, and no other event | `SetupProof.Share` (`futures`) |
-| Each timer packet is named by exactly one host, and it is pinned there | `SetupProof.named`, `SetupProof.named_once` |
+| Each timer packet is named by exactly one host, and it is pinned there. For the packet of BBR's departure events, this is the host with the row of BBR (`departs_at`, from `Accepted.ticking`) | `SetupProof.named`, `SetupProof.named_once` |
 | Some LP pins each packet that the serial engine keeps and that goes nowhere, so no packet of the serial engine is lost | `SetupProof.spare_pinned` |
 | The shares of an accepted image are what the workers need | `SetupProof.handed_of`, `SetupProof.started` |
 

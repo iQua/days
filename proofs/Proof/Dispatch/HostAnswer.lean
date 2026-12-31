@@ -62,7 +62,7 @@ theorem arrival_timer {n : NodeDescriptor} {e : Event} {input : RoleState (famil
   unfold TickTimerEffect at tick
   split at tick
   · contradiction
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, sender⟩ := tick
+  obtain ⟨_, _, _, _, _, _, _, _, sender⟩ := tick
   split at sender <;> simp [remote] at sender
 
 /-- **From `Seats` to D1g's interface**, for the body `Answers`. The proof follows

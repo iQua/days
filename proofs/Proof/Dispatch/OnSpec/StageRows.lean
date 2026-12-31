@@ -550,6 +550,7 @@ def SackHears (net : image.SimulationImage) (content : Nat → Nat → Option Co
     let src : scalar.tcp.Source := ⟨a.target, nodes, packet.flow, a.key.time_ns⟩
     let host := withReply st packet.id (carried a.payload.val a.target.val).2
     Brings content a packet ∧ sackRole packet.kind = some true ∧ nodes.val = net.nodes.val.length ∧
+    ¬WithBbr (scores st.tcp_receivers) packet.flow ∧
     Sack.StepInputs src host position (.Feedback packet) rows (Sack.deadline rows.tcp) ∧
     Sack.Written src host position (.Feedback packet) rows (Sack.deadline rows.tcp) step next o kept ∧
     ready.map (·.val) = TcpTimeout.wakes input.committedService input.privateState.wake
@@ -570,6 +571,58 @@ def SackAcked (net : image.SimulationImage) (content : Nat → Nat → Option Co
         Feeds net a.target a.key.time_ns input.privateState.rest.state.roce_selective (·.local) packet.flow .completed
           (tablesOf (boardAfter input first i)) ms (tablesOf c) ∧
         Follows input a mark seq (withStarts first i c ms) res timer)
+
+/-- **A sender with BBR takes an acknowledgment**: the step `.Feedback` of its rows `rows`, which `BbrProof.Host.feedback_spec` relates to
+    `BbrSpec.Sender.onAck`. The rest is as in `SackHears`, and the step may set the event of the next departure. -/
+def BbrHears (net : image.SimulationImage) (content : Nat → Nat → Option Content) (carried : Carried) (a : Raw) (input : RoleState Rows .host)
+    (packet : image.PacketDescriptor) (step : scalar.host.bbr.Step) (first : Plan HostArm.Kept) (timer : Option ArmedTimer) : Prop :=
+  let st := input.privateState.rest.state
+  ∃ (position : Usize) (nodes : U64) (rows : BbrProof.Host.Rows) (next : image.HostState) (ready : Option event.PayloadId),
+    let src : scalar.tcp.Source := ⟨a.target, nodes, packet.flow, a.key.time_ns⟩
+    let host := withReply st packet.id (carried a.payload.val a.target.val).2
+    Brings content a packet ∧ sackRole packet.kind = some true ∧ nodes.val = net.nodes.val.length ∧
+    WithBbr (scores st.tcp_receivers) packet.flow ∧ BbrProof.Host.At src host position rows ∧
+    scalar.host.bbr.step src host position (.Feedback packet) = ok (.Ok step, next) ∧
+    ready.map (·.val) = TcpTimeout.wakes input.committedService input.privateState.wake
+      (line a.key.time_ns (input.serviceQueue, input.privateState.waiting) step.plan.packets.val).1 ∧
+    first = { advances input a { st with
+      generators := next.generators, next_payload_seq := next.next_payload_seq, sourced_packets := next.sourced_packets
+      tcp_receivers := withoutOptions next.tcp_receivers } ⟨input.privateState.rest.segments⟩ step.plan.packets.val step.plan.timer ready with
+        ops := TcpSend.issues a step.plan.timer ready ++ step.departure.toList } ∧
+    timer = step.superseded.map fun t => ⟨.tcp t.payload.val, t.deadline_ns.val⟩
+
+/-- **An acknowledgment at a sender with BBR**, as `SackAcked`. -/
+def BbrAcked (net : image.SimulationImage) (content : Nat → Nat → Option Content) (carried : Carried) (a : Raw) (mark : Bool) (seq : Nat)
+    (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
+  ∃ (packet : image.PacketDescriptor) (step : scalar.host.bbr.Step) (first : Plan HostArm.Kept) (timer : Option ArmedTimer),
+    BbrHears net content carried a input packet step first timer ∧
+    (step.completed = none ∧ Follows input a mark seq first res timer ∨
+      step.completed ≠ none ∧ ∃ (i : stage_index.HostStageSlot) (c : Board) (ms : List Begun), input.privateState.rest.index = some i ∧
+        Feeds net a.target a.key.time_ns input.privateState.rest.state.roce_selective (·.local) packet.flow .completed
+          (tablesOf (boardAfter input first i)) ms (tablesOf c) ∧
+        Follows input a mark seq (withStarts first i c ms) res timer)
+
+/-- The step of a sender with BBR for an acknowledgment: its rows, and what the step keeps. -/
+theorem bbr_fed {packet : image.PacketDescriptor} {position : Usize} {nodes : U64} {step : scalar.host.bbr.Step}
+    {next : image.HostState} {reply : Option image.SackReply} (now : OccursAt net slot input.privateState.rest)
+    (own : ∀ g, input.privateState.rest.state.generators.val[position.val]? = some g → g.flow = packet.flow)
+    (run : scalar.host.bbr.step { node := a.target, nodes := nodes, flow := packet.flow, now := a.key.time_ns }
+      (withReply input.privateState.rest.state packet.id reply) position (.Feedback packet) = ok (.Ok step, next)) :
+    let src : scalar.tcp.Source := ⟨a.target, nodes, packet.flow, a.key.time_ns⟩
+    let host := withReply input.privateState.rest.state packet.id reply
+    ∃ (rows o : BbrProof.Host.Rows) (live : BbrProof.Host.Replies) (completed : Option image.TcpAckHeader) (out : List sack.Segment),
+      BbrCall.Went src host position rows rows.tcp.active_timer live 1 completed step next o out ∧
+      input.privateState.rest.state.generators.val[position.val]? = some rows.gen ∧
+      next.generators = input.privateState.rest.state.generators.set position o.gen := by
+  obtain ⟨g, t, at', kind⟩ := BbrCall.ran_sender run
+  have at0 : input.privateState.rest.state.generators.val[position.val]? = some g := at'
+  have T := ((TcpCounts.counted_tcp kind).mp (now.occurs.counted g (List.mem_of_getElem? at0))).1
+  have boards : Boarded [g] (scores (withReply input.privateState.rest.state packet.id reply).tcp_receivers) := by
+    have := BbrCall.lone_boarded now.occurs.agreed (List.mem_of_getElem? at0)
+    cases was : input.privateState.rest.state.tcp_receivers <;> rw [was] at this <;> simp only [withReply, was] <;> exact this
+  obtain ⟨rows, o, out, _, _, live, rfl, rfl, _, _, W, _⟩ := BbrCall.feedback_went at' (own g at0) kind T.valid
+    (fun e is => (T.timer e is).1) boards run
+  exact ⟨rows, o, live, _, out, W, at0, by rw [W.left.frame]; rfl⟩
 
 /-- **The shipped step of a sender with SACK is the step of its specification**, and it changes one sender of the host. -/
 theorem sack_fed {packet : image.PacketDescriptor} {i : stage_index.HostStageSlot} {position : Usize} {nodes : U64} {step : scalar.sack.Step}
@@ -611,18 +664,49 @@ theorem sack_fed {packet : image.PacketDescriptor} {i : stage_index.HostStageSlo
 /-- What an acknowledgment does at a sender with SACK, for the step and for what it leaves (`HostSteps`). -/
 theorem sack_heard {carried : Carried} (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
     (old : HostStands net input.privateState.rest) (does : sackAckReplies content carried .host input a plan timer) :
-    ∃ (packet : image.PacketDescriptor) (step : scalar.sack.Step) (first : Plan HostArm.Kept),
+    (∃ (packet : image.PacketDescriptor) (step : scalar.sack.Step) (first : Plan HostArm.Kept),
       SackHears net content carried a input packet step first timer ∧
       (step.completed = none ∧ plan = first ∨
         step.completed ≠ none ∧ ∃ (i : stage_index.HostStageSlot) (c : Board) (ms : List Begun), input.privateState.rest.index = some i ∧
           Feeds net a.target a.key.time_ns input.privateState.rest.state.roce_selective (·.local) packet.flow .completed
+            (tablesOf (boardAfter input first i)) ms (tablesOf c) ∧ plan = withStarts first i c ms)) ∨
+    ∃ (packet : image.PacketDescriptor) (step : scalar.host.bbr.Step) (first : Plan HostArm.Kept),
+      BbrHears net content carried a input packet step first timer ∧
+      (step.completed = none ∧ plan = first ∨
+        step.completed ≠ none ∧ ∃ (i : stage_index.HostStageSlot) (c : Board) (ms : List Begun), input.privateState.rest.index = some i ∧
+          Feeds net a.target a.key.time_ns input.privateState.rest.state.roce_selective (·.local) packet.flow .completed
             (tablesOf (boardAfter input first i)) ms (tablesOf c) ∧ plan = withStarts first i c ms) := by
-  obtain ⟨packet, i, position, nodes, step, next, ready, first, b, ms, c, came, role, on, index, finds, many, run, wakes, made, ends, starts, rfl, rfl⟩ := does
+  obtain ⟨packet, i, position, nodes, _, _, _, _, next, ready, first, b, ms, c, came, role, on, index, finds, many, heard, wakes, made, ends, starts, rfl, rfl⟩ := does
+  cases heard with
+  | @paced step paces run =>
+    obtain ⟨rows, o, live, completed, out, W, at', gens⟩ := bbr_fed now (fun _ => now.occurs.named index finds) run
+    obtain ⟨counted, fixed⟩ := W.counted (now.occurs.counted _ (List.mem_of_getElem? at'))
+    rw [now.occurs.image] at many ends starts
+    refine .inr ⟨packet, step, first, ⟨position, nodes, rows, next, ready, came, role, many, paces, W.rows, run, wakes, made, rfl⟩, ?_⟩
+    have rest : first.rest.index = some i ∧ first.join.later = [] ∧ first.rest.state.stages = input.privateState.rest.state.stages ∧
+        first.rest.state.generators = next.generators := by rw [made]; exact ⟨index, rfl, rfl, rfl⟩
+    obtain ⟨index', later, stages, senders⟩ := rest
+    by_cases last : step.completed = none
+    · refine .inl ⟨last, ?_⟩
+      obtain rfl := unstaged_step (.inl (by unfold bbrEnded; rw [last]; rfl)) ends
+      obtain ⟨rfl, rfl⟩ := unstaged_ensues rfl starts
+      refine Eq.trans ?_ (withStarts_quiet (input := input) index' later)
+      simp only [boardAfter, stages]
+    · refine .inr ⟨last, i, c, ms, index, ?_, rfl⟩
+      rw [gens] at ends
+      exact end_feeds now one joined old index finds at' ⟨_, W.rows.kind⟩ fixed counted (by rw [senders, gens]; exact alloc.vec.Vec.set_val_eq ..) fixed counted stages
+        ends starts (by unfold bbrEnded; simpa using last)
+  | @plain step free run =>
+  refine .inl ?_
+  replace made : first = advances input a { input.privateState.rest.state with
+      generators := next.generators, next_payload_seq := next.next_payload_seq, sourced_packets := next.sourced_packets
+      tcp_receivers := withoutOptions next.tcp_receivers } ⟨input.privateState.rest.segments⟩ step.plan.packets.val step.plan.timer ready := by
+    rw [made]; simp [advances]
   obtain ⟨rows, o, kept, pre, W, gens⟩ := sack_fed now role on index finds run
   have counts := now.occurs.counted _ (List.mem_of_getElem? pre.position)
   obtain ⟨counted, fixed⟩ := TcpTimeout.fed_counted pre W counts
   rw [now.occurs.image] at many ends starts
-  refine ⟨packet, step, first, ⟨position, nodes, rows, next, o, kept, ready, came, role, many, pre, W, wakes, made, rfl⟩, ?_⟩
+  refine ⟨packet, step, first, ⟨position, nodes, rows, next, o, kept, ready, came, role, many, free, pre, W, wakes, made, rfl⟩, ?_⟩
   have rest : first.rest.index = some i ∧ first.join.later = [] ∧ first.rest.state.stages = input.privateState.rest.state.stages ∧
       first.rest.state.generators = next.generators := by rw [made]; exact ⟨index, rfl, rfl, rfl⟩
   obtain ⟨index', later, stages, senders⟩ := rest
@@ -637,12 +721,17 @@ theorem sack_heard {carried : Carried} (now : OccursAt net slot input.privateSta
     exact end_feeds now one joined old index finds pre.position ⟨_, pre.kind⟩ fixed counted (by rw [senders, gens]; exact alloc.vec.Vec.set_val_eq ..) fixed counted stages
       ends starts (by unfold endedBy; simpa using last)
 
-/-- **Each acknowledgment at a sender with SACK is a step of the specification**, with or without stages. -/
+/-- **Each acknowledgment at a sender with SACK is a step of the specification**, with or without stages. At a sender with BBR it is the step
+    of its rows. -/
 theorem sack_acked {carried : Carried} (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
     (old : HostStands net input.privateState.rest) (does : sackAckReplies content carried .host input a plan timer)
-    (follows : Follows input a mark seq plan res timer) : SackAcked net content carried a mark seq input res := by
-  obtain ⟨packet, step, first, hears, ⟨last, rfl⟩ | ⟨last, i, c, ms, index, feeds, rfl⟩⟩ := sack_heard now one joined old does
-  · exact ⟨packet, step, _, timer, hears, .inl ⟨last, follows⟩⟩
-  · exact ⟨packet, step, first, timer, hears, .inr ⟨last, i, c, ms, index, feeds, follows⟩⟩
+    (follows : Follows input a mark seq plan res timer) :
+    SackAcked net content carried a mark seq input res ∨ BbrAcked net content carried a mark seq input res := by
+  rcases sack_heard now one joined old does with ⟨packet, step, first, hears, how⟩ | ⟨packet, step, first, hears, how⟩ <;>
+    rcases how with ⟨last, rfl⟩ | ⟨last, i, c, ms, index, feeds, rfl⟩
+  · exact .inl ⟨packet, step, _, timer, hears, .inl ⟨last, follows⟩⟩
+  · exact .inl ⟨packet, step, first, timer, hears, .inr ⟨last, i, c, ms, index, feeds, follows⟩⟩
+  · exact .inr ⟨packet, step, _, timer, hears, .inl ⟨last, follows⟩⟩
+  · exact .inr ⟨packet, step, first, timer, hears, .inr ⟨last, i, c, ms, index, feeds, follows⟩⟩
 
 end DispatchProof.OnSpec

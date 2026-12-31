@@ -24,10 +24,6 @@ namespace DispatchProof.Accept.SprayTcp.Whole
 
 /-! ## The workers at the start -/
 
-/-- The hosts and switch ports start with empty SACK reply tables. -/
-theorem ordered_is : SackOrdered compiled := by
-  look [SackOrdered, LocalProof.hostRows, LocalProof.portRows, HostArm.optionsOf, SwitchArm.optionsOf]
-
 /-- The packets of an LP: the first packet is at its source. -/
 def given (n : image.NodeDescriptor) : List image.PacketDescriptor := if n.id.val = 0 then packets else []
 
@@ -297,7 +293,7 @@ theorem spray_multicore :
   obtain ⟨w, rounds⟩ := one_round r.c.marks
   obtain ⟨calls, memory⟩ := ran (marking compiled start.state log)
   let _ : Ord FelProof.Live.Lists.L := ⟨fun _ _ => .eq⟩
-  obtain ⟨after, point, whole⟩ := accepted_multicore accepts ordered_is new (checks.driven accepts) (checks.agree accepts) rfl
+  obtain ⟨after, point, whole⟩ := accepted_multicore accepts new (checks.driven accepts) (checks.agree accepts) rfl
     (started_up (HPCC := false) (SPRAY := true) (SWIFT := false) (horizon := 500#u64) (log := log) started start.out_eq)
     calls memory starts handed (fun t cut => by cases cut; decide) (delay := some 101#u64) (stop := 500#u128) (by rw [channels_is]; rfl) rfl rounds
   exact ⟨w, after, rounds, point, whole⟩

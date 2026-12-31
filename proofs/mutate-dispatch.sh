@@ -841,3 +841,16 @@ mutate falcon-stale-timeout executor/src/scalar/host/falcon.rs FalconExpiry.falc
   '            self.retire_stale_timeout(parent);
             return Ok(());' \
   '            return Ok(());' 'Application type mismatch'
+# The rows of BBR. The expected messages are to be recorded by the first run.
+# A departure event starts no flow.
+mutate bbr-tick-as-start executor/src/scalar/host.rs BbrTickArm.sender_ticks \
+  'packet.flow, bbr::Input::Tick, children' \
+  'packet.flow, bbr::Input::Start, children' ''
+# The driver must retire the timeout that the step replaced.
+mutate bbr-old-timeout executor/src/scalar/host/bbr.rs BbrCalled.bbr_stepped \
+  '            self.superseded_timers.push(timer);' \
+  '            let _ = timer;' ''
+# The event of the next departure goes to the queue.
+mutate bbr-lost-departure executor/src/scalar/host/bbr.rs BbrCalled.poured_on \
+  'Some(departure) => self.emit_from_host(node, parent, departure, children),' \
+  'Some(_) => Ok(()),' ''

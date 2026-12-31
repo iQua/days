@@ -109,17 +109,22 @@ structure Told (g : Gen) (b : Board) (s : Sender) (ack : Ack) (now : ℕ) (una :
   less : bare b.high_rxt.val (SackProof.Ring.view b1.ranges) una.val g.next_sequence.val ≤
     bare b.high_rxt.val (SackProof.Ring.view b.ranges) g.highest_ack.val g.next_sequence.val
 
-/-- **The relation of SACK after the first part**, with or without the end of a recovery. -/
-theorem Told.rep {ack : Ack} {now : ℕ} {una : U64} {g1 : Gen} {b1 : Board} (t : Told g b s ack now una tm g1 b1) (h : Core g b row tm n s) {r : tcp.TcpReno} (reno : g.control = .Reno r) (p : tcp.TcpPhase) (a : U64)
-    (way : (p = r.phase ∧ a = b1.again ∧ ((senderOf g b tm).mode = .ordinary ∨ una.val < r.recovery_high_sequence.val)) ∨
+/-- **The relation of SACK after an ACK**, with or without the end of a recovery. `q` and `a1` are the ranges and the count after its blocks. -/
+theorem rep_told (rep : Rep g b tm) (lim : b.limited.val = 0) {r : tcp.TcpReno} (reno : g.control = .Reno r) {una srtt var rto a1 : U64}
+    {q : sack.ring.RangeRing} (good : SackProof.Ring.Good q) (within : SackSpec.Within una.val g.next_sequence.val (SackProof.Ring.view q))
+    (low : g.highest_ack.val ≤ una.val) (high : una.val ≤ g.next_sequence.val)
+    (again : a1.val = b.again.val - (bare b.high_rxt.val (SackProof.Ring.view b.ranges) g.highest_ack.val g.next_sequence.val -
+      bare b.high_rxt.val (SackProof.Ring.view q) una.val g.next_sequence.val))
+    (less : bare b.high_rxt.val (SackProof.Ring.view q) una.val g.next_sequence.val ≤
+      bare b.high_rxt.val (SackProof.Ring.view b.ranges) g.highest_ack.val g.next_sequence.val) (p : tcp.TcpPhase) (a : U64)
+    (way : (p = r.phase ∧ a = a1 ∧ ((senderOf g b tm).mode = .ordinary ∨ una.val < r.recovery_high_sequence.val)) ∨
       (p = .CongestionAvoidance ∧ a = 0#u64 ∧ r.recovery_high_sequence.val ≤ una.val)) :
-    Rep { g1 with control := .Reno { r with phase := p } } { b1 with again := a } tm := by
-  obtain ⟨⟨srtt, var, rto, rfl⟩, ⟨q, a1, rfl⟩, tcp, good, within, edge, edges, low, high, again, less⟩ := t
-  have so := h.rep.sound
+    Rep { toldGen g una srtt var rto with control := .Reno { r with phase := p } } { b with ranges := q, again := a } tm := by
+  have so := rep.sound
   have zero : (0#u64 : U64).val = 0 := rfl
-  have ready : SackProof.Ready (controlOf g.control) := h.rep.ready
+  have ready : SackProof.Ready (controlOf g.control) := rep.ready
   rw [reno] at ready
-  have mss := h.rep.mss
+  have mss := rep.mss
   rw [reno] at mss
   -- the mode before and after
   have m0 := busy_iff g b tm
@@ -146,8 +151,8 @@ theorem Told.rep {ack : Ack} {now : ℕ} {una : U64} {g1 : Gen} {b1 : Board} (t 
     · rcases m1.mp x with y | y
       · rw [e1] at y; cases y
       · omega
-  refine ⟨good, ⟨high, so.nxt, within, ?_, ?_, ?_, ?_, ?_⟩, ready, mss, h.rep.room, ?_⟩
-  · show b.limited.val ≤ _; rw [h.limited]; exact Nat.zero_le _
+  refine ⟨good, ⟨high, so.nxt, within, ?_, ?_, ?_, ?_, ?_⟩, ready, mss, rep.room, ?_⟩
+  · show b.limited.val ≤ _; rw [lim]; exact Nat.zero_le _
   · have := so.smss
     rw [show (senderOf g b tm).smss = r.mss_bytes.val by show (controlOf g.control).smss = _; rw [reno]; rfl] at this
     exact this
@@ -171,15 +176,14 @@ theorem Told.rep {ack : Ack} {now : ℕ} {una : U64} {g1 : Gen} {b1 : Board} (t 
     show b.high_rxt.val ≤ r.recovery_high_sequence.val
     rw [show (senderOf g b tm).control.recover = r.recovery_high_sequence.val by show (controlOf g.control).recover = _; rw [reno]; rfl] at this
     exact this
-  · have old := h.rep.again
+  · have old := rep.again
     split
     · rename_i y
       rcases way with ⟨e1, e2, w | w⟩ | ⟨e1, e2, w⟩
       · rw [ite_eq_left w] at old
         show a.val = 0
         rw [e2]
-        have again : a1.val = _ := again
-        rw [again, old]; exact Nat.zero_sub _
+        rw [again, old, Nat.zero_sub]
       · exact absurd y (m1.mpr (.inr w))
       · show a.val = 0; rw [e2]; rfl
     · rename_i y
@@ -187,10 +191,15 @@ theorem Told.rep {ack : Ack} {now : ℕ} {una : U64} {g1 : Gen} {b1 : Board} (t 
       rw [ite_eq_right k1] at old
       show a.val = bare b.high_rxt.val (SackProof.Ring.view q) una.val g.next_sequence.val
       rw [k2]
-      have again : a1.val = _ := again
-      have less : bare b.high_rxt.val (SackProof.Ring.view q) una.val g.next_sequence.val ≤ _ := less
-      dsimp only at again
       omega
+
+/-- The same for the two states of `Told`. -/
+theorem Told.rep {ack : Ack} {now : ℕ} {una : U64} {g1 : Gen} {b1 : Board} (t : Told g b s ack now una tm g1 b1) (h : Core g b row tm n s) {r : tcp.TcpReno} (reno : g.control = .Reno r) (p : tcp.TcpPhase) (a : U64)
+    (way : (p = r.phase ∧ a = b1.again ∧ ((senderOf g b tm).mode = .ordinary ∨ una.val < r.recovery_high_sequence.val)) ∨
+      (p = .CongestionAvoidance ∧ a = 0#u64 ∧ r.recovery_high_sequence.val ≤ una.val)) :
+    Rep { g1 with control := .Reno { r with phase := p } } { b1 with again := a } tm := by
+  obtain ⟨⟨srtt, var, rto, rfl⟩, ⟨q, a1, rfl⟩, tcp, good, within, edge, edges, low, high, again, less⟩ := t
+  exact rep_told h.rep (by rw [h.limited]) reno good within low high again less p a way
 
 /-- The board after the blocks. `fresh` says that the ACK reports octets above SND.UNA for the first time. -/
 theorem board_spec (h : Core g b row tm n s) (ack : sack.SackAck) (good : Whole.Ack s (ackOf ack)) (now : ℕ) (una srtt var rto : U64)

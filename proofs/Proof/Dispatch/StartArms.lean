@@ -211,17 +211,35 @@ theorem frame_fits (im : Image) (flow : event.FlowId) (h : DaysExecutor.PfcHeade
 theorem Launch.unmade (fits : l.fits = Edges.Fits l.im) (t : SwitchArm.Facts) (made : l.fits t) : t.kind ≠ .rocePacingTimer := fun is => by
   have := (show Edges.Fits l.im t from fits ▸ made).2.2; simp only [is] at this
 
-/-- **The run starts with the token of each queue pair**, one of RoCE or HPCC, for `Loaded`. `plain` says that
-    only an image of a run with HPCC has tokens of HPCC, and no image has those of Swift. -/
+/-- **The run starts with the token of each queue pair**, one of RoCE or HPCC, and with the packet of each departure event of BBR, for `Loaded`.
+    `plain` says that only an image of a run with HPCC has tokens of HPCC, and no image has those of Swift. -/
 theorem Launch.loaded {mode : scalar.ObservationMode} (start : Starts l.im mode l.x) (fits : l.fits = Edges.Fits l.im)
-    (plain : ∀ d ∈ l.im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token l.HPCC d.kind)
+    (plain : ∀ d ∈ l.im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token l.HPCC d.kind ∨ d.kind = .TcpPacingTimer)
     (initial : ∀ d ∈ l.im.initial_packets.val, falconPacket d.kind = false) : Tokens l.im → Assembly.Loaded l.setting := by
   intro tokens
-  refine ⟨⟨?_, initial⟩, fun p token => start.tokens (Token := HostArm.Token l.HPCC) (Launch.unmade fits) plain p token⟩
+  refine ⟨⟨?_, initial⟩, fun p token => start.tokens (Token := fun k => HostArm.Token l.HPCC k ∨ k = .TcpPacingTimer) (Launch.unmade fits) plain p token⟩
   intro s host g mem h kind
   obtain ⟨d, given, _, _, pacing, falcon⟩ := tokens s host g mem h.pacing_timer_payload (by simp [tokenOf, kind])
   have tok := plain d given pacing
   rw [falcon h kind] at tok
-  rcases tok with is | ⟨_, is⟩ <;> cases is
+  rcases tok with (is | ⟨_, is⟩) | is <;> cases is
+
+/-- **The packets of BBR's departure events are the ones that the image names**, for `PacingOpen.departing`. -/
+theorem Launch.departing [Ord M] {mode : scalar.ObservationMode} {via : Wiring.Choices} (p : Passed l.im via) (start : Starts l.im mode l.x) :
+    HostArm.Departing l.setting.image l.im l.setting.values.loaded l.setting.values.identity where
+  armed := runImage_armed
+  ticks := runImage_ticks
+  owner {q u} loaded kind := by
+    have loaded : content l.x q.val = some u := loaded
+    obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp loaded
+    split at is <;> cases is
+    obtain ⟨mem, id, _⟩ := start.entry stored
+    obtain rfl : e.descriptor.id = q := UScalar.eq_of_val_eq id
+    exact p.ticking.owners _ (image_packet mem) kind
+  pinned {n} mem host {s} here e row := by
+    obtain ⟨d, inside, id, _, kind⟩ := p.ticking.named s (List.mem_of_getElem? here) e row
+    rw [← id]
+    exact p.pins_at mem host inside (by rw [kind]; rfl)
+  attempts known data host paced := runImage_attempt known data host paced
 
 end DispatchProof.Start

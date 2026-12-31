@@ -187,6 +187,26 @@ theorem first_hole (o : Option sack.Range) (una nxt : U64) : ∃ range : sack.Ra
       | some hole1 => ok hole1) F = F range) ∧ (o.map SackProof.pair).getD (una.val, nxt.val) = (range.start.val, range.end.val) := by
   cases o <;> exact ⟨_, fun F => bind_ok _ _, rfl⟩
 
+/-- **The relation of SACK at the start of a recovery.** -/
+theorem rep_entered (rep : Rep g b tm) (lim : b.limited.val = 0) {r : tcp.TcpReno} (reno : g.control = .Reno r)
+    (more : g.highest_ack.val < g.next_sequence.val) (j : U64) :
+    Rep { g with control := .Reno { r with phase := .FastRecovery, recovery_high_sequence := g.next_sequence } }
+      { b with again := 0#u64, high_rxt := g.highest_ack, rescue := j } tm := by
+  have so := rep.sound
+  have rec' : (senderOf { g with control := .Reno { r with phase := .FastRecovery, recovery_high_sequence := g.next_sequence } }
+    { b with again := 0#u64, high_rxt := g.highest_ack, rescue := j } tm).mode = .recovery := SackSpec.Sender.mode_recovery.mpr rfl
+  have ready := rep.ready
+  rw [reno] at ready
+  have mss := rep.mss
+  rw [reno] at mss
+  refine ⟨rep.good, ⟨so.una, so.nxt, so.board, ?_, ?_, fun _ => more, fun _ => so.una, fun x => by rw [rec'] at x; cases x⟩, ready, mss, rep.room, ?_⟩
+  · show b.limited.val ≤ _; rw [lim]; exact Nat.zero_le _
+  · have := so.smss
+    rw [show (senderOf g b tm).smss = r.mss_bytes.val by show (controlOf g.control).smss = _; rw [reno]; rfl] at this
+    exact this
+  · rw [rec', ite_eq_right (by decide)]
+    exact (SackSpec.bare_above le_rfl).symm
+
 /-- `OnEnterFastRecovery`. -/
 theorem enter_recovery (h : Amid g b row flow tm n v s) (more : g.highest_ack.val < g.next_sequence.val) : ∃ st g' b',
     bbr.Bbr.save_cwnd row.state flow = ok st ∧ sack.bbr.enter g b = ok (g', b') ∧ g' = { g with control := g'.control } ∧
@@ -226,18 +246,7 @@ theorem enter_recovery (h : Amid g b row flow tm n v s) (more : g.highest_ack.va
   have zero : (0#u64 : U64).val = 0 := rfl
   have so := rep.sound
   have rec' : (senderOf g' b' tm).mode = .recovery := SackSpec.Sender.mode_recovery.mpr rfl
-  have rep' : Rep g' b' tm := by
-    have ready := rep.ready
-    rw [reno] at ready
-    have mss := rep.mss
-    rw [reno] at mss
-    refine ⟨rep.good, ⟨so.una, so.nxt, so.board, ?_, ?_, fun _ => more, fun _ => so.una, fun x => by rw [rec'] at x; cases x⟩, ready, mss, rep.room, ?_⟩
-    · show b.limited.val ≤ _; rw [c.limited]; exact Nat.zero_le _
-    · have := so.smss
-      rw [show (senderOf g b tm).smss = r.mss_bytes.val by show (controlOf g.control).smss = _; rw [reno]; rfl] at this
-      exact this
-    · rw [rec', ite_eq_right (by decide)]
-      exact (SackSpec.bare_above le_rfl).symm
+  have rep' : Rep g' b' tm := rep_entered rep (by rw [c.limited]) reno more _
   have flow' : ({ flow with recovering := true } : bbr.Flow) = ⟨row.seed, row.key, g.mss_bytes, g.total_bytes, flow.cwnd,
       decide ((controlOf g'.control).phase = .recovery ∨ g'.highest_ack.val < (controlOf g'.control).recover)⟩ := by
     have e : decide ((controlOf g'.control).phase = .recovery ∨ g'.highest_ack.val < (controlOf g'.control).recover) = true := decide_eq_true (.inl rfl)

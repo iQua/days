@@ -118,6 +118,17 @@ theorem sackRing (r : sack.ring.RangeRing) :
   simp [sack.ring.RangeRing.Insts.CoreCloneClone.clone,
     vec (c := sack.Range.Insts.CoreCloneClone) (fun _ => rfl), lift, core.clone.impls.CloneUsize.clone]
 
+theorem bbrSender : Copies sack.bbr.BbrSender.Insts.CoreCloneClone := by
+  intro b
+  simp [sack.bbr.BbrSender.Insts.CoreCloneClone.clone, option words, lift, core.clone.impls.CloneU64.clone,
+    event.PayloadId.Insts.CoreCloneClone.clone, bbr.Bbr.Insts.CoreCloneClone.clone, bbr.packets.Packets.Insts.CoreCloneClone.clone,
+    vec (c := bbr.packets.Packet.Insts.CoreCloneClone) (fun _ => rfl)]
+
+theorem bbrHost : Copies (core.clone.CloneBox image.BbrHost.Insts.CoreCloneClone) := by
+  intro h
+  simp [core.clone.CloneBox, alloc.boxed.CloneBox.clone, image.BbrHost.Insts.CoreCloneClone.clone,
+    map (a := global) (c := event.FlowId.Insts.CoreCloneClone) (fun _ => rfl) bbrSender]
+
 theorem receivers (s : image.TcpReceivers) :
     image.TcpReceivers.Insts.CoreCloneClone.clone s = ok s := by
   have flows : Copies event.FlowId.Insts.CoreCloneClone := fun _ => rfl
@@ -129,7 +140,7 @@ theorem receivers (s : image.TcpReceivers) :
     simp [sack.SackReceiver.Insts.CoreCloneClone.clone, sackRing]
   cases s <;> simp [image.TcpReceivers.Insts.CoreCloneClone.clone,
     image.SackHost.Insts.CoreCloneClone.clone, boxed tcp, map (a := global) flows send,
-    map (a := global) flows receive, map (a := global) ids sackRows]
+    map (a := global) flows receive, map (a := global) ids sackRows, option bbrHost]
 
 /-! The INT records of HPCC and the receivers of Swift. -/
 

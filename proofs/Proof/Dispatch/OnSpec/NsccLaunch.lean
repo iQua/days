@@ -47,7 +47,8 @@ theorem previous (start : Launches net host now sel g s next port b port') :
     cases starts with
     | goBackN kind | selective kind => exact .inl ⟨_, kind⟩
     | hpcc kind => exact .inr (.inl ⟨_, kind⟩)
-  | sack _ _ began => exact ⟨began.flow, fun pair => absurd pair (Sourced.tcp (g := g) began.kind').other⟩
+  | sack _ _ _ began => exact ⟨began.flow, fun pair => absurd pair (Sourced.tcp (g := g) began.kind').other⟩
+  | paced _ kind' flow => exact ⟨flow, fun pair => absurd pair (Sourced.tcp (g := g) kind').other⟩
   | window => exact ⟨rfl, fun pair => absurd pair (Sourced.tcp (g := g) rfl).other⟩
 
 theorem Located.previous (loc : Located p node (gens.set i b.sender)) (at' : gens[i]? = some g)
@@ -89,7 +90,8 @@ theorem launch_roce (start : Launches net host now sel g s next port b port') {r
   | timer is => simp [StageProof.classify, kind] at is
   | falcon h => cases kind.symm.trans h
   | window tcp => cases kind.symm.trans tcp
-  | sack _ _ began => cases kind.symm.trans began.kind
+  | sack _ _ _ began => cases kind.symm.trans began.kind
+  | paced tcp => cases kind.symm.trans tcp
   | pair _ _ _ _ tick =>
     obtain ⟨child, _, run⟩ := update
     cases same ((start_tick run).symm.trans tick)

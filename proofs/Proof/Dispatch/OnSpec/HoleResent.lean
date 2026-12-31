@@ -5,7 +5,8 @@ import Proof.Dispatch.OnSpec.WrongSteps
 
 Ordinary TCP resends the first missing segment on a partial acknowledgment (RFC 6582 section 3.2, step 3).
 With SACK the sender may already have resent that segment. Its scoreboard determines the batch for this
-acknowledgment (RFC 6675 section 5). `HoleResent` checks the host queue in both cases. -/
+acknowledgment (RFC 6675 section 5). `HoleResent` checks the host queue in both cases. A sender with BBR waits until its pacing rate
+allows the packet, so `HoleResent` leaves it out. The step of its specification says what it does (`BbrAcked`). -/
 
 namespace DispatchProof.OnSpec
 
@@ -23,7 +24,7 @@ def SackRecovery (input : RoleState Rows .host) (a : Raw) (packet : image.Packet
     (h : image.TcpAckHeader) (s : image.TcpGenerator) (waiting : List Seen) : Prop :=
   ∃ boards board, ∃ (nodes : U64) (ps : List image.PacketDescriptor),
     scores input.privateState.rest.state.tcp_receivers = some boards ∧
-    (∃ before after, boards.entries = before ++ (packet.flow, board) :: after ∧ ∀ row ∈ before, row.1 ≠ packet.flow) ∧
+    (∃ before after, boards.senders.entries = before ++ (packet.flow, board) :: after ∧ ∀ row ∈ before, row.1 ≠ packet.flow) ∧
     SackProof.Rep s board (Sack.deadline s) ∧
     let src : scalar.tcp.Source := ⟨a.target, nodes, packet.flow, a.key.time_ns⟩
     let ack := SackProof.ackOf ⟨h.acknowledgment, h.echoed_sent_time_ns, packet.ecn_marked, Sack.emptyBlocks⟩
@@ -36,14 +37,15 @@ def SackRecovery (input : RoleState Rows .host) (a : Raw) (packet : image.Packet
 
 /-- **A partial acknowledgment below the recovery point triggers the sender's recovery rule.**
     Ordinary TCP resends the first missing byte. With SACK this byte may already have been
-    retransmitted. The host queues the batch chosen by the scoreboard in this case. -/
+    retransmitted. The host queues the batch chosen by the scoreboard in this case. The sender is none with BBR. -/
 def HoleResent (content : Nat → Nat → Option Content) (f : Frame Rows) : Prop :=
   ∀ {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {res : TransitionResult Rows .host}
     {packet : image.PacketDescriptor} {header : image.TcpAckHeader} {g : image.FlowGeneratorState} {s : image.TcpGenerator},
     f = ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ → a.kind = .RemoteArrival → Brings content a packet → packet.kind = .TcpAck header →
     g ∈ input.privateState.rest.state.generators.val → g.flow = packet.flow → g.kind = .Tcp s →
     ∀ (_new : s.highest_ack.val < header.acknowledgment.val)
-      (_below : header.acknowledgment.val < (TcpProof.controlOf s.control).recover),
+      (_below : header.acknowledgment.val < (TcpProof.controlOf s.control).recover)
+      (_free : ¬WithBbr (scores input.privateState.rest.state.tcp_receivers) packet.flow),
     (∃ p, SentAgain packet.flow a.key.time_ns header.acknowledgment.val p ∧
       some (some a.key.time_ns.val, p) ∈ res.nextState.privateState.waiting) ∨
     SackRecovery input a packet header s res.nextState.privateState.waiting
@@ -56,10 +58,11 @@ theorem HoleResent.plain {content : Nat → Nat → Option Content} {f : Frame R
     (came : Brings content a packet) (kind : packet.kind = .TcpAck header)
     (mem : g ∈ input.privateState.rest.state.generators.val) (flow : g.flow = packet.flow) (tcp : g.kind = .Tcp s)
     (new : s.highest_ack.val < header.acknowledgment.val) (below : header.acknowledgment.val < (TcpProof.controlOf s.control).recover)
-    (off : sacked input.privateState.rest.state.tcp_receivers packet.flow true = false) :
+    (off : sacked input.privateState.rest.state.tcp_receivers packet.flow true = false)
+    (free : ¬WithBbr (scores input.privateState.rest.state.tcp_receivers) packet.flow) :
     ∃ p, SentAgain packet.flow a.key.time_ns header.acknowledgment.val p ∧
       some (some a.key.time_ns.val, p) ∈ res.nextState.privateState.waiting := by
-  rcases holds eq on came kind mem flow tcp new below with asked | ⟨_, _, _, _, table, ⟨_, _, entry, _⟩, _⟩
+  rcases holds eq on came kind mem flow tcp new below free with asked | ⟨_, _, _, _, table, ⟨_, _, entry, _⟩, _⟩
   · exact asked
   · exact absurd (sacked_sender.mpr ⟨_, _, table, by rw [entry]; exact List.mem_append_right _ List.mem_cons_self⟩)
       (by rw [off]; decide)
@@ -168,7 +171,7 @@ theorem sack_queued {carried : Carried} {mark : Bool} {seq : Nat} {res : Transit
     (new : s.highest_ack.val < header.acknowledgment.val) (below : header.acknowledgment.val < (TcpProof.controlOf s.control).recover) :
     SackRecovery input a packet header s res.nextState.privateState.waiting := by
   obtain ⟨p, step, first, timer, hears, result⟩ := row
-  obtain ⟨position, nodes, rows, next, o, kept, ready, came, _, _, pre, written, _, rfl, _⟩ := hears
+  obtain ⟨position, nodes, rows, next, o, kept, ready, came, _, _, _, pre, written, _, rfl, _⟩ := hears
   obtain rfl := brought.once came
   have at' : input.privateState.rest.state.generators.val[position.val]? = some rows.gen := pre.position
   obtain ⟨i, there⟩ := List.getElem?_of_mem mem
@@ -193,7 +196,7 @@ theorem sack_queued {carried : Carried} {mark : Bool} {seq : Nat} {res : Transit
       omega
     have open' : step.completed = none := by rw [completed]; simp [Sack.completion, ongoing]
     rcases result with ⟨_, follows⟩ | ⟨ended, _⟩
-    · have table : scores input.privateState.rest.state.tcp_receivers = some rows.table.senders := by
+    · have table : scores input.privateState.rest.state.tcp_receivers = some ⟨rows.table.senders, rows.table.bbr⟩ := by
         have mode := pre.mode
         rw [← show scores (withReply input.privateState.rest.state packet.id (carried a.payload.val a.target.val).2).tcp_receivers =
             scores input.privateState.rest.state.tcp_receivers by
@@ -216,7 +219,7 @@ theorem row_resends {HeapT M A Y : Type} {r : Setting HeapT M A Y} {seq : U64} {
     (one : OneSender r.net) (now : ∀ {id slot : Nat} {e : DaysExecutor.Event} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
       f = ⟨⟨id, .host, slot⟩, e, input, res⟩ → OccursAt r.net slot input.privateState.rest) :
     HoleResent r.values.content f := by
-  rintro id slot a mark input res packet header g s rfl on brought kind mem flow tcp new below
+  rintro id slot a mark input res packet header g s rfl on brought kind mem flow tcp new below free
   have now := now rfl
   have ends {packet' header' note plan timer} (spec : AckSpec (Brings r.values.content) input a packet' header' note plan timer) :
       lastAck note header' = none ∧
@@ -230,6 +233,10 @@ theorem row_resends {HeapT M A Y : Type} {r : Setting HeapT M A Y} {seq : U64} {
     obtain ⟨_, p, again, there⟩ := ends spec
     exact .inl ⟨p, again, follows.waiting ▸ there⟩
   | sackAck _ row => exact .inr (sack_queued now one row brought kind mem flow tcp new below)
+  | bbrAck _ row =>
+    obtain ⟨_, _, _, _, ⟨_, _, _, _, _, came, _, _, on, _⟩, _⟩ := row
+    obtain rfl := brought.once came
+    exact absurd on free
   | stagedAck _ row =>
     obtain ⟨_, _, _, _, _, _, _, _, last, spec, _⟩ := row
     exact absurd (ends spec).1 last

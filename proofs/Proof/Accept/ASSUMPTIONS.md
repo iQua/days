@@ -7,7 +7,9 @@ and `accepted_swift_on_spec` ([RunOnSpec.lean](RunOnSpec.lean)) and `accepted_sp
 `accepted_hole_resent` and `accepted_swift_hole_resent` add one property of TCP in a run, about an acknowledgment that uncovers a hole
 below the recovery point. A sender without SACK has this hole in the queue of its host after the step, as a segment sent again (RFC 6582). A sender with
 SACK may have sent it again before. It has in the queue the segments that its scoreboard selects for this acknowledgment (RFC 6675), which need
-not contain the hole ([HoleResent.lean](../Dispatch/OnSpec/HoleResent.lean)). The theorems say nothing about delivery: the network may drop a segment again. `accepted_rounds_exist` says that a run of an accepted image can be
+not contain the hole ([HoleResent.lean](../Dispatch/OnSpec/HoleResent.lean)). These two theorems leave out a sender with BBR, which sends a lost segment
+only when its pacing rate allows it. In `accepted_on_spec` and `accepted_swift_on_spec` the steps of such a sender are those of the extracted code of BBR.
+For both, `accepted_bbr_on_spec` below says which step of the specification it is. The theorems say nothing about delivery: the network may drop a segment again. `accepted_rounds_exist` says that a run of an accepted image can be
 executed in rounds ([Dispatch](../Dispatch/ASSUMPTIONS.md)). The [threat model](../../THREAT_MODEL.md) applies.
 
 ## Falcon over a whole run
@@ -59,16 +61,47 @@ sender, the time of its last step or end of service, the receiver count and the 
 The saved image lacks the sequence of earlier transmissions. The validator checks the rows and the time bound, but
 cannot recover the history of which copies were sent.
 
+## BBR over a whole run
+
+[`accepted_bbr_on_spec`](RunBbr.lean) takes the same execution and tables as `accepted_run`. Choose a TCP sender that has a
+row of BBR at its host (`BbrSource`). `Unsent` says that its next sequence number in the image is zero; the stage of the flow
+may still wait. The theorem gives one history through every frame. Each ACK, timeout and departure event of the flow is the step
+of the specification with this name, and the segments that leave are those of this step. Any other event leaves the flow alone or
+starts it. At each cut the history says what the rows of the sender and of the receiver hold, which packets of the flow are on
+their way, and which departure event is pending.
+
+**What `over` means.** The history ends in the book `over`, and says nothing after that, only if a step reaches one of these
+limits (`Leaves`): the time of the event is above `2^52` ns, 52 days; the delivery rate of an ACK is above `2^40` bytes per
+second, 8.8 Tbit/s; the bound of the counters passes `2^57`; the window has `2^30` packets; or one packet needs more than 52 days
+at the pacing rate. The bound of the counters grows by at most three windows and a few segments with each ACK. With a window of
+1,000 packets of 1,000 octets, a flow reaches it after about 48 billion ACKs, or 48 TB. The Rust does not test these limits and
+does not stop there. It goes on with the same 64-bit arithmetic, and the theorem makes no statement about the steps after that.
+The run of [Bbr.toml](../../../tests/accept/Bbr.toml) below does not reach them: its last book is `running`.
+
+**A saved flow that has already sent.** `accepted_bbr_with_history` takes `(history r (e.flow row)).At before b` for this flow and this
+cut (decision 3002). The image does not record how its state came about. The validator checks the rows, the departure event and
+the token, and cannot recover the elapsed execution.
+
+`BbrRows` ([BbrRows.lean](BbrRows.lean)) has the calls of the validator for BBR. Three of its facts are comparisons that stand only in
+the text of the validator, so they are reviewed and not proved.
+
+- `BbrRow.apart`: `validate_generators` refuses a blocked sender if the packet of its resend timer is a token of departure events
+  (the match on `active_packet`).
+- `BbrRows.silent`: before the first segment of a flow, `sack::validate` finds the two rows of the flow at its target, gives them
+  to `bbr::unsent`, and tells it whether the image has an ACK of the flow (`bbr::answers`).
+- `BbrRows.entering`: `validate_generators` refuses a sender with `Scheduled` as its status if the image does not have exactly one
+  arrival event for its packet (`matching_events != 1`).
+
 ## Witnesses
 
-`image_accepted` in each of the 27 image files says that the validator's checks return `Ok` for one compiled image. The configurations
-of 23 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Nscc`, `Falcon`, `Hpcc`,
+`image_accepted` in each of the 28 image files says that the validator's checks return `Ok` for one compiled image. The configurations
+of 24 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Nscc`, `Falcon`, `Bbr`, `Hpcc`,
 `Credits`, `PfcClasses`, `Spray`, `SprayTcp`, `SprayFeedback`, `Stages`, `StagesSelective`, `StagesSwift`, `StageSource`, `Notice`, `Compute`,
 `Departure`, `PlbRail`, `CtsSend`. `Trim` is `configs/roce/trim.toml` and `Sack` is `configs/tcp_sack.toml`. [accept_images.rs](../../../tests/accept_images.rs) compiles them and
 compares the result with `Images/<name>.lean`. `Main` and `Swift` are the images of [Dispatch](../Dispatch/ASSUMPTIONS.md).
-All images are in their first state. In runs of `Trim`, `Departure`, `Sack`, `PlbRail` and `CtsSend`, a test in `accept_images.rs` finds
-a cut packet, a mark at departure, an acknowledgment with SACK blocks, a round of PLB, and a clear-to-send grant that
-leaves only after the chunk before it has arrived.
+All images are in their first state. In runs of `Trim`, `Departure`, `Sack`, `PlbRail`, `CtsSend` and `Bbr`, a test in `accept_images.rs` finds
+a cut packet, a mark at departure, an acknowledgment with SACK blocks, a round of PLB, a clear-to-send grant that
+leaves only after the chunk before it has arrived, and the paced segments, blocks and repair described below.
 
 In [Falcon.toml](../../../tests/accept/Falcon.toml) the first ACK arrives at 5,176 ns. A second source sends a competing
 frame. It fills a one-slot queue before packet 1 arrives. [FalconLoss](FalconLoss.lean) checks the drop at that
@@ -76,6 +109,15 @@ switch. Packet 2 reaches host 2 and the extended ACK carries a bitmap with bit 1
 at 11,512 ns and sends packet 1 again. The cumulative ACK advances the base to 3 at 16,688 ns.
 [The replay](FalconTrace.lean) supplies the 92 driver calls, proves the event list empty there and applies
 `accepted_falcon_on_spec` through [FalconRun](FalconRun.lean).
+
+In [Bbr.toml](../../../tests/accept/Bbr.toml) flow 1 has a sender with BBR and SACK, and 4,000 octets to send. A frame of flow 0 fills the
+one place of a port just before the first segment arrives, and the segment is lost at 2,200 ns. The next three segments leave at 36,102,
+72,203 and 72,383 ns, at the departure events of the flow. Each of them arrives and is reported in a block of SACK. At 78,211 ns the third
+report withdraws the resend timer, and the lost segment leaves again. The last ACK arrives at 83,171 ns.
+[The replay](BbrTrace.lean) supplies the 119 driver calls and proves that no event is left. [`bbr_trace`](BbrCauses.lean) applies
+`accepted_bbr_on_spec` to it through [BbrRun](BbrRun.lean). It also gives the last book: the flow is `running`, all octets are
+acknowledged, and nothing is in flight. [BbrBooks](BbrBooks.lean) computes this book from the causes of the calls with the functions
+of the specification.
 
 In [Nscc.toml](../../../tests/accept/Nscc.toml) a plain selective sender and an NSCC sender compete for a port with room for
 one full packet. Both send to host 2. [NsccChecks](NsccChecks.lean) runs the extracted sender validator with the controller
@@ -135,9 +177,11 @@ One line for each fact that a theorem here takes and that no extracted function 
   with no switch to expect if no host has SACK or a Falcon table (`scan`). Both kinds of reply can need a table on the reverse path. A run without the
   fourth flag has no port with a SACK table (`Accepted.untuned_sacks`). That `validate_generators` calls `senders::ascends` for each TCP
   receiver (`ordered`). That a table of scoreboards or of ranges has each flow once is a property of a `BTreeMap`.
-  The `ack` closure calls `sack::option`, which requires `acknowledged_bytes` in `1..=mss_bytes`. [The bitmap
-  proof](SackOptions.lean) uses this lower bound to exclude a TCP owner for a Falcon bitmap. It leaves the
-  `extended` and `data` closures abstract.
+  [The proof about the rows](SackOptions.lean) leaves the `ack`, `extended` and `data` closures abstract.
+- **`bbrs`.** That `validate_generators` calls `bbr::sender` for each row of BBR, with the TCP sender and the scoreboard of the same flow at
+  the same host, and that `bbr::sender` makes the calls of `BbrRow`, with the packet of the image that has the number of its token, and with the times of its pending departure events, at most two. That
+  `validate_packets_and_derive_delays` refuses a token of departure events without a sender. That a table has each flow once is a
+  property of a `BTreeMap`. The three comparisons above stand in the text only.
 - **`labelled`.** That `validate_spray_image` calls `spray::labelled_row` for each row of PLB, with the bounds of the
   Swift or Falcon sender of its flow. For Falcon the handle supplies the byte count and MTU, and the sender's
   control row supplies the maximum window.

@@ -77,8 +77,19 @@ theorem tcp_ack (now : OccursAt net slot input.privateState.rest) (one : OneSend
 theorem sack_ack (now : OccursAt net slot input.privateState.rest) (one : OneSender net)
     (joined : Joined net) (old : HostStands net input.privateState.rest)
     (does : sackAckReplies content carried .host input a plan timer) : Ordinary input a plan := by
-  obtain ⟨packet, step, first, ⟨position, nodes, rows, next, o, kept, ready, _, _, _, pre, W, _, made, _⟩, how⟩ :=
-    sack_heard now one joined old does
+  rcases sack_heard now one joined old does with
+    ⟨packet, step, first, ⟨position, nodes, rows, next, o, kept, ready, _, _, _, _, pre, W, _, made, _⟩, how⟩ |
+    ⟨packet, step, first, ⟨position, nodes, rows0, next, ready, _, _, _, _, R, call, _, made, _⟩, how⟩
+  swap
+  · obtain ⟨_, _, _, _, _, W, at', gens⟩ := bbr_fed now (fun g there => by
+      obtain rfl := Option.some.inj (there.symm.trans R.position); exact R.flow) call
+    have mid : Ordinary input a first := by
+      subst first
+      exact ⟨paced now.occurs W (by cases was : input.privateState.rest.state.tcp_receivers <;> simp only [withReply, was] <;> rfl)
+        at' gens rfl rfl, rfl⟩
+    rcases how with ⟨_, rfl⟩ | ⟨_, i, b, ms, _, feeds, rfl⟩
+    · exact mid
+    · exact Apart.fed mid feeds
   have mid : Ordinary input a first := by
     subst first
     have valid := ((TcpCounts.counted_tcp pre.kind).mp (now.occurs.counted _ (List.mem_of_getElem? pre.position))).1.valid

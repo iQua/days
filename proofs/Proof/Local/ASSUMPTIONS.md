@@ -40,6 +40,11 @@ A queue pair makes no packet at its pacing timer. The timer puts the pair into t
 card. The start then takes either a packet that waits in the queue or the pair whose turn it is. In the second case the same call builds the next
 packet of the pair, puts it into the table and starts to send it ([HostFrame.lean](HostFrame.lean)). So a start can make a packet with a new number, and in
 a run with spraying it draws the path choice of this packet.
+
+A TCP sender with BBR has its row, its packet records and its scoreboard in the state of its host, so a worker has all of them. The worker makes the same
+step as the serial engine for an acknowledgment, a timeout, a start and a departure event ([HostBbr.lean](HostBbr.lean), [HostStage.lean](HostStage.lean),
+[SackArrival.lean](SackArrival.lean)). The packet of the departure event stays with its sender, like the token of a queue pair (`held` in
+[HostPacing.lean](HostPacing.lean)). This needs no new premise.
 [PairCase.lean](PairCase.lean) has three states of a host that differ in the queue, the card and the timer. Six calls start from them: a pacing timer, a timeout, a start that
 takes a packet from the queue, and one that builds a packet, all with selective repeat; and at a host without selective repeat
 the first packet of a constant source and an arrival. These examples do not evaluate the stages of a collective.
@@ -96,7 +101,7 @@ a whole run with HPCC.
     copies it into the message to the other worker, and releases its own entry (`hand_over` in `residency.rs`). After that it does not have
     the packet, so `away` holds for these kinds too. `StoreProof.hand_over_refines` says what the call does to the table,
     and `Part.hands` that `Part` still holds after it. A pinned packet is the exception: its entry stays with the count 0. Pinned are the
-    tokens of pacing timers, and the packets of the image that no pending event names, except a completion. No handler
+    tokens of pacing timers, those of BBR's departure events among them, and the packets of the image that no pending event names, except a completion. No handler
     sends one of these to another node: a token stays with its sender, and the others neither wait in a queue nor arrive. This is an argument about the
     code. [Round](../Round/ASSUMPTIONS.md) proves what a run needs of it: no event brings a pinned packet (`Once.pinned`,
     [Turn.lean](../Round/Turn.lean)).

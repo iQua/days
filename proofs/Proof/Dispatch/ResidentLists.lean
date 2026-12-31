@@ -53,9 +53,9 @@ private theorem named_same {l : List PacketIdentity} (same : ∀ p ∈ l, p = ne
       exact (List.mem_cons.mp mem).resolve_left fun eq => is eq.symm
 
 open Classical in
-/-- **What the model lists at a cut**, for an image without open TCP attempts: each kept packet as the image describes
+/-- **What the model lists at a cut**, if no pacing timer has a TCP attempt: each kept packet as the image describes
     it, with its CE bit, and each other sent segment without a CE bit. `whole` and `intact`: neither is described as the header of a cut packet. -/
-theorem mem_gathered (attempts : ∀ k, net.tcpAttempt k = none) (ids : ∀ k, (net.packetIdentity k).id = k)
+theorem mem_gathered (attempts : ∀ b ∈ pending, b.kind = .pacingTimer → net.tcpAttempt b.payload = none) (ids : ∀ k, (net.packetIdentity k).id = k)
     (coherent : ∀ p ∈ stored, p = net.packetIdentity p.id) (whole : ∀ k, (net.packetIdentity k).kind ≠ .roceTrimmed)
     (intact : ∀ s ∈ segments, s.packet.kind ≠ .roceTrimmed) (d : PacketDescriptor) :
     d ∈ gatherResidents net pending stored held marked segments ↔
@@ -76,12 +76,12 @@ theorem mem_gathered (attempts : ∀ k, net.tcpAttempt k = none) (ids : ∀ k, (
     · obtain ⟨k, _, rfl⟩ := List.mem_map.mp mem; rw [ids]
   have kept : ∀ k, k ∈ live.map (·.id) ↔ Kept net pending stored held k := by
     intro k
-    simp only [live, List.map_append, List.mem_append, List.mem_map, List.mem_filter, Kept, attempts, Option.isNone_none, Bool.true_and,
+    simp only [live, List.map_append, List.mem_append, List.mem_map, List.mem_filter, Kept, Option.isNone_iff_eq_none, Bool.and_eq_true,
       Bool.or_eq_true, List.contains_iff_mem, beq_iff_eq]
     constructor
     · rintro (⟨p, ⟨mem, holds⟩, rfl⟩ | ⟨_, ⟨q, mem, rfl⟩, rfl⟩)
       · refine .inr ⟨⟨p, mem, rfl⟩, ?_⟩
-        rcases holds with (inside | ⟨b, ⟨mb, is | is⟩, eq⟩) | ⟨b, ⟨mb, is⟩, eq⟩
+        rcases holds with (inside | ⟨b, ⟨mb, is | is⟩, eq⟩) | ⟨_, b, ⟨mb, is⟩, eq⟩
         · exact .inl inside
         · exact .inr ⟨b, mb, .inl is, eq⟩
         · exact .inr ⟨b, mb, .inr (.inl is), eq⟩
@@ -92,7 +92,7 @@ theorem mem_gathered (attempts : ∀ k, net.tcpAttempt k = none) (ids : ∀ k, (
       · exact .inl ⟨p, ⟨mem, .inl (.inl inside)⟩, rfl⟩
       · exact .inl ⟨p, ⟨mem, .inl (.inr ⟨b, ⟨mb, .inl is⟩, eq⟩)⟩, rfl⟩
       · exact .inl ⟨p, ⟨mem, .inl (.inr ⟨b, ⟨mb, .inr is⟩, eq⟩)⟩, rfl⟩
-      · exact .inl ⟨p, ⟨mem, .inr ⟨b, ⟨mb, is⟩, eq⟩⟩, rfl⟩
+      · exact .inl ⟨p, ⟨mem, .inr ⟨eq ▸ attempts b mb is, b, ⟨mb, is⟩, eq⟩⟩, rfl⟩
   have clear : (((segments.map (·.packet)).map fun p => p.toDescriptor false).any fun g => g.id == d.id && g.ecnMarked) = false := by
     simp [PacketIdentity.toDescriptor]
   have last : Listing.named ((segments.map (·.packet)).map fun p => p.toDescriptor false) d.id =

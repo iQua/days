@@ -124,7 +124,7 @@ theorem Kind.brings {sent : Sent} {carried : Carried} {i : Kind} {input : RoleSt
     obtain ⟨_, _, _, _, _, _, _, _, _, unlisted, credits, _⟩ := does
     cases credits with
     | rests hears | sends hears => exact ⟨_, hears.brought, ⟨_, hears.kind⟩, unlisted⟩
-  | sackAck => obtain ⟨p, _, _, _, _, _, _, _, _, _, _, came, kind, listed, _⟩ := does; exact ⟨p, came, kind, listed⟩
+  | sackAck => obtain ⟨p, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, listed, _⟩ := does; exact ⟨p, came, kind, listed⟩
   | header => obtain ⟨p, header, _, _, _, _, came, kind, _⟩ := does; exact ⟨p, came, header, kind⟩
   | roceData =>
     obtain ⟨p, header, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, came, kind, free, _⟩ := does
@@ -251,7 +251,7 @@ theorem Kind.every (HPCC : Bool) (p : RustTime.image.PacketDescriptor) (s : Rust
     (common : falconPacket p.kind = false ∨ kindOf p.kind = .rocePacingTimer) :
     (∃ i : Kind, i.takes HPCC p s) ∨ kindOf p.kind = .rocePacingTimer := by
   cases kind : p.kind with
-  | RocePacingTimer | SwiftPacingTimer | SwiftDrainTimer | HpccPacingTimer | FalconPacingTimer | FalconAckTimer => exact .inr rfl
+  | RocePacingTimer | SwiftPacingTimer | SwiftDrainTimer | HpccPacingTimer | FalconPacingTimer | FalconAckTimer | TcpPacingTimer => exact .inr rfl
   | FalconData _ | FalconAck _ | FalconExtendedAck _ | FalconNack _ =>
     rw [kind] at common
     rcases common with no | no <;> cases no

@@ -66,10 +66,10 @@ structure Screened (HPCC SPRAY : Bool) (im : Image) : Prop extends Passed im (im
   alone : HPCC = true → SPRAY = false
 
 /-- **The checks for a run without Swift**: each timer token is one of RoCE, or of HPCC in a run with HPCC
-    (`ticks`). This leaves out Swift, whose pairs have timer tokens of their own. -/
+    (`ticks`), or the packet of a departure event of BBR. This leaves out Swift, whose pairs have timer tokens of their own. -/
 structure Approved (HPCC SPRAY : Bool) (im : Image) : Prop extends Screened HPCC SPRAY im where
   plainPackets : ∀ d ∈ im.initial_packets.val, SwitchArm.falconPacket d.kind = false
-  ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind
+  ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind ∨ d.kind = .TcpPacingTimer
 
 /-- **What the validator checked of the options of the ports**: trimming, the mark at departure and SACK. `TRIM` is the flag
     that the driver takes from the image. `cutting` is about the packets that a port has cut before the start, and `pairs` and `given`
@@ -89,7 +89,7 @@ theorem Approved.unsprayed {HPCC : Bool} {im : Image} (finite : im.stop_time_ns.
     (bound : Bound im) (paced : Paced im) (ranked : Ranked im) (flag : scalar.image_has_hpcc im = ok HPCC) (separate : Edges.Separate im)
     (apart : HPCC = true → im.host_states.val.any (·.roce_selective.isSome) = false)
     (plainPackets : ∀ d ∈ im.initial_packets.val, SwitchArm.falconPacket d.kind = false)
-    (ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind) : Approved HPCC false im :=
+    (ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind ∨ d.kind = .TcpPacingTimer) : Approved HPCC false im :=
   { imagePath_off off ▸ passed with
     separatePackets := by
       intro _ _ _ s host g gen _ h kind
@@ -97,7 +97,7 @@ theorem Approved.unsprayed {HPCC : Bool} {im : Image} (finite : im.stop_time_ns.
         passed.tokens s host g gen h.pacing_timer_payload (by simp [tokenOf, kind])
       have tok := ticks d given pacing
       rw [falcon h kind] at tok
-      rcases tok with is | ⟨_, is⟩ <;> cases is
+      rcases tok with (is | ⟨_, is⟩) | is <;> cases is
     finite, bound, paced, ranked, flag, separate, apart, plainPackets, ticks, moded := by simp [off], spraying := .off off, alone := fun _ => rfl }
 
 variable {HPCC SPRAY TRIM : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
@@ -195,7 +195,8 @@ theorem Screened.shared (p : Screened HPCC SPRAY im)
     timeout := ⟨p.apart, sprayer, fun _ fits => fits⟩
     pacing := ⟨sprayer, Launch.ways (l := first HPCC SPRAY TRIM c d sides im x log) passed o.tabled channels
       (Passed.formed (l := first HPCC SPRAY TRIM c d sides im x log) passed start inner first_whole).1.1
-      (Passed.facts (l := first HPCC SPRAY TRIM c d sides im x log) passed start inner first_whole) staging start (fun _ fits => fits.noticed), staging.timers, fun _ fits => fits⟩ }
+      (Passed.facts (l := first HPCC SPRAY TRIM c d sides im x log) passed start inner first_whole) staging start (fun _ fits => fits.noticed), staging.timers,
+      Launch.departing (l := first HPCC SPRAY TRIM c d sides im x log) p.toPassed start, fun _ fits => fits⟩ }
 
 /-- **The premises of the nine arms**, for the run of the theorem. -/
 theorem Approved.arms (p : Approved HPCC SPRAY im)

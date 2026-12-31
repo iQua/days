@@ -371,6 +371,7 @@ theorem sequenced : Sequenced compiled := by
       first
         | exact absurd same' (by decide)
         | (simp; done)
+        | exact .inl rfl
         | (refine .inr ⟨⟨_, rfl⟩, sequenced_of (im := compiled) ?_ ?_⟩
            · look [segmentsOf]
            · compute [segmentsOf, TcpProof.Bank.Model.iterator])

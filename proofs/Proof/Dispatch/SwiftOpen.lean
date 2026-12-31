@@ -76,11 +76,6 @@ theorem switch_common {x : Rust} {n : RustTime.image.NodeDescriptor} {a : Raw} {
   | Switch => rfl
   | Host => rw [k] at is; cases is
 
-/-- A pending packet timer has no course. -/
-theorem Mapped.away {t : Tables r.d r.image} (o : Mapped r t) (p : Nat) (ticks : (r.image.packetIdentity p).kind = .rocePacingTimer) :
-    r.course p = [] := by
-  rw [o.course]; unfold Wiring.courseOf; rw [ticks]
-
 /-- **The transmitter of a host**, which stamps a Swift packet. -/
 theorem SwiftOpen.ready {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen m t) (s : MachineState Rows) :
     Guarded m (wakeChoice r.port) (swiftBodies r) .HostTxReady := by
@@ -106,8 +101,8 @@ theorem SwiftOpen.arrival {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpe
       r.values.marks .HostRemoteArrival := shared.handles o.worker (run.only fun there call on part =>
     foreign_answers run there call.least.1 call.role on part)
   have fits : Fits r.image r.net r.During := ⟨o.accepted.arenas,
-    fun h host g sender q kind => o.accepted.steady h host g sender _ (by simp only [tokenIn, fixedOf, kind]),
-    fun h host g sender q kind => o.accepted.steady h host g sender _ (by simp only [tokenIn, fixedOf, kind]),
+    fun h host g sender q kind => o.accepted.steady.pairs h host g sender _ (by simp only [tokenIn, fixedOf, kind]),
+    fun h host g sender q kind => o.accepted.steady.pairs h host g sender _ (by simp only [tokenIn, fixedOf, kind]),
     OneSender.lone o.accepted.one⟩
   have returns := o.mapped.returns o.accepted o.listed
   have begin' := o.remoteArrival.starting o.accepted o.listed o.mapped run
@@ -145,33 +140,47 @@ theorem SwiftOpen.expiry {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen
 /-- **The pacing timers of a host.** -/
 theorem SwiftOpen.ticking {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen m t) (s : MachineState Rows) {choice : Choice Rows} :
     Guarded m choice (swiftBodies r) .HostPacingTimer := by
-  refine ⟨((Alarms.protocol m.ids m.oracle).split (Queues.protocol m.ids m.oracle)).split
-      ((Alarms.protocol m.ids m.oracle).split (Queues.protocol m.ids m.oracle)),
-    ((falcon_rings_lawful s).split (Queues.lawful falconAck_once s)).split (swift_pacing_lawful s), fun run => ?_⟩
+  refine ⟨(Retimes.protocol m.ids m.oracle).split (((Alarms.protocol m.ids m.oracle).split (Queues.protocol m.ids m.oracle)).split
+      ((Alarms.protocol m.ids m.oracle).split (Queues.protocol m.ids m.oracle))),
+    (departures_lawful s).split (((falcon_rings_lawful s).split (Queues.lawful falconAck_once s)).split (swift_pacing_lawful s)), fun run => ?_⟩
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   intro x₁ x₂ s₁ n₁ h₁ a₁ old₁ children₁ slot₁
+  refine HandlesFrom.split (p := TimedBy r.image r.values.loaded .TcpPacingTimer) ?_ ?_
+  · exact HandlesAt.from_any (departures m.owned m.ids m.oracle m.distinct o.listed o.accepted.steady o.accepted.count o.pacing.departing o.mapped.away
+      (fun ran => (Driver.only_ran ran).1) (fun due _ real stored kind ran => Into.commonly o.enters Into.pacing
+        (.timer due ⟨real.store, _, stored, by rw [kind]; trivial⟩) (Driver.only_ran ran).2)
+      o.packetArrival.sprayer o.accepted.one o.accepted.small (fun there => o.accepted.filled (still there))
+      (fun there => o.mapped.sender o.listed (still there)) o.pacing.sized
+      (run.only fun _ _ on called => .inl ⟨on, called⟩) (m.buffer.only _) rfl rfl).handles
+  have run := run.only (part := Split (fun _ a _ => FalconTimed r.image r.values.loaded a)
+      (Split (fun _ a _ => TimedBy r.image r.values.loaded .FalconPacingTimer a) (FalconRings r.image) (FalconAcks r.image))
+      (SwiftPacing r.image r.values.loaded r.values.timed))
+    (on := fun _ _ a => ¬TimedBy r.image r.values.loaded .TcpPacingTimer a) fun _ _ off called => .inr ⟨off, called⟩
+  intro x₂ y₂ s₂ n₂ h₂ a₂ old₂ children₂ slot₂
   refine HandlesFrom.split (p := FalconTimed r.image r.values.loaded) ?_ ?_
   · refine HandlesFrom.split (p := TimedBy r.image r.values.loaded .FalconPacingTimer) ?_ ?_
     · exact falcon_rings_arm (timer := .PacingTimer) (.inl ⟨rfl, rfl⟩) m.owned m.ids m.distinct o.accepted.steady o.stop
-        o.enters (fun c => ⟨(Driver.only_ran c).1, (Driver.only_ran (Driver.only_ran c).2).2⟩) o.tokens o.mapped.away
+        o.enters (fun c => ⟨(Driver.only_ran c).1, (Driver.only_ran (Driver.only_ran (Driver.only_ran c).2).2).2⟩) o.tokens o.mapped.away
         o.listed o.falcon.alarms ((run.only fun _ _ on called => .inl ⟨on, called⟩).only fun _ _ on called => .inl ⟨on, called⟩)
-        ((m.buffer.only _).only _) rfl rfl
+        (((m.buffer.only _).only _).only _) rfl rfl
     · refine falcon_ack_arm m.owned m.ids m.oracle m.distinct o.listed (o.mapped.returns o.accepted o.listed)
         o.stop o.enters ?_ o.tokens o.mapped.away o.packetArrival.sprayer o.accepted.one
         (fun there => o.mapped.opener o.listed (still there)) o.falcon.due
         (fun there => o.accepted.filled (still there)) o.pacing.sized
         ((run.only fun _ _ on called => .inl ⟨on, called⟩).only fun _ _ off called => .inr ⟨off, called⟩)
-        ((m.buffer.only _).only _) rfl rfl
+        (((m.buffer.only _).only _).only _) rfl rfl
       intro x n a old y out c
       obtain ⟨off, c⟩ := Driver.only_ran c
       obtain ⟨on, c⟩ := Driver.only_ran c
+      obtain ⟨_, c⟩ := Driver.only_ran c
       exact ⟨on.resolve_left off, c⟩
   · exact HandlesAt.from_any (swift_pacing_arm m.owned m.ids m.oracle m.distinct o.listed o.accepted.count o.accepted.small
-      o.enters o.tokens o.pins o.mapped.away
+      o.enters (fun ran => ⟨(Driver.only_ran ran).1, (Driver.only_ran (Driver.only_ran ran).2).1, (Driver.only_ran (Driver.only_ran ran).2).2⟩)
+      o.tokens o.pins o.mapped.away
       (fun there at' one two same => (OneSender.still o.accepted.one (still there) at' at' one two same).2)
       o.packetArrival.sprayer o.accepted.steady o.staffed o.pacing.ways (fun there => o.mapped.opener o.listed (still there))
       (fun there => o.accepted.filled (still there)) o.accepted.one o.pacing.timers o.pacing.sized
-      (run.only fun _ _ off called => .inr ⟨off, called⟩) (m.buffer.only _) rfl rfl).handles
+      (run.only fun _ _ off called => .inr ⟨off, called⟩) ((m.buffer.only _).only _) rfl rfl).handles
 
 /-- **The nine arms of a run with Swift.** -/
 theorem SwiftOpen.proves {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen m t) (s : MachineState Rows) :

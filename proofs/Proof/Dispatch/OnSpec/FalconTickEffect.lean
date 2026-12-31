@@ -95,13 +95,13 @@ theorem tick (B : Attempts.Basis run) (limit : run.image.stopTimeNs = run.net.st
   rw [release]
   dsimp only
   rw [who.names, who.sender]
-  refine ⟨rfl, rfl, congrArg UScalar.val here, ?_, before, N.valid B clean,
-    post_valid B N clean missing kind send keep, others, strict, ?_, service_children keep data, ?_⟩
+  refine ⟨rfl, rfl, ?_, before, others, strict, ?_, service_children keep data, ?_⟩
   · rw [timerTokenOwned, decide_eq_true_eq]
     exact ⟨who.pins, who.names, who.kind⟩
   · rw [show run.image.armedTimer n outcome.nextState g.flow.val = _ from after]
     exact exchange
-  · refine ⟨congrArg EventProof.kind ready, rfl, new.limit.trans_eq limit.symm, ⟨_, List.mem_singleton_self _, rfl, ?_⟩, ?_⟩
+  · refine ⟨congrArg EventProof.kind ready, congrArg UScalar.val here, N.valid B clean,
+      post_valid B N clean missing kind send keep, rfl, new.limit.trans_eq limit.symm, ⟨_, List.mem_singleton_self _, rfl, ?_⟩, ?_⟩
     · change (run.image.packetIdentity (write a.key.time_ns o.packet).id.val).kind = .data ∧
         (run.image.packetIdentity (write a.key.time_ns o.packet).id.val).flow = g.flow.val ∧
         (write a.key.time_ns o.packet).id.val ∉ input.wireCopies ∧

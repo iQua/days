@@ -27,7 +27,7 @@ structure Timing (r : Setting HeapT M A Y) : Prop where
 theorem retransmission (m : Machine r) {choice : Choice Rows} (s : MachineState Rows)
     (given : Accepted r) (listed : Listed r.image r.values.identity) {t : Tables r.d r.image}
     (mapped : Mapped r t) (start : Loaded r) (o : Timing r) :
-    Shares r choice .HostRetransmissionTimeout (Timeout r.image) := by
+    Shares r choice .HostRetransmissionTimeout (Timeout r.image r.values.loaded) := by
   refine .of_arm ((Alarms.protocol m.ids m.oracle).split (Queues.protocol m.ids m.oracle)) (host_timeouts_lawful s)
     fun w run => ?_
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
