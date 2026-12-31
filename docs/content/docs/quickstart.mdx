@@ -1,9 +1,15 @@
 ---
 title: Quickstart
-description: Run the TCP smoke scenario and compare complete states across engines.
+description: Run a small network, read what Days prints, and see that two engines return the same result.
 ---
 
-From the repository root, build the CLI and run a small TCP CUBIC network on one thread.
+In a few minutes you run a small TCP network, read its result, run it again on another engine, and compare the two results byte for byte. At the end you look into one queue of a second network.
+
+You need a [build of Days](/docs/install). Run all commands from the root of the repository.
+
+## The first run
+
+The scenario is a fat tree with 16 hosts and 20 switches. Each host sends 23,360 bytes to another one with TCP CUBIC.
 
 ```bash
 cargo build --release --bin days
@@ -11,9 +17,11 @@ scenario=configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml
 target/release/days "$scenario" --engine scalar
 ```
 
+`--engine` is required. `scalar` is the serial engine, which handles one event after another on one thread and gives the reference result.
+
 ## Read a run
 
-Scalar is the reference engine. It processes events in order on a single event calendar. The opening lines describe the network and the smallest certified delay between logical processes.
+The first lines say what Days read and what it will do:
 
 ```text
 Reading configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml
@@ -23,19 +31,41 @@ Scalar · 1 thread
 Running to 1.152ms
 ```
 
-In a terminal, the bar tracks simulated time. It shows the percentage complete, simulated time, simulated seconds per wall second, events per second and estimated time remaining. This example finishes after 8,464 events. Its summary reports packet and byte counts, pending events, wall times and the fingerprint of the complete state.
+- `Lowered` means that Days compiled the scenario. Each cable counts as two directed links.
+- `certified lookahead` is the least time that anything needs from one host or port to the next. Here it is 1,000 ns of propagation plus 1 ns to send the smallest packet. The other engines need this number to [work in parallel](/docs/architecture/overview).
+- `1.152ms` is the simulated time at which the run stops.
 
-Days prints this information to standard error. Redirecting standard error to a file keeps the phases and summary and omits the bar. Use `-q` or `--quiet` to keep just the machine records on standard output.
+In a terminal, a bar then shows how far the run is: percentage, simulated time, simulated seconds per second of your time, events per second, and the time that is left. This network is finished before you see much of it.
+
+The last lines are the summary. The times differ from run to run:
+
+```text
+Completed 8464 events, 0 pending
+  Sourced   512 packets, 384000 bytes
+  Received  256 packets, 373760 bytes
+  Dropped   0 packets, 0 bytes
+Lowering 8.215ms, run 1.422ms (0.810127 simulated s/wall s)
+Complete state 102538 bytes, FNV-1a 0xb39c4c693ba3e330
+add --output DIR to save the complete state and a summary
+```
+
+- `0 pending` means that no event was left at the stop time, so all flows finished.
+- `Sourced` counts all packets that hosts sent: 256 data packets and 256 acknowledgments of 40 bytes. `Received` counts the data packets that arrived. Its bytes are those of the 16 flows, 16 × 23,360.
+- The last number is the **fingerprint**, a hash of the complete final state: every host, queue and packet that is left. Two runs with the same fingerprint and the same byte count ended in the same state.
+
+## The records for scripts
+
+Days writes everything above to standard error. Standard output has only lines of the form `key=value`, for programs. `-q` or `--quiet` leaves only these:
 
 ```bash
 target/release/days "$scenario" --engine scalar -q
 ```
 
-Look for `record=days_scalar` followed by `record=days_result`. The latter includes `result_bytes=102538 result_fnv1a64=b39c4c693ba3e330`. Wall times vary between runs.
+You get one line that starts with `record=days_scalar` and one that starts with `record=days_result`. The second contains the fingerprint as `result_bytes=102538 result_fnv1a64=b39c4c693ba3e330`. The [reference of `days`](/docs/reference/cli/days#output-records) explains every field. If you redirect standard error to a file, the file gets the text without the bar.
 
-## Compare Scalar and CPU byte for byte
+## Compare the serial and the multicore engine byte for byte [#compare-scalar-and-cpu-byte-for-byte]
 
-Use `--output DIR` to save `state.txt` and `summary.json`. Give each run its own empty or new directory. The CPU engine needs a worker count and runs the same scenario in parallel rounds.
+`--output DIR` saves the complete state in `state.txt` and the records of the run in `summary.json`. Give each run a new or empty directory:
 
 ```bash
 target/release/days "$scenario" --engine scalar --output results/scalar
@@ -43,13 +73,13 @@ target/release/days "$scenario" --engine cpu --workers 2 --output results/cpu
 cmp results/scalar/state.txt results/cpu/state.txt
 ```
 
-A silent `cmp` with exit status 0 confirms that the files are identical. Each `state.txt` contains the exact bytes Days hashed. Each `summary.json` contains the run records, settings, scenario hash and timing information. The last line on standard error tells you where to find them.
+`cpu` is the multicore engine, here with two threads. Without `--workers` it takes one thread for each physical core that it may use. `cmp` prints nothing and ends with status 0, because the two files are identical. [Architectural design](/docs/architecture/overview) explains why, and says for which runs this is proved.
 
-Use `--force` to replace results in a non-empty directory. Check free space before saving a large run. The state alone can reach about 115 GB for a 2,048-GPU simulation.
+`state.txt` has exactly the bytes from which Days computed the fingerprint. `summary.json` also has the settings, the hash of the scenario file and the times. To write into a directory that is not empty, add `--force`. Before you save a large run, check the free space: the state of a network with 2,048 GPUs can take about 115 GB.
 
-## Analyze a small run
+## Look into a queue
 
-For small and medium runs, add `--observe full` to keep every observation in memory and export CSVs. This example shows queue occupancy, ECN marks and drops when three senders share a switch port.
+By default a run keeps only counters and the final state. With `--observe full` it keeps every packet and every decision of a queue, and saves them as CSV files. In this example three hosts send one packet each to the same host at the same time:
 
 ```bash
 target/release/days tests/fixtures/days_cli/incast.toml \
@@ -57,11 +87,13 @@ target/release/days tests/fixtures/days_cli/incast.toml \
 python3 examples/port_stats.py results/incast
 ```
 
-See [Output files](/docs/reference/output-files) for the expected counts, all CSV columns and the difference between Summary and Full fingerprints.
+The script prints one line for each switch port. The line of the port that all three packets need starts with `10,0,10,2,2000,2,2000,1,1000,1`: port 10 accepted two packets, sent both, dropped one, and marked one with ECN. [Output files](/docs/reference/output-files) explains all columns and works out this example.
 
-## Metal and CUDA
+Everything that is observed stays in memory until the run ends, so use this for small and medium runs. It also changes the fingerprint. The fingerprints of two runs are comparable only if both used the same `--observe` and [`--digest`](/docs/reference/cli/days#every-engine) options.
 
-On a supported Apple GPU, build with Metal and compare its state with the same Scalar output.
+## Run on a GPU
+
+On a Mac with a [supported GPU](/docs/install#metal), build with Metal and compare with the state that you saved above:
 
 ```bash
 cargo run --release --features metal --bin days -- "$scenario" \
@@ -69,18 +101,32 @@ cargo run --release --features metal --bin days -- "$scenario" \
 cmp results/scalar/state.txt results/metal/state.txt
 ```
 
-On an NVIDIA host with a CUDA 13 toolkit, use `--features cuda` and `--engine cuda`. Asking for a device engine in a build without its feature is an error that names the missing feature; `days` never picks a device for you.
+`cmp` prints nothing again, and the result line has the same fingerprint. The first run on a computer can take much longer than the next ones, because macOS compiles the kernels.
 
-A device run prints `record=days_protocol` (the run configuration), `record=days_device` (rounds, transitions, and capacity retries), and `record=days_result`. Its state must equal the Scalar run's: on Metal, `cmp` is silent and the result line reports the same `result_bytes=102538 result_fnv1a64=b39c4c693ba3e330`.
+On a computer with an NVIDIA GPU and CUDA 13, use `--features cuda` and `--engine cuda`. Days never chooses an engine for you. If the program was built without the one that you ask for, it stops and names the missing feature.
 
-## Rejected mechanisms
+A run on a GPU prints other records: `days_protocol` with its settings, `days_device` with the number of rounds and what happened to its memory, and `days_result`.
 
-Run WFQ with `--engine scalar` or `--engine cpu`. Metal and CUDA reject it at validation.
+## When Days refuses a scenario
 
-If you set `drop = "RED"` in `[switch]`, Days rejects the scenario during lowering, before it validates the simulation image. The error ends with this message.
+Days stops with an error if it cannot simulate what you ask for. It never leaves a part out or takes something similar.
+
+**The scenario asks for something that Days does not have.** With `drop = "RED"` in `[switch]`, the error ends with this text:
 
 ```text
 unsupported drop policy `RED`. Days's only drop rule is TailDrop. For ECN marking, set `switch.ecn_capacity_bytes` and either `switch.ecn` or `switch.ecn_by_rate`
 ```
 
-A backend that cannot run an image (for example a queue above `u32::MAX` packets on Metal or CUDA) rejects it at validation with a message naming the backend. Neither case is a silent fallback. See the [`days` CLI reference](/docs/reference/cli/days) for every option and record field.
+**The chosen engine cannot run it.** Weighted fair queueing, for example, needs `--engine scalar` or `--engine cpu`. The Metal engine answers:
+
+```text
+Metal rejected this image. WFQ requires exact unbounded arithmetic. Run it on Scalar or CPU.
+```
+
+The same happens on a GPU with a queue for more than 4,294,967,295 packets. [What each engine supports](/docs/architecture/executor-scope) has the full list.
+
+## Where to go next
+
+- [Examples](/docs/examples): larger networks to start from.
+- [Configuration](/docs/configuration/overview): write your own scenario.
+- [`days`](/docs/reference/cli/days): every option and every record.
