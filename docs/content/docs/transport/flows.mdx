@@ -52,10 +52,10 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
 | --- | --- | --- |
 | `flow_type` | required | `"TCP"`, `"RoCE"` or `"PacketDistribution"`; the table below shows what belongs to each |
 | `graph` | required | One pair, `[[source, destination]]`, with the numbers of two different hosts |
-| `priority` | 0 | The class of its packets, from 0 to 7 |
+| `priority` | 0 | The priority of its packets, from 0 to 7, for priority flow control |
 | `traffic` | required | The amount, the packets and the settings of the protocol |
 
-A host can have any number of flows, and the same pair can occur several times. The class matters for the [schedulers](/docs/network/queues) and for [priority flow control](/docs/network/pfc); without them, it changes nothing.
+A host can have any number of flows, and the same pair can occur several times. The priority matters only for [priority flow control](/docs/network/pfc), which pauses each priority by itself. The [schedulers](/docs/network/queues) of the switches do not look at it.
 
 ## Many flows
 
@@ -123,4 +123,4 @@ A scenario can mix them. A few pairs do not work together, for example HPCC and 
 
 ## What is refused
 
-Some keys of the retired version have no meaning here and stop the compiler: `flow_id`, `first_flow_id`, `path`, `routing` within a flow, and `starts_before` or `starts_after` with an entry. Days numbers the flows itself, and the number of a flow in the results need not be its place in the file. The column `route` of `packets.csv` shows which one it is.
+Some keys of the retired version have no meaning here and stop the compiler: `flow_id`, `first_flow_id`, `path`, `routing` within a flow, and `starts_before` or `starts_after` with an entry. Days numbers the flows itself: first all of `[[flow]]`, sorted by source and then by destination, then those of the sets, then those of the collectives. So the number of a flow in the results need not be its place in the file. The column `route` of `packets.csv` shows which one it is.

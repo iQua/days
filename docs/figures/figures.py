@@ -406,7 +406,63 @@ def rail_fabric(E):
         text(E, (a + b) / 2, server_y + 142, name)
 
 
+# In which order five schedulers send the packets of two flows. A has 1,500 bytes, B has 500.
+ORDERS = {
+    "FIFO": "BBBBABBBABBBABBBABBBABBA",
+    "SP": "BBBBBBBBBBBBBBBBBBAAAAAA",
+    "WFQ": "BBBBBBABBBBBBABBBBBBAAAA",
+    "DRR": "BABBBBBBABBBBBBABBBBBAAA",
+    "WRR": "BBABBABBABBABBABBABBBBBB",
+}
+
+
+def port(E):
+    # A port of a switch.
+    h, y = 64, 58
+    tile(E, 96, 0, WIDTH - 96 - 74, 150, "switch")
+    text(E, 112, 22, "Egress port", align="left")
+    tile(E, 116, y, 90, h, "plain", "Fits?")
+    tile(E, 246, y, 150, h, "empty")
+    tile(E, 436, y, 124, h, "plain", "Scheduler")
+    text(E, 321, 22, "Queue")
+    middle = y + h / 2
+    x = 386
+    for role in ("flow1", "flow0", "flow1", "flow1", "flow0"):
+        w = 39 if role == "flow0" else 13
+        mark(E, x - w / 2, middle, role, w, 34)
+        x -= w + 4
+    arrow(E, 72, middle, 112, middle)
+    mark(E, 20, middle, "flow0", 39, 34)
+    mark(E, 52, middle, "flow1", 13, 34)
+    for a, b in ((210, 242), (400, 432), (564, 632)):
+        arrow(E, a, middle, b, middle)
+    text(E, 660, middle, "Link")
+    arrow(E, 161, y + h + 3, 161, 178)
+    text(E, 161, 194, "no: dropped or trimmed")
+
+    # What leaves it.
+    left, top, step = 84, 262, 48
+    unit = (WIDTH - left) / 36
+    for i, (name, order) in enumerate(ORDERS.items()):
+        y = top + i * step
+        text(E, 0, y, name, align="left")
+        x = left
+        for packet in order:
+            w = unit * (3 if packet == "A" else 1)
+            mark(E, x + w / 2, y, "flow0" if packet == "A" else "flow1", w, 30)
+            x += w
+    y = top + 5 * step - 14
+    arrow(E, left, y, WIDTH, y, MUTED)
+    text(E, left, y + 20, "time on the link", MUTED, align="left")
+    x = WIDTH - 312
+    for role, w, name in (("flow0", 39, "flow 0"), ("flow1", 13, "flow 1")):
+        mark(E, x + w / 2, y + 22, role, w, 24)
+        text(E, x + w + 10, y + 22, name, align="left")
+        x += 176
+
+
 FIGURES = {
+    "port": port,
     "round": round_,
     "packet": packet,
     "rail-fabric": rail_fabric,

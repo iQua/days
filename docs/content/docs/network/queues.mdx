@@ -3,3 +3,127 @@ title: Queues and schedulers
 description: What happens to packets at a switch port, and in which order it sends them.
 ---
 
+Each egress port of a switch has one queue. When more packets arrive than the link can carry, they wait there. The port decides twice: whether an arriving packet can still join the queue, and which waiting packet goes next. The second decision is made by the **scheduler**. Choose one other than FIFO if some flows must not wait behind others, or if flows are to share a link in a fixed ratio.
+
+<Figure
+  src="/figures/port.svg"
+  height={542}
+  alt="Packets arrive at an egress port. A packet that does not fit is dropped or trimmed. The others wait in the queue until the scheduler selects them. Below, the order in which each of the five schedulers sends the same 24 packets."
+/>
+
+## Example
+
+Flow 0 sends 6 packets of 1,500 bytes, and flow 1 sends 18 packets of 500 bytes, so both have 9,000 bytes. They meet at a link that carries only a tenth of what the other links carry. The figure shows the order on this link with each scheduler.
+
+```toml title="queues.toml"
+seed = 1
+duration = 0.001
+
+edges = [[0, 2], [1, 2], [2, 3]]
+hosts = [0, 1, 3]
+
+[switch]
+port_rate = 100000000000
+capacity = 100                    # packets that can wait at a port
+drop = "TailDrop"
+discipline = "DRR"                # or FIFO, SP, WFQ, WRR
+weights = [1, 2]                  # flow 1 gets twice as much as flow 0
+
+[link]
+propagation_ns = 500
+edge_attributes = [
+  { propagation_ns = 500, rate_bps = 100000000000 },
+  { propagation_ns = 500, rate_bps = 100000000000 },
+  { propagation_ns = 500, rate_bps = 10000000000 },
+]
+
+[[flow]]                          # flow 0: 6 packets of 1,500 bytes
+flow_type = "PacketDistribution"
+graph = [[0, 3]]
+
+[flow.traffic]
+size = 9000
+arr_dist = { type = "Uniform", low = 0.00000001, high = 0.00000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1500, high = 1500 }
+
+[[flow]]                          # flow 1: 18 packets of 500 bytes
+flow_type = "PacketDistribution"
+graph = [[1, 3]]
+
+[flow.traffic]
+size = 9000
+arr_dist = { type = "Uniform", low = 0.00000001, high = 0.00000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+```
+
+```bash
+days queues.toml --engine scalar --observe full --output with-drr
+```
+
+The file `with-drr/arrivals.csv` lists the packets in the order of their arrival. This is when the last packet of each flow reaches its host. For `SP`, the line `weights` is replaced by `priorities = [1, 2]`.
+
+| `discipline` | Flow 0 done | Flow 1 done | What the setting `[1, 2]` means |
+| --- | ---: | ---: | --- |
+| `FIFO` | 16.6 µs | 15.3 µs | Nothing |
+| `SP` | 16.6 µs | 9.3 µs | Flow 1 always goes first |
+| `WFQ` | 16.6 µs | 11.7 µs | Flow 1 gets twice the bytes |
+| `DRR` | 16.6 µs | 12.9 µs | Flow 1 gets twice the bytes, in larger portions |
+| `WRR` | 14.2 µs | 16.5 µs | Flow 1 gets twice the packets |
+
+With `WRR`, flow 1 has two packets in each turn, but these are only 1,000 bytes, and flow 0 has 1,500 in its one packet. If packets have different sizes, use `WFQ` or `DRR` to divide the bytes.
+
+## Step by step
+
+### A packet arrives
+
+The port counts the packets that wait, without the one that is being sent. If there would be more than `capacity` with the new one, it is dropped, or [trimmed](/docs/network/trimming) if you have turned that on. With [ECN](/docs/network/ecn), the limit is in bytes instead.
+
+All flows share this one limit. A flow that fills the queue can cause losses for all others, and no scheduler prevents this. The weights divide the link and not the queue.
+
+### The link becomes free
+
+The scheduler selects one of the waiting packets. A packet that arrives at exactly this time takes part. Once a packet is being sent, nothing interrupts it. In the figure, a packet of flow 1 always goes first, because it arrived first at the empty port.
+
+Every scheduler but FIFO divides the flows into **classes**. The class of a flow is its number modulo the length of the list `weights` or `priorities`. With two entries, flows with even numbers are in class 0 and the others in class 1. Days [numbers the flows itself](/docs/transport/flows#what-is-refused), and the column `flow` in `packets.csv` shows the result. The key `priority` of a flow does not matter here; it is for [priority flow control](/docs/network/pfc). If that has paused a packet, the scheduler passes over it.
+
+**First in, first out** (`FIFO`) sends the packet that arrived first.
+
+**Static priority** (`SP`) sends from the class with the largest value in `priorities`, and within it the packet that arrived first. Classes with equal values count as one. A class with a small value can wait as long as others have packets.
+
+**Weighted fair queueing** (`WFQ`) imagines a link that serves all waiting classes at the same time, in proportion to their weights. It computes for each packet when this link would finish it, and sends the packet with the earliest time. With the weights 1 and 2, a packet of 1,500 bytes takes as long there as six packets of 500 bytes, so the two alternate in this ratio.
+
+**Deficit round robin** (`DRR`) visits one class after another. With each visit, a class receives a credit in bytes: 1,500 for the smallest weight, and in proportion for the others. It sends as long as its credit pays for the next packet, and keeps the rest for its next visit. When its last packet leaves the queue, the rest is lost. In the example, the credits are 1,500 and 3,000 bytes, so one packet of flow 0 and six of flow 1 take turns.
+
+**Weighted round robin** (`WRR`) also visits one class after another, and lets it send as many packets as its weight says. A class without waiting packets loses the rest of its turn. If the whole port is idle for a while, the turn goes on afterwards.
+
+## Keys
+
+All keys belong to `[switch]` and hold for every port of every switch.
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `discipline` | `"FIFO"`, `"SP"`, `"WFQ"`, `"DRR"`, `"WRR"` | required | The scheduler | Any other name |
+| `capacity` | packets | required | Packets that can wait at a port; 0 means no limit. With ECN, `ecn_capacity_bytes` applies instead | |
+| `drop` | `"TailDrop"` | required | An arriving packet that does not fit is dropped | Any other name |
+| `weights` | list of integers | required for `WFQ`, `DRR`, `WRR` | One weight for each class | An empty list; a weight of 0 |
+| `priorities` | list of integers | `[1]` | Only for `SP`: one value for each class, the largest goes first | |
+
+A list that the scheduler does not use is ignored. So `SP` with `weights` and without `priorities` has only one class and works like `FIFO`.
+
+## What it does not work with
+
+- Metal and CUDA refuse `WFQ`, because its fractions can grow without limit. Use `DRR` there.
+- [Trimming](/docs/network/trimming) refuses `WFQ`.
+- A scenario with an [AICB](/docs/workloads/aicb) or Chakra trace uses `FIFO` and refuses a `[switch]` table.
+
+## Differences from its source
+
+- **Classes from flow numbers.** In a real switch, a field in the header of the packet selects the class.
+- **One queue for all classes.** Many switches reserve a part of their memory for each class.
+- **`DRR` visits the classes in the order of their numbers.** In the paper, they are visited in the order in which they became active.
+- **`WFQ` is exact.** Days computes the times of the imagined link as fractions, without rounding. Real switches use approximations.
+- **`WRR` keeps its turn while the port is idle.** So a class can get fewer packets in the first turn after a break.
+
+## Source, proof and code
+
+[RFC 4594](https://www.rfc-editor.org/rfc/rfc4594#section-1.4.1.1) for static priority, [Parekh and Gallager](https://doi.org/10.1109/90.234856) for weighted fair queueing, [Shreedhar and Varghese](https://doi.org/10.1109/90.502236) for deficit round robin, [Tabatabaee et al.](https://arxiv.org/abs/2003.08372) for weighted round robin · `proofs/Proof/Queue/`, `proofs/Proof/Sp/`, `proofs/Proof/Wfq/`, `proofs/Proof/RoundRobin/` · `executor/src/scalar/switch.rs`, `sp.rs`, `wfq.rs`, `round_robin.rs`
