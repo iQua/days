@@ -115,7 +115,7 @@ These are the keys of `[flow.traffic.roce]`, or of the same table in a flow set 
 | `recovery` | `"go_back_n"`, `"selective"` | `"go_back_n"` | What is repeated | `"selective"` with Swift or HPCC |
 | `reorder_packets` | packets | required with `"selective"` | How far the sender may go beyond the first missing packet | 0, more than 32,640; Go-back-N |
 | `retry_limit` | integer | required with `"selective"` | Timeouts in a row before the flow gives up | 0; Go-back-N |
-| `ack_every_packets` | packets | 1 | One ACK for so many packets in order; the last packet always has one | 0; other than 1 with `"selective"` or Swift |
+| `ack_every_packets` | packets | 1 | How many packets in order one ACK covers; the last packet always gets one | 0; other than 1 with `"selective"` or Swift |
 | `nack_interval_ns` | ns | 500,000 | Shortest time between two NACKs for the same gap | |
 | `feedback_priority` | 0 to 7 | `priority` of the flow | The [PFC](/docs/network/pfc) priority of ACKs and NACKs | 8 and more |
 | `duplicate_ack` | true or false | true | Whether a packet that the receiver already has is acknowledged | False with a timeout |

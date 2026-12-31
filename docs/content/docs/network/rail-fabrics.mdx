@@ -71,7 +71,7 @@ GPUs of one server are connected by NVLink. Days does not model this connection 
 + time for the last packet at the NVLink rate
 ```
 
-The first part is the way to the NVSwitch of the server and on to the other GPU. The second is the time that the message needs at the port of its sender. `k` is the number of messages that share this port at the same time:
+The first part is the delay to the NVSwitch of the server and from there to the other GPU. The second is the time that the message needs at the port of its sender. `k` is the number of messages that share this port at the same time:
 
 | Message | `k` |
 | --- | --- |

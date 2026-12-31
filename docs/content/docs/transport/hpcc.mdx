@@ -3,7 +3,7 @@ title: HPCC
 description: Congestion control in which every switch writes its queue length and its traffic into the packets.
 ---
 
-Most senders learn about congestion from one bit or from a delay, and have to guess how much there is. With HPCC, every switch on the way writes into each data packet how many bytes wait at its port, how many it has sent so far, and the time. The receiver returns these numbers with the acknowledgment. The sender can then compute how full the busiest link is, and set its window in one step so that this link is used to 95 %.
+Most senders learn about congestion from one bit or from a delay, and have to guess how much there is. With HPCC, every switch on the path writes into each data packet how many bytes wait at its port, how many it has sent so far, and the time. The receiver returns these numbers with the acknowledgment. The sender can then compute how full the busiest link is, and set its window in one step so that this link is used to 95 %.
 
 ## Example
 
@@ -96,7 +96,7 @@ The table `[flow.traffic.hpcc]` holds these keys. Select HPCC with `congestion_c
 | `base_rtt_ns` | ns | required | The round-trip time without queues, `T` | 0 |
 | `target_ppm` | millionths | 950,000 | The target, here 95 % | 0, more than 1,000,000 |
 | `ai_bytes` | bytes | 80 | Added at each step | 0 |
-| `max_stage` | integer | 5 | So many increases by `ai_bytes` alone in a row | 0 |
+| `max_stage` | integer | 5 | How many increases by `ai_bytes` alone may follow each other | 0 |
 | `max_rate_bps` | bit/s | rate of the link of the host | Largest rate; with `base_rtt_ns` it gives the first and largest window | 0 |
 | `min_rate_bps` | bit/s | 100,000,000, or less if the largest rate is lower | Smallest rate | 0, more than `max_rate_bps` |
 | `int_bytes_per_hop` | bytes | 0 | Size of the three numbers in the packet, for each switch | |

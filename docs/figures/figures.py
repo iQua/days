@@ -461,7 +461,70 @@ def port(E):
         x += 176
 
 
+def collectives(E):
+    """Who sends to whom among four GPUs, in four algorithms of an all-reduce."""
+    w, h, r = 318, 244, 23  # a panel, and half of a GPU
+    first, second = ROLE["flow0"][0], ROLE["flow1"][0]
+
+    def panel(column, row, title):
+        x, y = column * (WIDTH - w), row * (h + 22)
+        tile(E, x, y, w, h, "plain")
+        text(E, x + w / 2, y + 22, title)
+        return x, y
+
+    def gpus(places):
+        for i, (x, y) in places.items():
+            tile(E, x - r, y - r, 2 * r, 2 * r, "host", str(i))
+
+    def link(a, b, colour, both=False):
+        (x, y), (u, v) = a, b
+        d = ((u - x) ** 2 + (v - y) ** 2) ** 0.5
+        k = (r + 5) / max(abs(u - x), abs(v - y)) * d  # leave at the edge of the box
+        dx, dy = (u - x) / d * k, (v - y) / d * k
+        arrow(E, x + dx, y + dy, u - dx, v - dy, colour, both=both)
+
+    def square(x, y, order):
+        corners = [(x + 72, y + 78), (x + w - 72, y + 78), (x + w - 72, y + 196), (x + 72, y + 196)]
+        return dict(zip(order, corners, strict=True))
+
+    x, y = panel(0, 0, "Ring")
+    at = square(x, y, (0, 1, 2, 3))
+    gpus(at)
+    for i in range(4):
+        link(at[i], at[(i + 1) % 4], first)
+
+    x, y = panel(1, 0, "Two trees")
+    for side, (root, relay, leaves), colour in (
+        (0, (0, 2, (1, 3)), first),
+        (1, (3, 1, (0, 2)), second),
+    ):
+        c = x + 82 + side * 154
+        at = {root: (c, y + 66), relay: (c, y + 134), leaves[0]: (c - 38, y + 205)}
+        at[leaves[1]] = (c + 38, y + 205)
+        for a, b in ((root, relay), (relay, leaves[0]), (relay, leaves[1])):
+            rule(E, *at[a], *at[b], colour, w=3)
+        gpus(at)
+
+    for column, title, names in (
+        (0, "Halving and doubling", ("first and last step", "in between")),
+        (1, "Hierarchical", ("within a server", "network")),
+    ):
+        x, y = panel(column, 1, title)
+        at = square(x, y - 10, (0, 1, 3, 2))
+        if column:
+            for k in (0, 1):
+                tile(E, x + 36, at[2 * k][1] - r - 8, w - 72, 2 * r + 16, "empty")
+        gpus(at)
+        for a, b in ((0, 1), (2, 3)):
+            link(at[a], at[b], first, both=True)
+        for a, b in ((0, 2), (1, 3)):
+            link(at[a], at[b], second, both=True)
+        text(E, x + 12, y + 226, names[0], first, align="left")
+        text(E, x + w - 12, y + 226, names[1], second, align="right")
+
+
 FIGURES = {
+    "collectives": collectives,
     "port": port,
     "round": round_,
     "packet": packet,

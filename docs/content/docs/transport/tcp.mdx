@@ -3,7 +3,7 @@ title: TCP
 description: The TCP senders Reno, CUBIC and DCTCP, with and without selective acknowledgments.
 ---
 
-A TCP sender keeps a **congestion window**: so many bytes can be sent without having been acknowledged. If all goes well, the window grows, and after a loss it shrinks. Reno is the classic form of this, CUBIC is the default of Linux and most other systems, and DCTCP also uses [ECN marks](/docs/network/ecn), which is usual in datacenters. For a TCP that measures rate and delay instead, see [BBR](/docs/transport/bbr).
+A TCP sender keeps a **congestion window**. It says how many bytes can be sent before the first of them must be acknowledged. If all goes well, the window grows, and after a loss it shrinks. Reno is the classic form of this, CUBIC is the default of Linux and most other systems, and DCTCP also uses [ECN marks](/docs/network/ecn), which is usual in datacenters. For a TCP that measures rate and delay instead, see [BBR](/docs/transport/bbr).
 
 ## Example
 
@@ -111,14 +111,14 @@ Flows without `sack` work with everything in Days. With `sack = true`:
 - Metal and CUDA refuse it in one scenario with [selective recovery](/docs/transport/roce) of RoCE, [NSCC](/docs/transport/nscc), [Falcon](/docs/transport/falcon), [Swift](/docs/transport/swift), [HPCC](/docs/transport/hpcc) or [protective load balancing](/docs/network/plb). The serial and the multicore engine accept these.
 - A run that is [divided into partitions](/docs/run/several-gpus) and the [viewer](/docs/watch/viewer) refuse it, and there is no file `tcp.csv`.
 
-[Spraying](/docs/network/spraying) works, but TCP takes packets that overtake each other for lost.
+[Spraying](/docs/network/spraying) works, but TCP treats packets that overtake each other as lost.
 
 ## Differences from its source
 
 - **No handshake and no end of the connection.** Both sides know their settings from the start.
 - **No headers.** A packet of 1,000 bytes carries 1,000 bytes of data. An acknowledgment has 40 bytes, and 52 to 76 with selective acknowledgments.
 - **Every packet is acknowledged at once.** Real receivers often wait for a second packet.
-- **The receiver never limits the sender.** It has room for everything.
+- **The receiver never limits the sender.** Its buffer is never full.
 - **Only slow start of the simple form.** RFC 9438 recommends HyStart++ for CUBIC, which leaves slow start earlier.
 - **The first two repeated acknowledgments send nothing new**, unless `sack` is on. RFC 5681 recommends sending a new packet for each (Limited Transmit).
 - **The end of a flow is not repaired early.** RACK and tail loss probes ([RFC 8985](https://www.rfc-editor.org/rfc/rfc8985)) find such losses without the timeout. Days does not have them.

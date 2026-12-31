@@ -107,7 +107,7 @@ Without `host_links`, the example loses as many packets as without PFC, because 
 
 | Key | Type, unit | Default | Meaning | Refused |
 | --- | --- | --- | --- | --- |
-| `xoff` | list, bytes | required | Pause when so many bytes wait; 0 turns PFC off for this priority | |
+| `xoff` | list, bytes | required | How many bytes must wait before a pause is sent; 0 turns PFC off for this priority | |
 | `xon` | list, bytes | required | Go on when no more than this waits | Not below `xoff` |
 | `buffer_capacity` | list, bytes | required | `xoff` and the headroom | Too little headroom |
 | `host_links` | true or false | false | Also control the links from hosts | |
@@ -127,7 +127,7 @@ In a network with a cycle, such as a torus, ports can pause each other in a circ
 
 - **A pause lasts until it is released.** In the standard, a frame carries a duration, and the pause ends after it unless it is renewed.
 - **One frame, one priority.** In the standard, one frame can pause several priorities.
-- **A pause frame never waits.** It has a way of its own back over the link. On a real link, it waits until the packet that is being sent is finished.
+- **A pause frame never waits.** It crosses the link without occupying it. On a real link, it waits until the packet that is being sent is finished.
 - **Counting at the egress port.** The standard speaks of the memory at the input and leaves the thresholds open. If packets of one link leave through several ports, each port counts only its own part.
 
 ## Source, proof and code

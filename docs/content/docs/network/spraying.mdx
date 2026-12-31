@@ -51,7 +51,7 @@ days spraying.toml --engine serial --observe full --output with-spraying
 | Links that carry data | 86 of 96 | 96 of 96 |
 | Last data arrives | 190 µs | 90 µs |
 
-One flow alone needs 80 µs to send its 1 MB, plus a few microseconds on the way. With spraying, all 16 flows finish almost as fast as that, because every link carries the same load. The column `route` in `with-spraying/packets.csv` shows the path of each packet.
+One flow alone needs 80 µs to send its 1 MB, plus a few microseconds of delay. With spraying, all 16 flows finish almost as fast as that, because every link carries the same load. The column `route` in `with-spraying/packets.csv` shows the path of each packet.
 
 ## Step by step
 
@@ -66,7 +66,7 @@ When a packet leaves its sender, the sender chooses a path for it. `spray` says 
 
 **`permute`** begins each round of paths at a random place and goes through the paths upwards or downwards from there. Between two pods of a fat tree, `k/2` neighbouring paths share an aggregation switch, so up to `k/2` packets in a row can go to the same one.
 
-**`ecmp`** is closest to a real network, where the sender cannot name a path. It puts a number into the packet, the **entropy value**, and every switch on the way up computes a hash from it. The sender takes turns among `entropy_count` values. Two values can lead to the same path, so the load is less even. With 16 values, the last data of the example arrives after 117 µs, and with 256 values after 95 µs.
+**`ecmp`** is closest to a real network, where the sender cannot name a path. It puts a number into the packet, the **entropy value**, and every switch on the path up to the core computes a hash from it. The sender takes turns among `entropy_count` values. Two values can lead to the same path, so the load is less even. With 16 values, the last data of the example arrives after 117 µs, and with 256 values after 95 µs.
 
 **`feedback`** uses the marks of [ECN](/docs/network/ecn). When an acknowledgment reports a mark, the sender does not use the entropy value of that packet for `hold_ns`. A packet that was [trimmed](/docs/network/trimming) before the last link counts like a marked one. If at least `saturated_pct` percent of the values are blocked, there is congestion everywhere, and the sender uses all of them again. Without ECN thresholds in the switches, or with a TCP sender that ignores marks, no value is ever blocked.
 

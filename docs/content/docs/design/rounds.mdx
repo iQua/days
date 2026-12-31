@@ -35,8 +35,8 @@ For one link, the delay is the time to send the smallest packet that uses it, pl
 
 | Link | Smallest packet | Delay |
 | --- | ---: | ---: |
-| On the way to host 2 | 1,000 bytes | 80 + 500 = 580 ns |
-| On the way back | 64 bytes | 6 + 500 = 506 ns |
+| From the switch to host 2 | 1,000 bytes | 80 + 500 = 580 ns |
+| The acknowledgment back | 64 bytes | 6 + 500 = 506 ns |
 
 The delay is never zero, because even one byte takes time. `days` prints the least delay before each run: `Validated with certified lookahead 506 ns`.
 

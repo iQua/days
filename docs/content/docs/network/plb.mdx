@@ -65,7 +65,7 @@ The other traffic ends after 1 ms. Without PLB, Swift is slow until then.
 
 ## Step by step
 
-A flow with PLB has a **label**, a number of 20 bits that every packet carries. On the way up, each switch computes the next link from the label, as with the entropy value of spraying. As long as the label stays the same, so does the path.
+A flow with PLB has a **label**, a number of 20 bits that every packet carries. On each step up to the core, a switch computes the next link from the label, as with the entropy value of spraying. As long as the label stays the same, so does the path.
 
 The sender decides once in a round whether the path is congested. A **round** lasts until as many packets have been acknowledged as fit into its window, which takes about one round-trip time.
 
@@ -77,7 +77,7 @@ In the example, the target delay is 16 µs: 10 µs from `base_target_ns` and 1 �
 
 The new label is computed from the seed, the flow and the number of its moves. It can lead to the same path or to another congested one. Then the count begins again, and the next move comes after five more congested rounds at the earliest.
 
-An acknowledgment carries the label of the packet that it answers. The switches use it with a hash for the way back, so a move changes both directions, and the way back can lead over other switches than the way there.
+An acknowledgment carries the label of the packet that it answers. The switches also choose the path back from it with a hash, so a move changes both directions. The two paths can lead over different switches.
 
 A timeout changes neither the label nor the count.
 

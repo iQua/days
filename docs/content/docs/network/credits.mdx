@@ -73,7 +73,7 @@ At a host, the network card serves its RoCE flows in turn. If the credits do not
 
 ### How many credits a link needs
 
-A credit is away from the moment when its packet is sent until it returns. In the example, this takes 80 ns to send the packet, 500 ns for the way, and 506 ns for the message back, so 1,086 ns if the packet does not wait. In this time, the slow link carries about 6,800 bytes. With fewer than 7 credits of 1,000 bytes, it must be idle at times. The times do not fit together exactly, so the example needs 8.
+A credit is away from the moment when its packet is sent until it returns. In the example, this takes 80 ns to send the packet, 500 ns to cross the link, and 506 ns for the message back, so 1,086 ns if the packet does not wait. In this time, the slow link carries about 6,800 bytes. With fewer than 7 credits of 1,000 bytes, it must be idle at times. The times do not fit together exactly, so the example needs 8.
 
 ## Keys
 
@@ -83,7 +83,7 @@ A credit is away from the moment when its packet is sent until it returns. In th
 | --- | --- | --- | --- | --- |
 | `initial_credits` | units | required | Room that the next switch keeps for each link | 0; less than the largest packet needs |
 | `unit_bytes` | bytes | required | Size of a unit | 0 |
-| `coalesce_units` | units | 1 | A queue returns units when it has so many | 0; more than `initial_credits` |
+| `coalesce_units` | units | 1 | How many units a queue collects before it returns them | 0; more than `initial_credits` |
 
 The queue of a port must have room for the credits of all links that bring packets to it. Otherwise the scenario is refused. So `capacity` must be at least the number of these links times `initial_credits`, or 0. With [ECN](/docs/network/ecn), `ecn_capacity_bytes` must be at least that many units in bytes.
 

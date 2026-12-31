@@ -7,7 +7,7 @@ A switch with explicit congestion notification (ECN) sets a bit in a packet when
 
 ## Example
 
-A host sends 4 MB with DCTCP. Its own link carries 100 Gbit/s, but the link between the two switches only 50, so packets wait for it. The switches mark every packet with which 30,000 bytes or more are waiting.
+A host sends 4 MB with DCTCP. Its own link carries 100 Gbit/s, but the link between the two switches only 50, so packets wait for it. A switch marks an arriving packet if at least 30,000 bytes then wait at the port, including the packet itself.
 
 ```toml title="ecn.toml"
 seed = 1

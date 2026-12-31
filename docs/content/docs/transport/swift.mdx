@@ -53,7 +53,7 @@ The flow crosses three links, and each adds 1,000 ns to the target, so the targe
 
 The slow link needs 0.64 ms for 4 MB. The time is lost at the start, because the window begins with one packet and grows by one in each round trip. After 74 µs it holds enough packets to keep the link busy. With `initial_cwnd_packets = 20`, the last data arrives after 0.64 ms.
 
-The target must be above the delay of the empty network. With `base_target_ns = 0`, the target is 3,000 ns. The sender then takes the length of the way for a queue and shrinks its window without end. After 1 ms, 38 packets of 4,000 have arrived.
+The target must be above the delay of the empty network. With `base_target_ns = 0`, the target is 3,000 ns. The sender then mistakes the delay of the empty network for a queue and shrinks its window without end. After 1 ms, 38 packets of 4,000 have arrived.
 
 ## Step by step
 
@@ -101,12 +101,10 @@ The table `[flow.traffic.swift]` must be there, even if it is empty. Select Swif
 | `max_cut` | decimal | 0.5 | The largest share that one cut takes | 1 or more |
 | `ema_alpha` | decimal | 0.25 | Weight of a new value of the delay; 1 uses it alone | 0, more than 1 |
 | `rx_packets` | packets | 64 | Size of the buffer at the receiver | 0, more than 4,096 |
-| `rx_bytes` | bytes | `rx_packets` × packet size | Size of the same buffer in bytes | 0 |
+| `rx_bytes` | bytes | `rx_packets` × packet size | Size of the same buffer in bytes | Less than one packet |
 | `rx_service_gbps` | decimal, Gbit/s | 100 | How fast the buffer is emptied | 0 |
 | `rx_target` | 1 to 31 | 16 | Level of the buffer at which the second window shrinks | 0, more than 31 |
 | `plb` | table | none | [Protective load balancing](/docs/network/plb#keys) | |
-
-`rx_bytes` must hold at least one packet. The compiler does not check this, and a flow with a smaller buffer never gets anything through.
 
 ## What it does not work with
 

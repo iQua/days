@@ -106,9 +106,7 @@ All keys belong to `[switch]` and hold for every port of every switch.
 | `capacity` | packets | required | Packets that can wait at a port; 0 means no limit. With ECN, `ecn_capacity_bytes` applies instead | |
 | `drop` | `"TailDrop"` | required | An arriving packet that does not fit is dropped | Any other name |
 | `weights` | list of integers | required for `WFQ`, `DRR`, `WRR` | One weight for each class | An empty list; a weight of 0 |
-| `priorities` | list of integers | `[1]` | Only for `SP`: one value for each class, the largest goes first | |
-
-A list that the scheduler does not use is ignored. So `SP` with `weights` and without `priorities` has only one class and works like `FIFO`.
+| `priorities` | list of integers | `[1]` | Only for `SP`: one value for each class, the largest goes first | `SP` with `weights` but without this list |
 
 ## What it does not work with
 

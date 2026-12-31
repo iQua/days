@@ -102,7 +102,7 @@ The table `[flow.traffic.nscc]` has three keys. The other settings of the algori
 
 In `[flow.traffic.roce]`, NSCC needs `congestion_control = "nscc"`, `recovery = "selective"` and the [keys of selective recovery](/docs/transport/roce#keys).
 
-Count the sending time at every link in `base_rtt_ns`. If the value is too small, the ordinary way looks like a queue. If it is too large, the measurements correct the round trip, but the default target stays too large. Choose a timeout above the longest round trip that you expect, because one timeout counts all packets under way as lost.
+Count the sending time at every link in `base_rtt_ns`. If the value is too small, the delay of an empty network looks like a queue. If it is too large, the measurements correct the round trip, but the default target stays too large. Choose a timeout above the longest round trip that you expect, because one timeout counts all packets under way as lost.
 
 ## What it does not work with
 
