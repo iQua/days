@@ -1,5 +1,102 @@
 ---
 title: Comparisons with other simulators
-description: How long Days and ten other simulators need for the same scenarios.
+description: How long Days and ten other simulators need for the same traffic, and the cases in which Days is slower.
 ---
 
+{/* This page is generated from the measured values of the website (`bun run numbers` there). Change it there, not here. */}
+
+We compared Days with ns-3 on one thread and in parallel, Unison, OMNeT++, GeDES, htsim, SimAI, ASTRA-sim, Multiverse, and the simulator that the authors of HPCC published, called HPCC simulator here. In each of the 48 comparisons, both programs ran the same traffic on the same computer. The fastest engine of Days was always faster, by a factor between 1.56 and 4,582. The smallest factor is that of a small scenario with 64 senders, the largest that of OMNeT++, which uses one thread.
+
+All times are medians. [How we measured](/docs/speed/method) has the versions, the settings and the conditions.
+
+## General traffic
+
+A fat tree with 8,192 hosts carries UDP at four loads, or TCP with one flow for each host. The computer has an AMD Threadripper PRO 5965WX with 24 cores and an NVIDIA RTX 4000 Ada. The columns show the time of the simulation in seconds.
+
+| Traffic | ns-3 | OMNeT++ | ns-3, parallel | Unison | Days, `multicore` | Days, `cuda` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| UDP, 1 % load | 1,985 | 7,697 | 121 | 146 | 6.97 | 4.12 |
+| UDP, 10 % load | 4,643 | 18,216 | 275 | 207 | 10.61 | 4.72 |
+| UDP, 30 % load | 3,016 | 12,034 | 179 | 129 | 7.17 | 2.63 |
+| UDP, 60 % load | 2,493 | 10,636 | 142 | 110 | 6.75 | 2.43 |
+| TCP Reno | 555 | not run | 28.08 | 26.99 | 1.57 | 0.88 |
+| TCP DCTCP | 842 | not run | 42.60 | 37.26 | 1.60 | not run |
+
+ns-3 and OMNeT++ use one thread. Parallel ns-3 ran with 32 processes and Unison with 24 to 48 threads, so these two are the ones to compare with `multicore`. The fastest engine of Days is 23.2 to 49.1 times as fast as the faster one of these two.
+
+## AI workloads
+
+Each workload comes from the other simulator: its own example, or an input that it reads. Days runs a scenario with the same messages. The computer has two Intel Xeon Silver 4210R and an NVIDIA RTX A4500. Days uses 16 threads or one GPU. These are the times of the whole program in seconds, from its start to its end.
+
+| Simulator | Workload | Its time | `multicore` | `cuda` | Factor |
+| --- | --- | ---: | ---: | ---: | ---: |
+| htsim | All-to-all, 128 GPUs | 6.66 | 0.69 | 1.37 | 9.62 |
+| htsim | Reduce-scatter, one ring of 16 | 11.17 | 3.50 | 20.60 | 3.19 |
+| htsim | Reduce-scatter, 8 rings of 16 | 120 | 18.45 | 20.33 | 6.51 |
+| Unison, 16 threads | TCP all-to-all, 128 GPUs | 54.73 | 4.00 | 5.41 | 13.7 |
+| ns-3, parallel, 16 processes | TCP all-to-all, 128 GPUs | 46.34 | 4.00 | 5.41 | 11.6 |
+| ns-3, one thread | TCP all-to-all, 128 GPUs | 345 | 4.00 | 5.41 | 86.4 |
+| Unison, 16 threads | TCP reduce-scatter, one ring of 16 | 1,016 | 14.03 | 74.91 | 72.4 |
+| SimAI | All-to-all, 128 GPUs | 18.15 | 0.71 | 1.37 | 25.6 |
+| SimAI | Reduce-scatter, 128 GPUs | 10.81 | 0.39 | 0.73 | 27.9 |
+| SimAI, 16 threads | Training iteration, dense model, 128 GPUs | 271 | 18.53 | 20.99 | 14.6 |
+| SimAI, 16 threads | Gradient exchange, 1,024 GPUs | 198 | 45.40 | 18.41 | 10.8 |
+| SimAI, 16 threads | Gradient exchange, 2,048 GPUs | 505 | 131 | 35.24 | 14.3 |
+| HPCC simulator | DCQCN, all-to-all, 128 GPUs | 14.09 | 1.10 | 2.78 | 12.8 |
+| HPCC simulator | DCQCN, training iteration, dense model, 128 GPUs | 357 | 18.00 | 20.46 | 19.8 |
+| HPCC simulator | DCQCN, training iteration, MoE model, 128 GPUs | 832 | 71.39 | 161 | 11.7 |
+| HPCC simulator | HPCC, all-to-all, 128 GPUs | 16.34 | 1.55 | 7.38 | 10.5 |
+| HPCC simulator | HPCC, training iteration, MoE model, 128 GPUs | 1,249 | 185 | 454 | 6.77 |
+| HPCC simulator | HPCC, 64 senders to one receiver | 1.08 | 0.69 | 3.35 | 1.56 |
+| HPCC simulator | DCQCN, one of 48 layers of the iteration, 2,048 GPUs | 12,095 | 636 | 431 | 28.0 |
+| ASTRA-sim with ns-3 | Training iteration, dense model, 128 GPUs | 1,051 | 18.53 | 20.99 | 56.7 |
+
+Where no number of threads is given, the simulator uses one. The factor is that of the faster engine of Days. Up to 128 GPUs, this is `multicore`. From 1,024 GPUs on, it is `cuda`.
+
+"One of 48 layers" is the network traffic of one layer of the iteration in the next section. Days needs 7 min 11 s, and the HPCC simulator 3 h 22 min. Of this time, it uses 43 minutes to prepare the run.
+
+## One training iteration of 2,048 GPUs
+
+A mixture-of-experts model in the style of Qwen3-30B-A3B is trained on 2,048 GPUs in 256 servers. One iteration has 122,054,290,452 events. We ran it on two computers with both engines:
+
+| Computer | Engine | Simulation | Whole program |
+| --- | --- | ---: | ---: |
+| Server with three NVIDIA RTX A4500 | `cuda`, three GPUs | 56 min | 66 min |
+| Server with three NVIDIA RTX A4500 | `multicore`, 20 threads | 100 min | 109 min |
+| NVIDIA GB10 | `cuda`, one GPU | 62 min | 65 min |
+| NVIDIA GB10 | `multicore`, 20 threads | 70 min | 73 min |
+
+Each run was made once, and all four results are equal. We did not run another simulator on the whole iteration. The packets between the servers are simulated one by one. For the messages within a server, a delay is computed.
+
+## Other simulators on GPUs
+
+GeDES runs on a GPU, as our CUDA engine does. It divides time into slots of 1 µs. So Days gains most where many slots are empty, and [little where all are full](/docs/speed/why#rounds-go-where-the-events-are). The computer has an Intel Core i7-13700K and an NVIDIA RTX 4090, and the time is that of the simulation loop.
+
+| Traffic | GeDES | Days, `cuda` | Factor |
+| --- | ---: | ---: | ---: |
+| UDP, 1 % load | 18.70 s | 1.63 s | 11.5 |
+| UDP, 10 % load | 5.07 s | 1.84 s | 2.76 |
+| UDP, 30 % load | 1.81 s | 0.97 s | 1.86 |
+| UDP, 60 % load | 1.31 s | 0.72 s | 1.83 |
+| TCP Reno, busy first phase | 0.56 s | 0.31 s | 1.79 |
+
+For TCP, we compare only the time until the network is idle for the first time. After it, the flows wait for timeouts of one second. GeDES goes through every slot of this time, and a complete run takes it 2,197 s. Days needs 0.33 s for all of it.
+
+Multiverse simulates AI networks on a GPU. We ran the ring of its own example with 686 flows on the RTX A4500: Multiverse needs 8.67 s, and Days 0.57 s. Its time leaves out its setup and its first step, and ours includes the setup of CUDA.
+
+## Where Days is slower
+
+The fastest engine of Days won every comparison, but a single engine did not. A GPU needs many hosts and ports that have something to do at the same time.
+
+- **One ring of 16 GPUs.** htsim needs 11.17 s, our CUDA engine 20.60 s, and our multicore engine 3.50 s.
+- **64 senders and one receiver.** The HPCC simulator needs 1.08 s, our CUDA engine 3.35 s, and our multicore engine 0.69 s.
+
+The next table compares our own engines, each GPU with the multicore engine on the same computer. A number below 1 means that the GPU is slower.
+
+| Hosts and ports with events in a round | RTX 4000 Ada | GB10 | M5 Max |
+| --- | ---: | ---: | ---: |
+| 914 | 0.61 | 0.66 | 0.13 |
+| 10,132 | 0.95 | 1.34 | 0.63 |
+| 23,739 | 1.10 | 1.31 | 0.56 |
+
+The number of busy hosts and ports is not the only thing that counts. With TCP Reno on 8,192 hosts, the GPU of the M5 Max needs 1.38 s and its CPU 1.84 s. If you are not sure, [try both](/docs/run/engine#what-decides).
