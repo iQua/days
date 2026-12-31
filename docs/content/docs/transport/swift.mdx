@@ -1,5 +1,130 @@
 ---
 title: Swift
-description: Congestion control that keeps the delay of a packet close to a target.
+description: Congestion control that keeps the measured delay of the network near a target.
 ---
 
+A packet that waits in a queue arrives later. Swift uses this: the sender measures how long a packet and its acknowledgment spend in the network, and compares this delay with a target. If the delay is below the target, it sends a little more, and if it is above, it sends less. The switches need no special function. Days follows the description of Swift in the specification of Falcon.
+
+## Example
+
+A host sends 4 MB at 100 Gbit/s, and the link between the two switches carries only 50.
+
+```toml title="swift.toml"
+seed = 1
+duration = 0.001
+
+edges = [[0, 1]]
+hosts = [0, 1]
+
+[switch]
+port_rate = 100000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+edge_attributes = [{ propagation_ns = 500, rate_bps = 50000000000 }]
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 1]]
+
+[flow.traffic]
+size = 4000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "swift", retransmit_timeout_ns = 1000000 }
+swift = { base_target_ns = 3000 }   # and 1,000 ns for each of the 3 links
+```
+
+```bash
+days swift.toml --engine serial --observe full --output with-swift
+python3 examples/port_stats.py with-swift
+```
+
+The flow crosses three links, and each adds 1,000 ns to the target, so the target is 6,000 ns. Without a queue, a packet and its acknowledgment need 3,341 ns. The rest, 2,659 ns, may be spent in the queue, and at 50 Gbit/s this is a queue of 16,600 bytes. A higher target permits a longer queue:
+
+| `base_target_ns` | Target | Bytes waiting, at most | Bytes waiting, mean over the 1 ms of the run | Last data arrives |
+| ---: | ---: | ---: | ---: | ---: |
+| 3,000 | 6,000 ns | 19,000 | 9,527 | 0.68 ms |
+| 8,000 | 11,000 ns | 50,000 | 21,756 | 0.68 ms |
+| 25,000, the default | 28,000 ns | 68,000 | 24,167 | 0.68 ms |
+
+The slow link needs 0.64 ms for 4 MB. The time is lost at the start, because the window begins with one packet and grows by one in each round trip. After 74 µs it holds enough packets to keep the link busy. With `initial_cwnd_packets = 20`, the last data arrives after 0.64 ms.
+
+The target must be above the delay of the empty network. With `base_target_ns = 0`, the target is 3,000 ns. The sender then takes the length of the way for a queue and shrinks its window without end. After 1 ms, 38 packets of 4,000 have arrived.
+
+## Step by step
+
+### Measuring the delay
+
+Four times are taken for each packet: when it leaves the sender, when it reaches the receiver, when the acknowledgment (ACK) leaves, and when it arrives. From these, the sender computes the time in the network, without the time that the receiver took. It smooths the values: a new one counts one quarter, set by `ema_alpha`.
+
+### The window for the network
+
+The window counts packets.
+
+- **The delay is at or below the target.** The window grows by `ai` packets in a round trip.
+- **The delay is above the target.** The window is multiplied by 1 − `beta` × (delay − target) / delay, but loses at most the share `max_cut`. This happens at most once in a round trip.
+
+With a target of 6,000 ns and a delay of 7,500 ns, the factor is 1 − 0.8 × 1,500 / 7,500 = 0.84.
+
+A window can fall below one packet, for example if a thousand flows meet at one port. Then the sender has at most one packet under way and waits between two packets. With a window of 0.1 packets, it waits for ten round trips.
+
+Many small windows cause a longer queue even if every sender behaves well. `flow_scale_ns` raises the target of a flow with a small window for this reason: by the whole value at the smallest window, and by nothing at the largest.
+
+### The window for the receiver
+
+The network card of the receiver has a buffer for each flow, from which data goes to the memory at `rx_service_gbps`. Each ACK reports how full it is, in 32 steps. A second window grows by `ai` packets in each round trip while the level is below `rx_target`, and shrinks otherwise. The smaller of the two windows counts.
+
+If the buffer is full, the receiver drops the packet and says so in a NACK. The default of 100 Gbit/s is too low for faster cards. If the hosts have links of 400 Gbit/s, set `rx_service_gbps` to 400 or more. Otherwise you measure this buffer and not the network.
+
+### Losses
+
+Swift repeats by [Go-back-N](/docs/transport/roce#go-back-n). A NACK for a missing packet and the first timeout cut the window by `max_cut`. The fifth timeout in a row sets it to its minimum. After a timeout, the next one is twice the smoothed round-trip time, but at least `retransmit_timeout_ns`. The timer starts when a packet leaves.
+
+## Keys
+
+The table `[flow.traffic.swift]` must be there, even if it is empty. Select Swift with `congestion_control = "swift"` in the table for [RoCE](/docs/transport/roce#keys).
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `base_target_ns` | ns | 25,000 | The part of the target that holds for every path | |
+| `hop_ns` | ns | 1,000 | Added for each link from sender to receiver, with the links of the two hosts | |
+| `flow_scale_ns` | ns | 0, off | The most that is added for a small window | |
+| `min_cwnd_packets` | decimal, packets | 0.001 | Smallest window | 0, more than the largest |
+| `max_cwnd_packets` | packets | 1,000 | Largest window | 0, more than 65,536 |
+| `initial_cwnd_packets` | decimal, packets | 1 | Both windows at the start | Outside the two limits |
+| `ai` | decimal, packets | 1 | Growth in a round trip | 0 |
+| `beta` | decimal | 0.8 | How strongly a delay above the target counts | More than 1 |
+| `max_cut` | decimal | 0.5 | The largest share that one cut takes | 1 or more |
+| `ema_alpha` | decimal | 0.25 | Weight of a new value of the delay; 1 uses it alone | 0, more than 1 |
+| `rx_packets` | packets | 64 | Size of the buffer at the receiver | 0, more than 4,096 |
+| `rx_bytes` | bytes | `rx_packets` × packet size | Size of the same buffer in bytes | 0 |
+| `rx_service_gbps` | decimal, Gbit/s | 100 | How fast the buffer is emptied | 0 |
+| `rx_target` | 1 to 31 | 16 | Level of the buffer at which the second window shrinks | 0, more than 31 |
+| `plb` | table | none | [Protective load balancing](/docs/network/plb#keys) | |
+
+`rx_bytes` must hold at least one packet. The compiler does not check this, and a flow with a smaller buffer never gets anything through.
+
+## What it does not work with
+
+- `recovery = "selective"`, `window_bytes`, `variable_window` and `ack_every_packets` above 1 are refused.
+- A [collective](/docs/workloads/collectives) cannot use Swift.
+- [Spraying](/docs/network/spraying) is refused, unless the flow has `plb`. [Trimming](/docs/network/trimming) and [HPCC](/docs/transport/hpcc) are refused in the same scenario.
+- Metal and CUDA refuse it beside [NSCC](/docs/transport/nscc) and [TCP with selective acknowledgments](/docs/transport/tcp#selective-acknowledgments).
+- CUDA refuses it in a run that is [divided into partitions](/docs/run/several-gpus).
+
+## Differences from its source
+
+- **Links instead of switches.** Falcon and the Swift paper add a part of the target for each switch. Days adds it for each link, and there is one more link than switches. To use their numbers, make `base_target_ns` smaller by one `hop_ns`.
+- **The formula for `flow_scale_ns`** is the one from the Swift paper. The formula in the specification of Falcon has the wrong sign.
+- **One buffer for each flow.** In Falcon, all flows of a card share its buffers.
+- **One timer for each flow**, which every new ACK starts again. Falcon has one for each packet.
+- **Whole numbers.** Windows and weights have 16 bits after the point.
+- **Go-back-N.** [Falcon](/docs/transport/falcon) repeats single packets. Swift alone goes back to the first missing one.
+
+## Source, proof and code
+
+[Falcon 1.2.0](https://www.opencompute.org/wp-content/uploads/2026/11/Falcon-Networking-Transport-Protocol-v1.2.0.pdf), section 10, and the [Swift paper](https://doi.org/10.1145/3387514.3406591), section 3.5 · `proofs/Proof/Swift/` · `executor/src/swift.rs`
