@@ -17,7 +17,7 @@ A scenario uses one of the three.
 
 AICB is Alibaba's AI communication benchmark. SimAI simulates its traces and needs three inputs. Days reads the same three:
 
-- **The trace.** One text file describes one training step. Its header gives the parallelism: `TP`, `EP` and `PP` are the numbers of ranks over which tensors, experts and pipeline stages are divided, `ga` is the number of microbatches, and `all_gpus` is the number of GPUs. Each GPU is one rank. Then follows one record per layer. It has three parts, for the forward pass, the input gradient and the weight gradient. Each part has a compute time, a type of collective and its size in bytes. A last number, `process_time`, is a delay after the collectives of the record.
+- **The trace.** One text file describes one training step. Each GPU is one rank. The header gives the parallelism: `TP` ranks share the tensors of a layer, `EP` ranks share its experts, `PP` is the number of pipeline stages, `ga` the number of microbatches, and `all_gpus` the number of GPUs. Then follows one record per layer. It has three parts, for the forward pass, the input gradient and the weight gradient. Each part has a compute time, a type of collective and its size in bytes. A last number, `process_time`, is a delay after each forward or input-gradient collective of the record.
 - **`SimAI.conf`.** SimAI's own configuration file. Days takes the settings of the switches, the links and the transport from it.
 - **The fabric.** You write it as `[topology.spectrum_x]`; see [Spectrum-X](/docs/configuration/topology#spectrum-x). It has the parameters from which SimAI generates its topology files.
 
@@ -125,7 +125,7 @@ Should the run reproduce SimAI or a run of Megatron? The key `fidelity` decides 
 | Groups | SimAI's tensor-parallel, data-parallel, expert-parallel and expert-data-parallel groups | The same, formed inside each pipeline stage |
 | Transfers between pipeline stages | None | `SendRecv` between the stages in trace order. This is the GPipe schedule, exact for `ga = 1` |
 | Expert routing | Only `"uniform"` | `"uniform"` or `"imbalanced"` |
-| Steps that SimAI would never finish | Refused | Counted in the manifest, and simulated |
+| Steps that SimAI would never finish | Refused | Accepted, with the exceptions below |
 | Compute times and sizes | Converted through binary32, as in SimAI | Used as they are |
 
 With `PP = 1`, a trace gives the same operations under both, except for the last two rows, collectives that are too small to send anything, and what the environment variables refuse.
@@ -139,8 +139,8 @@ The groups under `"simai"` are those of SimAI's `MockNcclGroup`. Tests compare t
 Some traces make SimAI wait forever. Under `"simai"`, Days refuses them and gives the line of the trace:
 
 - a collective of 0 bytes in the forward pass or for the input gradient (`"megatron"` refuses this too);
-- a ring whose messages round down to 0 bytes: SimAI creates the collective and sends nothing;
-- a message whose last packet has a payload of at most 8 or at least 8,948 bytes. SimAI adds 52 bytes of headers and reports a packet as sent only if it then has more than 60 and fewer than 9,000 bytes;
+- a ring whose messages round down to 0 bytes: SimAI creates the collective and sends nothing (`"megatron"` drops it);
+- a message whose last packet has a payload of at most 8 or at least 8,948 bytes. SimAI adds 52 bytes of headers and reports a packet as sent only if it then has more than 60 and fewer than 9,000 bytes. `"megatron"` simulates such a message and counts the step in the manifest (`hang_window_recorded`);
 - a compute time or `process_time` above `2^31 - 1` ns, which SimAI narrows to an `int`.
 
 A trace without records is refused at line 2 ("SimAI needs at least one record").
@@ -251,7 +251,7 @@ Days does not reproduce these eight parts of SimAI. Every manifest lists them as
 | `edge-triggered-pause` | A pause lasts for `PAUSE_TIME` | A pause lasts until the resume frame |
 | `delay-only-nvlink` | Simulates NVLink as links | A message over NVLink only takes time |
 | `delivery-semantics` | A sender finishes when it has sent the last packet | A sender on the network waits for the acknowledgement of its last byte. In both, the receiver counts delivery on arrival |
-| `as-send-lat` | Waits `AS_SEND_LAT` before it sends | Does not |
+| `as-send-lat` | Adds a send latency, `AS_SEND_LAT` | Adds none |
 
 `delay-only-nvlink` has a second effect. In a ring inside one server, each rank has its own timer. If all ranks start together, the finish is the same as with a timer for each step. But an early rank never waits for a late one, so a tensor-parallel rank that starts late does not delay the others.
 
@@ -272,7 +272,7 @@ How much does this change the result? For one training step on 128 GPUs, Days fi
 | `ecn_ramp_by_rate` | One `rate:kmin/kmax/pmax` per link rate |
 | `pfc_asw_xoff`, `pfc_asw_xon`, `pfc_psw_xoff`, `pfc_psw_xon` | The PFC thresholds of the leaf switches (ASW) and the spine switches (PSW) |
 | `headroom_by_rate` | One `rate:bytes` per link rate |
-| `collectives`, `operations` | Collectives planned from the trace, and the operations that all groups together run |
+| `collectives`, `operations` | Collectives planned from the trace, and all operations of the compiled plan, one per group, with its compute stages |
 | `fused_segments`, `fused_single_server_ops` | Compute stages of the first pipeline stage, and the collectives inside a server that became part of them |
 | `fp_clamps`, `elided` | Forward sizes raised to 4,096 bytes, and collectives dropped |
 | `hang_window_recorded` | Steps that SimAI would never finish because of their last packet; always 0 under `"simai"` |
@@ -301,7 +301,7 @@ The reduced traces were generated with AICB. The complete GPT-13B step has 51.8 
 
 ## Chakra execution traces
 
-Chakra is the trace format of ASTRA-sim. A trace has one file per GPU, a graph of compute steps and collectives. Days reads `<et_prefix>.<rank>.et` for each GPU of a Spectrum-X fabric, and rank `r` is host `r`.
+Chakra is the trace format that ASTRA-sim reads. A trace has one file per GPU, a graph of compute steps and collectives. Days reads `<et_prefix>.<rank>.et` for each GPU of a Spectrum-X fabric, and rank `r` is host `r`.
 
 ```toml
 [workload.chakra]
