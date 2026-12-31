@@ -5,11 +5,11 @@ description: How a switch port takes packets in, decides which one to send next,
 
 When several packets wait at a port of a switch, which one goes next? The scheduler of the port decides. This page explains the way of a packet through a port, and the exact rules of the five schedulers that Days has. To choose one in a scenario, see [Switches & Queues](/docs/configuration/switches).
 
-Each egress port of a switch is a [process](/docs/architecture/overview) with one queue and one scheduler. A packet that has begun to leave is never interrupted.
+Each egress port of a switch is a [logical process](/docs/architecture/overview), here just called a process, with one queue and one scheduler. A packet that has begun to leave is never interrupted.
 
 ## Service sequence
 
-Three events move a packet through a port:
+A packet passes a port in three events:
 
 1. **It arrives** (`RemoteArrival`). The port decides whether the packet fits. If so, the packet joins the queue; otherwise it is dropped or [trimmed](/docs/configuration/switches#packet-trimming). If the port is idle, it plans a selection for the same nanosecond.
 2. **It is selected** (`TxReady`). The scheduler chooses one of the waiting packets, which leaves the queue and occupies the link. The port now knows both times that follow, and creates two events: the end of the transmission here, and the arrival at the next hop, later by the propagation delay of the link.
