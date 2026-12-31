@@ -5,7 +5,7 @@ description: How to translate changed Rust code to Lean, repair or add a proof, 
 
 The [proofs](/docs/trust/how-proofs-work) read the Rust code itself. If you change a line that a proof speaks about, the proof may no longer hold, even if the result of the program is the same. Then there are two cases. Either the new code still does what the specification says, and the proof must be written differently. Or it does not, and the proof has found an error.
 
-This page needs the tools from [Check the proofs yourself](/docs/trust/check-proofs#install-once). It follows the rule of [PLB](/docs/develop/protocol) that decides at each acknowledgment whether a flow changes its path.
+You need [three tools](/docs/trust/check-proofs#install-once). As an example, take the rule of [PLB](/docs/develop/protocol) that decides at each acknowledgment whether a flow changes its path.
 
 ## The folders
 
