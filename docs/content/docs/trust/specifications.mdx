@@ -1,5 +1,95 @@
 ---
 title: Where each specification comes from
-description: The source, the proof and the checker of each protocol.
+description: The document behind each of the 40 protocols in Days, the folder with its specification and proof, and whether LeanGuard has a checker for it.
 ---
 
+If you want to know whether Days implements a protocol correctly, compare two texts: the specification in Lean and the document that it follows. Everything after that is proved or tested. This comparison is not, because no program can read a standard.
+
+## Compare a specification with its source
+
+Each protocol has a folder in `proofs/Proof/`. Open the file `Spec.lean` in it. It begins with the list of its sources, with section and page numbers, and a list of the differences from them. Then come the rules, as short definitions. Two protocols have their rules in other files: DCQCN in `lean/LeanGuard/Days/Dcqcn/Semantics.lean`, and priority flow control in `Control.lean`, `Admission.lean` and `Threshold.lean` of its folder.
+
+An example is the rule of TCP for the threshold after a loss. RFC 5681 has it as equation (4) in section 3.1:
+
+```text
+ssthresh = max (FlightSize / 2, 2*SMSS)
+```
+
+`FlightSize` is the number of bytes that have been sent and not acknowledged, and `SMSS` is the size of a segment. The file `proofs/Proof/Tcp/Spec.lean` says:
+
+```lean
+/-- RFC 5681 equation (4). -/
+def lossThreshold (flight smss : ℕ) : ℕ := max (flight / 2) (sat (2 * smss))
+```
+
+The two agree. In Lean, the division rounds down, and `sat` limits the value to 64 bits. With 9,000 bytes in flight and segments of 1,000 bytes, both give 4,500 bytes.
+
+For some protocols with long standards, a second file `BRANCHES.md` lists every rule and every constant of the source, with its place in the specification. Selective acknowledgments, BBR, NSCC, Falcon, PLB, trimming and clear-to-send have one.
+
+If a document leaves something open, the specification follows the code of its authors, and names the file and the version. If you find a rule that is wrong, please [open an issue](https://github.com/iQua/days/issues). Quote the sentence of the source.
+
+## All protocols
+
+Under **Checker**, "yes" means that [`leanguard-run`](/docs/trust/leanguard) writes a file for this protocol and checks it. "Replay" means that only the [check of a whole run](/docs/trust/checkers#check-a-whole-run) covers it.
+
+### Transport
+
+| Protocol | Source | Folder | Checker |
+| --- | --- | --- | --- |
+| [RoCE, Go-back-N](/docs/transport/roce#go-back-n) | InfiniBand Architecture, volume 1 | `Roce` | yes |
+| [RoCE, selective recovery](/docs/transport/roce#selective-recovery) | Ultra Ethernet 1.0.2 | `Selective` | in tests only |
+| [DCQCN](/docs/transport/dcqcn) | Zhu et al., SIGCOMM 2015, and the HPCC simulator | `Dcqcn` | yes |
+| [HPCC](/docs/transport/hpcc) | Li et al., SIGCOMM 2019 | `Hpcc` | no |
+| [Swift](/docs/transport/swift) | Falcon 1.2.0 and Kumar et al., SIGCOMM 2020 | `Swift` | no |
+| [NSCC](/docs/transport/nscc) | Ultra Ethernet 1.1 | `Nscc` | no |
+| [Falcon](/docs/transport/falcon) | Falcon 1.2.0 | `Falcon` | no |
+| [TCP Reno](/docs/transport/tcp) | RFC 5681, 6582 and 6298 | `Tcp` | yes |
+| [TCP CUBIC](/docs/transport/tcp) | RFC 9438 | `Tcp` | yes |
+| [DCTCP](/docs/transport/tcp#dctcp) | RFC 8257 | `Tcp` | no |
+| [Selective acknowledgments](/docs/transport/tcp#selective-acknowledgments) | RFC 2018 and 6675 | `Sack` | no |
+| [BBR](/docs/transport/bbr) | draft-ietf-ccwg-bbr-07 | `Bbr` | no |
+| [Constant rate](/docs/transport/flows) | `UdpClient` in ns-3 | `Source` | replay |
+
+### Queues and links
+
+| Protocol | Source | Folder | Checker |
+| --- | --- | --- | --- |
+| [First come, first served, with tail drop](/docs/network/queues) | RFC 7567 | `Queue` | yes |
+| [Static priority](/docs/network/queues) | RFC 4594 | `Sp` | yes |
+| [Deficit round robin](/docs/network/queues) | Shreedhar and Varghese, 1996 | `RoundRobin` | yes |
+| [Weighted round robin](/docs/network/queues) | Tabatabaee et al., 2020 | `RoundRobin` | yes |
+| [Weighted fair queueing](/docs/network/queues) | Parekh and Gallager, 1993 | `Wfq` | yes |
+| [ECN](/docs/network/ecn) | RFC 3168 and Zhu et al., SIGCOMM 2015 | `Queue`, `Departure` | yes |
+| [Trimming](/docs/network/trimming) | Ultra Ethernet 1.1 | `Trim` | order of the queues only |
+| [Priority flow control](/docs/network/pfc) | IEEE 802.1Qbb | `Pfc` | yes |
+| [Link credits](/docs/network/credits) | Dally and Towles, 2004, and NVIDIA on NVLink 6 | `Credit` | no |
+
+### Paths
+
+| Protocol | Source | Folder | Checker |
+| --- | --- | --- | --- |
+| [Shortest paths](/docs/network/routing) | RFC 2328, section 16.1 | `Shortest` | replay |
+| [ECMP on fat trees](/docs/network/routing) | Al-Fares et al., SIGCOMM 2008, RFC 2991 and 2992 | `FatTree` | yes |
+| [ECMP on rail fabrics](/docs/network/rail-fabrics) | SimAI and its version of ns-3 | `Rail` | yes |
+| [Spraying](/docs/network/spraying) | Ultra Ethernet 1.0.2 | `Spray` | in tests only |
+| [PLB](/docs/network/plb) | Falcon 1.2.0 and Qureshi et al., SIGCOMM 2022 | `Plb` | with Swift |
+
+### Collectives
+
+The results of all operations follow MPI 4.1. The sources in the table are those of the algorithms.
+
+| Protocol | Source | Folder | Checker |
+| --- | --- | --- | --- |
+| [Ring all-reduce](/docs/workloads/algorithms#ring) | Patarasuk and Yuan, 2009 | `Collective` | yes |
+| [Ring all-gather](/docs/workloads/algorithms#ring) | Thakur et al., 2005 | `Collective` | yes |
+| [Ring reduce-scatter](/docs/workloads/algorithms#ring) | Patarasuk and Yuan, 2009 | `Collective` | yes |
+| [Halving and doubling](/docs/workloads/algorithms#halving-and-doubling) | Rabenseifner, 2004 | `Recursive` | yes |
+| [Double tree](/docs/workloads/algorithms#two-trees) | Sanders et al., 2009, and NCCL | `Trees` | yes |
+| [Hierarchical all-reduce](/docs/workloads/algorithms#hierarchical) | BlueConnect, 2019 | `Hierarchy` | yes |
+| [NVLS all-reduce](/docs/workloads/algorithms#nvls) | NCCL 2.30.7 | `Nvls` | yes |
+| [Broadcast](/docs/workloads/algorithms#broadcast) | NCCL 2.30.7 | `Broadcast` | yes |
+| [All-to-all](/docs/workloads/algorithms#all-to-all) | SimAI for the message sizes | `Collective`, `AllToAll` | yes |
+| [Seeded all-to-all](/docs/workloads/algorithms#all-to-all) | GShard, 2020, and SplitMix64 | `Seeded` | yes |
+| [Send and receive](/docs/workloads/algorithms#send-and-receive) | MPI 4.1 | `Collective` | yes |
+| [Clear-to-send](/docs/workloads/order#clear-to-send) | NCCL 2.32.7 | `Rendezvous` | no |
+| [Messages within a server](/docs/network/rail-fabrics#within-a-server) | SimAI and its version of ns-3 | `Nvlink` | replay |
