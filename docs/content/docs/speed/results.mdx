@@ -5,7 +5,7 @@ description: How long Days and ten other simulators need for the same traffic, a
 
 {/* This page is generated from the measured values of the website (`bun run numbers` there). Change it there, not here. */}
 
-We compared Days with ns-3 on one thread and in parallel, Unison, OMNeT++, GeDES, htsim, SimAI, ASTRA-sim, Multiverse, and the simulator that the authors of HPCC published, called HPCC simulator here. In each of the 48 comparisons, both programs ran the same traffic on the same computer. The fastest engine of Days was always faster, by a factor between 1.56 and 4,582. The smallest factor is that of a small scenario with 64 senders, the largest that of OMNeT++, which uses one thread.
+We compared Days with ns-3 on one thread and in parallel, Unison, OMNeT++, GeDES, htsim, SimAI, ASTRA-sim, Multiverse, and the simulator that the authors of HPCC published, called HPCC simulator here. In each of the 49 comparisons, both programs ran the same traffic on the same computer. In one of them, [the longest](#one-training-iteration-of-2048-gpus), they get it in different forms. The fastest engine of Days was always faster, by a factor between 1.56 and 4,582. The smallest factor is that of a small scenario with 64 senders, the largest that of OMNeT++, which uses one thread.
 
 All times are medians. [How we measured](/docs/speed/method) has the versions, the settings and the conditions.
 
@@ -66,7 +66,11 @@ A mixture-of-experts model in the style of Qwen3-30B-A3B is trained on 2,048 GPU
 | NVIDIA GB10 | `cuda`, one GPU | 62 min | 65 min |
 | NVIDIA GB10 | `multicore`, 20 threads | 70 min | 73 min |
 
-Each run was made once, and all four results are equal. We did not run another simulator on the whole iteration. The packets between the servers are simulated one by one. For the messages within a server, a delay is computed.
+Each run was made once, and all four results are equal. The packets between the servers are simulated one by one. For the messages within a server, a delay is computed.
+
+The HPCC simulator ran the same iteration on the server with the three RTX A4500. It uses one thread. Its run took 51 h 57 min, and 45 minutes of this were its preparation. It sent 24,242,176 messages between servers in 5,891,639,296 data packets, and dropped none. For the whole program, Days was 47.3 times as fast with three GPUs and 28.7 times as fast with 20 threads.
+
+The two programs do not get the same input here. The HPCC simulator gets a list of all messages with fixed start times, which a run of Days recorded. Days reads the iteration itself, and also has to compute when each message can start. Days cannot run this list on that server, because it would need more memory than the server has.
 
 ## Other simulators on GPUs
 

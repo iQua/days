@@ -14,10 +14,10 @@ Two programs can only be compared if both do the same work under the same condit
 - **The same traffic.** For general traffic, all simulators send the same flows over the same paths and links. For AI workloads, the messages are the same.
 - **The best setting of each.** We tried several numbers of threads for ns-3, Unison and SimAI and took the fastest. For DCTCP, we tried only 24 threads for Unison. Days ran with 24 and 48 threads on the Threadripper, and 48 were always faster.
 - **Different hardware.** Most simulators run only on a CPU, and our fastest engine is often the GPU of the same computer. So the tables always show our multicore engine too.
-- **The median.** The other simulators ran 1 to 6 times. Those with one run took many minutes or hours. Days ran 3 to 6 times, and once for the longest comparison.
-- **No recording.** Days ran without `--observe full`. The time of the simulation does not contain the calculation of the [fingerprint](/docs/run/results#the-fingerprint).
+- **The median.** The other simulators ran 1 to 6 times. Those with one run took many minutes or hours. Days ran 3 to 6 times, and once for the two longest comparisons.
+- **No recording.** Days ran without `--observe full`. Neither the time of the simulation nor that of the whole program contains the calculation of the [fingerprint](/docs/run/results#the-fingerprint).
 
-Days ran on December 27 and 28, 2026, at revision `7c02cdcbe`, and on three GPUs at revision `4dba3187d`. A later revision, `c2ea0aa7f`, corrects some rules of protocols. We compared the times of the two in 47 pairs of scenarios and engines. Where they differ by more than the spread of the runs, the corrected program is at most 1.1 % slower. The other simulators ran between November 28 and December 26, 2026.
+Days ran on December 27 and 28, 2026, at revision `7c02cdcbe`, and on three GPUs at revision `4dba3187d`. A later revision, `c2ea0aa7f`, corrects some rules of protocols. We compared the times of the two in 47 pairs of scenarios and engines. Where they differ by more than the spread of the runs, the corrected program is at most 1.1 % slower. The other simulators ran between November 28 and December 30, 2026.
 
 ## Computers
 
@@ -100,7 +100,9 @@ Here the models differ in more points, such as the size of the headers, a fixed 
 | HPCC simulator | DCQCN, training iteration, dense model, 128 GPUs | 0.02 % |
 | HPCC simulator | DCQCN, training iteration, MoE model, 128 GPUs | 0.01 % |
 
-For the workloads that are missing here, we did not compare the end. SimAI gave two different ends for one iteration of a mixture-of-experts model on 128 GPUs, 341,224 and 341,205 µs, both with one thread. We do not know the cause. In Multiverse, the flows end about 41 µs earlier than in Days, probably because it leaves out the time to send acknowledgments.
+For the iteration of 2,048 GPUs, the time from the first start to the last completion is 755,157.28 µs in the HPCC simulator and 755,159.38 µs in Days. This alone says little, because the start times are given. The time that each message takes says more. In Days, it is 1.0049 times that of the HPCC simulator in the median, and for 97.4 % of the messages the difference is at most 5 %.
+
+For the other workloads that are missing here, we did not compare the end. SimAI gave two different ends for one iteration of a mixture-of-experts model on 128 GPUs, 341,224 and 341,205 µs, both with one thread. We do not know the cause. In Multiverse, the flows end about 41 µs earlier than in Days, probably because it leaves out the time to send acknowledgments.
 
 ## One scenario on every engine
 
