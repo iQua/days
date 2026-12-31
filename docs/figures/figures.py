@@ -194,11 +194,11 @@ def visualization(E):
     at(c, 0, "plain", ".dvz file")
     at(b, 1, "days", "days-viz serve")
     at(c, 1, "plain", "Viewer\nin Chrome", rows=2)
-    at(a, 2, "days", "Run with\nthe tap", rows=3)
+    at(a, 2, "days", "Live run", rows=3)
     at(b, 2, "days", "days-viz serve --live")
     at(b, 3, "days", "days-viz record --live")
     at(c, 3, "plain", ".dvz file or\nstandard output")
-    at(b, 4, "plain", "Your application")
+    at(b, 4, "plain", "Your program")
     for first, i, second in (
         (a, 0, b),
         (b, 0, c),
@@ -213,6 +213,9 @@ def visualization(E):
     # The recorded file, back to the program that replays it.
     x, y, turn = c[0] + c[1] / 2, b[0] + b[1] / 2, h + gap / 2 - 6
     bend(E, ((x, h + 3), (x, turn), (y, turn), (y, ys[1] - 3)))
+    # The viewer also opens the file itself.
+    x = c[0] + 0.82 * c[1]
+    arrow(E, x, h + 4, x, ys[1] - 4)
 
 
 def partitions(E, w, height):

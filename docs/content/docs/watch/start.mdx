@@ -1,5 +1,84 @@
 ---
 title: Watch a first run
-description: See the packets of a run in 3D, in a browser.
+description: See in 3D where a simulated network is busy, and where packets wait.
 ---
 
+The viewer is a web page that draws the simulated network in 3D. It shows how busy each link is, how many bytes wait in each queue, and which links are paused. You can watch a run while it is computed, or record it first and then move through it at any speed.
+
+Two more programs are needed for this, and neither is a part of `days`. `days-viz` runs a scenario and records it. A small web server delivers the page of the viewer.
+
+## Record a run
+
+You need the repository and Rust, as for the [installation from source](/docs/install). Build `days-viz` in the root of the repository:
+
+```bash
+cargo build --locked --release --features viz --bin days-viz
+```
+
+This records `configs/viz/abilene.toml`, a network of eleven cities in the United States with 102 TCP transfers:
+
+```bash
+target/release/days-viz record configs/viz/abilene.toml \
+    --backend serial --out abilene.dvz
+```
+
+```text
+record=days_viz run_id=15842189091611362970 endpoint=Serial windows=serial bytes=699712 out=abilene.dvz
+```
+
+`run_id` is a random number and different in every recording. `--backend` names the engine, as `--engine` does for `days`.
+
+## Open the viewer
+
+The viewer needs Node 26.3, npm 12.2, and Chrome with WebGL 2. Start its server:
+
+```bash
+cd viz/viewer
+npm ci
+npm start
+```
+
+```text
+Days viewer at http://127.0.0.1:8079
+```
+
+Open this address in Chrome. You see a cluster with 2,048 GPUs. Its traffic is made up, so that there is something to look at without a recording. Press the **Days** button at the top left, then **File**, and select `abilene.dvz` in the root of the repository.
+
+## What you see
+
+The eleven cities stand on a globe, and lines between them are the links. At each city there is a host and a switch.
+
+One picture shows one [round](/docs/design/rounds) of the run. A round is a short interval of simulated time, and at its end all hosts and ports have reached the same moment. This recording has 408 rounds, numbered from 0 to 407. The buttons below the slider play them, or go one round back or forward.
+
+Move the slider to round 62. At the top right, you see the interval of this round, from 93,454,236 ns up to 94,771,773 ns. Then press **Link measurements** for a table with the numbers of each link in both directions:
+
+| Link | Busy | Wait |
+| --- | ---: | ---: |
+| Houston → Houston | 21 % | 3,600 bytes |
+| Chicago → Chicago | 63 % | 0 bytes |
+
+The first row is the link from the host in Houston to its switch. In this round, the host used 21 % of the time to send, and at the end of the round three packets of 1,200 bytes wait behind the one that is being sent. The second row is the link from the switch in Chicago to its host.
+
+The viewer does not show single packets. Light that moves along a link stands for the share of the round in which the link was busy, and an amber bar stands for bytes that wait.
+
+## The result is the same
+
+**End state** in the panel shows the [fingerprint](/docs/run/results#the-fingerprint) of the result, here `0x203ac6f8672f8f2a`. A run without the viewer prints the same number:
+
+```bash
+days configs/viz/abilene.toml --engine multicore
+```
+
+```text
+Complete state 311229 bytes, FNV-1a 0x203ac6f8672f8f2a
+```
+
+## How the programs work together
+
+<Figure
+  src="/figures/visualization.svg"
+  height={452}
+  alt="days-viz record runs a scenario and writes a .dvz file, which days-viz serve replays to the viewer in Chrome. During a live run, days-viz serve --live feeds the viewer, days-viz record --live writes a .dvz file or to standard output, and your own program can read the same data."
+/>
+
+There are three ways to the viewer. It opens a recording by itself, as above. `days-viz serve` plays a recording to it. `days-viz serve --live` runs a scenario and sends the data while the run is computed. [Your own program](/docs/develop/viewer) can receive this data too.
