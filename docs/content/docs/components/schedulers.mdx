@@ -1,40 +1,54 @@
 ---
 title: Schedulers
-description: Days queue ownership, service disciplines, admission, and backend limits.
+description: How a switch port takes packets in, decides which one to send next, and sends it.
 ---
 
-Schedulers combine queue admission, packet selection, and non-preemptive link service. Lowering gives each switch-egress LP one queue and one closed `SchedulerKind` state value.
+When several packets wait at a port of a switch, which one goes next? The scheduler of the port decides. This page explains the way of a packet through a port, and the exact rules of the five schedulers that Days has. To choose one in a scenario, see [Switches & Queues](/docs/configuration/switches).
+
+Each egress port of a switch is a [logical process](/docs/architecture/overview), here just called a process, with one queue and one scheduler. A packet that has begun to leave is never interrupted.
 
 ## Service sequence
 
-The executor represents service as three transitions:
+A packet passes a port in three events:
 
-1. `RemoteArrival` applies admission and inserts the packet.
-2. `TxReady` selects one eligible packet and commits it to `in_service`.
-3. `TxComplete` releases the server, updates discipline state, forwards the transmitted packet as a remote arrival, and schedules another local selection when work remains.
+1. **It arrives** (`RemoteArrival`). The port decides whether the packet fits. If so, the packet joins the queue; otherwise it is dropped or [trimmed](/docs/configuration/switches#packet-trimming). If the port is idle, it plans a selection for the same nanosecond.
+2. **It is selected** (`TxReady`). The scheduler chooses one of the waiting packets, which leaves the queue and occupies the link. The port now knows both times that follow, and creates two events: the end of the transmission here, and the arrival at the next hop, later by the propagation delay of the link.
+3. **Its transmission ends** (`TxComplete`). The link is free. If another packet can be sent, the port plans the next selection for the same nanosecond.
 
-The event key gives arrivals phase 0, completions phase 1, and service selection phase 2 at equal nanosecond times. PFC eligibility is checked before selection, and service remains non-preemptive.
+In one nanosecond, arrivals come first (phase 0), then ends of transmissions (phase 1), then selections (phase 2). So a selection sees every packet that has arrived by then.
+
+If [PFC](/docs/components/l2) has paused a priority, its packets are skipped in step 2. A packet that is already being sent is not affected. With [trimming](/docs/configuration/switches#packet-trimming), a second queue holds trimmed headers and the answers of receivers, and always goes first.
 
 ## Disciplines
 
-| Config value | Executor state | Scalar/CPU | Metal/CUDA |
-| --- | --- | --- | --- |
-| `FIFO` | `Fifo` | yes | yes |
-| `SP` | `StaticPriority` | yes | yes |
-| `WFQ` | `WeightedFairQueue` | yes | rejected at validation |
-| `DRR` | `DeficitRoundRobin` | yes | yes |
-| `WRR` | `WeightedRoundRobin` | yes | yes |
-| `VirtualClock` | none | rejected at compilation | rejected at compilation |
+| Config value | Which packet is next | State in the code |
+| --- | --- | --- |
+| `FIFO` | The one that arrived first | `Fifo` |
+| `SP` | Static priority: the one of the class with the largest priority | `StaticPriority` |
+| `WFQ` | Weighted fair queueing: the one that would finish first if all classes shared the link at the same time | `WeightedFairQueue` |
+| `DRR` | Deficit round robin: classes take turns, and each turn is worth a number of bytes | `DeficitRoundRobin` |
+| `WRR` | Weighted round robin: classes take turns, and each turn is worth a number of packets | `WeightedRoundRobin` |
 
-Classed schedulers use `flow_id % class_count`. SP orders larger configured priorities first. WRR counts packets per class. If the whole port goes idle partway through a turn, the next packet can continue that turn. The class can have as few as one of its `weight` packets left. Passing over a paused class ends its turn.
+All engines run them, with one exception: the Metal and CUDA engines refuse WFQ. [Engines](/docs/architecture/executor-scope) has the whole list.
 
-DRR visits classes in fixed index order. A new scheduler starts with zero credit and its cursor on the last class, so the first move reaches class 0. The cursor stays on the winning class while its credit pays for the next eligible packet. Otherwise it moves one class at a time. On arrival, a class with an eligible packet gets one quantum of `floor(1500 * weight / smallest_weight)` bytes if its saved credit falls short. The scheduler deducts the packet size at selection. The trace's `scan_steps` counts moves through the arrival at the winner. A continuing visit takes zero moves.
+All but FIFO divide the flows into classes: the class of a flow is `flow_id % class_count`. This class has nothing to do with the priority that PFC pauses. Every weight must be positive.
 
-An empty or fully paused class earns no credit. PFC preserves existing credit, so a resumed class that can already pay gets no extra quantum. When the last physical packet of a class leaves for service, the class loses its remaining credit. An idle port keeps its cursor. Checkpoint validation rejects nonzero credit on an empty class and credit above the quantum plus the largest waiting packet minus one byte.
+**SP** sends from the class with the largest configured priority. Packets of equal priority leave in the order of their arrival, also if they are of different classes.
 
-WFQ runs only on Scalar and CPU. It stores virtual time and finish tags as reduced arbitrary-precision rationals. A class contributes its weight to the virtual clock until its last finish tag is reached, even if its last packet has already left the link.
+**WRR** counts packets. In its turn, a class can send as many as its weight. If the whole port goes idle during a turn, the next packet can continue that turn, and the class may then have as few as one packet left. If the scheduler passes over a class because it is empty or paused, the turn of this class ends.
 
-Lowering rejects zero class weights. VirtualClock fails before image construction:
+**DRR** counts bytes. Each class has a credit:
+
+- **Turns.** The scheduler visits the classes in the order of their numbers. It starts with zero credit and with its cursor on the last class, so class 0 comes first. The cursor stays on a class while the credit of the class pays for its next packet. Then it moves on, one class at a time. An idle port keeps its cursor.
+- **Credit.** When the cursor arrives at a class that has a packet to send but too little credit, the class gets one quantum of `floor(1500 * weight / smallest_weight)` bytes. The size of each packet that is selected is taken from the credit.
+- **Empty classes.** A class without a packet to send gets no credit. When the last packet of a class leaves the queue, the class loses the credit that remains.
+- **Paused classes.** A class that PFC has paused keeps its credit and gets none. If it can already pay when it resumes, it gets no extra quantum.
+- **Trace.** `scan_steps` is the number of moves of the cursor, the arrival at the selected class included. It is zero if a turn continues.
+- **Checkpoints.** The validator refuses credit for an empty class, and credit above the quantum plus the largest waiting packet minus one byte.
+
+**WFQ** follows an ideal link that serves all classes at once, in proportion to their weights. A virtual clock measures the progress of this link, and each packet gets a tag with the time at which it would finish there. The packet with the smallest tag goes first. A class counts for the clock until its last tag is reached, even if its last packet has already left the real link. Days calculates clock and tags as exact fractions. Their denominators can grow without limit, which is why the GPU engines cannot run it.
+
+Any other value is refused when the scenario is compiled, for example `VirtualClock`:
 
 ```text
 unsupported scheduler `VirtualClock`; Days executor supports FIFO, SP, WFQ, DRR, and WRR
@@ -42,15 +56,31 @@ unsupported scheduler `VirtualClock`; Days executor supports FIFO, SP, WFQ, DRR,
 
 ## Admission and ECN
 
-| Policy | Scalar/CPU | Metal/CUDA |
+All schedulers share one rule for arriving packets. The packet that is being sent does not count as waiting.
+
+| Queue | A packet is dropped if | Mark |
 | --- | --- | --- |
-| TailDrop at the packet capacity | yes | yes |
-| ECN ramp (`switch.ecn`, `switch.ecn_by_rate`) | yes | yes |
+| TailDrop | the queue would exceed `capacity` packets; 0 means no limit | None |
+| With an ECN ramp (`switch.ecn` or `switch.ecn_by_rate`) | the queue would exceed `ecn_capacity_bytes` | Data is marked with a probability that rises with the bytes in the queue |
 
-A TailDrop queue drops a packet that would exceed its packet capacity; capacity zero means unlimited. The capacity is one limit for all classes of the port, so traffic of one class can cause losses in another. An ECN queue drops a packet that would exceed its byte capacity (`ecn_capacity_bytes`, also for all classes together) and marks data on the Kmin/Kmax/Pmax ramp over its byte depth after admission, with a stateless hash draw between the thresholds. The step is the ramp with `kmin = kmax` and `pmax = 1`. Packets without data (ACKs, NACKs, PFC frames) are never marked and never draw. Reno, CUBIC and constant-rate data is marked too, but [its senders ignore the mark](/docs/configuration/switches#which-senders-react-to-a-mark). The rule, its exact integer form and the draw are on [Switches & Queues](/docs/configuration/switches).
+- **One limit for all classes.** Traffic of one class can therefore cause losses in another.
+- **The ramp.** Below Kmin no packet is marked and from Kmax on every one. Between them, the probability rises up to Pmax. The usual step is a ramp with `kmin = kmax` and `pmax = 1`. The bytes include the arriving packet. With [`ecn_mark = "departure"`](/docs/configuration/switches#marking-at-departure), a packet is marked when it leaves instead.
+- **What is never marked.** Packets without data, such as ACKs, NACKs and PFC frames.
+- **Senders that do not react.** Data of Reno, CUBIC and constant-rate flows is marked too, but [its senders ignore the mark](/docs/configuration/switches#which-senders-react-to-a-mark).
+- **No state.** The random draw is a hash of the packet and the port. A queue stores nothing about marks, and a checkpoint contains nothing either.
 
-The policy is immutable: no queue carries marking state, so checkpoints and device readback hold none. Days rejects `RED`, `RED_ECN` and `ECN_THRESHOLD` at lowering.
+[Switches & Queues](/docs/configuration/switches#days-the-ecn-ramp) has the exact formula and the draw. The drop policies `RED`, `RED_ECN` and `ECN_THRESHOLD` are refused when the scenario is compiled.
 
 ## PFC queue state
 
-Queues store their PFC monitors and pause-controller sets beside scheduler state. PFC runs on Scalar, CPU, Metal, and CUDA. See [PFC](/docs/components/l2) and [Switch configuration](/docs/configuration/switches). [Link credits](/docs/configuration/l2#link-credits) are the alternative to PFC and work with every scheduler.
+With PFC, a queue also counts the waiting bytes of each priority for each incoming link, and stores which priorities the next hop has paused. See [PFC](/docs/components/l2) and [its configuration](/docs/configuration/l2). [Link credits](/docs/configuration/l2#link-credits) are the alternative to PFC and work with every scheduler.
+
+## Where this is in the code
+
+| Part | File |
+| --- | --- |
+| Arrival, selection and end of a transmission | `executor/src/scalar/switch.rs`, `executor/src/scalar/pfc/egress.rs` |
+| SP | `executor/src/scalar/sp.rs` |
+| WFQ | `executor/src/scalar/wfq.rs` |
+| DRR and WRR | `executor/src/scalar/round_robin.rs` |
+| `SchedulerKind` | `executor/src/model.rs` |
