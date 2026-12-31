@@ -13,24 +13,24 @@ The proofs in `proofs/` are about the shipped Rust code, which tools translate t
 
 ### The serial engine follows the specifications
 
-Take an image that the validator accepted, and a run of the serial engine whose event loop returned without an error. Then the run handles its events in the one order that their keys define, and every protocol step is the step that the specification of its protocol defines for the state before it. The step leaves the protocol in the specified state, creates the specified packets, sends the specified events and cancels the specified timer.
+Take an image that the validator accepted, and a run of the serial engine whose event loop returned without an error. Then the run handles its events in the one order that their keys define, and every protocol step is the step that the specification of its protocol defines for the state before it. The step leaves the protocol in the specified state, creates the specified packets, sends the specified events and cancels the specified timer. For NSCC, Falcon and BBR, this has more conditions, see below.
 
 These theorems say it, all in `proofs/Proof/Accept/`:
 
 | Theorem | What it states |
 | --- | --- |
 | `accepted_run` (`Run.lean`) | The calls of the run are the steps of the [model](#theorems-about-the-model), in its order, with the proved bodies of all nine event handlers. |
-| `accepted_on_spec` (`RunOnSpec.lean`) | Every protocol step of a run without Swift and Falcon is the specified one. |
-| `accepted_swift_on_spec` (`RunOnSpec.lean`) | The same for a run with Swift or Falcon. |
-| `accepted_nscc_on_spec` (`RunNscc.lean`), `accepted_falcon_on_spec` (`RunFalcon.lean`), `accepted_bbr_on_spec` (`RunBbr.lean`) | One history of the specification follows a flow with this protocol through the whole run: the sender, the receiver and the packets on their way. |
+| `accepted_on_spec` (`RunOnSpec.lean`) | Every protocol step of a run without Swift and Falcon is the specified one, except the steps of NSCC and BBR. For those, this theorem only says which Rust function made them. |
+| `accepted_swift_on_spec` (`RunOnSpec.lean`) | The same for a run with Swift or Falcon. For the steps of Falcon too, it only says which Rust function made them. |
+| `accepted_nscc_on_spec` (`RunNscc.lean`), `accepted_falcon_on_spec` (`RunFalcon.lean`), `accepted_bbr_on_spec` (`RunBbr.lean`) | The steps of a flow with this protocol are the specified ones. One history of the specification follows the flow through the whole run: the sender, the receiver and the packets on their way. |
 | `accepted_spraying_on_spec` (`SprayOnSpec.lean`) | The path choices of a sprayed run are those of the specification, in all four modes. The mode `feedback` has a limit, see below. |
 
 Together they cover constant sources; TCP with and without selective acknowledgments; RoCE with both kinds of recovery; every congestion control; collectives with clear-to-send; per-packet spraying and Protective Load Balancing; all five queue disciplines, trimming, and marks on arrival and at departure; PFC and link credits.
 
 Some of these theorems have limits of their own:
 
-- **Spraying.** Each call draws exactly for the data packets that it sends for the first time, once for each and in the order in which it makes them. In the modes `random`, `permute` and `ecmp` this fixes the path of each packet. In the mode `feedback` it fixes the number and the order of the draws, and each value is one that the specification gives at the time of the event. It does not fix which packet of the call gets which value. The image can start with blocked values, as a checkpoint does. The validator refuses spraying together with HPCC or Swift.
-- **NSCC, Falcon and BBR.** The flow has sent nothing when the run starts. For a flow of a checkpoint that has sent before, the theorems `accepted_nscc_with_history`, `accepted_falcon_with_history` and `accepted_bbr_with_history` need its earlier history as a premise, because a checkpoint does not record it.
+- **Spraying.** Each call draws exactly for the data packets that it sends for the first time, once for each and in the order in which it makes them. In the modes `random`, `permute` and `ecmp` this fixes the path of each packet. In the mode `feedback` it fixes the number and the order of the draws, and each value is one that the specification gives at the time of the event. It does not fix which packet of the call gets which value. The image can start with blocked values, as a checkpoint does. The validator refuses spraying together with HPCC, and a Swift flow without Protective Load Balancing in a sprayed run. The scenario compiler also refuses spraying together with Falcon and BBR.
+- **NSCC, Falcon and BBR.** Only the three theorems with these names compare the steps of these protocols with a specification. They hold for a flow that has sent nothing when the run starts. For a flow of a checkpoint that has sent before, the theorems `accepted_nscc_with_history`, `accepted_falcon_with_history` and `accepted_bbr_with_history` need its earlier history as a premise, because a checkpoint does not record it.
 - **BBR.** The history ends, and the theorem says nothing after it, if a step reaches one of these limits: the time of the event is above 2<sup>52</sup> ns (52 days), the delivery rate of an ACK is above 2<sup>40</sup> bytes per second (8.8 Tbit/s), the bound of the counters passes 2<sup>57</sup>, the window has 2<sup>30</sup> packets, or one packet needs more than 52 days at the pacing rate. The Rust code does not test these limits and goes on with the same arithmetic.
 
 What the theorems about the serial engine do not cover:
@@ -53,7 +53,8 @@ This is `same_result` in `proofs/Proof/Round/End/Same.lean`. It does not cover:
 - a run that ends before the stop of the image;
 - [partitioned execution](/docs/architecture/partitioning);
 - a run that returns an error, or a release build that would fail a debug assertion;
-- termination: it does not say that the multicore engine returns when the serial engine does.
+- termination: it does not say that the multicore engine returns when the serial engine does;
+- the hooks for the live viewer, which the default build does not have.
 
 The channels between the threads, and the code that connects them to the loops of the workers and the coordinator, are read, not proved.
 
@@ -62,10 +63,10 @@ The channels between the threads, and the code that connects them to the loops o
 ### What these theorems assume
 
 - **The checks of the validator.** The premises about the image are the results of validator functions that are translated, for a table or for each of its rows. That the loops of the validator make each of these calls is read, not proved.
-- **Nothing from the compiler alone.** No premise about the image comes only from the scenario compiler. So the theorems also cover checkpoints and edited images that the validator accepts.
+- **One fact from the compiler.** With per-packet spraying or Protective Load Balancing, a flow also has a fixed return path. The theorems assume that it is the first path of the fabric, as the scenario compiler sets it. The validator checks this for the forward path only. No other premise about the image comes only from the compiler. So the theorems also cover checkpoints and edited images that the validator accepts, as long as these return paths are unchanged.
 - **Library code.** The containers of the event queue and the memory have contracts, which are assumed.
 
-Three files list every premise: `ASSUMPTIONS.md` in `proofs/Proof/Accept/`, `proofs/Proof/Dispatch/` and `proofs/Proof/Round/`. [`proofs/THREAT_MODEL.md`](https://github.com/iQua/days/blob/main/proofs/THREAT_MODEL.md) lists what has to be trusted.
+Three files list the premises: `ASSUMPTIONS.md` in `proofs/Proof/Accept/`, `proofs/Proof/Dispatch/` and `proofs/Proof/Round/`. The event queue (`proofs/Proof/Fel/`) and the handlers of a worker (`proofs/Proof/Local/`) have such files of their own. [`proofs/THREAT_MODEL.md`](https://github.com/iQua/days/blob/main/proofs/THREAT_MODEL.md) lists what has to be trusted.
 
 Can the premises be met at all? Concrete runs show it. Runs with TCP Reno (`reno_run`) and HPCC (`hpcc_run`) meet all premises of `accepted_run` and `accepted_on_spec`, and a run with Swift (`swift_run`) those of `accepted_run` and `accepted_swift_on_spec`. Each has two steps, with a pair of sorted lists as the event queue. No acknowledgment arrives in the HPCC run, so its window does not change. Longer runs with NSCC, Falcon and BBR, each with a loss or a trimmed packet, go on until no event is left. For `same_result` there is a run with TCP Reno, `reno_same`.
 
@@ -133,9 +134,9 @@ Rows can be written in another order than the events had. The order that counts 
 
 | Checker | Rows out of order |
 | --- | --- |
-| TCP, strict priority, ECN, PFC, DRR, WRR, WFQ, FIFO, collectives | It sorts them first and rejects a duplicate key. In a collective certificate, one event can write several rows, so a second number tells them apart. |
+| Strict priority, ECN, PFC, DRR, WRR, WFQ, FIFO, collectives | It sorts them first and rejects a duplicate key. In a collective certificate, one event can write several rows, so a second number tells them apart. |
 | DCQCN | It rejects them. The rows must be in strictly increasing order of `(EventKey, flow_id)`, so rows of different flows may share a key. |
-| RoCE, TailDrop | It rejects them, and a duplicate key too. |
+| TCP, RoCE, TailDrop | It rejects them, and a duplicate key too. |
 | ECMP | It rejects them, and a duplicate key too, among the rows of the same kind. |
 | PLB | The file has the time and not the whole key. The checker rejects a row that is earlier than the one before it of the same flow, and a packet that is sent twice. |
 
@@ -202,4 +203,4 @@ CI compares the ECN and collective checkers with the slower references on every 
 | Theorems about the model | `lean/DaysExecutor/`; statements in `Statements.lean`, proofs in `Proofs.lean`, `RunComposition.lean`, `IntraRoundReordering.lean` |
 | Keys and rounds in Rust | `executor/src/event.rs`, `executor/src/safe_horizon.rs`; `run_scalar_rounds` there runs the rounds on one thread |
 | Checkers | `lean/LeanGuard/Days/` |
-| Writers of the certificates, from the diagnostic records of the serial and the multicore engine | `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, `executor/src/mechanism_trace.rs`; for tail drop and ECMP `executor/src/certificate_capture.rs`, for PLB `src/bin/leanguard-run/plb.rs` |
+| Writers of the certificates. The library can write them from both CPU engines; `leanguard-run` uses the serial one | `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, `executor/src/mechanism_trace.rs`; for tail drop and ECMP `executor/src/certificate_capture.rs`, for PLB `src/bin/leanguard-run/plb.rs` |
