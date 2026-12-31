@@ -19,8 +19,6 @@ Days uses [rounds](/docs/design/rounds) instead. A round begins at the next even
 
 The slots in the figure are 1 µs long, and the least delay is 3 µs. The slots need twelve steps, and six of them find nothing to do. The rounds need two.
 
-This has three effects.
-
 **Idle time costs almost nothing.** If all senders of a network wait one second for a timeout, the next round begins at the timeout. In a small test with bursts of traffic, 462 empty slots of 1 µs became 3 rounds.
 
 **Longer links make a run faster.** GeDES, a simulator for GPUs with fixed slots, and Days ran the same UDP traffic at 1 % load on an RTX 4090:
