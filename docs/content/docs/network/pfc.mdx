@@ -49,15 +49,15 @@ days pfc.toml --engine serial --observe full --output with-pfc
 python3 examples/port_stats.py with-pfc
 ```
 
-The line that begins with `3,` belongs to the port where the slow link starts. Without PFC, which is without `mode` and the table `link.pfc`, it looks different:
+The line that begins with `3,` belongs to the port where the slow link starts. Without PFC, so without `mode` and the table `link.pfc`, and with `duration = 0.02`, it looks different:
 
 | | With PFC | Without PFC |
 | --- | ---: | ---: |
-| Packets dropped | 0 | 3,942 |
+| Packets dropped | 0 | 21,294 |
 | Bytes waiting, at most | 46,000 | 100,000 |
-| Last data arrives | 0.64 ms | 1.38 ms |
+| Last data arrives | 0.64 ms | 18.7 ms |
 
-The slow link needs 0.64 ms for the 4 MB, so with PFC it is never idle. The host is paused 90 times. All pauses are in the file `with-pfc/pfc.csv`.
+The slow link needs 0.64 ms for the 4 MB, so with PFC it is never idle. The host is paused 90 times, and all pauses are in the file `with-pfc/pfc.csv`. Without PFC, the flow [repeats everything](/docs/transport/roce#go-back-n) from the first lost packet on, again without regard to the queue, and most of it is lost again.
 
 ## Step by step
 
