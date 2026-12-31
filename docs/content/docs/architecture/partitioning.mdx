@@ -20,17 +20,21 @@ Partitions do not support every protocol. [Engines](/docs/architecture/executor-
 
 Days sees a network as [logical processes](/docs/architecture/overview), here just called processes: one for each host and one for each egress port of a switch. A partition owns whole processes, and each process has exactly one owner.
 
-Take a network with two leaf switches, L0 and L1, and a spine switch S. Host 1 is attached to L0 and host 3 to L1. Days divides it between the leaf switches. This is the way of a packet in each direction:
+Take a network with two leaf switches, L0 and L1, and a spine switch S. Host 1 is attached to L0 and host 3 to L1. Days divides it between the leaf switches. This is the way of a packet from host 1 to host 3:
 
 ```text
-                      partition 0                      │          partition 1
-                                                       │
-host 1 ──► port of L0 to S ────────────────────────────┼──► port of S to L1 ──► port of L1 to host 3 ──► host 3
-                                                       │
-host 1 ◄── port of L0 to host 1 ◄── port of S to L0 ◄──┼─── port of L1 to S ◄── host 3
+partition 0                 │   partition 1
+                            │
+host 1                      │
+  ▼                         │
+port of L0 to S ────────────┼─► port of S to L1
+                            │     ▼
+                            │   port of L1 to host 3
+                            │     ▼
+                            │   host 3
 ```
 
-The two ports of S belong to different partitions, each to that of the leaf switch it sends to. So a packet changes the partition only once, between a leaf switch and the spine. Packets between hosts of the same leaf switch never leave their partition.
+A packet from host 3 to host 1 takes the mirrored way, and crosses between the port of L1 to S and the port of S to L0. The two ports of S belong to different partitions, each to that of the leaf switch it sends to. So a packet changes the partition only once, between a leaf switch and the spine. Packets between hosts of the same leaf switch never leave their partition.
 
 Two policies are available:
 
