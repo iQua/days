@@ -19,7 +19,7 @@ Two statements about the Rust code of Days are proved in Lean, a language in whi
 - **The protocols.** In a serial run, every protocol step is the step that the specification of its protocol defines.
 - **The multicore engine.** A multicore run returns the same result as the serial run, with any number of workers.
 
-Both are about scenarios that the validator accepted and runs that return without an error. The second is about the default Summary mode, runs to the stop time of the scenario, and runs without [partitions](/docs/architecture/partitioning).
+Both are about scenarios that the validator accepted and runs that return without an error. The second holds for a run that goes to the stop time of its scenario, without `--observe full` and not divided into [partitions](/docs/architecture/partitioning).
 
 They do not say that a specification is right, that a run comes to an end, or anything about the Metal and CUDA engines. Only parts of the scenario compiler and the validator are proved.
 
@@ -47,7 +47,7 @@ LeanGuard checks a run after it has finished, from the records that the run has 
 
 `ACCEPT` means that every recorded step is one that the reference model allows. It says nothing about steps that are not in the certificate, about other runs, or about the Metal and CUDA engines, because only the serial engine writes certificates. Nine protocols have no checker for their own rules: DCTCP, selective acknowledgments of TCP, BBR, HPCC, Swift, NSCC, Falcon, hop-by-hop credits and clear-to-send.
 
-For other parts of such a run, such as its queues, checkers can still exist. The [guide](/docs/verification/leanguard) shows how to build the checkers and check a run, and [lists what each checker covers](/docs/verification/leanguard#coverage-by-mechanism). One accepted run is not a test suite, so [`leanguard-testgen`](/docs/reference/cli/leanguard-testgen) generates scenarios that reach more rules. The [LeanGuard paper](https://iqua.ece.toronto.edu/papers/leanguard-infocom27.pdf) (IEEE INFOCOM 2027) describes the method, and the tag [`leanguard-infocom27`](https://github.com/iQua/days/tree/leanguard-infocom27) has the code of its experiments.
+In many runs with these protocols, the queues can still be checked. The [guide](/docs/verification/leanguard) shows how to build the checkers and check a run, and [lists what each checker covers](/docs/verification/leanguard#coverage-by-mechanism). One accepted run is not a test suite, so [`leanguard-testgen`](/docs/reference/cli/leanguard-testgen) generates scenarios that reach more rules. The [LeanGuard paper](https://iqua.ece.toronto.edu/papers/leanguard-infocom27.pdf) (IEEE INFOCOM 2027) describes the method, and the tag [`leanguard-infocom27`](https://github.com/iQua/days/tree/leanguard-infocom27) has the code of its experiments.
 
 ## What none of them says
 
