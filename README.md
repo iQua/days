@@ -50,7 +50,7 @@ How does Days run in parallel and still return one result? It divides the networ
 
 Days has 40 protocols, and the [table in the documentation](https://days.sh/docs#what-you-can-simulate) leads from each one to its settings:
 
-- **TCP:** Reno, CUBIC, DCTCP and BBR, with or without selective acknowledgments.
+- **TCP:** Reno, CUBIC and DCTCP, with or without selective acknowledgments, and BBR version 3.
 - **RDMA:** RoCE with Go-back-N or selective recovery, DCQCN, HPCC, Swift, NSCC and Falcon.
 - **Switches and links:** FIFO, strict priority, DRR, WRR and WFQ, ECN marking, packet trimming, priority flow control and link credits.
 - **Routing:** shortest paths, ECMP, per-packet spraying and Protective Load Balancing.
