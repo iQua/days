@@ -26,7 +26,7 @@ function Home() {
             Open Docs
           </Link>
           <a
-            href="https://github.com/iqua/days"
+            href="https://github.com/iQua/days"
             className="px-3 py-2 rounded-lg border border-fd-border text-fd-foreground font-medium text-sm"
           >
             GitHub

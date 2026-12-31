@@ -118,7 +118,7 @@ cargo run --release --bin days -- \
 
 A TCP certificate of 525,010 rows took 3.6 s. For the comparison with TLC, the model checker of TLA+, we wrote the same rules in TLA+. The time of TLC contains writing its input from the certificate. On 21 certificates that both finish, LeanGuard is 56 to 807 times as fast, with a median of 150. TLC finished 1 of 6 certificates with 100,000 rows or more, within 120 s and 8 GB of memory. TLC is made for other tasks and can do much more than follow a certificate.
 
-These are medians of five runs of the whole checker on an M5 Max with 128 GB, on December 29, 2026, with TLA+ 1.7.4 and TLC 2.19. The code is that of the tag [`leanguard-infocom27`](https://github.com/iqua/days/tree/leanguard-infocom27), and the rules in TLA+ are in [pull request 120](https://github.com/iqua/days/pull/120).
+These are medians of five runs of the whole checker on an M5 Max with 128 GB, on December 29, 2026, with TLA+ 1.7.4 and TLC 2.19. The code is that of the tag [`leanguard-infocom27`](https://github.com/iQua/days/tree/leanguard-infocom27), and the rules in TLA+ are in [pull request 120](https://github.com/iQua/days/pull/120).
 
 ## ns.py and ns-3
 
@@ -148,7 +148,7 @@ cargo run --release --bin days -- \
 It prints, among other lines:
 
 ```text
-Lowered 16 hosts, 20 switches, 96 directed links, 16 flows (TCP CUBIC)
+Compiled 16 hosts, 20 switches, 96 directed links, 16 flows (TCP CUBIC)
 Completed 8464 events, 0 pending
   Sourced   512 packets, 384000 bytes
   Received  256 packets, 373760 bytes
