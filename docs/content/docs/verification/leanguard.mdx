@@ -608,6 +608,11 @@ Limits of witness replay:
   such a run. All four commands can reject a run with Swift, for example with `invalid bit: 4`. A
   rejection of this kind does not mean that the run is wrong. The trace files of these runs have no
   rows of the HPCC or Swift transport, and their checks accept the runs.
+- **No Falcon transport.** `leanguard-run --witness-checker` accepts no run with Falcon flows. It
+  stops when it compiles the run, with `ECMP manifest export does not support Falcon flows`, whatever
+  the routing policy. The trace files of a Falcon run have no rows of the Falcon transport, and
+  `collective_events.csv` is left out if a collective stage uses Falcon. The queue certificates still
+  check its packets.
 - **History.** A suffix without its prefix cannot establish earlier sends or credits; keep the
   prefix from time zero.
 

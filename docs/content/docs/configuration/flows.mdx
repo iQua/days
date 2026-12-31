@@ -472,7 +472,7 @@ In `[flow.traffic.roce]`, Falcon takes only `retransmit_timeout_ns` and `feedbac
 | `tlp_rtt_factor`, `min_tlp_ns` | `2`, `50000` | Without an answer, the sender probes after this many round trips, but not before `min_tlp_ns`. The factor is above 0 and below 65536, the time positive. |
 | `ooo_threshold` | `2` | With `"distance"`, a packet is lost if one more than this many places behind it has arrived. In `0..=127`. |
 | `tx_window_packets`, `rx_window_packets` | `512`, `512` | Packets that each end keeps track of, in `1..=1024` and `1..=512`. |
-| `ack_request_cwnd_packets` | `2` | With a smaller network window, each packet asks for an ACK at once. The default is lower if `max_cwnd_packets` is lower. |
+| `ack_request_cwnd_packets` | `2` | While the network window is at most this many packets, each packet asks for an ACK at once. The default is lower if `max_cwnd_packets` is lower. |
 | `ack_request_log2` | `4` | With `n`, each `2^n`-th packet asks for an ACK at once. In `0..=15`. |
 | `ack_timeout_ns` | `8000` | The receiver holds an ACK back for at most this time. |
 | `max_timeouts`, `max_early_retransmissions` | `4294967295` | How often one packet may be repeated after a timeout, and how often before one (found lost early, or as a probe). A sender that would exceed either limit stops for good. Both are positive. |
@@ -525,7 +525,7 @@ Run `cargo run --release --bin days -- configs/roce/plb.toml --engine scalar --o
 
 ### Without congestion control
 
-`congestion_control = "none"` gives a queue pair no rate controller. Use this setting in the `traffic.roce` table of a flow, flow set, collective or collective set. All four also support the default `"dcqcn"`, [HPCC](#hpcc) and [NSCC](#nscc). Only flows and flow sets support [Swift](#swift). The AICB adapter requires `CC_MODE 1` and writes a DCQCN table for every queue pair (see [Workloads](/docs/configuration/workloads)).
+`congestion_control = "none"` gives a queue pair no rate controller. Use this setting in the `traffic.roce` table of a flow, flow set, collective or collective set. All four also support the default `"dcqcn"`, [HPCC](#hpcc), [NSCC](#nscc) and [Falcon](#falcon). Only flows and flow sets support [Swift](#swift). The AICB adapter requires `CC_MODE 1` and writes a DCQCN table for every queue pair (see [Workloads](/docs/configuration/workloads)).
 
 A pair without congestion control has no `[flow.traffic.dcqcn]` table. It sends at the rate of its source host's link, which is `switch.port_rate`, or the NIC rate on the [Spectrum-X](/docs/configuration/topology#spectrum-x) topology.
 
@@ -623,7 +623,7 @@ The sender certificate, `roce_sender_transitions_csv`, names each pair's mode in
 
 Lowering refuses `[flow.traffic.roce]` on other flow types, `[flow.traffic.tcp]` on a queue pair, `pacing_interval_ns` on a queue pair, `variable_window = true` without `window_bytes`, a `traffic.dcqcn` table or `variable_window = true` with `congestion_control = "none"`, duration-bounded queue pairs, an MTU above `4294967295` bytes, and a timeout-free pair whose window cannot reach its next ACK ([above](#roce-queue-pairs)). A scenario whose stop time is so close to the largest representable time, `2^64 - 1` ns, that its remaining work might not fit is refused at validation by the resource and time bounds of [Internals](/docs/internals#checkpoints-and-admission). The message names the bound; the two-pair example above with `duration = 18446744000.0` fails with `conservative service-time bound overflows for flow FlowId(0) generator on link LinkId(10)`.
 
-Queue pairs also carry collective stages (see [Collectives](/docs/configuration/collectives#roce-stages)). Queue pairs run on Scalar, CPU, Metal, and CUDA, byte-identically, with each congestion control. So do collective stages with DCQCN, with HPCC or without congestion control. They cannot use Swift.
+Queue pairs also carry collective stages (see [Collectives](/docs/configuration/collectives#roce-stages)). Queue pairs run on Scalar, CPU, Metal, and CUDA, byte-identically, with each congestion control. So do collective stages with DCQCN, HPCC, NSCC or Falcon, or without congestion control. They cannot use Swift.
 
 ## Days field limits
 

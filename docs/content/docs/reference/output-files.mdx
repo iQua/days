@@ -172,7 +172,7 @@ A PFC veto writes no row.
 
 | Columns | Meaning |
 | --- | --- |
-| `packet_kind` | Only `data`, `tcp_data`, `roce_data`, `swift_data` and `hpcc_data` can acquire a mark. A trim names the original `roce_data` packet. |
+| `packet_kind` | Only `data`, `tcp_data`, `roce_data`, `swift_data`, `hpcc_data` and `falcon_data` can acquire a mark. A trim names the original `roce_data` packet. |
 | `queued_bytes_before`, `packet_size_bytes` | At arrival, bytes waiting before admission. At service, bytes left behind. The second field is the packet’s own size at the decision. |
 | `ecn_before`, `ecn_after` | Data CE before and after this decision. On a DCTCP ACK both fields preserve the incoming ECE bit. ACKs remain Not-ECT. |
 | `seed` | Scenario seed used for the marking draw. |
