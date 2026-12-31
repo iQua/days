@@ -1,5 +1,60 @@
 ---
 title: What the validator checks
-description: Which scenarios and saved states are refused, and how to add a rule.
+description: The kinds of rules, how to add one, and why saved states are checked too.
 ---
 
+Before a run, the validator reads the compiled [image](/docs/design/overview) once and looks for anything that the engines cannot compute exactly. If it finds an error, there is no run. The engines and the [proofs](/docs/trust/proved) rely on it: a theorem holds for every image that the validator accepts.
+
+The compiler refuses wrong scenarios too. It can name the key in the file, so most errors come from there. The validator does not know the file. It sees only hosts, ports, flows and events, and must be right for every image, even one that a Rust program has built or changed.
+
+This scenario passes the compiler. Its buffer for priority flow control is 100,000 bytes, and it pauses at 99,000:
+
+```toml
+buffer_capacity = [100000, 0, 0, 0, 0, 0, 0, 0]
+xoff = [99000, 0, 0, 0, 0, 0, 0, 0]
+```
+
+```text
+error: failed to lower pfc.toml: invalid scenario: lowered image failed validation: switch node NodeId(4) queue 0 PFC priority 0 has 1000 bytes of headroom, below derived requirement 2063
+```
+
+`lowered image failed validation` marks an error from the validator. After the pause message, 2,063 more bytes can still arrive, and there is room for only 1,000.
+
+## The kinds of rules
+
+The rules are in `executor/src/validate.rs` and, for the single topics, in the files of `executor/src/validate/`. The function `validate_passes` calls them in a fixed order, and the first error is reported. So a wrong image always gives the same message.
+
+| Kind | Example |
+| --- | --- |
+| The tables fit together | The flows are numbered from 0 without a gap. Every host and every port has exactly one state |
+| Paths and delays | The path of a flow is a chain of links from its source to its target and visits no switch twice. No message can arrive earlier than the least delay says |
+| Parameters | The window of a Swift sender is between 1 and 65,536 packets |
+| States | A sender has not received an acknowledgment for bytes that it never sent |
+| Packets and events | Each packet waits or is sent at one place only. A port that sends has exactly one event for the end |
+| No loss and no deadlock where none is allowed | With PFC, the buffer has enough room, and the links do not wait for each other in a circle |
+| Large numbers | No counter and no time can become larger than its 64 bits before the end of the run |
+| The engine | A GPU engine has no weighted fair queueing, so an image that needs it is refused for this engine |
+
+The last kind is checked only for the engine that will run. All others are the same for every engine.
+
+## Saved states
+
+A [stopped run can be continued](/docs/run/library#stop-and-continue). Then the image does not begin with empty queues. There are packets under way, timers that run, and senders in the middle of a transfer. The validator therefore checks not only the start of a run but every state that a run can reach.
+
+A test shows how exact this is. A computation of 5,000 ns has an event at its end, at 5,000 ns. If the test moves this event to 4,999 ns, the image is refused:
+
+```text
+compute deadline precedes its duration
+```
+
+Such an image would run without an error and give a wrong result. This is what the validator has to prevent. A rule that is too strict is an error as well, because a run could then not be continued at some moments. So the tests stop many scenarios at many times, and every image that comes out must be accepted.
+
+## Add a rule
+
+1. **Decide where it belongs.** If a user can break the rule with a scenario, check it in the compiler and give the name of the key. If the engines or a proof rely on it, check it in the validator. Many rules need both.
+2. **Write a function with plain inputs.** It takes the numbers that it compares and returns either nothing or the reason. The caller in `validate.rs` finds these numbers in the image and turns the reason into a message with the number of the flow or port. In this form, the function can be translated to Lean and proved.
+3. **Go through each table once.** The validator runs before every simulation, also for one with millions of messages. If a rule needs to look something up, build an index first.
+4. **Test both sides.** Change one number in a valid image and require your message, for all engines. `reject` in `executor/tests/support/checkpoint_admission.rs` does this. Then require that the unchanged image runs, from its start and from several saved states.
+5. **Prove it, if a theorem relies on it.** The theorem says that an accepted image has the property. `proofs/Proof/Accept/` has these theorems for whole images.
+
+If a case never happens in a scenario that somebody would write, one simple refusal is better than code that handles it.
