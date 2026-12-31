@@ -34,7 +34,7 @@ port of L0 to S ────────────┼─► port of S to L1
                             │   host 3
 ```
 
-A packet from host 3 to host 1 takes the mirrored way, and crosses between the port of L1 to S and the port of S to L0. The two ports of S belong to different partitions, each to that of the leaf switch it sends to. So a packet changes the partition only once, between a leaf switch and the spine. Packets between hosts of the same leaf switch never leave their partition.
+A packet from host 3 to host 1 takes the mirrored way, and crosses between the port of L1 to S and the port of S to L0. The two ports of S belong to different partitions, each to that of the leaf switch it sends to. So a packet changes the partition only once, between a leaf switch and the spine. Packets between hosts of the same leaf switch never leave their partition. On a [Spectrum-X](/docs/configuration/topology#spectrum-x) fabric, the GPUs of one server are attached to different leaf switches, so their NVLink messages can cross too.
 
 Two policies are available:
 
