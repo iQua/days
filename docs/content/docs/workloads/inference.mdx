@@ -1,5 +1,126 @@
 ---
-title: Generate an inference step
-description: Let Days build the traffic of a mixture-of-experts model that answers a batch of prompts.
+title: Generate inference
+description: Simulate one batch of requests to a mixture-of-experts model, from the prompt to the last generated token.
 ---
 
+A language model answers a request in two phases. In the **prefill**, it reads the whole prompt at once. In the **decode** phase, it generates one token per step and request. If the experts of the model are divided among several GPUs, tokens travel between them in every layer. Days creates this traffic for one batch of requests from a description of the model.
+
+## Example
+
+Two servers with one GPU each hold four of eight experts. Each GPU has one request with a prompt of 100 tokens, and generates two more tokens:
+
+```toml title="inference.toml"
+seed = 1
+duration = 0.1
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 2
+gpus_per_server = 1
+nics_per_asw = 2
+psws = 1
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[switch]
+capacity = 10000
+discipline = "FIFO"
+drop = "TailDrop"
+
+[workload.template]
+kind = "moe_inference"
+layers = [{ first = 0, count = 2, kind = "moe" }]
+hidden = 1000
+experts = 8
+top_k = 2
+activation_bytes = 2
+batch = 2
+prompt_length = 100
+decode_steps = 2
+parallelism = { tp = 1, ep = 2 }
+
+[workload.template.compute_ns]
+prefill = { attention_router = 20_000, expert = 30_000, combine = 1_000, final = 5_000 }
+decode = { attention_router = 2_000, expert = 3_000, combine = 1_000, final = 5_000 }
+
+[workload.template.transport]
+flow_type = "RoCE"
+priority = 3
+
+[workload.template.transport.traffic]
+initial_delay = 0.0
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1500, high = 1500 }
+
+[workload.template.transport.traffic.roce]
+retransmit_timeout_ns = 0
+feedback_priority = 0
+congestion_control = "none"
+```
+
+```bash
+days inference.toml --engine serial --observe full --output with-inference
+```
+
+In `with-inference/collective.csv`, the lines with `stage_kind` = `compute` have the end of each computation:
+
+| Finished | After |
+| --- | ---: |
+| Prefill | 182,504 ns |
+| First decode step | 208,672 ns |
+| Second decode step | 234,840 ns |
+
+So each generated token takes 26,168 ns here.
+
+## What is sent
+
+In every layer with experts, a GPU computes the attention and chooses `top_k` experts for each token. It sends the token to the GPUs that have these experts, they compute, and the results return. Each of these two exchanges is an [all-to-all](/docs/workloads/algorithms#all-to-all) among all GPUs.
+
+A token has `hidden` × `activation_bytes` bytes, 2,000 in the example. In the prefill, a GPU has 1 × 100 tokens with 2 copies each. Half of the copies stay on the GPU, and 100 copies, or 200,000 bytes, go to the other one. In a decode step, there is only one token per request, so one copy or 2,000 bytes leaves the GPU. The prefill therefore depends mostly on the speed of the links, and a decode step on the delay of the network.
+
+After the last layer, a GPU computes the next token (`final`). When this is done on a GPU, it begins the next step without waiting for the others.
+
+GPUs within one server exchange tokens over NVLink, which only takes [time](/docs/network/rail-fabrics#within-a-server). Dense layers send nothing. They add their compute time.
+
+## Keys
+
+The scenario also needs `[topology.spectrum_x]` and `[switch]`. In `[workload.template]`:
+
+| Key | Default | Meaning | Refused |
+| --- | --- | --- | --- |
+| `kind` | required | `"moe_inference"` | |
+| `layers` | required | Ranges with `first`, `count`, `kind` and `repeat`, as for a [training step](/docs/workloads/training-step#keys) | |
+| `hidden` | required | Width of the data | 0 |
+| `activation_bytes` | required | Bytes of a number in the data | 0 |
+| `experts`, `top_k` | required | Experts in a layer, and experts for each token | `experts` not a multiple of `ep` |
+| `batch` | required | Requests | Not a multiple of `ep` |
+| `prompt_length` | required | Tokens of each prompt | 0 |
+| `decode_steps` | required | Steps after the prefill, may be 0 | |
+| `parallelism` | required | `{ tp = 1, ep }`, where `ep` is the number of GPUs | `tp` > 1, `ep` < 2 |
+| `compute_ns` | required | Compute times, `prefill` and `decode` | |
+| `expert_routing` | `"uniform"` | Or `"imbalanced"`, with `imbalanced = { seed, zipf }` | |
+
+- **Compute times** are nanoseconds for one layer: `attention_router` before the tokens leave, `expert` between the two exchanges, `combine` after the second, `dense` for a dense layer. `final` counts once for each step. A time that is left out is 0, but between two exchanges there must be some. `decode` is needed if `decode_steps` is not 0. The times are for the work of one GPU with its share of the batch.
+- **`"uniform"`** sends equally many copies to each GPU. If they cannot be divided equally in one of the phases, the run is refused with `UnsupportedFractionalUniformEpCopy`. With many GPUs and few requests, this happens easily in the decode phase.
+- **`"imbalanced"`** draws the experts of each token, anew for each layer and step. Some GPUs then receive more than others. In the example, with `imbalanced = { seed = 1, zipf = 1 }`, the last computation ends at 237,884 ns.
+
+`[workload.template.transport]` is the same as for a [training step](/docs/workloads/training-step#keys).
+
+## What is not modelled
+
+- Requests do not arrive over time. There is one batch, and it stays the same to the end.
+- Prefill and decode run on the same GPUs, so no stored context is sent between them.
+- All GPUs hold the whole attention part of the model. Tensor parallelism is not possible.
+- Days sends only the data of the tokens, without the headers or the control messages of a serving program.
+
+Larger examples are in `configs/workloads/`: `inkling-inference-ep2.toml` with 2 GPUs and `inkling-inference-ep32.toml` with 32.
+
+## Code
+
+`src/workload/template/inference/`
