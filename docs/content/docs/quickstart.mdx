@@ -3,7 +3,7 @@ title: A first run
 description: Run a small network, read the answer, get the same result from a second engine, and follow each packet.
 ---
 
-Three hosts each send one packet to a fourth host, all at the same moment. The queue in front of this host has room for two packets. What happens to the third?
+Three hosts each send one packet to a fourth host, all at the same moment. The switch port that leads to this host has room for two packets. What happens to the third?
 
 The question is small enough to check every number by hand. You need a [build of Days](/docs/install) and a terminal in the folder of the repository.
 
@@ -79,7 +79,7 @@ days tests/fixtures/days_cli/incast.toml \
   --engine serial --observe full --output packets
 ```
 
-The file `packets/arrivals.csv` has a line for each time a packet arrived somewhere. `payload` is the number of the packet:
+The file `packets/arrivals.csv` has one line for each arrival of a packet at a host or a port. `payload` is the number of the packet:
 
 ```text
 payload,time_ns,disposition,node,link
