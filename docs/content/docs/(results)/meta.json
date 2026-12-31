@@ -1,0 +1,12 @@
+{
+  "title": "Run and read results",
+  "pages": [
+    "../reference/index",
+    "../reference/cli/index",
+    "../reference/cli/days",
+    "../reference/cli/days-legacy",
+    "../reference/output-files",
+    "../components/logging",
+    "../how-we-measured"
+  ]
+}

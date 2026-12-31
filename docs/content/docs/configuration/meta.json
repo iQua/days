@@ -1,5 +1,5 @@
 {
-  "title": "Configuration Settings",
+  "title": "Write a scenario",
   "pages": ["overview", "topology", "switches", "flows", "collectives", "workloads", "workload-templates", "l2"],
   "overview": "Overview",
   "topology": "Topology",
