@@ -3,69 +3,76 @@ title: Installation
 description: What you need, how to build Days for a CPU or a GPU, and how to see that it works.
 ---
 
-You build Days from its source with Cargo, the build tool of Rust. A plain build has the serial and the multicore engine and needs no GPU. The Metal and CUDA engines are added at build time, each with one option.
+You build Days from its source. The normal build has the serial and the multicore engine and runs on Linux and macOS. An engine for a GPU is added with one option.
 
-## Serial and multicore engines
+## Build it
 
-You need Git and the current stable [Rust toolchain](https://rustup.rs/). Get the source and build the program:
+You need Git and a current stable version of [Rust](https://rustup.rs/).
 
 ```bash
-git clone https://github.com/iQua/days && cd days
+git clone https://github.com/iQua/days
+cd days
 cargo build --release --bin days
+export PATH="$PWD/target/release:$PATH"
 ```
 
-The program is then `target/release/days`. Run all commands of this manual from the root of the repository, because they name scenarios by their path there. To see that the build works, run a small network, which takes less than a second:
+The last line lets you write `days` for the program, as this manual does. It holds for the terminal in which you enter it. Stay in the folder `days`, because many commands name files in it, such as `configs/tcp_sack.toml`.
+
+Now run a small network:
 
 ```bash
-target/release/days --engine scalar \
-  configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml
+days configs/tcp_sack.toml --engine serial
 ```
 
-The [quickstart](/docs/quickstart) explains what it prints.
+If the build works, one of the last lines is:
 
-## Metal
+```text
+Complete state 21160 bytes, FNV-1a 0xf2eeafd7e8f8075c
+```
 
-On a Mac with Apple silicon, the `metal` feature adds the engine for Apple GPUs:
+The second number is a [fingerprint](/docs/run/results#the-fingerprint) of the whole result, so this line also shows that your computer calculates the same as ours. The number changes when a new version of Days has another state to save.
+
+## A Mac with an Apple GPU
 
 ```bash
 cargo build --release --features metal --bin days
+days configs/tcp_sack.toml --engine metal
 ```
 
-| GPU | Metal engine |
+macOS compiles the programs for the GPU at the first run, so this one takes longer than the next ones. The line with the fingerprint must be the same as above.
+
+| GPU | |
 | --- | --- |
-| Apple M5 Max and M3 | tested |
-| M2 family (Apple8) | untested, but not refused |
-| M1 family (Apple7) | refused before any kernel is compiled |
+| M3, M5 Max | Tested |
+| M2 | Not tested, but accepted |
+| M1 | Refused. For this GPU, Apple's compiler makes a mistake in the kernels of Days |
 
-The Metal compiler for the M1 family produces incorrect code for the kernels of Days. On such a Mac, use `--engine scalar` or `--engine cpu`.
+## A computer with an NVIDIA GPU
 
-## CUDA
-
-The `cuda` feature adds the engine for NVIDIA GPUs:
+You need the CUDA 13 toolkit and a driver that fits it. The compiler `nvcc` must be in your `PATH`, or the variable `NVCC` must name it.
 
 ```bash
 cargo build --release --features cuda --bin days
+days configs/tcp_sack.toml --engine cuda
 ```
 
-You need:
+The build has code for four architectures: `sm_86`, `sm_89`, `sm_90` and `sm_121`. Examples are the RTX A4500, the RTX 4000 Ada, the H100, and the GPU of the DGX Spark. Other GPUs are refused.
 
-- an NVIDIA driver that fits the toolkit,
-- a CUDA 13 toolkit whose compiler `nvcc` can build for `sm_86`, `sm_89`, `sm_90` and `sm_121`,
-- `nvcc` on your `PATH`, or its path in the environment variable `NVCC`.
+## If something goes wrong
 
-If the build does not find `nvcc`, it stops with a message that names the missing compiler.
-
-Some protocols do not run on a GPU. Such a scenario is refused before the run starts: see [what each engine supports](/docs/architecture/executor-scope).
-
-## All build features
-
-`metal`, `cuda` and `viz` are for users, the others for people who [test the code](/docs/testing).
-
-| Feature | What it adds |
+| Message | Meaning |
 | --- | --- |
-| `metal` | the Metal engine, only on Apple systems |
-| `cuda` | the CUDA engine, needs `nvcc` of CUDA 13 |
-| `viz` | what the program [`days-viz`](/docs/visualization/recorder#build) needs to record a run and send it to the 3D viewer. It changes nothing in `days` |
-| `test` | helpers for tests, including those that look into the memory plans of the GPU engines |
-| `cuda-planner-test` | the test of the CUDA memory plans on a computer without `nvcc`. It turns on `test` and compiles no CUDA kernels |
-| `metal-test-hooks`, `cuda-test-hooks` | hooks for the tests that run on a GPU. Each turns on its engine |
+| `--engine metal requires a build with --features metal` | This program was built without the engine. The same exists for `cuda`. A build has only the features of its last command |
+| ``the `cuda` feature requires nvcc, but `nvcc` could not be executed`` | The build does not find the compiler. Set `NVCC` |
+| `the following required arguments were not provided: --engine` | Days never chooses an engine for you |
+| `No such file or directory` | You are not in the folder of the repository |
+
+## Features of the build
+
+`--features` takes several names, separated by commas.
+
+| Feature | Adds |
+| --- | --- |
+| `metal`, `cuda` | The two GPU engines |
+| `viz` | What [`days-viz`](/docs/watch/start) needs to record a run for the 3D viewer |
+| `test`, `cuda-planner-test`, `metal-test-hooks`, `cuda-test-hooks` | Parts that only [tests](/docs/develop/tests) need |
