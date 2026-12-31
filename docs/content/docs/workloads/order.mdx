@@ -1,5 +1,132 @@
 ---
 title: Order and compute time
-description: Make a collective wait for another one, for a computation, or for its receiver.
+description: Let collectives wait for computation and for each other, and let receivers decide when data may come.
 ---
 
+A training step alternates between computation and communication: a GPU computes gradients, exchanges them with others, and then changes its part of the model. If one GPU computes longer, others wait for it. In a scenario, `[[compute]]` is a time in which hosts compute, and `after` says what has to be finished before something begins.
+
+## Example
+
+Three hosts compute for 100 µs, and host 3 needs 150 µs. Then all four add up their gradients in a ring, and each needs 20 µs to change its part of the model.
+
+```toml title="step.toml"
+seed = 1
+duration = 0.01
+
+edges = [[0, 4], [1, 4], [2, 4], [3, 4]]
+hosts = [0, 1, 2, 3]
+
+[switch]
+port_rate = 100000000000
+capacity = 10000
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[[compute]]
+name = "forward"
+hosts = [0, 1, 2]
+duration_ns = 100000
+
+[[compute]]
+name = "slow forward"
+hosts = [3]
+duration_ns = 150000
+
+[[collective]]
+name = "gradients"
+after = ["forward", "slow forward"]
+collective_type = "RingAllReduce"
+flow_type = "RoCE"
+flow_count = 4
+
+[collective.traffic]
+size = 4000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "none", retransmit_timeout_ns = 1000000 }
+
+[[compute]]
+name = "update"
+hosts = [0, 1, 2, 3]
+duration_ns = 20000
+after = "gradients"
+```
+
+```bash
+days step.toml --engine serial --observe full --output with-step
+```
+
+The file `with-step/collective.csv` has a line for every step of progress. From its lines for `update`, one sees that the last host is finished at 716,330 ns. If all hosts compute for 100 µs, this happens at 660,576 ns. So the 50 µs of host 3 cost all four 56 µs: 50 µs for the waiting, and the rest because the messages in the ring now begin at different times and disturb each other.
+
+## What waits for what
+
+The rule holds for each host by itself. A host begins `gradients` when the groups in `after` that run on this host are finished. In the example, hosts 0, 1 and 2 begin at 100 µs, although host 3 still computes, and send their first message. Host 2 sends it to host 3. After that, the ring stops where a part from host 3 is missing.
+
+- **Computation** is finished on a host after `duration_ns`. Without `after`, it begins at time 0.
+- **A collective** is finished on a host when all messages of this host are acknowledged and all messages for it have arrived. Its other messages may still be under way.
+
+A host can compute two things at the same time, and each takes its full time. If a GPU should do one after the other, connect them with `after`.
+
+These rules must be met, or the compiler refuses the scenario:
+
+- On each host where a collective or a computation begins, at least one group from its `after` must run. A broadcast begins only at its root, and `"SendRecv"` only at the sender.
+- Each group in the list must run on at least one of these hosts.
+- The list of a collective must contain a computation. To let a collective follow another one directly, add a computation of 1 ns between them.
+- The connections form no circle.
+
+If a collective has `after`, its `initial_delay` has no effect.
+
+## Keys
+
+`[[compute]]` has these keys:
+
+| Key | Default | Meaning | Refused |
+| --- | --- | --- | --- |
+| `name` | required | Name for `after` | A name that is used twice |
+| `hosts` | required | Hosts that compute | Repeated or unknown hosts |
+| `duration_ns` | required | Time on each host | 0 |
+| `after` | none | One name or a list of names | Unknown names |
+| `stream` | 0 | See below | |
+
+`[[collective]]` has `name`, `after` and `stream` with the same meaning. There, `name` is needed only if something waits for the collective or if it has a `stream`.
+
+`stream` changes no result. If several collectives run at the same time on one GPU, give each its own number. The Metal and CUDA engines then plan [enough memory](/docs/run/gpu-memory) for them.
+
+## Clear-to-send
+
+In the example, host 2 sends 1 MB to host 3 while host 3 still computes. NCCL would not do this: a receiver first says that it has a free buffer, with a small message called **clear-to-send** (CTS). To model it, add one line to the collective:
+
+```toml
+rendezvous = { slots = 4, chunk_bytes = 1048576 }
+```
+
+Host 3 now sends its first CTS when it begins the collective, at 150 µs, and the data of host 2 leaves at 152 µs. The last host is finished at 719,046 ns, 2.7 µs later than without CTS.
+
+Every message is cut into chunks of `chunk_bytes`, and each chunk needs a CTS of its own. A connection has `slots` buffers at each end. So at first, the receiver permits as many chunks as it has slots, and one more whenever it has emptied a buffer. The sender also needs a free buffer, and gets one back when a chunk is acknowledged.
+
+The fewer bytes the buffers hold, the more often the sender waits for permission. With one slot of 100,000 bytes, the last host is finished only at 964,850 ns.
+
+| Key | Default | Meaning | Refused |
+| --- | --- | --- | --- |
+| `slots` | 4 | Buffers of each connection, at both ends | 0, more than 32 |
+| `chunk_bytes` | 1,048,576 | Size of a buffer | 0 |
+| `cts_bytes` | 64 | Size of a CTS | 0 |
+| `cts_priority` | that of the data | [Priority](/docs/network/pfc) of a CTS | More than 7 |
+| `consume_ns` | 0 | Time in which the receiver empties a buffer | |
+
+The defaults are those of NCCL for rings. For trees and broadcasts, NCCL has 8 slots of 524,288 bytes, and for all-to-all and single messages up to 8 of 131,072 bytes.
+
+With CTS, a receiver may begin later than its sender. So `after` may leave out some hosts, and these begin at once. `"NvlsAllReduce"` and an `initial_delay` together with `after` are refused.
+
+There are some differences from NCCL. Each chunk is a flow of its own, so chunks share the link instead of following each other on one connection. A receiver sends its first CTS when it begins the collective, but NCCL can send it earlier if it uses its own buffers. And the slots belong to one collective, not to the connection.
+
+## Within a server
+
+On a [rail fabric](/docs/network/rail-fabrics#within-a-server), a message between two GPUs of the same server does not use the network. It arrives after a computed delay, and everything that waits for it goes on then. Such messages need no CTS.
+
+## Source, proof and code
+
+[NCCL 2.32.7](https://github.com/NVIDIA/nccl/tree/351f33fd087e0c4d0cfb99f1c61dc13da7996c28) and [Meta's report on RDMA for AI training](https://doi.org/10.1145/3651890.3672233) for clear-to-send · `proofs/Proof/Stage/`, `proofs/Proof/Collective/`, `proofs/Proof/Rendezvous/` · `src/scenario/compile/groups.rs`, `src/scenario/compile/rendezvous.rs`, `executor/src/stage_index.rs`
