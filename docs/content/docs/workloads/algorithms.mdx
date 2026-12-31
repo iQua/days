@@ -125,7 +125,7 @@ alltoall = { seed = 7, experts = 8, topk = 2, tokens = 1000, bytes_per_copy = 10
 
 `size` must be `tokens` × `topk` × `bytes_per_copy`, here 2,000,000 bytes. With four hosts at 100 Gbit/s, each connected as in the [example of a ring](/docs/workloads/collectives#example), this draw sends 3,072,000 bytes to the most loaded host, and the all-to-all needs 254 µs. With equal parts, each host receives 1,500,000 bytes in 131 µs. The draw is made before the run, so every engine uses the same sizes.
 
-This program draws the same numbers. Expert `e` belongs to the host with rank `e // (experts // n)`, and `result[a][b]` is what host `a` has for host `b`. With `transpose`, the two change places.
+This program draws the same numbers for `n` hosts. Expert `e` belongs to the host with rank `e // (experts // n)`, and `result[a][b]` is what host `a` has for host `b`. With `transpose`, the two change places.
 
 ```python
 M = 2**64 - 1
