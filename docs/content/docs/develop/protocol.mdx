@@ -1,5 +1,113 @@
 ---
 title: Add a protocol
-description: From the specification to the engines, the tests and the proof.
+description: From the text of a standard to four engines and a proof, with one protocol as the example.
 ---
 
+A new protocol in Days begins with a specification in Lean. It is written from the standard or the paper, before the first line of Rust. Then follow the rules in Rust, their connection with hosts and ports, the keys of the scenario, the checks, the GPU engines, and the proof.
+
+The example is [protective load balancing](/docs/network/plb) (PLB). A sender counts how many of its packets had a long delay, and after several bad rounds it moves to another path. It is one of the smaller protocols, and it has every part.
+
+Two questions come first. Is there an official source with exact rules? And is the protocol used in real networks? If the source leaves a rule open, the specification has to say what Days does and why.
+
+## 1. The specification
+
+`proofs/Proof/Plb/Spec.lean` begins with its sources: the Falcon specification 1.2.0 with sections, pages and tables. Then it lists every difference, such as "a timeout does not move the flow". After that come the parameters, the state, and the rules, each with the name that the source uses. This one says when a round is congested:
+
+```lean
+/-- Not `congested_frac < plb_congestion_threshold`: at equality the round is congested ("no less than"). -/
+def roundCongested (c : Config) (acked congested : Nat) : Bool :=
+  !(congested * Q16 < acked * c.congestionThresholdQ16)
+```
+
+A good specification has these properties:
+
+- It calculates. `Examples.lean` runs its rules on small cases with numbers that somebody has worked out by hand.
+- It has whole numbers only. The source says "a fraction of 0.5". Here the threshold is 32,768 of 65,536, and both sides are multiplied out, so nothing is rounded.
+- It does not copy Rust. If specification and code have the same author and the same idea, they can have the same error.
+
+Let somebody else compare it with the source before you go on. An error that is found later costs much more.
+
+## 2. The rules in Rust
+
+`executor/src/plb.rs` has the same rule. It is a part of the function `compute_plb`:
+
+```rust
+// At equality the round is congested.
+if congested * Q16 < acked * config.congestion_threshold_q16 as u128 {
+    return (next_round(0, state.moves), false);
+}
+```
+
+The file knows nothing about hosts, packets or events. `compute_plb` takes the parameters, the old state and what an acknowledgment says, and returns the new state and whether the flow moves. A function of this form can be tested alone and proved alone. Two more rules make the proof possible:
+
+- All numbers are integers, and every operation that could exceed its range is checked, or a comment says why it cannot.
+- The tool that translates Rust to Lean does not know all of the language. For example, it has no model of ranges and of `?` on an `Option`. So loops count with an index, and `match` takes the place of `?`.
+
+## 3. Hosts, ports and packets
+
+Now the state needs an owner. Each host and each switch port is a [process](/docs/design/events), and only this process may read or change its state. PLB belongs to the sender, so its row `PlbFlow` is with the sending host. What another process has to know must travel in a packet or as a message. There are no locks and no shared variables.
+
+Three places change:
+
+- **The image** (`executor/src/image.rs`) gets the fields with which a run starts. Everything that a run needs must be in the image, and everything that can change must be in the result. Otherwise a run could not be stopped and continued.
+- **The functions for events** (`executor/src/scalar.rs` and `scalar/`) call the rules. For PLB this is one call after Swift has handled an acknowledgment.
+- **A choice before the run.** Scenarios without the new protocol should run as fast as before. If the call lies on the path of every packet, `handlers` selects a loop that contains it only when it is needed.
+
+The multicore engine needs no code of its own for this, because it calls the same functions. If a message carries something new to another process, also add it to `cpu/rounds.rs` and to the codec in `partition/`.
+
+## 4. The scenario
+
+`src/scenario/compile/plb.rs` reads the table `plb = { … }`. It has the names of the keys, their defaults and their ranges, and it turns decimal numbers into the integers of the rules. A wrong value gives an error with the full name of the key and the value that was found.
+
+The compiler also refuses what does not fit together. PLB needs a congestion control with a delay target, so `plb` without Swift or Falcon is an error, and not a setting that is silently ignored.
+
+## 5. The validator
+
+The [validator](/docs/develop/validator) checks the image again, because an image can also come from a saved state or from a Rust program. `validate/spray.rs` checks that the parameters of each PLB row are in their range, that the state is one that a run can reach, and that each path belongs to the network. The proof may only assume what the validator checks.
+
+An engine that cannot run the protocol must refuse it here with a clear reason. A result that differs without a message is the worst outcome.
+
+## 6. The GPU engines
+
+The rules are written once more for both kinds of GPU, in `executor/src/kernels/plb.inc`. Metal and CUDA both include this file. The parts with memory addresses differ, and they are in `metal_kernels.metal` and `cuda_kernels.cu`.
+
+The program for the GPU is built several times with different protocols, so that a run does not carry the code of protocols that it does not use. `kernel_modules.rs` lists these builds. A new protocol gets a number and a macro there, for PLB `MECHANISM_PLB` and `DAYS_PLB`. The state gets words in the memory of the GPU, and `device_spray.rs` writes and reads them. [Inside the GPU engines](/docs/develop/gpu) explains the memory.
+
+If you have no GPU of one kind, let the validator refuse the protocol for this engine at first.
+
+## 7. Tests
+
+`executor/tests/plb.rs` has the cases of `Examples.lean` with the same numbers. This is the one for the rule above, with a window of 4 packets. Two were acknowledged before, both late, and now two more arrive in time. So 2 of 4 were late, exactly the threshold:
+
+```rust
+#[test]
+fn a_round_at_the_threshold_is_congested() {
+    let after = step(CONFIG, (2, 2, 0, 0), ack(2, 100, 262_144));
+    assert_eq!(after, ((0, 0, 1, 0), false));
+}
+```
+
+The third number of the state is the count of congested rounds, and it goes from 0 to 1. The same file compares the function with a second, simpler version on random events.
+
+`tests/plb.rs` runs whole scenarios. The most important test compares the complete result of all engines, byte for byte. Add an example scenario to `configs/`, here `configs/roce/plb.toml`.
+
+## 8. The proof
+
+The proof says that the Rust function gives what the specification gives, for every input that the validator accepts. For PLB, the central theorem is `compute_plb_refines` in `proofs/Proof/Plb/Step.lean`. Here it is without its two conditions on very large numbers:
+
+```lean
+theorem compute_plb_refines (c : plb.PlbConfig) (s : plb.PlbState) (e : plb.AckEvent)
+    (hs : (stateOf s).valid (configOf c) = true) … :
+    ∃ r, plb.compute_plb c s e = ok r ∧
+      (stateOf r.1, r.2) = PlbSpec.computePlb (configOf c) (stateOf s) (eventOf e)
+```
+
+`plb.compute_plb` is the Rust function, translated. `PlbSpec.computePlb` is the specification. `ok r` also says that the function never stops with an error.
+
+A proof about one function is not enough. The calls in the engine must be proved too, up to the theorem about a whole run. [Prove a change](/docs/develop/proofs) has the steps. Until this is done, the protocol can be in Days, but the documentation must say that it is not proved.
+
+## 9. A checker and a page
+
+[LeanGuard](/docs/trust/leanguard) checks recorded runs. For PLB, `lean/LeanGuard/Days/PlbEventLog.lean` reads the steps that a run recorded, and calculates every new state again. The records come from `certificate_capture.rs`.
+
+Finally, write the page of the protocol in `docs/content/docs/`. It has the same parts as all the others: an example, the rules step by step, the keys, what it does not work with, and every difference from the source.
