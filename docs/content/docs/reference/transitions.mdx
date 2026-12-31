@@ -1,5 +1,248 @@
 ---
 title: Protocol step files
-description: The columns of the files that hold one row per protocol step.
+description: The CSV files in which a CPU engine saves the decisions of queues and protocols, with all their columns.
 ---
 
+With `--observe full`, the serial and the multicore engine save each step of a queue or a protocol as one row. A file is written only if it has rows.
+
+| File | One row for each |
+| --- | --- |
+| [`tcp.csv`](#tcpcsv) | Change of a TCP sender |
+| [`roce_sender.csv`](#roce_sendercsv), [`roce_receiver.csv`](#roce_receivercsv) | Step of a RoCE sender, data packet at a RoCE receiver |
+| [`dcqcn.csv`](#dcqcncsv) | Change of a DCQCN rate |
+| [`aqm.csv`](#aqmcsv) | ECN decision |
+| [`fifo.csv`](#fifocsv) | Packet that enters or leaves a queue |
+| [`sp.csv`](#spcsv), [`wfq.csv`](#wfqcsv), [`drr.csv` and `wrr.csv`](#drrcsv-and-wrrcsv) | Decision of a scheduler |
+| [`pfc.csv`](#pfccsv) | Change of a buffer, pause or resume |
+| [`collective.csv`](#collectivecsv) | Progress of a message in a collective |
+
+Swift, HPCC, NSCC, Falcon, BBR and TCP with selective acknowledgments have no such file. RoCE has one only with Go-back-N. The final state of every sender is in [`state.txt`](/docs/reference/output#statetxt).
+
+## Columns in several files
+
+| Column | Meaning |
+| --- | --- |
+| `time_ns` | The simulated time of the event |
+| `event_phase` | The order at the same time: 0 for arrivals, 1 for ends of transmissions and timers, 2 for starts of transmissions |
+| `event_origin_node`, `event_origin_sequence` | The process that created the event, and its number there. In `sp.csv`, they are called `origin_node` and `origin_seq` |
+| `node_id` | The process in which the event happened |
+| `queue_id` | The number of the queue in this process |
+| `flow_id` | The flow |
+| `payload`, `payload_id`, `packet_id` | The number of the packet, as in [`packets.csv`](/docs/reference/output#packetscsv) |
+| `size_bytes` | The size of the packet |
+| `stop_time_ns` | The stop time of the scenario |
+
+The first four together form the [key](/docs/design/events) of the event. In the tables below, a name with `before_ / after_` stands for two columns, the value before and after the step.
+
+Yes and no are 1 and 0. An empty field means that there is no value. A list has semicolons between its entries.
+
+`status` is `scheduled` (the sender has a time for its next step), `blocked` (it waits for something), `finished`, or `stopped` (its next step would be after the stop time).
+
+## tcp.csv
+
+| Column | Meaning |
+| --- | --- |
+| `kind` | `new_ack`, `duplicate_ack` or `timeout` |
+| `algorithm` | `Reno`, `CUBIC` or `DCTCP` |
+| `mss_bytes` | The size of a segment |
+| `acked_bytes`, `rtt_ns`, `acknowledgment` | For a new acknowledgment: the bytes that it confirms, the measured round trip, and its number |
+| `flight_bytes` | Bytes on their way |
+| `recovery_high_input` | For a duplicate acknowledgment or a timeout: the end of the data sent so far |
+| `before_ / after_phase` | `slow_start`, `congestion_avoidance` or `fast_recovery` |
+| `before_ / after_cwnd_bytes`, `ssthresh_bytes` | The congestion window and the slow-start threshold, in whole bytes |
+| `before_ / after_cwnd_scaled`, `ssthresh_scaled` | The same exactly. One segment is 1,000,000,000 |
+| `before_ / after_dupacks` | Duplicate acknowledgments in a row |
+| `before_ / after_recovery_high` | Where the recovery from a loss ends, or 0 |
+| `before_ / after_ca_credit` | Reno: acknowledged bytes that have not yet increased the window. CUBIC: its estimate of the window of Reno, scaled |
+| `before_ / after_w_max_scaled`, `w_last_max_scaled` | CUBIC: the window that the curve comes back to, and the window at the last reduction. [Fast convergence](https://www.rfc-editor.org/rfc/rfc9438#section-4.7) can make the first smaller |
+| `before_ / after_epoch_ns`, `k_ns` | CUBIC: the start of its curve, and the time until the curve reaches the old window |
+| `before_ / after_srtt_ns` | CUBIC: the average round trip |
+
+If the run has a DCTCP flow, nine columns follow. They are empty for the other flows:
+
+| Column | Meaning |
+| --- | --- |
+| `ece` | Whether the acknowledgment reports a mark |
+| `before_ / after_alpha` | The share of marked bytes. 65,536 is 1 |
+| `before_ / after_window_end` | Where the current observation ends |
+| `before_ / after_bytes_acked`, `bytes_marked` | All bytes and marked bytes in this observation |
+
+## roce_sender.csv
+
+A sequence number (`psn`) is the position of the first byte of a packet in its message.
+
+| Column | Meaning |
+| --- | --- |
+| `kind` | `tick` (the sender may send again), `frame` (a packet leaves), `ack`, `nack` or `timeout` |
+| `data_class` | The priority of the data |
+| `mtu_bytes`, `total_bytes` | The largest packet, and the size of the message |
+| `rto_ns`, `window_bytes`, `variable_window` | The timeout and the window, 0 if there is none, and whether the window follows the rate |
+| `congestion_control` | `dcqcn` or `none` |
+| `maximum_rate_bps`, `initial_rate_bps`, `rate_bps` | The highest and the first rate, and the rate after the step |
+| `input_acknowledgment`, `input_ce_echo` | For a reply: its number, and whether it reports a mark |
+| `emitted`, `emitted_psn`, `emitted_bytes`, `emitted_retransmission`, `emitted_payload`, `end_ns` | For a packet that leaves: 1, its sequence number, its size, whether it is a repetition, its number, and when it has left the host |
+| `before_ / after_next_psn`, `snd_una` | The next byte to send, and the first one without an acknowledgment |
+| `before_ / after_bytes_emitted`, `packets_emitted` | Bytes and packets sent for the first time |
+| `before_ / after_last_frame_ns` | When the last packet left |
+| `before_ / after_rto_deadline_ns` | When the timeout ends |
+| `before_ / after_pacer` | `armed` (has a time for the next packet), `waiting` (for the network card of its host), `parked` (has nothing to send, or the window is full) or `stopped` |
+| `before_ / after_next_tick_ns` | This time, for `armed` and `stopped` |
+| `before_ / after_status` | The status |
+
+## roce_receiver.csv
+
+| Column | Meaning |
+| --- | --- |
+| `total_bytes` | The size of the message |
+| `ack_every_packets`, `ack_size_bytes` | After how many packets an acknowledgment is sent, and its size |
+| `nack_interval_ns`, `duplicate_ack` | The least time between two NACKs for the same gap, and whether repeated data is acknowledged |
+| `packet_psn`, `packet_bytes`, `packet_sent_time_ns` | The packet: its sequence number, its size, and when it was sent |
+| `packet_retransmission`, `packet_ce` | Whether it is a repetition, and whether it is marked |
+| `action` | `ack`, `duplicate_ack`, `nack`, `nack_suppressed` (too early for another one) or `none` |
+| `feedback_acknowledgment`, `feedback_payload`, `feedback_ce_echo` | The reply: the next byte that is expected, the number of its packet, and whether it reports a mark |
+| `before_ / after_expected_psn` | The next byte that is expected |
+| `before_ / after_packets_since_ack` | Packets since the last reply |
+| `before_ / after_last_nack_psn`, `last_nack_time_ns` | The last NACK |
+
+## dcqcn.csv
+
+Numbers with `q63` are fractions. Divide them by 2<sup>63</sup>.
+
+| Column | Meaning |
+| --- | --- |
+| `kind` | `feedback` (a reply reported a mark) or `advance` (a timer was due, or the message is complete) |
+| `bound_ns` | Timers before this time were handled |
+| `frozen` | Whether the message is complete, so that the rate no longer changes |
+| `alpha_ticks`, `increase_fires`, `decrease_cuts` | How many updates of α, increases and reductions this step contains |
+| `initial_rate_bps`, `minimum_rate_bps`, `maximum_rate_bps`, `additive_rate_bps`, `hyper_rate_bps`, `g_q63`, `alpha_interval_ns`, `decrease_interval_ns`, `increase_interval_ns`, `fast_recovery_steps`, `clamp_target_rate` | The [settings of the flow](/docs/transport/dcqcn#keys) |
+| `before_ / after_alpha_q63` | α, the measure of congestion |
+| `before_ / after_current_rate_bps`, `target_rate_bps` | The rate and the target rate |
+| `before_ / after_next_alpha_ns`, `next_decrease_ns`, `next_increase_ns` | When the next update of α, the next check for a reduction and the next increase are due |
+| `before_ / after_stage` | Increases since the last reduction, at most one more than `fast_recovery_steps` |
+| `before_ / after_armed` | Whether a mark was ever reported |
+| `before_ / after_alpha_pending`, `decrease_pending` | Whether a report waits for the next update of α, or for the next check |
+| `before_ / after_increase_armed` | Whether the timer for increases runs |
+
+## aqm.csv
+
+A decision is made when a packet arrives, or when it leaves with `ecn_mark = "departure"`.
+
+| Column | Meaning |
+| --- | --- |
+| `packet_kind` | The kind of the packet, as in `packets.csv` |
+| `queued_bytes_before` | Bytes that wait, without this packet |
+| `packet_size_bytes` | The size of this packet |
+| `ecn_before`, `ecn_after` | Whether it is marked before and after |
+| `seed` | The seed of the scenario, from which the random number comes |
+| `capacity_bytes`, `kmin_bytes`, `kmax_bytes` | The size of the queue, and the thresholds |
+| `pmax_numerator`, `pmax_denominator` | The largest probability, as a fraction |
+| `action` | `enqueue` (kept without a new mark), `mark`, `trim` or `drop` |
+
+## fifo.csv
+
+This file exists for every network with switches. If a queue is not FIFO, it still has the packets that the scheduler selected.
+
+| Column | Meaning |
+| --- | --- |
+| `kind` | See below |
+| `rate_bps`, `egress_link` | The rate and the number of the link behind the queue |
+| `pfc_monitor`, `pfc_priority`, `paused_priorities` | Whether the port watches its buffer for priority flow control, the priority of the packet, and which priorities are paused |
+| `departure_time_ns` | When the packet has left |
+| `ready_time_ns` | For a queue at the start of the run: when it selects the next packet |
+| `ingress_link`, `next_node` | The link from which the packet comes, and the process to which it goes |
+| `propagation_ns` | The delay of the link |
+| `initial_packet_priority` | The priority of a packet that was in the queue at the start of the run |
+
+| `kind` | Row for |
+| --- | --- |
+| `initial`, `initial_trim` | A FIFO queue at the start, without or with trimming |
+| `SP`, `WFQ`, `DRR`, `WRR` | A queue with this scheduler at the start |
+| `initial_queued`, `initial_high`, `initial_in_service`, `checkpoint_arrival` | A packet that was already in the network when a saved run was continued |
+| `enqueue`, `enqueue_high`, `trim` | A packet that enters the queue, the queue for headers, or the latter after it was cut |
+| `schedule`, `depart` | The start and the end of a transmission |
+| `select` | A packet that another scheduler has selected |
+| `external_depart`, `external_drop` | A packet that the process before this one has sent here, and that was admitted or dropped. `time_ns` is when it was sent |
+
+## sp.csv
+
+| Column | Meaning |
+| --- | --- |
+| `kind` | `enqueue`, `schedule` (starts), `depart` (has left). With priority flow control also `pause` and `resume`. At the start `initial_queued`, `initial_in_service`, `initial_pause` |
+| `scheduler_id` | `node_id` × 2<sup>32</sup> + `queue_id` |
+| `class_count`, `class_id`, `priority` | The number of classes, the class of the packet, and its priority. A higher number goes first |
+| `departure_time_ns` | When the packet has left |
+| `pfc_priority`, `rate_bps` | The priority for pauses and the rate. Only if a queue with static priority also has priority flow control |
+
+## wfq.csv
+
+Virtual times are exact fractions of bits, such as `4000/3`.
+
+| Column | Meaning |
+| --- | --- |
+| `kind` | `enqueue`, `select` (starts), `complete` (has left), or `initial` |
+| `rate_bps`, `weights` | The rate, and the weight of each class |
+| `pfc_monitor`, `pfc_priority`, `paused_priorities` | As in `fifo.csv` |
+| `virtual_start`, `finish_tag` | The virtual start and end of the packet |
+| `before_ / after_virtual_time`, `last_updated_ns` | The virtual clock, and when it was last set |
+| `before_ / after_finish_tags` | For each class, the end of its last packet |
+| `before_ / after_active_packets` | For each class, its packets, with the one that is being sent |
+| `queued_packets` | The waiting packets, each as `packet:flow:bytes:priority:finish_tag`. The selected one is first |
+
+## drr.csv and wrr.csv
+
+One row for each packet that is selected.
+
+| Column | Meaning |
+| --- | --- |
+| `class_count` | The number of classes |
+| `eligible_packets` | The packets that wait, each as `packet:flow:bytes` |
+| `selected_payload` | The packet that is sent |
+| `before_ / after_current_class` | The class whose turn it is |
+| `quanta_bytes`, `before_ / after_deficits_bytes`, `scan_steps` | `drr.csv`: what each class gets for a turn, what it has left, and how often the scheduler went on to the next class |
+| `weights`, `before_ / after_packets_sent` | `wrr.csv`: how many packets each class may send in a turn, and how many it has sent |
+
+## pfc.csv
+
+| Column | Meaning |
+| --- | --- |
+| `kind` | `threshold` (the content of a buffer changed) or `control` (a pause or resume arrived) |
+| `controlled_link` | The link that is paused |
+| `priority` | The priority |
+| `xon_bytes`, `xoff_bytes`, `buffer_capacity_bytes` | When to resume, when to pause, and the size of the buffer |
+| `amount_bytes`, `occupancy_action` | How many bytes were added (`admit`) or removed (`drain`) |
+| `before_ / after_occupancy_bytes` | Bytes in the buffer |
+| `before_ / after_asserted` | Whether this port asks for a pause |
+| `control_action` | The `pause` or `resume` that was sent or has arrived |
+| `controller` | The process that sent it |
+| `before_ / after_controllers` | All processes that ask for a pause of this priority. It is paused while the list has an entry |
+
+## collective.csv
+
+One row for each event that brings a message, or a computation, closer to its start. The **cause** is the message that was completed or that has arrived.
+
+| Column | Meaning |
+| --- | --- |
+| `ordinal` | The order of several rows for one event |
+| `stage_kind`, `cause_kind` | `tcp`, `roce`, `notify` (within a server) or `compute`, for the waiting message and for the cause |
+| `target_node`, `cause_target_node` | The hosts that receive them |
+| `cause` | `local_completion` (a message of the same host was acknowledged) or `inbound_arrival` (data came from another host) |
+| `cause_flow_id`, `cause_total_bytes` | The cause: its flow and its size |
+| `collective_id`, `cause_collective_id` | The number of the collective, and that of the cause if it is a message within a server |
+| `algorithm` | `ring_allreduce`, `tree_allreduce`, `recursive_allreduce`, `hierarchical_allreduce`, `nvls_allreduce`, `reduce_scatter`, `recursive_reduce_scatter`, `allgather`, `recursive_allgather`, `broadcast`, `all_to_all` or `send_recv` |
+| `collective_phase` | The part of the algorithm: `reduce_scatter`, `allgather`, `reduce`, `broadcast`, `all_to_all` or `send_recv`. With [clear-to-send](/docs/workloads/order#clear-to-send) also `cts` and `chunk` |
+| `group_size`, `rank`, `group_stages` | The number of hosts, the place of this host among them, and the number of all messages of the collective |
+| `declared_total_bytes`, `step`, `chunk_offset_bytes`, `chunk_bytes` | The size of the collective, the step from 1, and which part of the data this message carries |
+| `channel`, `channel_policy`, `chunk_policy` | The number of the channel, how the channels are ordered, and how the data is divided |
+| `seeded_matrix` | For an all-to-all with random experts: seed, number of the matrix, group, whether it is the way back, experts, experts for each token, tokens, bytes for each copy, and `uniform` or `zipf1` |
+| `packet_size_bytes`, `interval_ns` | TCP: the segment and 0. RoCE: the packet and the time between two. Within a server: the size and the time before the last byte |
+| `duration_ns` | The time of a computation, or of a message within a server |
+| `local_predecessors`, `inbound_predecessors` | The messages of the same host, and those from others, for which it waits |
+| `local_required`, `before_ / after_local_completed`, `before_ / after_local_complete` | How many of the first kind it needs, how many are done, and whether that is all |
+| `inbound_predecessor_bytes`, `before_ / after_inbound_bytes`, `before_ / after_inbound_complete` | How many bytes from others it needs, how many have arrived, and whether that is all |
+| `arrival_bytes`, `segment_sequence`, `segment_bytes` | New bytes of this arrival, and the position and size of the packet |
+| `ack_number` | The acknowledgment that completed the cause |
+| `cause_origin_ns`, `cause_delay_ns` | When the cause began, and its delay |
+| `activated` | Whether the message may start now |
+| `after_packets_emitted`, `after_bytes_emitted`, `after_status`, `after_next_time_ns` | The state of its sender after the event |
+
+If a computation waits for TCP and for RoCE messages, this format cannot describe it. Then the file is not written, and `omitted` in `summary.json` gives the reason.
