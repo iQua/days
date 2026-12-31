@@ -7,7 +7,7 @@ What if a network is too large for the memory of one GPU? Days can divide it int
 
 Most runs do not need this. One NVIDIA GB10 holds a full training iteration of a mixture-of-experts model on 2,048 GPUs. The iteration on 7,168 GPUs in `configs/benchmarks/large-scale/` does not fit on one card, and its README describes how to run it on four.
 
-Two interfaces exist:
+You can use partitions in two ways:
 
 - **From the command line**, list several CUDA devices with [`--cuda-devices`](/docs/reference/cli/days#cuda-engine). Each gets one partition, and Days divides the network by its leaf switches.
 - **From Rust**, call `days_executor::partition::run_partitioned`. There you can choose the division, and also use CPU threads, or CPU threads and GPUs together. See [Using it from Rust](#using-it-from-rust).
@@ -45,7 +45,7 @@ Two policies are available:
 
 With a hint, you can give chosen processes to one partition, for example the busiest to a CPU partition. That partition then holds nothing else. The policy places all others.
 
-The division depends only on the scenario, the number of partitions, the policy and the hint. It is computed once per run and cannot change the result, only the number of packets that cross. This number can differ widely. In 1 ms of a training step on 1,024 GPUs, divided in two, about 9,800 records crossed in each round with `Lpt`, and none with `RailAligned`.
+The division depends only on the scenario, the number of partitions, the policy and the hint. Every partition owns at least one process. The division is computed once per run and cannot change the result, only the number of packets that cross. This number can differ widely. In 1 ms of a training step on 1,024 GPUs, divided in two, about 9,800 records crossed in each round with `Lpt`, and none with `RailAligned`.
 
 ## Rounds and the exchange
 
@@ -131,7 +131,7 @@ Days computes this size exactly before the run. A frame contains only channels t
 
 ## When GPU memory is too small
 
-The GPU engines [plan their memory in advance](/docs/internals#device-planning-and-bounded-arenas). If one array turns out to be too small, a single GPU starts again with a larger one. With partitions it is the same, except that all of them must start again together. The partition reports the full array in its message after the round, so all runners stop at the same exchange. Then the run starts from the beginning. Received events can also be too many for the receiving GPU, which leads to the same restart. A malformed frame, in contrast, is an error and ends the run.
+The GPU engines [plan their memory in advance](/docs/internals#device-planning-and-bounded-arenas). If one array turns out to be too small, a single GPU starts again with a larger one. With partitions it is the same, except that all of them must start again together. The partition reports the full array in its message after the round, so all runners stop at the same exchange. Then the run starts from the beginning. Received events can also be too many for the receiving GPU (a fault of `ChannelInbox`), which leads to the same restart. A malformed frame, in contrast, is an error and ends the run.
 
 If several arrays are full in the same attempt:
 
@@ -152,7 +152,7 @@ The GPU engines record no diagnostics. A run with a CUDA partition therefore has
 
 A checkpoint of a partitioned run can be continued with any number of partitions.
 
-**How sure is it that the result is the same?** This is tested, not proved. The proof about the multicore engine is about runs that are not divided into partitions. The tests compare runs with one, two and three partitions, with both policies and with random divisions, on CPU and CUDA, with the reference result of the serial engine. They also compare the numbers of rounds and events, and continue checkpoints with other numbers of partitions. One step is proved in Lean, for a model of the rounds: after a complete exchange, the smallest of the exchanged times is the earliest event of the whole network.
+**How sure is it that the result is the same?** This is tested, not proved. The multicore engine is proved: with any number of threads, it returns the same result as the serial engine. This holds for a run that goes to the stop time of its scenario, without `--observe full` and not divided into partitions. [How the proofs work](/docs/how-the-proofs-work) explains it. The tests compare runs with one, two and three partitions, with both policies and with random divisions, on CPU and CUDA, with the reference result of the serial engine. They also compare the numbers of rounds and events, and continue checkpoints with other numbers of partitions. One step is proved in Lean, for a model of the rounds: after a complete exchange, the smallest of the exchanged times is the earliest event of the whole network.
 
 ## Using it from Rust
 
