@@ -3,3 +3,84 @@ title: Use the viewer
 description: What you see, and how to move through space and time.
 ---
 
+The viewer draws one network and shows its state in one round. With the mouse and the keyboard you fly through the network, and with the slider you go through the rounds. [Watch a first run](/docs/watch/start#open-the-viewer) shows how to start it.
+
+## Open something
+
+The **Days** button at the top left, or the tab key, opens a panel. Its first line selects what is shown:
+
+- **File** opens a recording on your computer.
+- **URL** opens a recording on a web server, with `http://` or `https://`, or a live run, with `ws://` or `wss://`.
+- **days-viz serve** connects to `ws://127.0.0.1:8080`, where [`days-viz serve`](/docs/watch/record#watch-a-run-while-it-is-computed) sends a run.
+- The other entries are built in. They show what the viewer can do, and you need no recording for them.
+
+You can also put the choice into the address of the page, and use it as a link:
+
+| Address ends with | Shows |
+| --- | --- |
+| `?demo=clos` | 2,048 GPUs in 16 rows of racks, made-up traffic |
+| `?demo=fat-tree`, `torus`, `dragonfly` | A small network of this kind, made-up traffic |
+| `?demo=wan`, `globe`, `globe2000` | 40, 512 and 2,000 places on the earth, made-up traffic |
+| `?demo=xyz`, `overlay` | Twelve routers at given positions, and 2,000 routers without positions, made-up traffic |
+| `?demo=single`, `pulse`, `recovery`, `retry`, `sentinel`, `geo` | Tiny recordings from the tests |
+| `?demo=recorder` | What `days-viz serve` sends on port 8080 |
+| `?source=URL` | A recording or a live run at this address. Special characters must be encoded, for example `?source=ws%3A%2F%2F127.0.0.1%3A8090` |
+| `?demo=abilene` | The recording in the environment variable `DAYS_VIZ_ABILENE` of the viewer's server |
+
+Made-up traffic is marked **Synthetic**. It runs for five minutes, and starts again when you reload the page. A recording on another web server can only be opened if that server allows it (CORS).
+
+If your graphics card is slow, add `&quality=medium` or `&quality=low` to the address.
+
+## Read the screen
+
+At the top left, the viewer names the engine and says whether the run is live or recorded, and whether it is complete. At the top right is the number of the round, its interval as **Safe window**, and the [least delay](/docs/design/rounds) between two processes as **Lookahead**. If the next event was later than the end of the last round, the time in between is shown as **frontier gap**.
+
+In the scene:
+
+- Light that moves along a link shows how busy it is. Its colour goes from blue for 0 % to orange for 100 %. It does not stand for single packets.
+- An amber bar shows the bytes that wait at the sending end. The packet that is being sent is not counted.
+- Small signs show ECN marks at the queue that a packet leaves, pause messages (XOFF) and resume messages (XON) at the link that they control, and paused priorities at the port that has to stop.
+
+**Link measurements** in the panel opens a table with these numbers for every direction of every link. For a large network, the recording has [groups of links](/docs/watch/record#large-networks), and the table shows them.
+
+A recording made of samples has no busy times, ECN marks and pause messages. There, bright links are those that send a packet at the end of the sample, and the table has the bytes that were sent since the last one.
+
+**End state** shows the size and the fingerprint of the result, and the number of events. The viewer can only check that the entries of a recording fit together. To check the result itself, compare the fingerprint with that of a run of `days`.
+
+## Move in time
+
+| Control | Effect |
+| --- | --- |
+| Slider | Goes to any round |
+| Space, or ▷ | Plays and pauses |
+| Left and right arrow, or ◀ and ▶ | One round back or forward |
+| ¼×, 1×, 4×, 16× | Speed |
+| **Follow** | In a live run, returns to the newest round |
+
+A live run goes on while the picture is paused. If the viewer has missed rounds, it says how many, and they are not filled in later.
+
+## Move in space
+
+| Control | Effect |
+| --- | --- |
+| Drag, right drag, scroll | Turn, move and zoom. On a touch screen, one finger turns, and two move and zoom |
+| Click | Flies to a device, a link or a port. Esc ends the selection |
+| V | Changes between turning around the network and free flight |
+| W, A, S, D or arrows | In free flight: move. Q and E go down and up, Shift is faster, and dragging looks around |
+| T | A tour. On a globe it visits every place. Space pauses it, N goes to the next place, Esc ends it |
+| 1 | Flies to the nearest place or to a port |
+| 2 | Shows the whole region, or the device that sends at the port |
+| 3 | Follows the path of the first flow |
+| R, F, H, ? | Back to the start, full screen, hide the text, help |
+
+The panel also finds things by name. **Find a site by name** and **Find hardware** fly to a place or a device, and **Trace route** shows the path of a flow in either direction.
+
+## Where the devices stand
+
+The positions change nothing in the numbers. The viewer takes the first of these that is possible:
+
+1. If the scenario gives [places on a map](/docs/watch/maps), the devices stand on a globe, or at their positions in space.
+2. If the recording knows the tiers of the switches, as in a fat tree or a rail fabric, the tiers lie above each other. A fabric with two tiers can also be drawn as racks in a hall.
+3. If the links form a torus or a dragonfly, the viewer finds this out and draws it so.
+4. If the hosts and switches can be put into layers by their distance from the hosts, they are drawn in layers.
+5. Otherwise, links pull connected devices together until the picture is calm. This can take a moment.
