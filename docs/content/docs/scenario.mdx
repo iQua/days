@@ -3,3 +3,191 @@ title: Write a scenario
 description: Build a scenario in five steps, and know the rules that hold for the whole file.
 ---
 
+A **scenario** is a TOML file that describes a network and its traffic. Here you write one yourself: two hosts, one transfer between them, a link that is too slow for it, and finally a switch that warns the sender. Each step adds a few lines, and you can run the file after each.
+
+## Step 1: a network
+
+Make a file `my-scenario.toml` with these lines:
+
+```toml title="my-scenario.toml"
+seed = 1
+duration = 0.001                  # simulate 1 ms
+
+edges = [[0, 1]]                  # a cable between switch 0 and switch 1
+hosts = [0, 1]                    # host 0 at switch 0, host 1 at switch 1
+
+[switch]
+port_rate = 100000000000          # 100 Gbit/s
+capacity = 100                    # packets that can wait at a port
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500              # from one end of a cable to the other
+```
+
+```bash
+days my-scenario.toml --engine serial
+```
+
+Two lines of the answer are of interest now:
+
+```text
+Lowered 2 hosts, 2 switches, 6 directed links, 0 flows (no transports)
+Completed 0 events, 0 pending
+```
+
+There are three cables: one between the switches, and one from each host to its switch. Each counts as two links, one for each direction. Nothing happens yet, because nobody sends.
+
+## Step 2: a flow
+
+Add a flow at the end of the file. Host 0 sends 1 MB to host 1, one packet of 1,000 bytes every 100 ns:
+
+```toml
+[[flow]]
+flow_type = "PacketDistribution"  # a constant rate
+graph = [[0, 1]]                  # from host 0 to host 1
+
+[flow.traffic]
+size = 1000000
+arr_dist = { type = "Uniform", low = 0.0000001, high = 0.0000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+```
+
+This time, run it with two more options, which save every packet:
+
+```bash
+days my-scenario.toml --engine serial --observe full --output step-2
+```
+
+Days reports 1,000 packets sent and 1,000 received. The last line with `delivered` in `step-2/arrivals.csv` has the time 101,640 ns. You can work it out: the last packet leaves after 999 × 100 = 99,900 ns. It crosses three links, each with 80 ns to send it and 500 ns to carry it, so 1,740 ns in all.
+
+## Step 3: a transport
+
+A constant rate does not react to anything. To use TCP, change the first and the third of these lines, and add the last one:
+
+```toml
+flow_type = "TCP"
+arr_dist = { type = "Uniform", low = 1, high = 1 }     # must be there, but TCP does not use it
+tcp = { cc_algorithm = "Reno" }                        # in [flow.traffic]
+```
+
+Now host 1 acknowledges every packet, and host 0 decides from the acknowledgments how much it may send. The last byte arrives at 92,963 ns. This is earlier than in step 2, because TCP is not held to 80 Gbit/s.
+
+## Step 4: a slow link
+
+Give the cable between the switches only a quarter of the rate. `edge_attributes` has one entry for each entry of `edges`:
+
+```toml
+[link]
+propagation_ns = 500
+edge_attributes = [{ propagation_ns = 500, rate_bps = 25000000000 }]
+```
+
+Run it with `--observe full --output step-4`, and let a small script add up what happened at each port:
+
+```bash
+python3 examples/port_stats.py step-4
+```
+
+The line that begins with `3,` is the port to the slow link. Its column `max_waiting_bytes` says that up to 67,535 bytes waited there. The last byte arrives at 327,683 ns. The link alone needs 320,000 ns for 1 MB, so it was busy nearly all the time. But the long queue does not help: a packet waits in it for 18 µs on average.
+
+## Step 5: a warning from the switch
+
+A switch can mark packets when its queue is long. DCTCP is a form of TCP that reacts to such marks. Add two lines to `[switch]`, and change the last line of the file:
+
+```toml
+[switch]
+ecn = { kmin_bytes = 30000, kmax_bytes = 30000, pmax = 1 }   # mark if 30,000 bytes wait
+ecn_capacity_bytes = 100000                                  # drop what does not fit in here
+
+[flow.traffic]
+tcp = { cc_algorithm = "DCTCP" }
+```
+
+| Port to the slow link | Step 4, Reno | Step 5, DCTCP |
+| --- | ---: | ---: |
+| Packets marked | 0 | 209 |
+| Bytes waiting, at most | 67,535 | 55,535 |
+| Bytes waiting, mean over the 1 ms of the run | 17,779 | 7,464 |
+| Last byte arrives | 327,683 ns | 327,652 ns |
+
+The transfer is as fast as before, but a packet now waits for only 8 µs on average.
+
+This is the complete file:
+
+```toml title="my-scenario.toml"
+seed = 1
+duration = 0.001
+
+edges = [[0, 1]]
+hosts = [0, 1]
+
+[switch]
+port_rate = 100000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+ecn = { kmin_bytes = 30000, kmax_bytes = 30000, pmax = 1 }
+ecn_capacity_bytes = 100000
+
+[link]
+propagation_ns = 500
+edge_attributes = [{ propagation_ns = 500, rate_bps = 25000000000 }]
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 1]]
+
+[flow.traffic]
+size = 1000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+tcp = { cc_algorithm = "DCTCP" }
+```
+
+## The parts of a file
+
+Two keys stand at the top:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `seed` | required | A whole number from which all random choices follow. The same file with the same seed gives the same result |
+| `duration` | 1500 | The stop time in simulated seconds. Events at exactly this time still happen |
+
+Everything else belongs to one of these parts:
+
+| Part | Describes |
+| --- | --- |
+| `edges` and `hosts`, or `[topology]` | [The network](/docs/network/topologies): your own graph, or a fat tree, torus, dragonfly or [rail fabric](/docs/network/rail-fabrics) |
+| `[link]` | [Delays and rates](/docs/network/links), [priority flow control](/docs/network/pfc) and [credits](/docs/network/credits) |
+| `[switch]` | [Queues and schedulers](/docs/network/queues), [ECN](/docs/network/ecn) and [trimming](/docs/network/trimming) |
+| `[routing]` | [Which path a flow takes](/docs/network/routing) |
+| `[[flow]]`, `[[flow_set]]` | [Single transfers](/docs/transport/flows) and their protocols |
+| `[[collective]]`, `[[collective_set]]`, `[[compute]]` | [Collectives](/docs/workloads/collectives), and [computation between them](/docs/workloads/order) |
+| `[workload]` | A whole training or inference step, from an [AICB](/docs/workloads/aicb) or [Chakra](/docs/workloads/chakra) trace or [generated](/docs/workloads/training-step) |
+| `nodes` | [Names and places](/docs/watch/maps) for the viewer |
+
+Double brackets mean that the part can occur several times. In TOML, everything after a table such as `[link]` belongs to it, up to the next table. So keys for the whole file, such as `seed`, must stand before the first one.
+
+## Units and numbers
+
+- Rates are in bits per second and sizes in bytes.
+- `duration`, `initial_delay` and `arr_dist` are in seconds. Keys that end with `_ns` are in nanoseconds.
+- Days computes with whole nanoseconds. `duration = 0.0000000001` is an error, because it would have to be rounded.
+- `100000000000`, `100_000_000_000` and `100e9` are the same rate.
+
+## Errors in a file
+
+Days stops at a key that it does not know, instead of ignoring it. With `capcity` for `capacity`, it says:
+
+```text
+error: failed to lower my-scenario.toml: invalid scenario: TOML parse error at line 9, column 1
+  |
+9 | capcity = 100
+  | ^^^^^^^
+unknown field `capcity`, expected one of `trim`, `ecn_mark`, `port_rate`, `capacity`, `discipline`, `drop`, `ecn`, `ecn_by_rate`, `ecn_capacity_bytes`, `weights`, `priorities`
+(in `[switch]`)
+```
+
+There are twelve exceptions. [Keys of the retired version](/docs/legacy#keys-that-only-legacy-days-reads), such as `threading`, are accepted and have no effect.
