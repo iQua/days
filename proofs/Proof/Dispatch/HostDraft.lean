@@ -30,8 +30,13 @@ structure Sending (net : image.SimulationImage) (s : image.HostState) (a : Raw) 
   priority : scalar.image_flow_priority net g.flow = ok (.Ok class')
   counted : ControlFrame.nodes net = some count
   owned : scalar.card.token g = ok (some token)
-  builds : Frames (asking net count a.target a g.flow class' false) link s.roce_selective s.next_payload_seq
+  builds : Frames (asking net count a.target a g.flow class' false) link s.roce_selective s.swift_receivers s.next_payload_seq
     s.sourced_packets g o
+  keeps : receiversOf { s with swift_receivers := o.ends } = receiversOf s
+  swift : o.ends.map (·.receivers) = s.swift_receivers.map (·.receivers)
+  fixed : fixedOf o.new.generator = fixedOf g
+  separate : ∀ h, g.kind = .Falcon h → o.new.selective = s.roce_selective
+  quiet : (∀ h, g.kind ≠ .Falcon h) → o.superseded = none ∧ o.ends = s.swift_receivers
   /-- The packet has the next id of the host, and the flow of the sender. -/
   names : event.PayloadId.from_node_sequence a.target count s.next_payload_seq = ok (some o.packet.id)
   issued : o.next.val = s.next_payload_seq.val + 1
@@ -46,8 +51,8 @@ theorem Sending.once {net : image.SimulationImage} {s : image.HostState} {a : Ra
     (one : Sending net s a place class1 link1 g1 count1 token1 o1 port1)
     (two : Sending net s a place class2 link2 g2 count2 token2 o2 port2) :
     link1 = link2 ∧ token1 = token2 ∧ o1 = o2 ∧ port1 = port2 := by
-  obtain ⟨egress, sender, priority, counted, owned, builds, _, _, _, seated, sits, served⟩ := one
-  obtain ⟨egress', sender', priority', counted', owned', builds', _, _, _, seated', sits', served'⟩ := two
+  obtain ⟨egress, sender, priority, counted, owned, builds, _, _, _, _, _, _, _, _, seated, sits, served⟩ := one
+  obtain ⟨egress', sender', priority', counted', owned', builds', _, _, _, _, _, _, _, _, seated', sits', served'⟩ := two
   obtain rfl := Option.some.inj (egress.symm.trans egress')
   obtain rfl := Option.some.inj (sender.symm.trans sender')
   cases same (priority.symm.trans priority')
@@ -62,7 +67,7 @@ theorem Sending.once {net : image.SimulationImage} {s : image.HostState} {a : Ra
 def Kept.sends (kept : Kept) (now : U64) (place : Usize) (o : Shipment) (port : Option image.HostPfcState) : Kept :=
   { kept with state := { kept.state with
       generators := kept.state.generators.set place o.new.generator, roce_selective := o.new.selective
-      pfc := billed (some (some now.val, o.packet)) port, next_payload_seq := o.next, sourced_packets := o.sourced } }
+      swift_receivers := o.ends, pfc := billed (some (some now.val, o.packet)) port, next_payload_seq := o.next, sourced_packets := o.sourced } }
 
 /-- What the call sends: the packet with the header that it has on the wire, and the timers of the sender. -/
 def Shipment.draft (o : Shipment) (write : U64 → image.PacketDescriptor → image.PacketDescriptor) (kept : Kept) (a : Raw)
@@ -70,6 +75,7 @@ def Shipment.draft (o : Shipment) (write : U64 → image.PacketDescriptor → im
   rest := kept.sends a.key.time_ns place o port
   packet := write a.key.time_ns o.packet
   ops := asks a.target token o.new.tick o.new.deadline
+  retired := o.superseded.map fun t => ⟨.roce token.val, t.val⟩
   link := link
   target := target
 
@@ -152,7 +158,7 @@ theorem Sending.renewed {kept : Kept} {a : Raw} {place : Usize} {class' : U8} {l
     intro t kind
     unfold scalar.card.waits at waits
     simp [kind] at waits
-  refine .sends (fun j g0 there idle => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl (fun j g0 g1 there now tcp => ?_)
+  refine .sends (fun j g0 there idle => ?_) (fun all g0 mem => ?_) ?_ records rfl S.keeps (fun j g0 g1 there now tcp => ?_)
     (fun old turns => ?_) (fun old => by rw [list]; exact Boarded.write old here fixed fun t kind => absurd kind (pair t))
   · rw [list]
     by_cases same' : place.val = j
@@ -221,23 +227,60 @@ theorem card_waits {net : image.SimulationImage} {s : image.HostState} {link : i
   simp only [UScalar.cast_val_eq]
   exact (Nat.mod_eq_of_lt small).symm
 
+/-- The card sees the same frame without the live reply tables. A frame
+    changes no receiver or live reply, even when it writes a Falcon sender. -/
+structure Submitted (net : image.SimulationImage) (s : image.HostState) (a : Raw) (class' : U8)
+    (link : image.LinkDescriptor) (g : image.FlowGeneratorState) (count : U64) (o : Shipment) : Prop where
+  frames : Frames (asking net count a.target a g.flow class' false) link s.roce_selective (withoutBitmaps s.swift_receivers)
+    s.next_payload_seq s.sourced_packets g o.visible
+  fixed : fixedOf o.new.generator = fixedOf g
+  numbered : Numbered a.target count s.next_payload_seq o.packet.id o.next
+  flow : o.packet.flow = g.flow
+  data : kindOf o.packet.kind = .data
+  /-- Successful service in phase two proves positivity, even at a restored sender. -/
+  shipped : 0 < o.packet.size_bytes.val →
+    Shipped (asking net count a.target a g.flow class' false) s.roce_selective s.next_payload_seq g o.visible
+  keeps : receiversOf { erase s with swift_receivers := o.visible.ends } = receiversOf (erase s)
+  bits : bitmapsOf o.ends = bitmapsOf s.swift_receivers
+  swift : o.visible.ends.map (·.receivers) = (erase s).swift_receivers.map (·.receivers)
+  separate : ∀ h, g.kind = .Falcon h → o.new.selective = s.roce_selective
+  quiet : (∀ h, g.kind ≠ .Falcon h) → o.superseded = none ∧ o.visible.ends = (erase s).swift_receivers
+
+theorem Placement.submitted {net : image.SimulationImage} {s : image.HostState} {node : event.NodeId} {a : Raw} {place : Usize}
+    {class' : U8} {before out : Children} {link : image.LinkDescriptor} {g : image.FlowGeneratorState} {count : U64}
+    {token : event.PayloadId} {o : Shipment} {port : Option image.HostPfcState} {cursor : U64}
+    (P : Placement net s node a place class' before out link g count token o port cursor) (own : node = a.target)
+    (waits : scalar.card.waits g = ok true) (counted : Counted s.roce_selective g)
+    (falcon : ∀ h, g.kind = .Falcon h → Submitted net s a class' link g count o) :
+    Submitted net s a class' link g count o := by
+  by_cases other : ∀ h, g.kind ≠ .Falcon h
+  · subst own
+    obtain ⟨full, rows, rows', ran⟩ := P.builds
+    obtain ⟨ends, quiet, frames, ships⟩ := frame_ships counted waits rfl other (withoutBitmaps s.swift_receivers) ran
+    have view : o.visible = { o with ends := withoutBitmaps s.swift_receivers } := by rw [Shipment.visible, ends]
+    refine ⟨?_, ships.kept.fixed, ⟨ships.id, ships.next'⟩, ships.flow, ships.made.kind, fun _ => ?_,
+      by rw [view]; rfl, by rw [ends], by rw [view]; rfl,
+      fun h kind => (other h kind).elim, fun _ => ⟨quiet, by rw [view]; rfl⟩⟩
+    · rw [view]; exact frames
+    · rw [view]; exact ⟨ships.kept, ships.flow, ships.plain, ships.id, ships.next', ships.made⟩
+  · obtain ⟨h, same⟩ := Classical.not_forall.mp other
+    exact falcon h (not_not.mp same)
+
 /-- **The step of the model is the step of the shipped host.** The model reads the host without its records. -/
 theorem Placement.sending {net : image.SimulationImage} {s : image.HostState} {node : event.NodeId} {a : Raw} {place : Usize}
     {class' : U8} {before out : Children} {link : image.LinkDescriptor} {g : image.FlowGeneratorState} {count : U64}
     {token : event.PayloadId} {o : Shipment} {port : Option image.HostPfcState} {cursor : U64}
     (P : Placement net s node a place class' before out link g count token o port cursor) (own : node = a.target)
-    (waits : scalar.card.waits g = ok true) (priority : scalar.image_flow_priority net g.flow = ok (.Ok class'))
-    (counted : Counted s.roce_selective g) :
-    Sending net (erase s) a place class' link g count token o (unrecorded port) ∧
-      Shipped (asking net count a.target a g.flow class' false) s.roce_selective s.next_payload_seq g o ∧
+    (priority : scalar.image_flow_priority net g.flow = ok (.Ok class'))
+    (step : Submitted net s a class' link g count o) :
+    Sending net (erase s) a place class' link g count token o.visible (unrecorded port) ∧
       recordsOf port = recordsOf s.pfc := by
   subst own
-  obtain ⟨full, rows, rows', ran⟩ := P.builds
-  obtain ⟨frames, ships⟩ := frame_ships counted waits rfl ran
+  obtain ⟨frames, fixed, number, flow, _, _, keeps, _, swift, separate, quiet⟩ := step
   obtain ⟨seated, sits, served⟩ := P.sits
   obtain ⟨sits', kept⟩ := reseat_unrecorded sits
   obtain ⟨_, kept', _, served'⟩ := served_rest served
-  exact ⟨⟨P.egress, P.sender, priority, P.counted, P.owned, frames, ships.id, ships.next', ships.flow, _, sits', served'⟩,
-    ⟨ships.kept, ships.flow, ships.plain, ships.id, ships.next', ships.made⟩, kept'.trans kept⟩
+  exact ⟨⟨P.egress, P.sender, priority, P.counted, P.owned, frames, keeps, swift, fixed, separate, quiet,
+    number.1, number.2, flow, _, sits', served'⟩, kept'.trans kept⟩
 
 end DispatchProof.HostArm

@@ -112,21 +112,26 @@ theorem swift_test {h : image.HostState} {b : Bool} (run : scalar.swift.host_has
       obtain ⟨j, at'⟩ := List.mem_iff_getElem?.mp mem
       exact without_loop _ rfl run j v (by simp) at' q
 
-/-- Without a sender of Swift all tables are empty. -/
-private theorem no_scales {l : alloc.vec.Vec image.FlowGeneratorState} (none' : ∀ v ∈ l.val, ∀ q, v.kind ≠ .Swift q) (n : Nat) :
-    ∀ {i : Usize} {a b : alloc.vec.Vec (Option swift.SwiftScaleTable)}, l.val.length - i.val = n → (∀ t ∈ a.val, t = none) →
-      scalar.swift.build_host_swift_tables_loop l a i = ok b → ∀ t ∈ b.val, t = none := by
+private abbrev scaleLoop (s : image.HostState) :=
+  scalar.swift.build_host_swift_tables_loop s.egress_link s.queue s.in_service s.tx_ready_pending s.generators
+    s.stages s.tcp_receivers s.roce_receivers s.roce_selective s.swift_receivers s.pfc s.next_origin_seq
+    s.next_payload_seq s.sourced_packets s.departed_packets s.received_packets
+
+/-- Without a Swift sender or an endpoint table, no scale table is built. -/
+private theorem no_scales {s : image.HostState} (bare : Bare s) (n : Nat) :
+    ∀ {i : Usize} {a b : alloc.vec.Vec (Option swift.SwiftScaleTable)}, s.generators.val.length - i.val = n → (∀ t ∈ a.val, t = none) →
+      scaleLoop s a i = ok b → ∀ t ∈ b.val, t = none := by
   induction n using Nat.strongRecOn with
   | _ n ih =>
     intro i a b left old run
-    rw [scalar.swift.build_host_swift_tables_loop] at run
+    rw [scaleLoop, scalar.swift.build_host_swift_tables_loop] at run
     split at run
     swap; · cases same run; exact old
     rename_i more
-    have more : i.val < l.val.length := by simpa using more
+    have more : i.val < s.generators.val.length := by simpa using more
     obtain ⟨g, get, run⟩ := bound run
-    have plain := none' g (List.mem_of_getElem? (vec_at get))
-    have go : (do let c ← alloc.vec.Vec.push a none; let j ← i + 1#usize; scalar.swift.build_host_swift_tables_loop l c j) = ok b → ∀ t ∈ b.val, t = none := fun run => by
+    have plain := bare.2 g (List.mem_of_getElem? (vec_at get))
+    have go : (do let c ← alloc.vec.Vec.push a none; let j ← i + 1#usize; scaleLoop s c j) = ok b → ∀ t ∈ b.val, t = none := fun run => by
       obtain ⟨c, push, run⟩ := bound run
       obtain ⟨j, step, run⟩ := bound run
       have step := next step
@@ -141,9 +146,13 @@ private theorem no_scales {l : alloc.vec.Vec image.FlowGeneratorState} (none' : 
       rcases List.mem_append.mp mem with mem | mem
       · exact old t mem
       · exact List.mem_singleton.mp mem
-    cases kind : g.kind with
-    | Swift q => exact absurd kind (plain q)
-    | _ => rw [kind] at run; exact go run
+    have empty : scalar.swift.sender_table s g = ok none := by
+      cases kind : g.kind with
+      | Swift q => exact absurd kind (plain q)
+      | _ => simp [scalar.swift.sender_table, scalar.swift.control, kind, image.HostState.falcon, bare.1]
+    obtain ⟨v, seen, run⟩ := bound run
+    obtain rfl : v = none := same (seen.symm.trans empty)
+    exact go run
 
 /-- There is one table for each host. -/
 private theorem as_many {states : alloc.vec.Vec image.HostState} (n : Nat) : ∀ {i : Usize} {a a' : alloc.vec.Vec (alloc.vec.Vec (Option swift.SwiftScaleTable))},
@@ -270,10 +279,10 @@ theorem hosting {im : image.SimulationImage} {mode : scalar.ObservationMode} {n 
       | true => exact ⟨fun no => (nomatch no), fun _ => ⟨_, one', read⟩⟩
       | false =>
         refine ⟨fun _ => ?_, fun no => (nomatch no)⟩
-        obtain ⟨_, plain⟩ := (swift_test test).mp rfl
+        have bare := (swift_test test).mp rfl
         have nothing : ∀ e ∈ (tabs[(home n).val]'(size ▸ inside)).val, e = none := by
           unfold scalar.swift.build_host_swift_tables at one'
-          exact no_scales plain _ rfl (by simp [alloc.vec.Vec.with_capacity]) one'
+          exact no_scales bare _ rfl (by simp [alloc.vec.Vec.with_capacity]) one'
         rw [read]
         funext p
         cases e : (tabs[(home n).val]'(size ▸ inside)).val[p]? with

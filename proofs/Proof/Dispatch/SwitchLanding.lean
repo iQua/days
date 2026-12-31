@@ -688,7 +688,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         | none =>
           simp only [Landing.Becomes, short] at how
           subst how
-          exact .inl ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, .inr rfl⟩
+          exact .inl ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, .inr rfl⟩
         | some size => exact .inr ⟨rfl, size, rfl, (shape how short).1⟩
       | none =>
         obtain ⟨t, step, now'⟩ := T.ends where'
@@ -710,15 +710,16 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
       (factsOf e'.descriptor).original net = (factsOf e0.descriptor).original net ∧
         e'.descriptor.id = e0.descriptor.id ∧ e'.descriptor.flow = e0.descriptor.flow ∧
         HostArm.needsChoice e'.descriptor.kind = HostArm.needsChoice e0.descriptor.kind ∧
-        HostArm.forward e'.descriptor.kind = HostArm.forward e0.descriptor.kind := by
+        HostArm.forward e'.descriptor.kind = HostArm.forward e0.descriptor.kind ∧
+        falconPacket e'.descriptor.kind = falconPacket e0.descriptor.kind := by
     rintro p e' e0 was (⟨alike, _⟩ | ⟨rfl, size, _, cut⟩)
-    · exact ⟨congrArg (Facts.original net) alike.facts, alike.id, alike.flow, alike.choice, alike.forward⟩
+    · exact ⟨congrArg (Facts.original net) alike.facts, alike.id, alike.flow, alike.choice, alike.forward, alike.falcon⟩
     · obtain rfl := Option.some.inj (stored.symm.trans was)
       have called := cut.original attempts (told' cut)
       obtain ⟨⟨h, last, k, eq⟩, _⟩ := cut
       refine ⟨called.trans (Facts.intact (by simp [factsOf, k, kindOf])).symm, ?_⟩
       rw [eq, k]
-      exact ⟨rfl, rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   have hostRows : (hostStorage fix.sent).rows shown .host = (hostStorage fix.sent).rows x .host :=
     HostArm.hosts_agree _ _ T.hosts T.segments T.net
   have real' : Real (hostStorage fix.sent) shown := by
@@ -833,8 +834,8 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         · obtain ⟨_, _, none, _⟩ := control c inside goes
           have := (reads (H := H) SPRAY net fits payloads).stored (p := c.wire.payload) (x := x) (by rw [chose]; simp)
           exact absurd (by change (packets x _).map _ = _; rw [none]; rfl) this
-        · obtain ⟨_, id, flow, choice, way⟩ := named was how
-          exact (chosen_same T.net still.choosing T.paths T.store was now id flow choice way).trans chose
+        · obtain ⟨_, id, flow, choice, way, fal⟩ := named was how
+          exact (chosen_same T.net still.choosing T.paths T.store was now id flow choice way fal).trans chose
       noted := fun p now => .inl (noted_same T.paths still.choosing now)
       spent := spent_kept T.paths still.choosing
       queued := by
@@ -843,7 +844,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         · right
           obtain ⟨d, how, now, _⟩ := T.joins placed
           have goes := T.waits placed
-          obtain ⟨called, id, flow, choice, way⟩ : _ ∧ _ ∧ _ ∧ _ ∧ _ := by
+          obtain ⟨called, id, flow, choice, way, fal⟩ : _ ∧ _ ∧ _ ∧ _ ∧ _ ∧ _ := by
             rcases entry _ _ now with ⟨c, there, goes', eq'⟩ | ⟨e0, was, how', _⟩
             · exact absurd eq' (differs c there goes')
             · obtain rfl := Option.some.inj (stored.symm.trans was)
@@ -857,7 +858,7 @@ theorem lands_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
             · rfl
             · exact goes
           change chosenPath SPRAY shown a.payload.val ≠ none
-          rw [chosen_same T.net still.choosing T.paths T.store stored now id flow choice way]
+          rw [chosen_same T.net still.choosing T.paths T.store stored now id flow choice way fal]
           exact travels goes
         · exact .inl (by rw [inputEq]; exact waits)
       records := fun m declared' p => (T.records m p).imp_right fun ⟨ours, eq'⟩ =>

@@ -45,7 +45,7 @@ theorem swift_stands (p : SwiftApproved SPRAY im) (first : HostsStart im) (start
     HostStands im input.privateState.rest ∧ Heeds (Start.first false SPRAY TRIM c d sides im x log).setting a input.privateState.rest := by
   have inner := p.toScreened.decoding start o
   have machine := Start.Passed.machine (l := (Start.first false SPRAY TRIM c d sides im x log)) (p.toScreened.passed start o) start inner Start.first_whole
-  exact stands_in (swift_walks _) (r := (Start.first false SPRAY TRIM c d sides im x log).setting) p.toPassed p.bound first rfl rfl rfl rfl rfl machine
+  exact stands_in (swift_walks _ p.sources) (r := (Start.first false SPRAY TRIM c d sides im x log).setting) p.toPassed p.bound first rfl rfl rfl rfl rfl machine
     Start.Launch.listed (Start.Decoding.mapped (l := (Start.first false SPRAY TRIM c d sides im x log)) inner p.toPassed.placed) start run init mem
 
 end DispatchProof.OnSpec

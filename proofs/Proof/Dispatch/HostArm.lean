@@ -106,7 +106,7 @@ def hostPort (net : RustTime.image.SimulationImage) (HPCC : Bool) (carried : Car
   hands k := match k with
     | .host => fun kept seen i v => ∀ p, seen[i]?.join = some p →
         (HPCC = true → reply p.2.kind = true → (carried v.payload.val v.target.val).1 = kept.records v.payload.val) ∧
-        (SackTable.carries p.2.kind = true → (carried v.payload.val v.target.val).2 = kept.options v.payload.val)
+        (SackTable.carries p.2.kind = true → SackTable.Delivered (carried v.payload.val v.target.val) (kept.replyAt p.2.kind v.payload.val))
     | .switch => other.hands .switch
   ahead k := match k with
     | .host => fun _ _ _ _ _ => none
@@ -578,7 +578,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
     obtain ⟨e1, mid1, _, one⟩ := W.same writesAll p e' now
     obtain ⟨e0, old, two⟩ := T.same p e1 mid1
     exact ⟨e0, old, one.id.trans two.id, one.size.trans two.size, one.flow.trans two.flow,
-      one.kind.trans two.kind, one.edge.trans two.edge, one.dated.trans two.dated, one.choice.trans two.choice, one.nscc.trans two.nscc⟩
+      one.kind.trans two.kind, one.edge.trans two.edge, one.dated.trans two.dated, one.choice.trans two.choice, one.nscc.trans two.nscc, one.falcon.trans two.falcon⟩
   have ready : (project fix.marks a).kind = .txReady := by change kind a.kind = _; rw [kindA]; rfl
   have valid : EventCopyValid image (wire a false) := by
     have h := point.valid (by rw [ready]; decide)
@@ -832,15 +832,17 @@ theorem ready_writes {HPCC SPRAY : Bool}
         have aimed : (descriptor n').id = target.val := congrArg UScalar.val aim
         change (fix.carried payload.val target.val).1 = R.rest.records payload.val
         rw [mine, ← aimed]
-        exact (congrArg Prod.fst (arrival'.trans (congrFun (congrFun W.held _) _))).trans theirs
+        exact (congrArg SideRecords.hops (arrival'.trans (congrFun (congrFun W.held _) _))).trans theirs
       · intro ack
         obtain ⟨n', declared, aim, reply, mine, theirs⟩ := sacked ack
         have arrival' := given (v.arrival arrival nxt).event (by rw [grown]; simp)
           (.inl rfl) (.inl ⟨waitsHere, forwards⟩) _ (wired.nodes n' (onNet ▸ declared)) (congrArg UScalar.val aim)
         have aimed : (descriptor n').id = target.val := congrArg UScalar.val aim
-        change (fix.carried payload.val target.val).2 = R.rest.options payload.val
-        rw [mine, ← aimed]
-        exact (congrArg Prod.snd (arrival'.trans (congrFun (congrFun W.held _) _))).trans theirs
+        change SackTable.Delivered (fix.carried payload.val target.val) (R.rest.replyAt e.descriptor.kind payload.val)
+        rw [← aimed]
+        refine ⟨reply, mine, ?_⟩
+        exact (congrArg (fun r : SideRecords => r.read (SackTable.tagged reply))
+          (arrival'.trans (congrFun (congrFun W.held _) _))).trans theirs
     have leaves' : serviced x1 n = some payload.val := by rw [left, after]
     -- The packet in service has the write, and it keeps its bit.
     have stored1 : packets shown payload.val = some { e with

@@ -211,10 +211,10 @@ pub(crate) fn encode_stage_region(
     Ok(region)
 }
 
-/// The target host's in-order frontier is TCP's next expected sequence or a RoCE queue pair's
-/// expected PSN. A same-server notification delivers the whole chunk in one arrival and has no
-/// receiver, so its initial credit is zero. A pending notification advances the join by the
-/// whole chunk. A delivered notification already counts toward the join and cannot arrive again.
+/// The target host's in-order frontier is TCP's next expected sequence, a RoCE queue pair's
+/// expected PSN or the bytes below the first packet that a Falcon receiver lacks. A same-server
+/// notification delivers the whole chunk in one arrival and has no receiver, so its initial credit
+/// is zero. A pending notification advances the join by the whole chunk. A delivered notification already counts toward the join and cannot arrive again.
 /// `notifies` caches the sorted notification flow IDs only if a predecessor lacks a receiver.
 fn inbound_frontier(
     image: &SimulationImage,
@@ -234,6 +234,9 @@ fn inbound_frontier(
     }
     if let Some(receiver) = state.selective_receiver(flow) {
         return Some(receiver.expected_psn);
+    }
+    if let Some(receiver) = state.falcon().and_then(|host| host.receivers.get(&flow)) {
+        return Some((receiver.base * receiver.mtu_bytes).min(receiver.total_bytes));
     }
     if let Ok(position) = state
         .tcp_receivers

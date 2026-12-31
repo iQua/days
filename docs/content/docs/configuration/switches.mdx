@@ -143,7 +143,7 @@ The default follows the DCQCN paper. SimAI and the simulator of the HPCC authors
 | TCP with `DCTCP` | Marked; the sender cuts its window. |
 | `RoCE` with `congestion_control = "dcqcn"` (the default) | Marked; the sender cuts its rate. |
 | `RoCE` with [`"nscc"`](/docs/configuration/flows#nscc) | The sender uses both delay and the echoed mark to adjust its window. |
-| `RoCE` with `"none"`, `"swift"` or `"hpcc"` | Marked; the sender does not slow down. Swift reacts to delay, HPCC to the queue lengths that switches report. |
+| `RoCE` with `"none"`, `"swift"`, `"falcon"` or `"hpcc"` | Marked; the sender does not slow down. Swift and Falcon react to delay, HPCC to the queue lengths that switches report. |
 | TCP with Reno or CUBIC, and `PacketDistribution` | Marked, not dropped; the sender ignores the mark. |
 
 [RFC 3168, section 5](https://www.rfc-editor.org/rfc/rfc3168#section-5) calls for marking packets of ECN-capable senders and dropping other packets at the same threshold. Days marks both. Reno, CUBIC and `PacketDistribution` ignore the mark and lose packets only at `ecn_capacity_bytes`. They can take most of the link when they share a queue with senders that slow down on marks. Use a ramp with DCTCP or with RoCE running DCQCN or NSCC.

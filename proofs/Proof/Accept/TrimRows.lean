@@ -220,7 +220,7 @@ private theorem sender_run {net : image.SimulationImage} {h : image.HostState} {
       refine ⟨.refl _, fun mtu ⟨_, _, _, _, has⟩ => ?_⟩
       cases same (find.symm.trans has)
       simp [core.option.Option.is_some] at none'
-  case Tcp t => obtain ⟨_, _, first⟩ := bound first; cases same first; exact ⟨.refl _, other (by simp [kind])⟩
+  case Tcp | Falcon => obtain ⟨_, _, first⟩ := bound first; cases same first; exact ⟨.refl _, other (by simp [kind])⟩
   all_goals cases same first; exact ⟨.refl _, other (by simp [kind])⟩
 
 private theorem senders_run {net : image.SimulationImage} {h : image.HostState} (left : ℕ) : ∀ {f g : trim.TrimScenario} {i : Usize},

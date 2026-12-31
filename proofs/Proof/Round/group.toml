@@ -138,4 +138,11 @@ results = [
   "RoundCode.merged_sack_reply",
   "RoundCode.blocks_for",
   "ThreadCode.beside_sack_reply",
+  "RoundProof.Shipped.no_swift",
+  "RoundProof.falcon_targets",
+  "SetupProof.scans_acks",
+  "SetupProof.ack_read",
+  "SetupProof.target_slot",
+  "RoundProof.Shipped.initial_prior",
+  "RoundProof.falcon_timeout_sends",
 ]

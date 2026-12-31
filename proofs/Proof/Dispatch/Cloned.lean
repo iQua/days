@@ -162,9 +162,33 @@ theorem swift : Copies image.SwiftReceiverState.Insts.CoreCloneClone := by
     core.clone.impls.CloneU64.clone, core.clone.impls.CloneU32.clone,
     core.clone.impls.CloneU128.clone, core.clone.impls.CloneBool.clone]
 
+theorem falconSender : Copies falcon.FalconSender.Insts.CoreCloneClone := by
+  intro s
+  simp [falcon.FalconSender.Insts.CoreCloneClone.clone,
+    image.SwiftGenerator.Insts.CoreCloneClone.clone, falcon.FalconConfig.Insts.CoreCloneClone.clone,
+    falcon_window.FalconWindow.Insts.CoreCloneClone.clone, boxed words,
+    boxed (c := falcon_window.FalconRepeats.Insts.CoreCloneClone) (fun _ => rfl),
+    lift, core.clone.impls.CloneU64.clone, core.clone.impls.CloneBool.clone]
+
+theorem falconReceiver : Copies falcon.FalconReceiver.Insts.CoreCloneClone := by
+  intro s
+  simp [falcon.FalconReceiver.Insts.CoreCloneClone.clone, falcon.FalconConfig.Insts.CoreCloneClone.clone,
+    falcon.FalconPool.Insts.CoreCloneClone.clone, array words, option words,
+    boxed (c := image.SwiftRxReservation.Insts.CoreCloneClone) (fun _ => rfl),
+    lift, event.PayloadId.Insts.CoreCloneClone.clone, core.clone.impls.CloneU64.clone,
+    core.clone.impls.CloneU32.clone, core.clone.impls.CloneU128.clone,
+    core.clone.impls.CloneBool.clone]
+
+theorem falconTable : Copies image.FalconHost.Insts.CoreCloneClone := by
+  intro s
+  have flows : Copies event.FlowId.Insts.CoreCloneClone := fun _ => rfl
+  simp [image.FalconHost.Insts.CoreCloneClone.clone, map (a := global) flows falconSender,
+    map (a := global) flows falconReceiver, map (a := global) ids sackRows]
+
 theorem swiftHost : Copies image.SwiftHostReceivers.Insts.CoreCloneClone := by
   intro s
-  simp [image.SwiftHostReceivers.Insts.CoreCloneClone.clone, boxed swift]
+  have table : Copies (core.clone.CloneBox image.FalconHost.Insts.CoreCloneClone) := falconTable
+  simp [image.SwiftHostReceivers.Insts.CoreCloneClone.clone, boxed swift, option table]
 
 theorem controllers : Copies (alloc.collections.btree.set.BTreeSet.Insts.CoreCloneClone
     event.NodeId.Insts.CoreCloneClone global) := set (a := global) nodes

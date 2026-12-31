@@ -22,7 +22,22 @@ structure Effects (image : SimulationImage S) (before : MachineState S) (f : Fra
   wire : WireStepValid image f.node f.parent f.input f.result
   channels : RemoteChildrenCertified image f.node f.parent f.result
 
-/-- Only feedback releases a timer. So the event is not the timer itself. -/
+/-- The part of `TimerUpdateValid` that the handler supplies. The driver
+    checks presence and ordering of the event it actually removes. -/
+def TimerAction (image : SimulationImage S) (n : NodeDescriptor) (e : Event)
+    (input : RoleState S n.kind) (r : TransitionResult S n.kind) : Prop :=
+  let feedback := FeedbackTimerEffect image n e input r
+  if image.tickSenders.isEmpty then feedback else feedback ∨ TickTimerEffect image n e input r
+
+theorem TimerAction.feedback {image : SimulationImage S} {n : NodeDescriptor} {e : Event}
+    {input : RoleState S n.kind} {r : TransitionResult S n.kind}
+    (update : FeedbackTimerEffect image n e input r) : TimerAction image n e input r := by
+  unfold TimerAction
+  split
+  · exact update
+  · exact .inl update
+
+/-- The feedback branch releases an arm only on a remote arrival. -/
 theorem feedback_only {image : SimulationImage S} {n : NodeDescriptor} {e : Event}
     {input : RoleState S n.kind} {r : TransitionResult S n.kind}
     (update : FeedbackTimerEffect image n e input r) :
@@ -30,7 +45,25 @@ theorem feedback_only {image : SimulationImage S} {n : NodeDescriptor} {e : Even
   intro some timer
   exact some (by simpa [FeedbackTimerEffect, timer] using update)
 
-/-- An event that is not an arrival from a link releases no timer. -/
+/-- A replacement is made by a reply, a new frame or a paced departure.
+    The event being dispatched is never the timeout it retires. -/
+theorem TimerAction.not_expiry {image : SimulationImage S} {n : NodeDescriptor} {e : Event}
+    {input : RoleState S n.kind} {r : TransitionResult S n.kind}
+    (update : TimerAction image n e input r) :
+    r.supersededTimer ≠ none → e.kind ≠ .retransmissionTimeout := by
+  unfold TimerAction at update
+  split at update
+  · exact feedback_only update
+  rcases update with reply | tick
+  · exact feedback_only reply
+  intro _ timer
+  unfold TickTimerEffect at tick
+  split at tick
+  · exact tick
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, sender⟩ := tick
+  split at sender <;> simp [timer] at sender
+
+/-- A non-arrival with an empty request leaves nothing to retire. -/
 theorem no_timer {image : SimulationImage S} {n : NodeDescriptor} (e : Event) (input : RoleState S n.kind)
     (r : TransitionResult S n.kind) (plain : e.kind ≠ .remoteArrival) (none : r.supersededTimer = Option.none)
     (pending : List Event) : TimerUpdateValid image n e input r pending := by

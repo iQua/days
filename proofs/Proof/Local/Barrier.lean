@@ -23,7 +23,7 @@ theorem lands_agree {packet : Packet} {rec : hpcc.HpccPacketInt} (T : Twin n A o
     Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.install_hpcc_int_at g n packet rec) (scalar.TransitionState.install_hpcc_int_at l n packet rec) := by
   have free (d : Packet) : sprays o.1.image d = false := no_choice (T.still.1 ▸ plain) d
   have ready : Ready n A o := fun _ _ _ _ h => by rw [free] at h; cases h
-  have asked : Asked n A o l.spray packet := fun _ _ h => by rw [free] at h; cases h
+  have asked : Asked n A o g.spray l.spray packet := fun _ _ h => by rw [free] at h; cases h
   unfold scalar.TransitionState.install_hpcc_int_at
   cases kind : n.kind
   · walk <;> exact .inl ((purse_queue ‹_› _).1 ▸ ‹_›)

@@ -29,7 +29,7 @@ pub(super) fn refusal_error(
 }
 
 #[inline(always)]
-fn allocate(
+pub(super) fn allocate(
     node: NodeId,
     count: u64,
     next: &mut u64,
@@ -71,6 +71,21 @@ pub(super) fn stamp_tx_ready(
             let stamped = crate::swift::stamp_feedback_departure(header, now_ns)
                 .map_err(|r| refusal_error(r, node, packet.flow, packet.id))?;
             packet.kind = PacketKind::SwiftResourceNack(stamped);
+        }
+        PacketKind::FalconAck(header) => {
+            let stamped = crate::swift::stamp_feedback_departure(header, now_ns)
+                .map_err(|r| refusal_error(r, node, packet.flow, packet.id))?;
+            packet.kind = PacketKind::FalconAck(stamped);
+        }
+        PacketKind::FalconExtendedAck(header) => {
+            let stamped = crate::swift::stamp_feedback_departure(header, now_ns)
+                .map_err(|r| refusal_error(r, node, packet.flow, packet.id))?;
+            packet.kind = PacketKind::FalconExtendedAck(stamped);
+        }
+        PacketKind::FalconNack(header) => {
+            let stamped = crate::swift::stamp_feedback_departure(header, now_ns)
+                .map_err(|r| refusal_error(r, node, packet.flow, packet.id))?;
+            packet.kind = PacketKind::FalconNack(stamped);
         }
         _ => {}
     }
@@ -473,19 +488,46 @@ pub(super) fn host_has_swift(state: &HostState) -> bool {
     false
 }
 
+/// The controller of a Swift or Falcon sender. Aeneas needs a type for a borrow that leaves a
+/// match, and the type of a function gives it.
+#[allow(clippy::manual_map)]
+pub(crate) fn control<'a>(
+    host: &'a HostState,
+    generator: &'a FlowGeneratorState,
+) -> Option<&'a SwiftGenerator> {
+    match &generator.kind {
+        FlowGeneratorKind::Swift(sender) => Some(sender),
+        FlowGeneratorKind::Falcon(_) => match host.falcon() {
+            Some(ends) => match ends.senders.get(&generator.flow) {
+                Some(sender) => Some(&sender.control),
+                None => None,
+            },
+            None => None,
+        },
+        _ => None,
+    }
+}
+
+/// The table of a Swift or Falcon sender. No borrow of the state leaves this function, so its caller
+/// can use it in a loop that Aeneas translates.
+#[allow(clippy::manual_map)]
+fn sender_table(host: &HostState, generator: &FlowGeneratorState) -> Option<SwiftScaleTable> {
+    match control(host, generator) {
+        Some(sender) => Some(crate::swift::build_scale_table(
+            sender.min_cwnd_q16,
+            sender.max_cwnd_packets * crate::swift::SWIFT_Q16,
+            sender.flow_scale_ns,
+        )),
+        None => None,
+    }
+}
+
 /// Config-time Swift scaling tables for one host's generators, computed once at construction.
 pub(super) fn build_host_swift_tables(state: &HostState) -> Vec<Option<SwiftScaleTable>> {
     let mut tables = Vec::with_capacity(state.generators.len());
     let mut pos = 0;
     while pos < state.generators.len() {
-        tables.push(match state.generators[pos].kind {
-            FlowGeneratorKind::Swift(sender) => Some(crate::swift::build_scale_table(
-                sender.min_cwnd_q16,
-                sender.max_cwnd_packets * crate::swift::SWIFT_Q16,
-                sender.flow_scale_ns,
-            )),
-            _ => None,
-        });
+        tables.push(sender_table(state, &state.generators[pos]));
         pos += 1;
     }
     tables

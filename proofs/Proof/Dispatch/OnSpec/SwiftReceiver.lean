@@ -55,7 +55,7 @@ def SwiftSegment (net : image.SimulationImage) (content : Nat → Nat → Option
     count.val = net.nodes.val.length ∧ AnswerIssued a.target count st.next_payload_seq next (answer.map (·.id)) ∧
     total.val = st.received_packets.val + 1 ∧ sourced.val = st.sourced_packets.val + answer.toList.length ∧
     Follows input a mark seq { settles input a { st with
-        swift_receivers := some { receivers := rs.receivers.set position r' }, received_packets := total
+        swift_receivers := some { rs with receivers := rs.receivers.set position r' }, received_packets := total
         next_payload_seq := next, sourced_packets := sourced } (input.privateState.wake || rouses input answer) (answer.map (·, rouses input answer))
         (ends := some .Delivered) with
       ops := HostArm.wakes a (answer.map (·, rouses input answer)) ++ drainOps a.target r.drain_timer_payload due } res
@@ -202,7 +202,7 @@ def SwiftDrained (net : image.SimulationImage) (token : Nat) (a : Raw) (mark : B
     k.state.swift_receivers = some rs ∧ rs.receivers.val[position.val]? = some r ∧ r.flow.val = token ∧ r.drain_timer_payload = a.payload ∧
     Listed net r ∧ SwiftSpec.onDrain (receiverConfigOf r) (receiverStateOf r) net.stop_time_ns.val a.key.time_ns.val = .ok sr ∧
     receiverStateOf r' = sr.state ∧ setup r' = setup r ∧ due.map (·.val) = sr.nextDrainTimerNs ∧
-    Follows input a mark seq { still input { k with state := { k.state with swift_receivers := some { receivers := rs.receivers.set position r' } } } with
+    Follows input a mark seq { still input { k with state := { k.state with swift_receivers := some { rs with receivers := rs.receivers.set position r' } } } with
       ops := drainOps a.target a.payload due } res
 
 /-- **Each drain timer is a step of the specification.** -/
@@ -221,6 +221,6 @@ theorem swift_drained {flow : event.FlowId} {token : Nat} {b : Born} (own : flow
   refine ⟨rs, position, r, r', sr, due, has, here, by rw [named]; exact own, token, config, spec, state, on_drain_setup _ step, due',
     follows.state.trans ?_, follows.sends, follows.cancels⟩
   have quiet : (drainOps a.target a.payload due).any waking = false := by cases due <;> rfl
-  simp [follow, OnSpec.still, HostArm.tickPlan, HostArm.joining, HostArm.line, quiet, still, Join.marks]
+  simp [follow, OnSpec.still, HostArm.tickPlan, HostArm.joining, HostArm.line, quiet, still, Join.marks, moved]
 
 end DispatchProof.OnSpec

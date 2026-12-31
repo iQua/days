@@ -245,6 +245,15 @@ theorem swift_row_resends {HeapT M A Y : Type} {r : Setting HeapT M A Y} {seq : 
     HoleResent r.values.content f := by
   cases row with
   | common _ row => exact row_resends row one now
+  | falcon event _ =>
+    rintro id slot a mark input res packet header g s eq remote brought kind
+    obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq
+    rcases event with ⟨_, q, came, tagged⟩ | ⟨on, _⟩ | ⟨on, _⟩
+    · obtain rfl := brought.once came
+      rw [kind] at tagged
+      cases tagged
+    · cases remote.symm.trans on
+    · cases remote.symm.trans on
   | switch => rintro id slot a mark input res packet header g s eq; cases eq
   | segment _ row =>
     rintro id slot a mark input res packet header g s eq - brought kind

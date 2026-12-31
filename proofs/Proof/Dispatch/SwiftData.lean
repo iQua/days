@@ -124,7 +124,7 @@ theorem swift_received {node : event.NodeId} {count stop received next sourced r
       match out.reply with
       | none => next' = next
       | some f => f.id.val = idOf count.val node.val next.val ∧ next'.val = next.val + 1 ∧ f.ecn_marked = false ∧
-          kindOf f.kind = .feedback ∧ f.flow = packet.flow ∧ f.size_bytes = r.ack_size_bytes ∧ edgeOf f = none ∧ nsccAck true f.kind = false := by
+          kindOf f.kind = .feedback ∧ f.flow = packet.flow ∧ f.size_bytes = r.ack_size_bytes ∧ edgeOf f = none ∧ nsccAck true f.kind = false ∧ falconPacket f.kind = false := by
   have run := swift_received_plain run
   obtain ⟨reply, ready, drain, token, record⟩ := out
   unfold scalar.swift.receive_data at run
@@ -165,7 +165,7 @@ theorem swift_received {node : event.NodeId} {count stop received next sourced r
     cases same run
     refine ⟨fixed, drains, ?_⟩
     unfold scalar.swift.feedback_packet at made
-    split at made <;> (cases same made; exact ⟨named, counter, rfl, rfl, rfl, size, rfl, rfl⟩)
+    split at made <;> (cases same made; exact ⟨named, counter, rfl, rfl, rfl, size, rfl, rfl, rfl⟩)
 
 /-- `on_data` is the receiver step of the Swift specification. -/
 theorem on_data_shared : RustSwift.swift.on_data = swift.on_data := by
@@ -316,7 +316,7 @@ theorem swift_data_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
       flowOf x.image packet.flow = some f ∧ node.id = f.target ∧
       Taken x w node.state_slot.val packet s { s with
         tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
-        swift_receivers := some { receivers := rs.receivers.set position r' } } ∧
+        swift_receivers := some { rs with receivers := rs.receivers.set position r' } } ∧
       Completion.Wrote [.arrived packet a.key .Delivered] x w ∧
       AnswerSent SPRAY x w x1 packet node a blank mid (out.reply.map (·, out.schedule_ready)) ∧
       Drains x1 y node a mid children out.drain_token out.drain_timer_ns := by
@@ -370,7 +370,7 @@ theorem swift_data_does {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor
   | Ok _ =>
   simp only [uncurry, bind_ok] at run
   obtain ⟨trace, _, run⟩ := bound run
-  obtain ⟨hs, eq, kept, state⟩ := put wake next sourced total (some { receivers := rs.receivers.set position r' })
+  obtain ⟨hs, eq, kept, state⟩ := put wake next sourced total (some { rs with receivers := rs.receivers.set position r' })
   have ended : scalar.host.TransitionState.deliver SPRAY { x with hosts := hs } node.id a packet .Delivered = ok (.Ok (), x2) := eq ▸ ends'
   have echo : scalar.host.TransitionState.echoed_choice SPRAY x packet.id = ok echoed := by rw [eq] at echo; exact echo
   have T := (quiet (mark := none) store (.inl rfl) host ⟨hs, x.spray, x.mechanism_transitions, rfl⟩ kept state (.of rfl rfl) ended).traced trace
@@ -466,7 +466,7 @@ def swiftDataReplies (sent : Sent) : Replies (Role Kept)
       scalar.swift.receive_data a.target count a packet header net.stop_time_ns false r st.received_packets st.next_payload_seq
         st.sourced_packets busy.isNone input.privateState.wake = ok (.Ok out, r', total, next, sourced, wake) ∧
       plan = { settles input a { st with
-          swift_receivers := some { receivers := rs.receivers.set position r' }, received_packets := total
+          swift_receivers := some { rs with receivers := rs.receivers.set position r' }, received_packets := total
           next_payload_seq := next, sourced_packets := sourced } wake (out.reply.map (·, out.schedule_ready))
           (ends := some .Delivered) with
         ops := wakes a (out.reply.map (·, out.schedule_ready)) ++ drainOps a.target out.drain_token out.drain_timer_ns } ∧
@@ -602,10 +602,10 @@ theorem swift_data_arrival
     exact Result.ok_injective called
   let s₁ : RustTime.image.HostState := { t with
     tx_ready_pending := wake, next_payload_seq := next, sourced_packets := sourced, received_packets := total
-    swift_receivers := some { receivers := rs.receivers.set position r' } }
+    swift_receivers := some { rs with receivers := rs.receivers.set position r' } }
   have hears : Reception net t s₁ := by
     refine ⟨rfl, rfl, id, ?_, rfl, rfl, ⟨rfl, fun _ => rfl⟩⟩
-    simp only [Receivers.fixed, receiversOf, s₁, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
+    simp only [Receivers.fixed, receiversOf, s₁, has, Option.map_some, Option.getD_some, Slice.set_val_eq, falconReceivers, Option.bind_some]
     rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size]), set_view at' (·.drain_timer_payload) (congrArg (·.2.2) fixed)]
   let given' := out.reply.map (·, out.schedule_ready)
   have made : ∀ q ∈ given', Made x a e.descriptor t s₁ q.1 false := by
@@ -618,8 +618,9 @@ theorem swift_data_arrival
     intro q is
     obtain ⟨reply, answer, rfl⟩ := Option.map_eq_some_iff.mp is
     rw [answer] at shape
-    obtain ⟨-, -, -, kind', flow', bytes, edge, plain⟩ := shape
-    refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow' (fun _ => by rw [data]; rfl) ?_ (by rw [plain]; nofun) fun k is => nomatch edge.symm.trans is
+    obtain ⟨-, -, -, kind', flow', bytes, edge, plain, tag⟩ := shape
+    refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow' (fun _ => by rw [data]; rfl)
+      (by rw [data]; exact tag) ?_ (by rw [plain]; nofun) fun k is => nomatch edge.symm.trans is
     have mem : r' ∈ (receiversOf s₁).swift := by
       simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq]
       exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1)
@@ -658,7 +659,10 @@ theorem swift_data_arrival
   refine receiving (SPRAY := SPRAY) (mark := none) (ends := some .Delivered) listed returns run owned sync wf live mem owner rfl role ran F
     (fun _ _ => by simp only [packets, packets1]) sends target (own ▸ here)
     (by rw [row']; exact ⟨hears.1, hears.2, hears.3, hears.4, hears.5, hears.6, hears.7⟩) (hops := none)
-    (by rw [row']; rfl) (by rw [row']; rfl) (blocks := none) (fun q is => by rw [row']; exact ⟨(made q is).1, (made q is).2, (made q is).3, (made q is).4, (made q is).5⟩)
+    (by rw [row']; rfl) (by rw [row']; rfl) (blocks := none) (bitmap := none) (by
+      change bitmapsOf s'.swift_receivers = bitmapsOf t.swift_receivers
+      rw [row', has]
+      rcases rs with ⟨_, _ | _⟩ <;> rfl) (fun q is => by rw [row']; exact ⟨(made q is).1, (made q is).2, (made q is).3, (made q is).4, (made q is).5⟩)
     fitting (by simp) rfl (.still (by rw [row']; rfl) rfl) fun rows batch wires rings renewed minted sound echo' records plan => ?_
   obtain ⟨last, rows', G, batch', wires', rings', packets', timers', hosts', switches', _, elsewhere⟩ := drained own F batch wires drain
   have drains : (image.packetIdentity out.drain_token.val).kind = .rocePacingTimer := by
@@ -684,11 +688,15 @@ theorem swift_data_arrival
     rw [held_host host1 hosts' switches' (fun _ _ => rfl) (fun _ _ => rfl)]
     exact records m declared p
   · intro R N l new
+    let privateRows : RustTime.image.SwiftHostReceivers := { rs with falcon := rs.falcon.map fun f => { f with live := ⟨[]⟩ } }
+    have visible : (erase t).swift_receivers = some privateRows := by
+      change withoutBitmaps t.swift_receivers = _
+      rw [has]; rcases rs with ⟨_, _ | _⟩ <;> rfl
     have shape' : erase s' = { erase t with
-        swift_receivers := some { receivers := rs.receivers.set position r' }, received_packets := total
-        next_payload_seq := next, sourced_packets := sourced } := by rw [row']; rfl
-    refine includes ⟨e.descriptor, header, rs, position, r, r', count, t.in_service, out, total, next, sourced, wake,
-      (brought run there live.1 call stored).1, data, has, found, at', nodes, rfl, receive, ?_, rfl⟩
+        swift_receivers := some { privateRows with receivers := rs.receivers.set position r' }, received_packets := total
+        next_payload_seq := next, sourced_packets := sourced } := by rw [row']; rcases rs with ⟨_, _ | _⟩ <;> rfl
+    refine includes ⟨e.descriptor, header, privateRows, position, r, r', count, t.in_service, out, total, next, sourced, wake,
+      (brought run there live.1 call stored).1, data, visible, found, at', nodes, rfl, receive, ?_, rfl⟩
     have wake' : s'.tx_ready_pending = wake := by rw [row']
     have := congrArg (fun p : Plan Kept => { p with ops := wakes a given' ++ drainOps a.target out.drain_token out.drain_timer_ns }) plan
     rw [shape', wake'] at this

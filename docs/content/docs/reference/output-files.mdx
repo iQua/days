@@ -78,7 +78,7 @@ Full writes three UTF-8 CSV files with a header even if there are no observation
 | Column | Meaning |
 | --- | --- |
 | `payload`, `flow` | Packet ID and owning flow ID. |
-| `kind` | Data (`data`, `tcp_data`, `roce_data`) or feedback (`feedback`, `tcp_ack`, `roce_ack`, `roce_nack`, `roce_selective_ack`, `roce_nscc_ack`, `roce_selective_nack`). |
+| `kind` | Data (`data`, `tcp_data`, `roce_data`, `falcon_data`) or feedback (`feedback`, `tcp_ack`, `roce_ack`, `roce_nack`, `roce_selective_ack`, `roce_nscc_ack`, `roce_selective_nack`, `falcon_ack`, `falcon_eack`, `falcon_nack`). |
 | `size_bytes` | Size of this packet in bytes. |
 | `route` | Ordered directed link IDs separated by semicolons. Feedback uses the reverse route. |
 | `hop` | Number of processed link arrivals by the cutoff, including the arrival at a drop. A packet still on its first link has zero. |

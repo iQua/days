@@ -1,4 +1,4 @@
-import Proof.Local.HostQueue
+import Proof.Local.HostLedger
 import Proof.Local.Settled
 
 /-! # The frame that a host builds when its card is free
@@ -61,12 +61,13 @@ theorem Due.entered {s v : image.HostState} {i j : stage_index.HostStageSlot} {b
 /-! ## The frame -/
 
 /-- The packet of a frame belongs to the flow of its sender. -/
-theorem frame_flow {context sender selective next sourced link rows f rest} (run : scalar.host.pair.frame context sender selective next sourced link rows = ok (.Ok f, rest)) :
+theorem frame_flow {context sender selective next sourced link rows f rest} (run : scalar.host.pair.frame context sender selective next sourced link rows = ok (.Ok f, rest))
+    (own : sender.flow = context.flow) :
     f.data.flow = context.flow := by
   have : Agree (fun x _ => ∀ f, x.1 = .Ok f → f.data.flow = context.flow) (scalar.host.pair.frame context sender selective next sourced link rows)
       (scalar.host.pair.frame context sender selective next sourced link rows) := by
-    unfold scalar.host.pair.frame scalar.host.pair.go_back_n_frame scalar.host.pair.selective_frame scalar.swift.frame scalar.hpcc.data_packet scalar.qp.data scalar.swift.data_packet
-    walk <;> (rename_i is; cases is; try rfl)
+    unfold scalar.host.pair.frame scalar.host.pair.go_back_n_frame scalar.host.pair.selective_frame scalar.swift.frame scalar.hpcc.data_packet scalar.qp.data scalar.swift.data_packet scalar.host.falcon.frame
+    walk <;> (rename_i is; cases is <;> first | rfl | exact own)
   exact this _ _ run run f rfl
 
 /-- The flow of each sender of the host starts there. -/
@@ -89,14 +90,23 @@ theorem waiting_front {s v : image.HostState} {i j : stage_index.HostStageSlot} 
   show v.queue.contents.map (·.val) = _
   rw [front]; rfl
 
+/-- A frame can retire the previous deadline before the packet is stored. -/
+theorem Twin.retire {t t' : alloc.vec.Vec scalar.SupersededTimer} (T : Twin n A o g l)
+    (S : Grew g.superseded_timers.val l.superseded_timers.val t.val t'.val) :
+    Twin n A o { g with superseded_timers := t } { l with superseded_timers := t' } :=
+  T.commit (r := g.tcp_transitions) (r' := l.tcp_transitions) (Logged.refl T) S
+
 @[agree] theorem build_frame_agree {place k rows} (T : Twin n A o g l) (roots : Roots o.1.image n l.hosts) :
     Agree (Step fun a b x y => a = b ∧ Built n A o g l b x.1 y.1 ∧ x.2 = y.2) (scalar.host.pair.TransitionState.build_frame g n parent place k rows children)
       (scalar.host.pair.TransitionState.build_frame l n parent place k rows children) := by
   unfold scalar.host.pair.TransitionState.build_frame
+  have := @grew scalar.SupersededTimer
   walk <;> first
     | exact Due.entered T ‹_› ‹_› rfl fun _ mem => (List.mem_cons.mp mem).symm
-    | exact frame_flow ‹_› ▸ roots _ _ (seat_entered ‹_›) _ (List.mem_of_getElem? (SwitchArm.taken ‹_›).1)
+    | exact frame_flow ‹_› rfl ▸ roots _ _ (seat_entered ‹_›) _ (List.mem_of_getElem? (SwitchArm.taken ‹_›).1)
     | exact waiting_front ‹_› rfl rfl
+    | exact Due.entered (T.retire ‹_›)
+        ‹_› ‹_› rfl fun _ mem => (List.mem_cons.mp mem).symm
 
 @[shape] theorem Built.shape {p} (B : Built n A o g l p x y) :
     ∃ x' y' : State, x = { x' with local_node := none } ∧ y = { y' with local_node := some n, image := x'.image, observation_mode := x'.observation_mode } := B.due.shape
@@ -178,7 +188,8 @@ theorem inject_picks {packet : Packet} {now} (T : Twin n A o g l) (own : owns o.
   exact T'.pick here ▸ commit_picks T.sprays.store steered one rfl (T.net ▸ needs) (T.sprays.both ▸ on)
 
 /-- Each packet that waits at the host in `y` waited in `l` too, with the same entry in the packet table, or it has its path choice. -/
-def Ripens (S : Bool) (g l y : State) : Prop := S = true → DispatchProof.Completion.Steered g → ∀ p ∈ waiting y, p ∈ waiting l ∧ packets y p = packets l p ∨ Settled y p
+def Ripens (S : Bool) (g l y : State) : Prop := S = true → DispatchProof.Completion.Steered g → ∀ p ∈ waiting y, p ∈ waiting l ∧ packets y p = packets l p ∨
+  ∀ z, packets y p = some z → sprays y.image z.descriptor = true → y.spray.isSome = true → picked y.spray p ≠ none
 
 theorem Entered.ripens {S : Bool} {p : Packet} {s : State} (E : Entered g l x y p) (hosts : waiting s = waiting y) (table : packets s = packets y) (net : s.image = y.image)
     (on : S = true → s.spray.isSome = y.spray.isSome) (picks : S = true → DispatchProof.Completion.Steered x → sprays y.image p = true → y.spray.isSome = true → picked s.spray p.id.val ≠ none) :

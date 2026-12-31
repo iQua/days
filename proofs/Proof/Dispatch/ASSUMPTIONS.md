@@ -16,8 +16,8 @@ in every mode and, in Full observation, the recorded packets, the departures and
 - *`first_run`* ([Complete.lean](Complete.lean)) covers runs without Swift, including constant sources, TCP with and without SACK,
   RoCE (Go-back-N and selective repeat), NSCC, DCQCN and HPCC on queue pairs, collectives, the five disciplines,
   PFC and credits, packet trimming with the mark at departure, and per-packet spraying without HPCC.
-- *`first_swift_run`* ([SwiftComplete.lean](SwiftComplete.lean)) covers runs with Swift, also together with
-  the others and with a path table (`SPRAY`), without HPCC. The validator refuses HPCC with Swift, and it lets a Swift flow have paths only
+- *`first_swift_run`* ([SwiftComplete.lean](SwiftComplete.lean)) covers runs with Swift or Falcon, also together with
+  the others and with a path table (`SPRAY`), without HPCC. The validator refuses HPCC with either. Swift and Falcon can have paths only
   through the labels of PLB.
 - *`whole_run`* ([WholeRun.lean](WholeRun.lean)) joins the two in one statement, for the four flags of the
   driver. It covers what they cover, and no more.
@@ -35,6 +35,24 @@ in every mode and, in Full observation, the recorded packets, the departures and
     ([HostStands.lean](OnSpec/HostStands.lean)) fixes the status, the tick and the counters of open bytes of each queue pair in each state of
     a run.
   - The words of the bitmaps of a sender or a receiver with selective repeat, of which a row reads the bits inside the window.
+- *`Falcon.whole_on_spec`* ([FalconWhole.lean](OnSpec/FalconWhole.lean)) follows one Falcon pair in the Swift
+  dispatcher. A `Whole` contains a single trace and a `Numbered` step for every frame. Each step gives the ordinary
+  `SwiftOnSpec` row, the synchronized cuts on either side, the pair's actions at that call, and the change in its
+  [book](OnSpec/FalconBook.lean). This includes switch frames and calls to other hosts.
+  - `History.follow` carries the book over `Through`. The sender is either waiting for its stage or running with
+    `Known`, a bound on the time of its last action, and the occupancy of the card. At release the stage supplies
+    the start time. A turn at the card gives the end of serialization and the time of the next possible frame.
+  - The receiver carries `Hears` and the status of its ACK timer. The pulse can be idle. A duplicate packet can
+    create a debt after the sender has finished. Transport completion places no requirement that the peer be idle.
+  - The history relates packets in flight to the transmissions that produced them. An extended ACK travels
+    with its bitmap. Its timestamp, label and reply row are used together. The sender obtains any PLB
+    parameters from the flow's own entry. The checked delay and serialization give a positive round trip.
+  - The timer proof uses the pending queue at each cut. It distinguishes a stale expiry from a live one,
+    accounts for removal of a superseded timer, and keeps an equal-time replacement at its original key.
+  - [The prefix for the handlers](OnSpec/Prefix.lean) starts at the image with no frames. The dispatcher
+    reconstructs it within this run to use the checked timer, packet and table invariants. This is independent
+    of the pair history at a saved cut. Only the pair theorem for a continuation takes that earlier history.
+    [Accept](../Accept/ASSUMPTIONS.md) lists what the validator supplies for any image and what a saved pair needs.
 - *`Nscc.whole_on_spec`* ([NsccWhole.lean](OnSpec/NsccWhole.lean)) follows one selective pair with an NSCC controller.
   It combines the ordinary or Swift row at each frame with the precise controller and receiver laws. The same history
   appears at both sides of each cut. [History.lean](OnSpec/History.lean) carries packets in flight and the states of
@@ -174,8 +192,11 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `Calls`: the calls of the loop | Proved (`recover`, and `driven_log` for any marks) for a driver that returns without an error | - |
 | `Orders`, only in `Screened.residents`: the sort returns the same packets in the order of their ids | Contract | - |
 | `Containers`, `StorageOK`: map, heap and bins work; the event queue fits into memory | Contract | - |
-| *Only `first_run`*: `ticks` (each timer token is one of RoCE, or of HPCC in a run with HPCC) | Limit of the theorem for Swift; validator for HPCC | A |
-| *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift | - |
+| `Screened.separatePackets` excludes foreign data or feedback for a Falcon sender | [Accepted.separate_packets](../Accept/FalconPackets.lean) from the packet and sender checks | [Falcon](../Accept/Falcon.lean) |
+| *Only `first_run`* uses `plainPackets` and `ticks`. There are no Falcon packets. A pacing token is for RoCE, or for HPCC in a run with HPCC | Validator and the dispatcher's choice of handlers | A |
+| *Only `first_swift_run`*: `unpaced` (no timer token of HPCC) | Validator, which refuses HPCC with Swift or Falcon | - |
+| *Only `first_swift_run`* uses `acked`, `pacing`, `sources` for the timer owners and the source of every Falcon pair | [FalconRows](../Accept/FalconRows.lean), including the validator's endpoint counts and timer checks | [Falcon](../Accept/Falcon.lean) |
+| *Only `first_swift_run`* uses `boot` when a Falcon generator occurs. It supplies the initial rows, windows, card status, deadline and packet checks for the handlers | [FalconBoot](../Accept/FalconBoot.lean) from [the accepted checks](../Accept/ASSUMPTIONS.md) | [Falcon](../Accept/Falcon.lean) |
 | *Only `first_swift_run`*: `sided`, `drained` (no host sends the flow of its own Swift receiver; each drain timer has its packet) | Validator | A, C |
 | *Only `run_on_spec` and `swift_run_on_spec`*: `Checked` ([Checked.lean](OnSpec/Checked.lean)), the next ten rows. `Accepted.checked` ([Checked.lean](../Accept/Checked.lean)) proves it from what the validator returned | | The 20 images of [Accept](../Accept/ASSUMPTIONS.md), in Lean |
 | `Checked.senders` (`SendersStand`): each sender of the image is in a state that its specification allows. A pair whose stage has not started has sent nothing | Validator, extracted: the checks of each kind of sender. `senders_of` proves it from their results | [SenderStates.lean](../Accept/SenderStates.lean) |

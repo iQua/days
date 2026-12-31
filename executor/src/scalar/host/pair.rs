@@ -35,6 +35,8 @@ struct Frame {
     data: PacketDescriptor,
     /// When the sender's timeout ends, if the frame starts it.
     timer_ns: Option<u64>,
+    /// The pending timeout that `timer_ns` replaces.
+    superseded_ns: Option<u64>,
     /// The sender's next tick, if it leaves the card with its turn still to come.
     tick_ns: Option<u64>,
 }
@@ -62,7 +64,8 @@ impl TransitionState<'_> {
             Ok(None) => return Err(context.unexpected()),
             Err(error) => return Err(error),
         };
-        let tick_ns = tick(context, state.generator, state.selective, &mut rows)?;
+        let ends = (state.selective, state.swift_receivers);
+        let timers = tick(context, state.generator, ends, &mut rows)?;
         if card::waits(state.generator) {
             card::seat(node.id, state.pfc, context.class, position, true)?;
         }
@@ -71,11 +74,12 @@ impl TransitionState<'_> {
             node.id,
             parent,
             parent.payload,
-            tick_ns,
-            None,
+            timers.tick_ns,
+            timers.timer_ns,
             cursor,
             children,
         )?;
+        self.supersede(node.id, parent.payload, timers.superseded_ns);
         self.publish_rows(rows);
         self.ask_card(node, parent, children)
     }
@@ -140,7 +144,7 @@ impl TransitionState<'_> {
         let frame = frame(
             context,
             generator,
-            &mut state.roce_selective,
+            (&mut state.roce_selective, &mut state.swift_receivers),
             &mut state.next_payload_seq,
             &mut state.sourced_packets,
             link,
@@ -162,6 +166,7 @@ impl TransitionState<'_> {
                 cursor,
                 children,
             )?;
+            self.supersede(node.id, token, frame.superseded_ns);
         }
         Ok(frame.data)
     }
@@ -198,7 +203,11 @@ impl TransitionState<'_> {
 
 /// When a frame of `bytes` that starts now has left the card.
 #[inline(always)]
-fn end_ns(link: &crate::LinkDescriptor, now: u64, bytes: u64) -> Result<u64, ExecutionError> {
+pub(super) fn end_ns(
+    link: &crate::LinkDescriptor,
+    now: u64,
+    bytes: u64,
+) -> Result<u64, ExecutionError> {
     link.arrival_time_ns(now, bytes)?
         .checked_sub(link.propagation_ns)
         .ok_or(ExecutionError::Time(TimeError::ArrivalOverflow))
@@ -222,17 +231,24 @@ fn expected(
     }
 }
 
-/// The transport's own step at a tick. Returns the next tick, if the turn has not come yet.
+/// The state of the transports that a host keeps beside its generators.
+type Ends<'a> = (
+    &'a mut Option<Box<crate::HostSelectiveRoceState>>,
+    &'a mut Option<Box<crate::SwiftHostReceivers>>,
+);
+
+/// The transport's own step at a tick. Returns the next tick, if the turn has not come yet, and the
+/// timeout of a Falcon sender.
 #[inline(always)]
 fn tick(
     context: Context,
     generator: &mut crate::FlowGeneratorState,
-    selective: &mut Option<Box<crate::HostSelectiveRoceState>>,
+    (selective, swift_receivers): Ends<'_>,
     rows: &mut RoceRows,
-) -> Result<Option<u64>, ExecutionError> {
+) -> Result<qp::Timers, ExecutionError> {
     let now = context.parent.key.time_ns;
     let stop = context.stop_time_ns;
-    match generator.kind {
+    let tick_ns = match generator.kind {
         FlowGeneratorKind::Roce(mut sender) => {
             expected(
                 context,
@@ -245,7 +261,7 @@ fn tick(
                     selective_tick(context, generator, &mut sender, pair, control, rows)
                 }
                 None => go_back_n_tick(context, generator, &mut sender, rows),
-            }
+            }?
         }
         FlowGeneratorKind::Hpcc(mut sender) => {
             expected(
@@ -255,7 +271,7 @@ fn tick(
                 sender.pacing_timer_payload,
             )?;
             card::release(&mut generator.next_emission, &mut sender.pacer_armed);
-            hpcc::settle(generator, &mut sender, now, now, stop)
+            hpcc::settle(generator, &mut sender, now, now, stop)?
         }
         FlowGeneratorKind::Swift(mut sender) => {
             expected(
@@ -278,10 +294,27 @@ fn tick(
                     None,
                 ));
             }
-            Ok(tick)
+            tick
         }
-        _ => Err(context.unexpected()),
-    }
+        FlowGeneratorKind::Falcon(sender) => {
+            expected(
+                context,
+                generator,
+                sender.pacer_armed,
+                sender.pacing_timer_payload,
+            )?;
+            return match falcon::tick(generator, sender, swift_receivers, now, stop) {
+                Some(timers) => timers,
+                None => Err(context.unexpected()),
+            };
+        }
+        _ => return Err(context.unexpected()),
+    };
+    Ok(qp::Timers {
+        superseded_ns: None,
+        timer_ns: None,
+        tick_ns,
+    })
 }
 
 #[inline(always)]
@@ -369,7 +402,7 @@ fn selective_tick(
 fn frame(
     context: Context,
     generator: &mut crate::FlowGeneratorState,
-    selective: &mut Option<Box<crate::HostSelectiveRoceState>>,
+    (selective, swift_receivers): Ends<'_>,
     next: &mut u64,
     sourced: &mut u64,
     link: &crate::LinkDescriptor,
@@ -418,6 +451,7 @@ fn frame(
             Ok(Frame {
                 data,
                 timer_ns,
+                superseded_ns: None,
                 tick_ns,
             })
         }
@@ -450,7 +484,27 @@ fn frame(
             Ok(Frame {
                 data,
                 timer_ns,
+                superseded_ns: None,
                 tick_ns,
+            })
+        }
+        FlowGeneratorKind::Falcon(sender) => {
+            let source = (node, count, parent);
+            let (data, timers) = falcon::frame(
+                generator,
+                sender,
+                swift_receivers,
+                next,
+                sourced,
+                source,
+                link,
+                stop,
+            )?;
+            Ok(Frame {
+                data,
+                timer_ns: timers.timer_ns,
+                superseded_ns: timers.superseded_ns,
+                tick_ns: timers.tick_ns,
             })
         }
         _ => Err(context.unexpected()),
@@ -501,6 +555,7 @@ fn go_back_n_frame(
     Ok(Frame {
         data: qp::data(flow, now, emission),
         timer_ns,
+        superseded_ns: None,
         tick_ns,
     })
 }
@@ -558,6 +613,7 @@ fn selective_frame(
     Ok(Frame {
         data: qp::data(flow, now, emission),
         timer_ns,
+        superseded_ns: None,
         tick_ns,
     })
 }

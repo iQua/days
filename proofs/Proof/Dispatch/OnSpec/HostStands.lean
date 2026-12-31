@@ -64,14 +64,16 @@ theorem at_place {l : List image.FlowGeneratorState} {p i : Nat} {old new h : im
 namespace SendersStand
 
 /-- The stage of a pair that waits at the card has started. -/
-theorem awake (old : SendersStand stop sel gens stages) {i : Nat} (at' : gens[i]? = some g) (waits : scalar.card.waits g = ok true) :
+theorem awake (old : SendersStand stop sel gens stages) {i : Nat} (at' : gens[i]? = some g) (waits : scalar.card.waits g = ok true)
+    (ordinary : ∀ h, g.kind ≠ .Falcon h) :
     ¬Dormant stages i := fun dormant => by
-  have := waits.symm.trans (old.fresh at' (.of_waits waits rfl) dormant).waits
+  have := waits.symm.trans (old.fresh at' (.of_waits waits rfl ordinary) dormant).waits
   simp at this
 
 /-- A pair that waits at the card stands. -/
-theorem waits (old : SendersStand stop sel gens stages) {i : Nat} (at' : gens[i]? = some g) (waits : scalar.card.waits g = ok true) :
-    PairStands sel g := old.stands at' (.of_waits waits rfl) (old.awake at' waits)
+theorem waits (old : SendersStand stop sel gens stages) {i : Nat} (at' : gens[i]? = some g) (waits : scalar.card.waits g = ok true)
+    (ordinary : ∀ h, g.kind ≠ .Falcon h) :
+    PairStands sel g := old.stands at' (.of_waits waits rfl ordinary) (old.awake at' waits ordinary)
 
 /-- **One step of the pair at the position `p`.** -/
 theorem pair (old : SendersStand stop sel gens stages) {p : Nat} (at' : gens[p]? = some g) {new : Renewal} (left : Left g.flow sel new)
@@ -128,6 +130,13 @@ end SendersStand
 structure Sourced (_g g' : image.FlowGeneratorState) : Prop where
   other : ¬QueuePair g'
   varies : ∀ c, g'.kind ≠ .Constant c
+
+theorem Sourced.falcon {g g' : image.FlowGeneratorState} {h} (kind : g'.kind = .Falcon h) :
+    Sourced g g' := by
+  constructor
+  · rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases is.symm.trans kind
+  · intro _ is
+    cases is.symm.trans kind
 
 /-- Each constant source keeps its position and state through a sequence of TCP steps. -/
 theorem Path.constant (path : Path Sourced gens gens') {i : Nat} {c} (at' : gens'[i]? = some g) (kind : g.kind = .Constant c) :

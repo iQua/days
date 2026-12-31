@@ -28,6 +28,9 @@
 #ifndef DAYS_SACK
 #define DAYS_SACK 0
 #endif
+#ifndef DAYS_FALCON
+#define DAYS_FALCON 0
+#endif
 #ifndef DAYS_PLB
 #define DAYS_PLB 0
 #endif
@@ -488,6 +491,17 @@ constexpr ulong SWIFT_NACK_PACKET = 17;
 constexpr ulong SWIFT_RESOURCE_NACK_PACKET = 18;
 constexpr ulong SWIFT_PACING_TIMER_PACKET = 19;
 constexpr ulong SWIFT_DRAIN_TIMER_PACKET = 20;
+#endif
+#if DAYS_FALCON
+constexpr ulong FALCON_DATA_PACKET = 28;
+constexpr ulong FALCON_ACK_PACKET = 29;
+constexpr ulong FALCON_EACK_PACKET = 30;
+constexpr ulong FALCON_NACK_PACKET = 31;
+constexpr ulong FALCON_PACING_TIMER_PACKET = 32;
+constexpr ulong FALCON_ACK_TIMER_PACKET = 33;
+constexpr ulong GENERATOR_KIND_FALCON = 7;
+constexpr uint G_FALCON_NEED = 18;
+constexpr ulong FALCON_RECEIVER_MARKER = 8;
 #endif
 constexpr ulong SCHED_FIFO = 0;
 constexpr ulong SCHED_SP = 1;
@@ -1914,6 +1928,9 @@ __device__ __forceinline__ bool roce_control_kind(ulong kind_word) {
         || kind == SWIFT_ACK_PACKET || kind == SWIFT_NACK_PACKET
         || kind == SWIFT_RESOURCE_NACK_PACKET
 #endif
+#if DAYS_FALCON
+        || (kind >= FALCON_ACK_PACKET && kind <= FALCON_NACK_PACKET)
+#endif
 #if DAYS_HPCC
         || kind == HPCC_ACK_PACKET || kind == HPCC_NACK_PACKET
 #endif
@@ -3063,6 +3080,9 @@ __device__ __forceinline__ ulong pfc_packet_priority(
         || kind == SWIFT_ACK_PACKET || kind == SWIFT_NACK_PACKET
         || kind == SWIFT_RESOURCE_NACK_PACKET
 #endif
+#if DAYS_FALCON
+        || (kind >= FALCON_ACK_PACKET && kind <= FALCON_NACK_PACKET)
+#endif
 #if DAYS_HPCC
         || kind == HPCC_ACK_PACKET || kind == HPCC_NACK_PACKET
 #endif
@@ -3362,6 +3382,9 @@ __device__ __forceinline__ bool switch_admission_action(
         ulong kind = packet[PK_KIND] & PK_KIND_MASK;
 #if DAYS_SWIFT
         if ((kind != DATA_PACKET && kind != TCP_DATA_PACKET && kind != ROCE_DATA_PACKET &&
+#if DAYS_FALCON
+             kind != FALCON_DATA_PACKET &&
+#endif
              kind != SWIFT_DATA_PACKET) ||
             post_bytes < kmin) {
 #else
@@ -3976,6 +3999,14 @@ __device__ __noinline__ ulong spray_query_hop(
 #endif
 
 #include "kernels/plb.inc"
+#if DAYS_FALCON
+#define FALCON_FN __device__ __forceinline__
+#define FALCON_STATE
+#define FALCON_LOCAL
+#define FALCON_MULHI __umul64hi
+#define FALCON_CTZ(x) (__ffsll((long long)(x)) - 1)
+#define FALCON_CLZ __clzll
+#endif
 #include "kernels/falcon.inc"
 #include "kernels/adaptive.inc"
 // The mechanisms kernel also routes RoCE data (kind 7) on the forward path.
@@ -3993,6 +4024,9 @@ __device__ __forceinline__ bool flow_route_mechanisms(
 #endif
 #if DAYS_SWIFT
     if (kind == DATA_PACKET || kind == TCP_DATA_PACKET || kind == ROCE_DATA_PACKET ||
+#if DAYS_FALCON
+        kind == FALCON_DATA_PACKET ||
+#endif
         kind == SWIFT_DATA_PACKET) {
 #else
 #if DAYS_HPCC
@@ -6085,6 +6119,11 @@ __device__ __forceinline__ bool sender_ticks(ulong kind) {
         return true;
     }
 #endif
+#if DAYS_FALCON
+    if (timer == FALCON_PACING_TIMER_PACKET) {
+        return true;
+    }
+#endif
     return timer == ROCE_PACING_TIMER_PACKET;
 }
 
@@ -7118,8 +7157,14 @@ __device__ __forceinline__ bool swift_stamp_tx_ready(
         stamped = true;
         return true;
     }
+#if DAYS_FALCON
+    if ((kind >= FALCON_ACK_PACKET && kind <= FALCON_NACK_PACKET) ||
+        kind == SWIFT_ACK_PACKET || kind == SWIFT_NACK_PACKET ||
+        kind == SWIFT_RESOURCE_NACK_PACKET) {
+#else
     if (kind == SWIFT_ACK_PACKET || kind == SWIFT_NACK_PACKET ||
         kind == SWIFT_RESOURCE_NACK_PACKET) {
+#endif
         ulong meta = selected[PK_META_2];
         if ((meta & SWIFT_META_RESERVED_MASK) != 0 || (meta & SWIFT_DEPARTED_BIT) != 0) {
             return false;
@@ -7711,6 +7756,14 @@ __device__ __noinline__ bool swift_drain_tick(
 }
 #endif
 
+#if DAYS_FALCON
+#define FALCON_STEP __device__ __noinline__
+#define FALCON_SOURCE(flow) SOURCE_FLOW_ROW(flow, params)
+#define FALCON_TARGET(flow) TARGET_FLOW_ROW(flow, params)
+#define FALCON_ENQUEUE(packet) \
+    source_queue_insert<true>(node, packet, error, queue_meta, queue_records)
+#endif
+#include "kernels/falcon_host.inc"
 // The network card of a host serves its waiting senders in turn (`scalar::card`). A sender builds a
 // frame only when the card is free and it is the sender's turn. `device_pfc::append_card` describes
 // the words of a card.
@@ -7943,6 +7996,11 @@ __device__ __forceinline__ bool sender_emit_timers(
         token[PK_KIND] = SWIFT_PACING_TIMER_PACKET;
     }
 #endif
+#if DAYS_FALCON
+    if (row[G_KIND] == GENERATOR_KIND_FALCON) {
+        token[PK_KIND] = FALCON_PACING_TIMER_PACKET;
+    }
+#endif
     if (emit_tick && !emit_child(
             node, event, node, PACING_TIMER, row[G_DEPARTURE], token, error, params, node_state,
             fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records,
@@ -7964,6 +8022,11 @@ __device__ __forceinline__ bool sender_turn(const ulong *row, ulong &turn) {
     }
 #if DAYS_SWIFT
     if (row[G_KIND] == GENERATOR_KIND_SWIFT) {
+        return checked_add(turn, row[G_RATE_INTERVAL], turn);
+    }
+#endif
+#if DAYS_FALCON
+    if (row[G_KIND] == GENERATOR_KIND_FALCON) {
         return checked_add(turn, row[G_RATE_INTERVAL], turn);
     }
 #endif
@@ -8013,6 +8076,15 @@ __device__ __forceinline__ bool sender_needs(
 #if DAYS_SWIFT
     if (row[G_KIND] == GENERATOR_KIND_SWIFT) {
         rests = row[G_ROCE_NEXT_PSN] >= row[G_RATE_TOTAL] || !swift_window_open(row);
+    } else
+#endif
+#if DAYS_FALCON
+    if (row[G_KIND] == GENERATOR_KIND_FALCON) {
+        if (!complete && row[G_FALCON_NEED] == FALCON_EXHAUSTED) {
+            row[G_STATUS] = 3;
+            return false;
+        }
+        rests = row[G_FALCON_NEED] == FALCON_RESTS;
     } else
 #endif
     {
@@ -8099,6 +8171,13 @@ __device__ __forceinline__ bool sender_next(
     ulong *tcp_state
 ) {
     ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
+#if DAYS_FALCON
+    if (row[G_KIND] == GENERATOR_KIND_FALCON && !falcon_before_card(
+            node, flow, event[E_TIME], row, emit_timeout, error, params, fel_meta, fel_records,
+            stream_state, tcp_state)) {
+        return false;
+    }
+#endif
 #if DAYS_SELECTIVE
     ulong tx = roce_selective_tx_offset(flow, params, tcp_state);
     uint tick = sender_settle(
@@ -8178,6 +8257,13 @@ __device__ __forceinline__ bool sender_frame(
         return false;
     }
     node_state[sourced] += 1;
+#if DAYS_FALCON
+    if (row[G_KIND] == GENERATOR_KIND_FALCON) {
+        emit_timeout = false;
+        return row[G_PACKETS] != NONE &&
+            falcon_frame(flow, now, payload, row, data, params, tcp_state);
+    }
+#endif
 #if DAYS_SELECTIVE
     ulong tx_offset = roce_selective_tx_offset(flow, params, tcp_state);
     if (tx_offset != NONE) {
@@ -8475,6 +8561,8 @@ __device__ __forceinline__ bool stage_release(
     }
 #if DAYS_HPCC
     if (kind == GENERATOR_KIND_ROCE || kind == GENERATOR_KIND_HPCC) {
+#elif DAYS_FALCON
+    if (kind == GENERATOR_KIND_ROCE || kind == GENERATOR_KIND_FALCON) {
 #else
     if (kind == GENERATOR_KIND_ROCE) {
 #endif
@@ -8632,6 +8720,9 @@ __device__ __forceinline__ bool stage_after_event(
 #if DAYS_SWIFT
             packet == SWIFT_DATA_PACKET ||
 #endif
+#if DAYS_FALCON
+            packet == FALCON_DATA_PACKET ||
+#endif
             packet == STAGE_NOTIFY_PACKET);
     bool local = (kind == REMOTE_ARRIVAL &&
             (packet == TCP_ACK_PACKET || packet == ROCE_ACK_PACKET ||
@@ -8648,6 +8739,9 @@ __device__ __forceinline__ bool stage_after_event(
 #if DAYS_SWIFT
                 || packet == SWIFT_ACK_PACKET || packet == SWIFT_NACK_PACKET
                 || packet == SWIFT_RESOURCE_NACK_PACKET
+#endif
+#if DAYS_FALCON
+                || (packet >= FALCON_ACK_PACKET && packet <= FALCON_NACK_PACKET)
 #endif
             )) ||
         (kind == PACING_TIMER && (packet == DATA_PACKET || packet == STAGE_NOTIFY_PACKET));
@@ -8670,6 +8764,9 @@ __device__ __forceinline__ bool stage_after_event(
             tcp_state + params[P_TCP_RECEIVER_OFFSET] + TARGET_FLOW_ROW(flow, params) * TCP_RECEIVER_WORDS;
 #if DAYS_SWIFT
         frontier = packet == TCP_DATA_PACKET ? receiver[3]
+#if DAYS_FALCON
+            : packet == FALCON_DATA_PACKET ? falcon_frontier(tcp_state + receiver[1])
+#endif
             : packet == SWIFT_DATA_PACKET ? tcp_state[receiver[1] + SW_EXPECTED]
             : tcp_state[receiver[1] + RR_EXPECTED];
 #else
@@ -8687,6 +8784,9 @@ __device__ __forceinline__ bool stage_after_event(
             : row[G_KIND] == GENERATOR_KIND_ROCE ? row[G_ROCE_SND_UNA] >= row[G_RATE_TOTAL]
 #if DAYS_SWIFT
             : row[G_KIND] == GENERATOR_KIND_SWIFT ? row[G_SWIFT_SND_UNA] >= row[G_SWIFT_TOTAL]
+#endif
+#if DAYS_FALCON
+            : row[G_KIND] == GENERATOR_KIND_FALCON ? row[G_ROCE_SND_UNA] >= row[G_RATE_TOTAL]
 #endif
             : row[G_KIND] == GENERATOR_KIND_CONSTANT && row[G_STATUS] == 2;
 #endif
@@ -8841,6 +8941,14 @@ __device__ __forceinline__ bool event_transition(
             return swift_drain_tick(
                 node, event, error, params, node_state, flows, fel_meta, fel_records,
                 remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+        }
+#endif
+#if DAYS_FALCON
+        if (MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == FALCON_ACK_TIMER_PACKET) {
+            return falcon_ack_tick(
+                node, event, flows, queue_meta, queue_records, summary, observation_meta,
+                observed, error, params, node_state, fel_meta, fel_records, remote_meta,
+                remote_staging, stream_state, stream_records, tcp_state);
         }
 #endif
         // The notification token identifies the sending stage's timer.
@@ -9415,6 +9523,13 @@ __device__ __forceinline__ bool event_transition(
             return false;
         }
 #endif
+#if DAYS_FALCON
+        if ((selected[PK_KIND] & PK_KIND_MASK) == FALCON_EACK_PACKET &&
+            !sack_forward(tcp_state, SACK_ROW(node), selected[PK_ID], target)) {
+            set_semantic_error(error, 96, node);
+            return false;
+        }
+#endif
 #if DAYS_HPCC
         if (MECHANISMS && !hpcc_int_dequeue(
                 role, node, egress, target, selected, queue_meta[node * QUEUE_META_WORDS + 4],
@@ -9727,6 +9842,13 @@ __device__ __forceinline__ bool event_transition(
         if (admission == 2) {
 #if DAYS_SACK
             if ((event[PK_KIND] & PK_KIND_MASK) == TCP_SACK_ACK_PACKET &&
+                !sack_forward(tcp_state, SACK_ROW(node), event[PK_ID], NONE)) {
+                set_semantic_error(error, 96, node);
+                return false;
+            }
+#endif
+#if DAYS_FALCON
+            if ((event[PK_KIND] & PK_KIND_MASK) == FALCON_EACK_PACKET &&
                 !sack_forward(tcp_state, SACK_ROW(node), event[PK_ID], NONE)) {
                 set_semantic_error(error, 96, node);
                 return false;
@@ -10157,6 +10279,15 @@ __device__ __forceinline__ bool event_transition(
         return swift_timeout(node, event, popped_timer_owner, error, params, generators, step);
     }
 #endif
+#if DAYS_FALCON
+    if (MECHANISMS && kind == RETRANSMISSION_TIMEOUT && role == HOST &&
+        event[PK_FLOW] < params[P_FLOW_COUNT] &&
+        generators[SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS + G_VALID] != 0 &&
+        generators[SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS + G_KIND] == GENERATOR_KIND_FALCON) {
+        return falcon_timeout(
+            node, event, popped_timer_owner, error, params, generators, tcp_state, step);
+    }
+#endif
 
     if (kind == RETRANSMISSION_TIMEOUT && role == HOST) {
         ulong flow = event[PK_FLOW];
@@ -10272,6 +10403,19 @@ __device__ __forceinline__ bool event_transition(
             return swift_feedback_arrival(
                 node, event, packet_kind, error, params, generators, flows, fel_meta, fel_records,
                 stream_state, summary, observation_meta, observed, arrivals, tcp_state, step);
+        }
+#endif
+#if DAYS_FALCON
+        if (MECHANISMS && packet_kind == FALCON_DATA_PACKET) {
+            return falcon_data_arrival(
+                node, event, flows, arrivals, queue_meta, queue_records, summary,
+                observation_meta, observed, error, params, node_state, fel_meta, fel_records,
+                remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+        }
+        if (MECHANISMS && packet_kind >= FALCON_ACK_PACKET && packet_kind <= FALCON_NACK_PACKET) {
+            return falcon_reply_arrival(
+                node, event, error, params, generators, flows, summary, observation_meta,
+                observed, arrivals, tcp_state, step);
         }
 #endif
         // The stage pass credits the chunk to inbound successors after this arrival.
@@ -10665,7 +10809,7 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
             if (params[P_STREAMS_ENABLED] == 0) {
                 remote_meta[node * META_WORDS + 3] = 0;
             }
-#if DAYS_SACK
+#if DAYS_SACK || DAYS_FALCON
             SACK_ROW(node)[7] = 0;
 #endif
 #if DAYS_HPCC
@@ -10932,7 +11076,7 @@ extern "C" __global__ void days_round_control(DAYS_BUFFERS) {
         // Only this merge cannot raise an LP error. The graph still orders it before
         // the next attempt and before the host reads the completed round count.
         control[C_MERGE] = 1;
-        if (!DAYS_HPCC && !DAYS_SACK && params[P_STREAMS_ENABLED] != 0 && params[P_FULL_OBSERVATIONS] == 0) {
+        if (!DAYS_HPCC && !DAYS_SACK && !DAYS_FALCON && params[P_STREAMS_ENABLED] != 0 && params[P_FULL_OBSERVATIONS] == 0) {
             control[C_CONTINUATION] = 0;
             control[C_ROUNDS] += 1;
         } else {

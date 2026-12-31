@@ -3,6 +3,7 @@ import Proof.Dispatch.HostTimeout
 import Proof.Dispatch.PairFrame
 import Proof.Dispatch.ControlFrame
 import Proof.Dispatch.TcpSend
+import Proof.Dispatch.Reaction
 
 /-! # The state of a host after its card took a sender
 
@@ -24,12 +25,19 @@ def asking (net : image.SimulationImage) (count : U64) (node : event.NodeId) (a 
     (full : Bool) : scalar.host.pair.Context :=
   { full, node, node_count := count, stop_time_ns := net.stop_time_ns, parent := a, flow, «class» := class' }
 
+/-- Only the sender and receiver rows are private to the host. -/
+def Shipment.visible (o : Shipment) : Shipment := { o with ends := withoutBitmaps o.ends }
+
+def Shipment.request (o : Shipment) (node : event.NodeId) (token : event.PayloadId) : Option scalar.SupersededTimer :=
+  o.superseded.map fun t => ⟨node, token, t⟩
+
 /-- The host after the step `o` of the sender at `place`, with the next origin sequence `cursor`, the queue `queue`, and
     `port` as the state of its link. -/
 def shipped (s : image.HostState) (place : Usize) (o : Shipment) (port : Option image.HostPfcState) (cursor : U64)
     (queue : alloc.collections.vec_deque.VecDeque event.PayloadId alloc.alloc.Global) : image.HostState :=
   { s with
     queue := queue, generators := s.generators.set place o.new.generator, pfc := port, roce_selective := o.new.selective
+    swift_receivers := o.ends
     next_origin_seq := cursor, next_payload_seq := o.next, sourced_packets := o.sourced }
 
 /-- **What the host does when its card takes the sender at `place`**, up to the service of the packet. -/
@@ -40,9 +48,9 @@ structure Placement (net : image.SimulationImage) (s : image.HostState) (node : 
   sender : s.generators.val[place.val]? = some g
   counted : ControlFrame.nodes net = some count
   owned : scalar.card.token g = ok (some token)
-  builds : ∃ full rows rows', scalar.host.pair.frame (asking net count node a g.flow class' full) g s.roce_selective
+  builds : ∃ full rows rows', scalar.host.pair.frame (asking net count node a g.flow class' full) g (s.roce_selective, s.swift_receivers)
     s.next_payload_seq s.sourced_packets link rows =
-      ok (.Ok o.frame, o.new.generator, o.new.selective, o.next, o.sourced, rows')
+      ok (.Ok o.frame, o.new.generator, (o.new.selective, o.ends), o.next, o.sourced, rows')
   sits : ∃ seated, scalar.host.reseat node s.pfc class' place true o.new.generator = ok (.Ok (), seated) ∧
     scalar.card.served seated place = ok port
   timers : scalar.qp.timers node a token o.new.tick o.new.deadline s.next_origin_seq before = ok (.Ok (), cursor, out)
@@ -77,7 +85,9 @@ theorem placement (whole : x.local_node = none) {rows rows' : scalar.host.RoceRo
     ∃ s link g count token o port cursor queue,
       Placement x.image s node.id a place (UScalar.cast .U8 class') before out link g count token o port cursor ∧ d = o.packet ∧
         queue.contents = o.packet.id :: s.queue.contents ∧ y.packets = x.packets ∧
-        Framed x y (UScalar.cast .Usize node.state_slot) s (shipped s place o port cursor queue) := by
+        y.superseded_timers.val = x.superseded_timers.val ++ (o.request node.id token).toList ∧
+        Framed x { y with superseded_timers := x.superseded_timers } (UScalar.cast .Usize node.state_slot) s
+          (shipped s place o port cursor queue) := by
   unfold scalar.host.pair.TransitionState.build_frame at run
   obtain ⟨full, _, run⟩ := bound run
   obtain ⟨r, look, run⟩ := bound run
@@ -105,13 +115,13 @@ theorem placement (whole : x.local_node = none) {rows rows' : scalar.host.RoceRo
   have waits := waits s g (by simpa using E.state) sender
   obtain ⟨token, owned⟩ := waits_token waits
   rw [owned, bind_ok] at run
-  obtain ⟨⟨r3, g1, sel, next, sourced, rows1⟩, built, run⟩ := bound run
+  obtain ⟨⟨r3, g1, ⟨sel, ends⟩, next, sourced, rows1⟩, built, run⟩ := bound run
   dsimp only [uncurry] at run
   cases r3 with
   | Err e => simp at run
   | Ok f =>
   simp only [bind_ok] at run
-  let o : Shipment := ⟨⟨g1, sel, f.tick_ns, f.timer_ns⟩, f.data, next, sourced⟩
+  let o : Shipment := ⟨⟨g1, sel, f.tick_ns, f.timer_ns⟩, f.data, next, sourced, ends, f.superseded_ns⟩
   have link' : linkOf x.image s.egress_link = some link := by
     unfold scalar.host.image_link at look
     obtain ⟨o, look, eq⟩ := bound look
@@ -131,16 +141,21 @@ theorem placement (whole : x.local_node = none) {rows rows' : scalar.host.RoceRo
       scalar.card.served seated place = ok port → ∀ {cursor out'} {queue : alloc.collections.vec_deque.VecDeque _ _},
       queue.contents = f.data.id :: s.queue.contents →
       scalar.qp.timers node.id a token f.tick_ns f.timer_ns s.next_origin_seq before = ok (.Ok (), cursor, out') →
-      ok ((core.result.Result.Ok f.data : core.result.Result _ scalar.ExecutionError), { x with hosts := back (some (shipped s place o port cursor queue, i)) }, rows1, out') =
+      ∀ {y1}, scalar.host.TransitionState.supersede { x with hosts := back (some (shipped s place o port cursor queue, i)) }
+        node.id token f.superseded_ns = ok y1 →
+      ok ((core.result.Result.Ok f.data : core.result.Result _ scalar.ExecutionError), y1, rows1, out') =
         ok (core.result.Result.Ok d, y, rows', out) →
       ∃ s link g count token o port cursor queue,
         Placement x.image s node.id a place (UScalar.cast .U8 class') before out link g count token o port cursor ∧ d = o.packet ∧
           queue.contents = o.packet.id :: s.queue.contents ∧ y.packets = x.packets ∧
-          Framed x y (UScalar.cast .Usize node.state_slot) s (shipped s place o port cursor queue) := by
-    intro seated port sits served cursor out' queue line timers run
+          y.superseded_timers.val = x.superseded_timers.val ++ (o.request node.id token).toList ∧
+        Framed x { y with superseded_timers := x.superseded_timers } (UScalar.cast .Usize node.state_slot) s
+          (shipped s place o port cursor queue) := by
+    intro seated port sits served cursor out' queue line timers y1 release run
+    obtain ⟨ts, rfl, released⟩ := superseded release
     cases same run
     exact ⟨s, link, g, _, token, o, port, cursor, _,
-      ⟨link', sender, count, owned, ⟨_, _, _, built⟩, ⟨_, sits, served⟩, timers⟩, rfl, line, rfl, borrowed enter _⟩
+      ⟨link', sender, count, owned, ⟨_, _, _, built⟩, ⟨_, sits, served⟩, timers⟩, rfl, line, rfl, released, borrowed enter _⟩
   obtain ⟨b, still, run⟩ := bound run
   cases b with
   | true =>
@@ -154,7 +169,8 @@ theorem placement (whole : x.local_node = none) {rows rows' : scalar.host.RoceRo
     | Ok _ =>
     dsimp only [uncurry] at run
     simp only [bind_ok] at run
-    exact finish (by unfold scalar.host.reseat; rw [still, bind_ok]; rfl) served (by rfl) timers run
+    obtain ⟨y1, release, run⟩ := bound run
+    exact finish (by unfold scalar.host.reseat; rw [still, bind_ok]; rfl) served (by rfl) timers release run
   | false =>
     simp only [Bool.false_eq_true, ite_false] at run
     obtain ⟨⟨r4, seated⟩, seat, run⟩ := bound run
@@ -172,11 +188,12 @@ theorem placement (whole : x.local_node = none) {rows rows' : scalar.host.RoceRo
     | Ok _ =>
     dsimp only [uncurry] at run
     simp only [bind_ok] at run
-    exact finish (by unfold scalar.host.reseat; rw [still, bind_ok]; exact seat) served (by rfl) timers run
+    obtain ⟨y1, release, run⟩ := bound run
+    exact finish (by unfold scalar.host.reseat; rw [still, bind_ok]; exact seat) served (by rfl) timers release run
 
 /-- **What `host_frame` does to the run**, from the state `x` in which the host is `s`, to `y`, in which it is `t`. -/
-structure FrameLeft (SPRAY : Bool) (x y : Rust) (slot : Usize) (s t : image.HostState) (packet : image.PacketDescriptor) (now : U64) :
-    Prop where
+structure FrameLeft (SPRAY : Bool) (x y : Rust) (slot : Usize) (s t : image.HostState) (packet : image.PacketDescriptor) (now : U64)
+    (req : Option scalar.SupersededTimer) : Prop where
   read : (states x.hosts)[slot.val]? = some s
   states : states y.hosts = (states x.hosts).set slot.val t
   indices : layout y.hosts = layout x.hosts
@@ -184,7 +201,7 @@ structure FrameLeft (SPRAY : Bool) (x y : Rust) (slot : Usize) (s t : image.Host
   switches : y.switch_states = x.switch_states
   bytes : y.switch_queue_bytes = x.switch_queue_bytes
   orders : y.switch_pfc_orders = x.switch_pfc_orders
-  timers : y.superseded_timers = x.superseded_timers
+  timers : y.superseded_timers.val = x.superseded_timers.val ++ req.toList
   whole : y.local_node = x.local_node
   net : y.image = x.image
   calm : Calm x y
@@ -204,7 +221,8 @@ theorem frame_left {SPRAY : Bool} (whole : x.local_node = none) (store : StorePr
     ∃ s link g count token o port cursor queue,
       Placement x.image s node.id a place (UScalar.cast .U8 class') before out link g count token o port cursor ∧
         queue.contents = o.packet.id :: s.queue.contents ∧
-        FrameLeft SPRAY x y (UScalar.cast .Usize node.state_slot) s (shipped s place o port cursor queue) o.packet a.key.time_ns := by
+        FrameLeft SPRAY x y (UScalar.cast .Usize node.state_slot) s (shipped s place o port cursor queue) o.packet a.key.time_ns
+          (o.request node.id token) := by
   unfold scalar.host.pair.TransitionState.host_frame at run
   obtain ⟨⟨r, x1, rows, out1⟩, build, run⟩ := bound run
   cases r with
@@ -212,7 +230,7 @@ theorem frame_left {SPRAY : Bool} (whole : x.local_node = none) (store : StorePr
   | Ok d =>
   dsimp only [uncurry] at run
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
-  obtain ⟨s, link, g, count, token, o, port, cursor, queue, P, rfl, line, kept, F⟩ := placement whole waits build
+  obtain ⟨s, link, g, count, token, o, port, cursor, queue, P, rfl, line, kept, released, F⟩ := placement whole waits build
   obtain ⟨x2, publish, run⟩ := bound run
   obtain ⟨transitions, rfl⟩ := published publish
   obtain ⟨⟨r, x3⟩, enter, run⟩ := bound run
@@ -231,7 +249,7 @@ theorem frame_left {SPRAY : Bool} (whole : x.local_node = none) (store : StorePr
   have before : packets x1 = packets x := by simp only [packets, kept]
   refine ⟨s, link, g, count, token, o, port, cursor, queue, P, line, {
     read := F.read, states := F.states, indices := F.indices, segments := F.segments, switches := F.switches, bytes := F.bytes
-    orders := F.orders, timers := F.timers, whole := F.whole, net := F.net, calm := ⟨F.calm.1, F.calm.2, F.calm.3⟩
+    orders := F.orders, timers := released, whole := F.whole, net := F.net, calm := ⟨F.calm.1, F.calm.2, F.calm.3⟩
     absent := before ▸ absent, store := store', enters := ?_, lengths := by rw [kept] at lengths; exact lengths, draws := ?_, wrote := ?_ }⟩
   · rw [← before]; exact enters
   · exact (draws.before (x := x) F.net F.choices).after rfl rfl

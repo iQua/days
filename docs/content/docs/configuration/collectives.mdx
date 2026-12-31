@@ -89,7 +89,7 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 | `rendezvous` | Optional [receiver clear-to-send](#receiver-clear-to-send) table for routed messages. |
 | `traffic` | A byte `size`, and a constant `pkt_size_dist`, which sets the segment size (MSS) of every TCP stage or the MTU of every RoCE stage. `arr_dist` must be present but does not affect TCP or RoCE stages. `initial_delay` sets when the first stages start if the collective has no `after`. Duration-terminated traffic is rejected. |
 | `traffic.tcp` | TCP only. `cc_algorithm = "TCPReno"`, `"TCPCubic"` or `"DCTCP"`, with the same limits as a TCP [flow](/docs/configuration/flows#tcp). Set `sack = true` to use [selective acknowledgements](/docs/configuration/flows#selective-acknowledgements) for every TCP stage. The default is `false`. |
-| `traffic.roce` and its controller table | Required for RoCE. Follow the [queue pair settings](/docs/configuration/flows#roce-queue-pairs) for DCQCN (default), HPCC, NSCC or `"none"`. Swift is unavailable. NSCC requires `traffic.nscc`, selective recovery and a positive timeout. Only Go-back-N accepts `retransmit_timeout_ns = 0` (see [RoCE stages](#roce-stages)). |
+| `traffic.roce` and its controller table | Required for RoCE. Follow the [queue pair settings](/docs/configuration/flows#roce-queue-pairs) for DCQCN (default), HPCC, NSCC, Falcon or `"none"`. Swift is unavailable. NSCC requires `traffic.nscc`, selective recovery and a positive timeout. Falcon requires `traffic.falcon` and a positive timeout. Only Go-back-N accepts `retransmit_timeout_ns = 0` (see [RoCE stages](#roce-stages)). |
 
 Lowering rejects `first_flow_id`, `routing`, a nonempty `graph` and a nonempty `paths`: flow identity comes from the collective stage key, and routes come from the topology. An empty `graph = []` or `paths = []` is accepted and has no effect.
 
@@ -564,7 +564,7 @@ Two limits of the zero-send case are recorded rather than fixed: in an all-to-al
 
 With `flow_type = "RoCE"`, each stage is a [RoCE queue pair](/docs/configuration/flows#roce-queue-pairs). Recovery defaults to Go-back-N. Set `recovery = "selective"` for [selective recovery](/docs/configuration/flows#selective-recovery). At a join, each inbound pair contributes the bytes its receiver has accepted in order, including when a GPU resumes a saved run with selective recovery.
 
-The default controller is Mellanox-form DCQCN. It reads the ECN echo on ACKs and NACKs. A stage with `congestion_control = "none"` runs at the host's link rate. A stage can also use [HPCC](/docs/configuration/flows#hpcc) with Go-back-N or [NSCC](/docs/configuration/flows#nscc) with selective recovery. An NSCC stage starts its controller when the stage is released, including when it waits for clear-to-send. Swift is unavailable for collective stages. The tests in `tests/hpcc_collectives.rs` cover rings, trees, recursive exchanges and broadcasts over HPCC, including runs with PFC, link credits or packet loss.
+The default controller is Mellanox-form DCQCN. It reads the ECN echo on ACKs and NACKs. A stage with `congestion_control = "none"` runs at the host's link rate. A stage can also use [HPCC](/docs/configuration/flows#hpcc) with Go-back-N or [NSCC](/docs/configuration/flows#nscc) with selective recovery. An NSCC stage starts its controller when the stage is released, including when it waits for clear-to-send. So does a [Falcon](/docs/configuration/flows#falcon) stage, which has its own recovery. Swift is unavailable for collective stages. The tests in `tests/hpcc_collectives.rs` cover rings, trees, recursive exchanges and broadcasts over HPCC, including runs with PFC, link credits or packet loss.
 
 The collective supplies its own traffic tables.
 
@@ -676,7 +676,7 @@ Four columns bind each row to the flows it names: `cause_kind` (`tcp`, `roce`, `
 
 ### Backends
 
-A collective over Swift queue pairs is refused on every backend. Metal and CUDA run collectives, compute stages, counted joins and stage notifies over TCP and RoCE byte-identically to Scalar: complete state and the full-observation measurement planes. They do not return the collective transition records, which are diagnostics; generate those on Scalar or CPU.
+A collective over Swift queue pairs is refused on every backend. Metal and CUDA run collectives, compute stages, counted joins and stage notifies over TCP and RoCE, including Falcon, byte-identically to Scalar: complete state and the full-observation measurement planes. They do not return the collective transition records, which are diagnostics; generate those on Scalar or CPU.
 
 ### Errors
 

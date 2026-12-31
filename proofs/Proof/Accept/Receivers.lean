@@ -1,6 +1,7 @@
 import Proof.Accept.Records
 import Proof.Accept.Readers
 import Proof.Accept.SenderRows
+import Proof.Dispatch.OnSpec.FalconEvent
 
 /-! # The receivers of a flow
 
@@ -56,6 +57,7 @@ def Speaks (g : image.FlowGeneratorState) : validate.senders.GeneratorTransport 
   | .Tcp => ∃ q, g.kind = .Tcp q
   | .Roce => (∃ q, g.kind = .Roce q) ∨ ∃ q, g.kind = .Hpcc q
   | .Swift => ∃ q, g.kind = .Swift q
+  | .Falcon => ∃ h, g.kind = .Falcon h
   | _ => False
 
 theorem Serves.kind {g : image.FlowGeneratorState} {table : validate.senders.GeneratorTransport} (serves : Serves g table) : Speaks g table := by
@@ -205,7 +207,8 @@ def Answers (im : Image) (j : Nat) (t : image.HostState) (g : image.FlowGenerato
 /-- **A receiver has a sender of its flow, and the reply that `packets::senders` counts with is no larger than its own.** -/
 theorem answered_of (lone : Start.Lone im) (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length)
     (dense : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i) (ids : (im.nodes.val.map (·.id.val)).Nodup)
-    (answered : Answered im) (hears : Hears im) (attended : Attended im) (recorded : Recorded im) (plain : Plain im) : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (receiversOf s) s.roce_selective,
+    (answered : Answered im) (hears : Hears im) (attended : Attended im) (recorded : Recorded im) (plain : Plain im)
+    (sources : OnSpec.FalconSources im) : ∀ s ∈ im.host_states.val, ∀ row ∈ Edges.replies (receiversOf s) s.roce_selective,
       ∃ t ∈ im.host_states.val, ∃ g ∈ t.generators.val, g.flow = row.1 ∧ ∀ f, HostArm.flowOf im g.flow = some f →
         ∃ bytes caused, validate.packets.reply (reads (replyBytes im)) g f () = ok (some (bytes, caused)) ∧ bytes.val ≤ row.2.val := by
   -- Each row of the three tables has a sender of the transport of its table.
@@ -303,7 +306,7 @@ theorem answered_of (lone : Start.Lone im) (hosts : Slots.Exact .Host im.nodes.v
     rcases kinds with ⟨q, kind⟩ | ⟨q, kind⟩ | ⟨q, kind⟩ <;> simp [kind, reads, bytes, lift]
   intro s ms row mr
   simp only [Edges.replies, HostArm.Receivers.fixed, List.flatten_cons, List.flatten_nil, List.append_nil, List.mem_append] at mr
-  rcases mr with (mr | mr | mr) | mr
+  rcases mr with (mr | mr | mr | mr) | mr
   · obtain ⟨r, mem, rfl⟩ := List.mem_map.mp mr
     obtain ⟨t, mt, g, mg, flow, serves, run⟩ := answered.tcp s ms r mem
     obtain ⟨q, kind⟩ := serves.kind
@@ -313,6 +316,20 @@ theorem answered_of (lone : Start.Lone im) (hosts : Slots.Exact .Host im.nodes.v
     exact this ▸ Nat.le_refl _
   · exact table s ms 0 _ rfl row mr
   · exact table s ms 2 _ rfl row mr
+  · obtain ⟨pair, mem, mr⟩ := List.mem_flatMap.mp mr
+    obtain ⟨t, mt, g, mg, flow, fal⟩ := sources s ms pair mem
+    have kind : ∃ h, g.kind = .Falcon h := by
+      cases own : g.kind <;> simp [HostArm.fixedOf, HostArm.Transport.isFalcon, own] at fal ⊢
+    obtain ⟨h, kind⟩ := kind
+    have check (f) : validate.packets.reply (reads (replyBytes im)) g f () =
+        ok (some (94#u64, decide (g.feedback.outstanding_bytes > 0#u64))) := by
+      simp only [validate.packets.reply, kind, validate.falcon.MIN_REPLY_BYTES, falcon.reply_bytes,
+        falcon.FALCON_ACK_BYTES, falcon.FALCON_LOWER_LAYER_BYTES, bind_ok]
+      obtain ⟨n, add, eq⟩ := Protocols.success (U64.add_spec (x := 32#u64) (y := 62#u64) (by scalar_tac))
+      have size : n = 94#u64 := UScalar.eq_of_val_eq (by simpa using eq)
+      simp only [add, bind_ok, size]
+    simp only [HostArm.falconReplies, List.mem_cons, List.not_mem_nil, or_false] at mr
+    rcases mr with rfl | rfl | rfl <;> exact ⟨t, mt, g, mg, flow, fun f _ => ⟨_, _, check f, by simp⟩⟩
   · exact table s ms 1 _ rfl row mr
 
 end DispatchProof.Accept

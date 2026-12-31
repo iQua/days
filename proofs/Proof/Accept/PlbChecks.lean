@@ -34,12 +34,14 @@ theorem back_key : plb.feedback_key compiled.seed generator.rng_state row.src_ho
   exact congrArg ok (UScalar.eq_of_val_eq (is.trans (by simp only [plb.DIR_FEEDBACK]; decide +kernel)))
 
 /-- **The validator accepts the row.** -/
-theorem labelled_row : validate.spray.labelled_row compiled.seed sprayPlan.fabric entry row sender generator.rng_state = ok true := by
+theorem labelled_row : validate.spray.labelled_row compiled.seed sprayPlan.fabric entry row (PlbRows.swiftBounds sender) generator.rng_state = ok true := by
   unfold validate.spray.labelled_row
   simp only [forward_key, back_key]
+  have bytes : core.num.U64.saturating_sub $total 0#u64 = $total := by
+    apply UScalar.eq_of_val_eq; rw [HpccProof.u64_saturating_sub_val]; simp
   have left : core.num.U64.saturating_sub $total 1#u64 = $last := by
     apply UScalar.eq_of_val_eq; rw [HpccProof.u64_saturating_sub_val]; simp
-  compute [sprayPlan, left, entry, row, sender, swiftOf, generator, hosts, compiled, core.result.Result.is_ok])
+  compute [PlbRows.swiftBounds, sprayPlan, bytes, left, entry, row, sender, swiftOf, generator, hosts, compiled, core.result.Result.is_ok])
 
 end DispatchProof.Accept
 
@@ -51,7 +53,7 @@ set_option maxHeartbeats 4000000
 plb_row (UScalar.ofNat 32000 (by decide)) (UScalar.ofNat 31999 (by decide))
 
 /-- **The validator accepts the row of `configs/roce/plb.toml`.** -/
-theorem row_accepted : validate.spray.labelled_row compiled.seed sprayPlan.fabric entry row sender generator.rng_state = ok true := labelled_row
+theorem row_accepted : validate.spray.labelled_row compiled.seed sprayPlan.fabric entry row (PlbRows.swiftBounds sender) generator.rng_state = ok true := labelled_row
 
 /-- So its parameters are valid, and its counters have room until the end of the flow. -/
 theorem row_holds : PlbRows.Row compiled.seed sprayPlan.fabric entry row sender generator.rng_state := PlbRows.labelled labelled_row

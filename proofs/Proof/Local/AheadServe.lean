@@ -157,12 +157,12 @@ variable {children : alloc.vec.Vec event.Event}
   unfold scalar.sack.TransitionState.put_sack scalar.sack.TransitionState.live_sack
   walk <;> (rename Full _ (portRecords _) => f; simp only [control] at f; first | exact f.sorted | exact (f.has _ _ (by assumption)).1 | exact (f.has _ _ (by assumption)).2)
 
-@[agree] theorem take_sack_follow {id} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
-    Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.sack.TransitionState.take_sack g n id) (scalar.sack.TransitionState.take_sack k n id) := by
+@[agree] theorem take_sack_follow {id bit} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
+    Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.sack.TransitionState.take_sack g n id bit) (scalar.sack.TransitionState.take_sack k n id bit) := by
   unfold scalar.sack.TransitionState.take_sack scalar.sack.TransitionState.live_sack
   walk <;> (rename Full _ (portRecords _) => f; simp only [control] at f; first | exact f.sorted | exact (f.has _ _ (by assumption)).1 | exact (f.has _ _ (by assumption)).2)
 
-@[agree] theorem forward_sack_follow {target : core.result.Result event.NodeId scalar.ExecutionError} {p : event.PayloadId} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
+@[agree] theorem forward_sack_follow {target : core.result.Result event.NodeId scalar.ExecutionError} {p : Packet} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) :
     Follow (Steps fun a b x y => a = b ∧ Beside W net x y) (scalar.sack.TransitionState.forward_sack g n target p) (scalar.sack.TransitionState.forward_sack k n target p) := by
   unfold scalar.sack.TransitionState.forward_sack
   walk
@@ -207,7 +207,7 @@ variable {children : alloc.vec.Vec event.Event}
   unfold switchOf closes
   have stays : Mails net W W fresh.val := .none
   have empty (c) : Announced (some fresh) c := .fresh
-  cases TRIM <;> simp only [kind_sort, bind_ok, if_true, Bool.false_eq_true, if_false] <;> walk <;> first
+  cases TRIM <;> simp only [HostArm.SackTable.carries_eq, bind_ok, if_true, Bool.false_eq_true, if_false] <;> walk <;> first
     | exact own _
     | exact (congrArg _ (congrArg UScalar.val ‹_ = _›)).trans (‹Clear _ _› _ rfl)
     | exact ‹Clear _ _› _ rfl

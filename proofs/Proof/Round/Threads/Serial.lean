@@ -19,7 +19,8 @@ variable {HeapT M A Y T U : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.im
 theorem Shipped.threads
     (E : Shipped r t SWIFT) (clear : Clear r.HPCC a) (full : ∀ t ∈ r.d.cut, r.image.stopTimeNs < t) (pinned : Pinned r pin)
     {delay : Option U64} {stop : U128} (least : delay.map (·.val) = minimumChannelDelay r.image) (ends : stop.val = r.image.stopTimeNs + 1)
-    (P : Point r last final a before log) (W : Whole r.c.marks (Left r) pin o a before.pending [] x) (form : ∀ n ∈ a.image.nodes.val, Formed SWIFT n (x n).state)
+    (P : Point r last final a before log) (prior : Prior r (Start.ranBodies SWIFT r) before)
+    (W : Whole r.c.marks (Left r) pin o a before.pending [] x) (form : ∀ n ∈ a.image.nodes.val, Formed SWIFT n (x n).state)
     {L : cpu.rounds.WorkerLinks T} {out : T → List (Usize × cpu.rounds.Batch)} {said : T → List cpu.rounds.RoundReply} {heard : T → List cpu.rounds.Inbound}
     {C : cpu.rounds.CoordinatorLinks U (cpu.CpuLp HeapT M)} {told : U → List (Usize × cpu.rounds.Command)} {took : U → List (cpu.rounds.Reply (cpu.CpuLp HeapT M))}
     {n : Usize} {lps : Fin n.val → alloc.vec.Vec (cpu.CpuLp HeapT M)} {h : Fin n.val → Worker.History HeapT M} {k : Coordinator.History HeapT M}
@@ -38,7 +39,7 @@ theorem Shipped.threads
     rw [W.events n mem] at inside
     simpa using ((List.mem_filter.mp inside).2 : decide _ = true) |> of_decide_eq_true |>.1⟩
   obtain ⟨z, rounds, holds, lps⟩ := ThreadCode.threads (c := r.c) (p := p) (HPCC := r.HPCC) (S := r.SPRAY) L out said heard C told took pushes hears leads fits placed split suited runs leading delivered
-  obtain ⟨after, point, whole⟩ := E.multicore clear full pinned least ends rounds P W form pairs
+  obtain ⟨after, point, whole⟩ := E.multicore clear full pinned least ends rounds P prior W form pairs
   exact ⟨after, z, point, whole, holds, lps⟩
 
 end RoundProof

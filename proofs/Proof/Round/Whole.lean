@@ -217,14 +217,14 @@ inductive Hands (kept : Option event.PayloadId) : State → List Raw → List Ma
       (choice : if S then Listed l → c = picked l.spray b.payload.val else c = none)
       (rest : Hands kept { l with packets := ps } bs fs l') : Hands kept l (b :: bs) (⟨b, d, c, r, o⟩ :: fs) l'
 
-/-- **The SACK blocks of the messages leave the table of LP `n`**, one after the other. Only an ACK with blocks has them. The engine takes them
+/-- **The TCP SACK blocks and Falcon bitmaps of the messages leave the table of LP `n`**, one after the other. Only an ACK with blocks has them. The engine takes them
     with the packet. `Hands` changes the packets and this step the port of the LP, so both can be told apart. The serial engine moved the
     blocks to the next LP within the call. -/
 inductive Takes (n : Node) : State → List Mail → State → Prop
   | nil (l) : Takes n l [] l
   | keep {l f fs l'} (other : HostArm.SackTable.carries f.packet.kind = false) (bare : f.option = none) (rest : Takes n l fs l') : Takes n l (f :: fs) l'
   | take {l f fs o l₁ l'} (is : HostArm.SackTable.carries f.packet.kind = true) (own : f.option = some o)
-      (run : scalar.sack.TransitionState.take_sack l n f.event.payload = ok (.Ok o, l₁)) (rest : Takes n l₁ fs l') : Takes n l (f :: fs) l'
+      (run : scalar.sack.TransitionState.take_sack l n f.event.payload (HostArm.SackTable.bitmap f.packet.kind) = ok (.Ok o, l₁)) (rest : Takes n l₁ fs l') : Takes n l (f :: fs) l'
 
 /-- **A worker handles event `a` for LP `n`.** `W` is its flag for Swift. It calls the handler of the node `k` that it looks up in the image, puts
     the packet of the event back if it is pinned, removes the replaced timers, and then the children: those for `n` go into its own list, the
@@ -260,6 +260,7 @@ def Mail.blocks (f : Mail) : Option (event.PayloadId × image.SackReply) := f.op
 /-- The path choice `c` enters the table of a worker. -/
 def Picks (l l' : State) (c : scalar.SprayPacketEntry) : Prop := ∃ sp, l' = { l with spray := sp } ∧ sp.isSome = l.spray.isSome ∧
   (∀ f, flowed sp f = flowed l.spray f) ∧ (Listed l → (∀ r, sp = some r → StoreProof.StoreInv choiceOf r.packets) ∧
+    (∀ p, Archived sp p → Archived l.spray p) ∧
     ∀ q, picked sp q = if q = c.payload.val ∧ l.spray.isSome then some c else picked l.spray q)
 
 /-- These path choices enter, one after the other. -/
@@ -319,18 +320,18 @@ theorem Takes.plain {n : Node} {fs : List Mail} {l l' : State} (T : Takes n l fs
   | take is => rw [none' _ List.mem_cons_self] at is; cases is
 
 /-- If the worker cannot take a row of LP `n`, no message has blocks. -/
-theorem Takes.lacking {n : Node} {fs : List Mail} {l l' : State} (T : Takes n l fs l') (none' : ∀ q row l₁, scalar.sack.TransitionState.take_sack l n q ≠ ok (.Ok row, l₁)) :
+theorem Takes.lacking {n : Node} {fs : List Mail} {l l' : State} (T : Takes n l fs l') (none' : ∀ q bit row l₁, scalar.sack.TransitionState.take_sack l n q bit ≠ ok (.Ok row, l₁)) :
     l' = l ∧ ∀ f ∈ fs, f.option = none := by
   induction T with
   | nil => exact ⟨rfl, fun _ mem => absurd mem List.not_mem_nil⟩
   | keep _ bare _ ih =>
     obtain ⟨eq, rest⟩ := ih none'
     exact ⟨eq, fun f mem => by cases mem with | head => exact bare | tail _ mem => exact rest f mem⟩
-  | take _ _ run => exact absurd run (none' _ _ _)
+  | take _ _ run => exact absurd run (none' _ _ _ _)
 
 end
 
 /-- The timer packet of a queue pair: RoCE, Swift or HPCC. -/
-def Paces (k : image.PacketKind) : Prop := k = .RocePacingTimer ∨ k = .SwiftPacingTimer ∨ k = .HpccPacingTimer
+def Paces (k : image.PacketKind) : Prop := k = .RocePacingTimer ∨ k = .SwiftPacingTimer ∨ k = .HpccPacingTimer ∨ k = .FalconPacingTimer
 
 end RoundProof

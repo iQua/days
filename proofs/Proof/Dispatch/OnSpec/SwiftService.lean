@@ -18,7 +18,7 @@ def stampedBy {H : Type} (old : H) : Except SwiftSpec.Refusal H → H
   | .ok new => new
   | .error _ => old
 
-/-- **The packet `d'` is `d` with the departure time of the specification.** Only the header of a Swift packet changes. For
+/-- **The packet `d'` is `d` with the departure time of the specification.** Only Swift data or the reply of Swift or Falcon changes. For
     an answer this holds if the reserved bits of the header are zero, as the receiver makes them. -/
 def Stamps (now : U64) (d d' : image.PacketDescriptor) : Prop :=
   d'.id = d.id ∧ d'.flow = d.flow ∧ d'.size_bytes = d.size_bytes ∧ d'.ecn_marked = d.ecn_marked ∧
@@ -26,7 +26,8 @@ def Stamps (now : U64) (d d' : image.PacketDescriptor) : Prop :=
       dataHeaderOf h' = stampedBy (dataHeaderOf h) (SwiftSpec.stampDataDeparture (dataHeaderOf h) now.val)) ∧
     (∀ said h, Into.SwiftSays d.kind said h → ∃ h', Into.SwiftSays d'.kind said h' ∧ (ackMetaValidNat h.meta.val = true →
       ackMetaValidNat h'.meta.val = true ∧ feedbackHeaderOf said h' = stampedBy (feedbackHeaderOf said h) (SwiftSpec.stampFeedbackDeparture (feedbackHeaderOf said h) now.val))) ∧
-    ((∀ h, d.kind ≠ .SwiftData h) → (∀ said h, ¬Into.SwiftSays d.kind said h) → d' = d)
+    (∀ said h, Into.FalconSays d.kind said h → d'.kind = departedAt now d.kind) ∧
+    ((∀ h, d.kind ≠ .SwiftData h) → (∀ said h, ¬Into.SwiftSays d.kind said h) → (∀ said h, ¬Into.FalconSays d.kind said h) → d' = d)
 
 /-- The stamp of an answer. -/
 private theorem feedback_stamp (said : swift.SwiftFeedbackKind) {h : image.SwiftAckHeader} {now : U64} :
@@ -47,7 +48,7 @@ private theorem feedback_stamp (said : swift.SwiftFeedbackKind) {h : image.Swift
 /-- The stamp of the engine is the one of the specification. -/
 theorem stamps (now : U64) (d : image.PacketDescriptor) : Stamps now d (HostArm.stamped now d) := by
   obtain ⟨id, flow, size, ecn, kind⟩ := d
-  refine ⟨rfl, rfl, rfl, rfl, ?_, ?_, ?_⟩
+  refine ⟨rfl, rfl, rfl, rfl, ?_, ?_, fun _ _ _ => rfl, ?_⟩
   · rintro h rfl
     have shared : RustSwift.swift.stamp_data_departure = swift.stamp_data_departure := by with_unfolding_all rfl
     obtain ⟨r, run, spec⟩ := SwiftProof.stamp_data_departure_refines h now
@@ -66,9 +67,12 @@ theorem stamps (now : U64) (d : image.PacketDescriptor) : Stamps now d (HostArm.
          simp only [HostArm.stamped, departedAt]
          rw [← run]
          split <;> simp_all [Into.SwiftSays])
-  · intro noData noAnswer
+  · intro noData noAnswer noFalcon
     cases kind with
     | SwiftData h => exact absurd rfl (noData h)
+    | FalconAck h => exact absurd rfl (noFalcon .Ack h)
+    | FalconExtendedAck h => exact absurd rfl (noFalcon .ExtendedAck h)
+    | FalconNack h => exact absurd rfl (noFalcon .Nack h)
     | SwiftAck h => exact absurd rfl (noAnswer .Ack h)
     | SwiftNack h => exact absurd rfl (noAnswer .Nack h)
     | SwiftResourceNack h => exact absurd rfl (noAnswer .ResourceNack h)

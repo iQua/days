@@ -23,11 +23,13 @@ def QueuePair (g : image.FlowGeneratorState) : Prop :=
   (∃ r, g.kind = .Roce r) ∨ (∃ q, g.kind = .Hpcc q) ∨ ∃ q, g.kind = .Swift q
 
 /-- The other senders have no place at the card. -/
-theorem QueuePair.of_waits {g : image.FlowGeneratorState} {b : Bool} (waits : scalar.card.waits g = ok b) (on : b = true) : QueuePair g := by
+theorem QueuePair.of_waits {g : image.FlowGeneratorState} {b : Bool} (waits : scalar.card.waits g = ok b) (on : b = true)
+    (ordinary : ∀ h, g.kind ≠ .Falcon h) : QueuePair g := by
   subst on
   unfold scalar.card.waits at waits
   unfold QueuePair
   cases kind : g.kind <;> simp [kind] at waits ⊢
+  exact absurd kind (ordinary _)
 
 /-- **A queue pair between two of its steps**, by its transport. A pair of RoCE uses selective recovery if its host has a
     selective record for its flow. What the host keeps of the last telemetry of an HPCC flow is no part of this

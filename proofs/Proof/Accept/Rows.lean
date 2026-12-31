@@ -62,11 +62,10 @@ theorem Ticked.claims (t : Ticked im) : Claims im := by
   unfold validate.senders.tick at run
   cases k : q.kind <;> cases mark : q.ecn_marked <;> simp_all [kindOf, image.PacketKind.is_timer_token]
 
-/-- **A pending pacing timer fires at the host that owns it**: the drain timer of a Swift receiver at the target of its flow, each other one at the
-source. -/
+/-- **A pending pacing timer fires at the host that owns it**: Swift drain and Falcon ACK timers at the target, sender timers at the source. -/
 theorem Ticked.owner (t : Ticked im) (unique : (im.initial_packets.val.map (·.id.val)).Nodup) :
     ∀ e ∈ im.initial_events.val, e.kind = .PacingTimer → ∀ q ∈ im.initial_packets.val, q.id = e.payload →
-      ∃ f ∈ im.flows.val, f.id = q.flow ∧ e.target = match q.kind with | .SwiftDrainTimer => f.target | _ => f.source := by
+      ∃ f ∈ im.flows.val, f.id = q.flow ∧ e.target = match q.kind with | .SwiftDrainTimer | .FalconAckTimer => f.target | _ => f.source := by
   intro e mem kind d md id
   obtain ⟨q, mq, same', _, f, mf, flow, run⟩ := t e mem kind
   obtain rfl := List.inj_on_of_nodup_map unique md mq (by rw [id, same'])

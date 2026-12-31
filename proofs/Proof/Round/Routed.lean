@@ -6,7 +6,7 @@ import Proof.Dispatch.SprayPaths
 In a run with spraying some flows may have a static route: queue pairs with go-back-N beside flows with a PLB label. The handlers of go-back-N end a packet
 without its choice, so a packet of such a pair may have none. `Routed` says this of a state of the serial run: a packet with a choice belongs to a flow
 that has more than one path. It holds at the start, because the validator lists a choice only for a packet that needs one, and each call keeps it
-(`routed_kept`): a call draws a choice for a packet that it injects, if its flow has paths, or copies the choice of the packet of its event to the reply. -/
+(`routed_kept`): a call draws a choice for a packet that it injects, if its flow has paths, or copies a choice to the reply from the event or from the Falcon receiver. -/
 
 namespace RoundProof
 
@@ -79,10 +79,40 @@ theorem observed_flow {S : StateFamily} {image : SimulationImage S} {e : Event} 
       · split <;> rfl
     · rw [← at'.1, named]
 
+/-- Even when a duplicate starts a delayed ACK after completion, the
+    receiver can echo its saved label only on a flow with paths. -/
+private theorem label_routed {flow} (woven : ∀ plan, net.spray = some plan → Woven net plan)
+    (image : x.image = net) (label : x.has_label flow = ok true) : ¬Unsteered net flow := by
+  intro un
+  unfold scalar.TransitionState.has_label at label
+  rw [image] at label
+  cases is : net.spray with
+  | none => rw [is] at label; cases same label
+  | some plan =>
+  rw [is] at label
+  simp only [alloc.vec.Vec.deref, lift, core.slice.Slice.get, bind_ok] at label
+  cases at' : plan.flows.val[(UScalar.cast .Usize flow).val]? with
+  | none => simp at at'; simp [at'] at label
+  | some f =>
+  have checked := woven plan is
+  obtain ⟨_, _, flows⟩ := checked.flows
+  obtain ⟨_, _, run⟩ := flows f (List.mem_of_getElem? at')
+  have plain : f.plb = none := by
+    rcases SprayProof.validate_flow_spray_state_sound _ _ _ _ _ _ checked.joined.wired.params_match run with
+      ⟨_, no, _⟩ | ⟨_, ok⟩
+    · exact no
+    split at ok
+    · exact ok.2.2.2
+    · have routed := ok.1
+      rw [HostArm.routed_read, un plan f is at'] at routed
+      cases same routed
+  simp at at'
+  simp [at', plain] at label
+
 /-- **Each call keeps it.** -/
 theorem routed_kept (listed : HostArm.Listed r.image r.values.identity) (still : HostArm.Still r.net x) (still' : HostArm.Still r.net y)
     (known : ∀ p t, r.facts.identity x p = some t → r.values.identity p = some t)
-    (charted : ∀ plan, r.net.spray = some plan → Charted plan) {e : Event} {seen : List PacketDescriptor} (observed : ∀ d ∈ seen, ObservationAt r.image e d)
+    (woven : ∀ plan, r.net.spray = some plan → Woven r.net plan) {e : Event} {seen : List PacketDescriptor} (observed : ∀ d ∈ seen, ObservationAt r.image e d)
     (drew : SwitchArm.Drew x y e seen) (routed : Routed r x) : Routed r y := by
   intro p now flow named un
   have on : x.spray.isSome = true := by
@@ -91,14 +121,17 @@ theorem routed_kept (listed : HostArm.Listed r.image r.values.identity) (still :
     | none => exact absurd (by unfold drawnFor; rw [has]; rfl) now
     | some _ => rfl
   obtain ⟨w, ds, undrawn', choosing, noted, fresh, distinct, each, all⟩ := drew on still.choosing
-  rcases drawn_routed charted (still.sprays ▸ on) (undrawn'.1.trans still.image) choosing fresh distinct each p now with had | ⟨d, mem, rfl, paths⟩
-  · rcases noted p had with had | ⟨q, inside, id, _, own, eq, had, s, here, same'⟩
+  rcases drawn_routed (fun plan is => (woven plan is).charted) (still.sprays ▸ on) (undrawn'.1.trans still.image) choosing fresh distinct each p now with had | ⟨d, mem, rfl, paths⟩
+  · rcases noted p had with had | ⟨q, inside, id, _, own, eq, reply, replyEq, s, here, same', had⟩
     · exact routed p had flow named un
-    · have flows : flow.val = s.descriptor.flow.val := by rw [← named, ← id, observed_flow (observed q inside), same']
-      refine routed own had flow ?_ un
-      rw [eq, listed.packet (known e.payload ((SwitchArm.factsOf s.descriptor).original r.net) (by change (packets x e.payload).map _ = _; rw [here]; rfl)),
-        SwitchArm.Facts.original_flow, flows]
-      rfl
+    · have flows : flow.val = s.descriptor.flow.val := by rw [← named, ← id, observed_flow (observed q inside), replyEq]; exact congrArg UScalar.val same'
+      rcases had with old | saved
+      · refine routed own old flow ?_ un
+        rw [eq, listed.packet (known e.payload ((SwitchArm.factsOf s.descriptor).original r.net) (by change (packets x e.payload).map _ = _; rw [← eq, here]; rfl)),
+          SwitchArm.Facts.original_flow, flows]
+        rfl
+      · have sameFlow := same'.trans (UScalar.eq_of_val_eq flows.symm)
+        exact label_routed woven still.image saved.2.2 (sameFlow.symm ▸ un)
   · have inside : Trace.descriptor HostArm.kindOf d ∈ seen := List.mem_of_mem_filter (all ▸ List.mem_map_of_mem mem)
     have flows := observed_flow (observed _ inside)
     refine paths ?_

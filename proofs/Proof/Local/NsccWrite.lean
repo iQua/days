@@ -33,10 +33,11 @@ theorem nscc_near {a b : Packet} (h : Near a b) : Near (nsccWrite true now a) (n
   obtain ⟨e, rfl, i⟩ := h; exact ⟨e, rfl, i⟩
 
 theorem nscc_sprays {net : image.SimulationImage} {d : Packet} :
-    HostArm.sprays net (nsccWrite true now d) = HostArm.sprays net d := by
-  unfold HostArm.sprays
+    HostArm.sprays net (nsccWrite true now d) = HostArm.sprays net d ∧
+    SwitchArm.ordinaryReply net (nsccWrite true now d) = SwitchArm.ordinaryReply net d := by
+  unfold HostArm.sprays SwitchArm.ordinaryReply
   have h := HostArm.nscc_alike true now d
-  rw [h.choice, h.flow]
+  rw [h.choice, h.flow, h.falcon, h.forward]; exact ⟨rfl, rfl⟩
 
 theorem nscc_uncut {s : U32} {d : Packet} :
     uncut s (nsccWrite true now d) = nsccWrite true now (uncut s d) := by

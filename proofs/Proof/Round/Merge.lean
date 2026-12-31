@@ -45,17 +45,17 @@ theorem picked_key {sp : Sprayer} (inv : ∀ r, sp = some r → StoreProof.Store
 /-- What the choices leave. -/
 theorem Chosen.view {cs : List scalar.SprayPacketEntry} {l l' : State} (C : Chosen cs l l') (once : (cs.map (·.payload.val)).Nodup) (on : cs ≠ [] → l.spray.isSome)
     (listed : Listed l) : l' = { l with spray := l'.spray } ∧ l'.spray.isSome = l.spray.isSome ∧ Listed l' ∧
-      (∀ f, flowed l'.spray f = flowed l.spray f) ∧ (∀ c ∈ cs, picked l'.spray c.payload.val = some c) ∧
+      (∀ f, flowed l'.spray f = flowed l.spray f) ∧ (∀ p, Archived l'.spray p → Archived l.spray p) ∧ (∀ c ∈ cs, picked l'.spray c.payload.val = some c) ∧
       ∀ q, q ∉ cs.map (·.payload.val) → picked l'.spray q = picked l.spray q := by
   induction C with
-  | nil l => exact ⟨rfl, rfl, listed, fun _ => rfl, nofun, fun _ _ => rfl⟩
+  | nil l => exact ⟨rfl, rfl, listed, fun _ => rfl, fun _ => id, nofun, fun _ _ => rfl⟩
   | @cons c cs l l₁ l' one more ih =>
     obtain ⟨sp, rfl, some', flows, does⟩ := one
-    obtain ⟨inv, now⟩ := does listed
+    obtain ⟨inv, log, now⟩ := does listed
     rw [List.map_cons, List.nodup_cons] at once
     have on' := on (List.cons_ne_nil _ _)
-    obtain ⟨frame, some₂, inv₂, flows₂, new, old⟩ := ih once.2 (fun _ => some'.trans on') inv
-    refine ⟨by rw [frame], some₂.trans some', inv₂, fun f => (flows₂ f).trans (flows f), fun d mem => ?_, fun q out => ?_⟩
+    obtain ⟨frame, some₂, inv₂, flows₂, log₂, new, old⟩ := ih once.2 (fun _ => some'.trans on') inv
+    refine ⟨by rw [frame], some₂.trans some', inv₂, fun f => (flows₂ f).trans (flows f), fun p hit => log p (log₂ p hit), fun d mem => ?_, fun q out => ?_⟩
     · rcases List.mem_cons.mp mem with rfl | mem
       · rw [old _ once.1]; exact (now _).trans (ite_eq_left ⟨rfl, on'⟩)
       · exact new d mem
@@ -133,7 +133,7 @@ theorem Whole.merge {y : Seat} (W : Whole m left pin o g es (fs ++ rest) x) (S :
         | none => rw [List.filterMap_cons_none h]; exact ih.cons _
         | some c => rw [List.filterMap_cons_some h, List.map_cons, List.map_cons, (choice f List.mem_cons_self c h).1]; exact ih.cons_cons _
     exact sub.nodup single
-  obtain ⟨frame, some', inv, flows, new, old⟩ := chosen.view singles (fun some' => by
+  obtain ⟨frame, some', inv, flows, log, new, old⟩ := chosen.view singles (fun some' => by
     obtain ⟨c, mem⟩ := List.exists_mem_of_ne_nil _ some'
     obtain ⟨f, mem, eq⟩ := (listed c).mp mem
     rw [P.sprays.both]; exact (choice f mem c eq).2) P.sprays.lstore
@@ -166,7 +166,8 @@ theorem Whole.merge {y : Seat} (W : Whole m left pin o g es (fs ++ rest) x) (S :
     · subst eq; rw [Function.update_self]
       rw [full]
       refine { P with
-        sprays := ⟨some'.trans P.sprays.both, P.sprays.store, inv, P.sprays.lack, fun q => ?_, fun f h => (flows f).trans (P.sprays.flows f h)⟩
+        sprays := ⟨some'.trans P.sprays.both, P.sprays.store, inv, P.sprays.lack, fun q => ?_, fun f h => (flows f).trans (P.sprays.flows f h),
+          fun q hit => P.sprays.archive q (log q hit)⟩
         lstore := inv₂
         bare := fun q => (lengths q).trans ((congrArg (saved · q) (show l.packets = (x k).state.packets by rw [frame])).trans (P.bare q))
         held := fun q => ⟨fun z h => ?_, fun w => ?_⟩

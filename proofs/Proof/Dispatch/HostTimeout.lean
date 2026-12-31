@@ -34,11 +34,11 @@ abbrev Qp := image.SimulationImage → event.FlowId → Option roce_selective.Ho
 /-- **What the host does after the pair's own step**: the pair waits at the card if it has a packet to send now, and
     waits there no longer if it has none. -/
 def Placed (kept : Kept) (flow : event.FlowId) (position : Usize) (g : image.FlowGeneratorState) (a : Raw) (new : Renewal)
-    (after : Kept) : Prop :=
+    (after : Kept) (ends : Option image.SwiftHostReceivers := kept.state.swift_receivers) : Prop :=
   ∃ class' waited pfc, scalar.image_flow_priority kept.net flow = ok (.Ok class') ∧ scalar.card.waits g = ok waited ∧
     scalar.host.reseat a.target kept.state.pfc class' position waited new.generator = ok (.Ok (), pfc) ∧
     after = { kept with state := { kept.state with
-      generators := kept.state.generators.set position new.generator, pfc := pfc, roce_selective := new.selective } }
+      generators := kept.state.generators.set position new.generator, pfc := pfc, roce_selective := new.selective, swift_receivers := ends } }
 
 /-- **The step of a queue pair's timer.** `flowOf` is the image's flow of the token. The flow's first pair on this host
     takes the step. Then the host asks the card, which may send the host a token. A stale timeout does nothing. -/
@@ -71,8 +71,9 @@ theorem Renews.wakes {image : SimulationImage (family (Role Kept))} {net : RustT
   exact Option.mem_toList.mp named
 
 theorem Placed.once {kept : Kept} {flow : event.FlowId} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
-    {new : Renewal} {after after' : Kept} (one : Placed kept flow position g a new after)
-    (two : Placed kept flow position g a new after') : after = after' := by
+    {new : Renewal} {after after' : Kept} {ends : Option image.SwiftHostReceivers}
+    (one : Placed kept flow position g a new after ends)
+    (two : Placed kept flow position g a new after' ends) : after = after' := by
   obtain ⟨_, _, _, prio, was, run, rfl⟩ := one
   obtain ⟨_, _, _, prio', was', run', rfl⟩ := two
   cases same (prio.symm.trans prio')
@@ -176,25 +177,26 @@ private theorem Lent.steps (L : Lent x slot flow position s i g back) (real : Re
     {sel : Option roce_selective.HostSelectiveRoceState} {tick deadline : Option U64}
     {cursor : U64} {transitions : alloc.vec.Vec mechanism_trace.MechanismTransitionRecord}
     (kept : g'.flow = g.flow) (records : recordsOf pfc = recordsOf s.pfc)
+    {ends : Option image.SwiftHostReceivers} (bits : bitmapsOf ends = bitmapsOf s.swift_receivers)
     (sent : scalar.qp.timers a.target a a.payload tick deadline s.next_origin_seq blank =
       ok (.Ok (), cursor, out))
     (eq : y = { back (.Ok (some (position, { SourceTick.view s g x.packets with
-        generator := g', pfc := pfc, selective := sel
+        generator := g', pfc := pfc, selective := sel, swift_receivers := ends
         port := { (SourceTick.view s g x.packets).port with next_origin_seq := cursor } }))) with
       mechanism_transitions := transitions }) :
     (states y.hosts)[slot]? = some { s with
-        generators := s.generators.set position g', pfc := pfc, roce_selective := sel, next_origin_seq := cursor } ∧
+        generators := s.generators.set position g', pfc := pfc, roce_selective := sel, swift_receivers := ends, next_origin_seq := cursor } ∧
     ∃ N, Rung sentBits x y slot a (lender sentBits x slot s) N (Alarm.timers tick deadline) none s.next_origin_seq blank out ∧
       N.rest = { (lender sentBits x slot s).rest with state := { erase s with
-        generators := s.generators.set position g', pfc := unrecorded pfc, roce_selective := sel } } := by
+        generators := s.generators.set position g', pfc := unrecorded pfc, roce_selective := sel, swift_receivers := withoutBitmaps ends } } := by
   obtain ⟨rows, S⟩ := timed sent
   obtain ⟨hs, put, index, state⟩ := L.back { SourceTick.view s g x.packets with
-    generator := g', pfc := pfc, selective := sel
+    generator := g', pfc := pfc, selective := sel, swift_receivers := ends
     port := { (SourceTick.view s g x.packets).port with next_origin_seq := cursor } }
   let s' : image.HostState := { s with
-    generators := s.generators.set position g', pfc := pfc, roce_selective := sel, next_origin_seq := cursor }
+    generators := s.generators.set position g', pfc := pfc, roce_selective := sel, swift_receivers := ends, next_origin_seq := cursor }
   have made : written s position { SourceTick.view s g x.packets with
-      generator := g', pfc := pfc, selective := sel
+      generator := g', pfc := pfc, selective := sel, swift_receivers := ends
       port := { (SourceTick.view s g x.packets).port with next_origin_seq := cursor } } = s' := rfl
   rw [made] at state
   rw [put] at eq
@@ -226,8 +228,9 @@ private theorem Lent.steps (L : Lent x slot flow position s i g back) (real : Re
   · simp only [lender, row, ← count, Option.isSome_none, Bool.or_false, Option.toList_none, List.length_nil, Nat.add_zero]; rfl
   · exact fun n p => held_host L.state state rfl
       (fun _ _ => by rw [show recordsOf s'.pfc = _ from records]) (fun _ _ => rfl)
+      (fun _ _ => by rw [show bitmapsOf s'.swift_receivers = _ from bits])
   · have records' : recordsOf s'.pfc = recordsOf s.pfc := records
-    simp only [lender, row, ledger, records']; rfl
+    simp only [lender, row, ledger, records', show bitmapsOf s'.swift_receivers = _ from bits]; rfl
 
 /-- The pair that the borrow finds is one of the flow. -/
 theorem Lent.owns (L : Lent x slot flow position s i g back) (still : Still x.image x) : g.flow = flow := by
@@ -257,19 +260,20 @@ theorem Lent.live {node : image.NodeDescriptor} {middle : Children}
     (seat : scalar.host.reseat node.id s.pfc class' position waited new.generator = ok (.Ok (), pfc))
     (sent : scalar.qp.timers node.id a a.payload new.tick new.deadline s.next_origin_seq blank =
       ok (.Ok (), cursor, middle))
+    {ends : Option image.SwiftHostReceivers} (bits : bitmapsOf ends = bitmapsOf s.swift_receivers)
     (ask : scalar.host.TransitionState.ask_card { back (.Ok (some (position, { SourceTick.view s g x.packets with
-        generator := new.generator, pfc := pfc, selective := new.selective
+        generator := new.generator, pfc := pfc, selective := new.selective, swift_receivers := ends
         port := { (SourceTick.view s g x.packets).port with next_origin_seq := cursor } }))) with
       mechanism_transitions := transitions } node a middle = ok (.Ok (), y, out)) :
     ∃ N token, Rung sentBits x y node.state_slot.val a (lender sentBits x node.state_slot.val s) N
         (Alarm.timers new.tick new.deadline) token s.next_origin_seq blank out ∧
-      Placed (lender sentBits x node.state_slot.val s).rest flow position g a new N.rest ∧
+      Placed (lender sentBits x node.state_slot.val s).rest flow position g a new N.rest (withoutBitmaps ends) ∧
       token = tokenAt (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x)
         (lender sentBits x node.state_slot.val s)) N.rest := by
   have own := L.owns still
   obtain ⟨seat', records⟩ := reseat_unrecorded seat
   rw [owner] at sent seat'
-  obtain ⟨now, M, E, rest⟩ := L.steps real kept records sent rfl
+  obtain ⟨now, M, E, rest⟩ := L.steps real kept records bits sent rfl
   obtain ⟨old, turns⟩ := still.attended.at' (slot := node.state_slot.val) (l := s.generators.val)
     (by rw [senders, List.getElem?_map, L.state]; rfl) (by rw [others, List.getElem?_mapIdx, L.state]; rfl)
   obtain ⟨fits, _⟩ := List.getElem?_eq_some_iff.mp L.generator
@@ -316,7 +320,7 @@ theorem Lent.does {node : image.NodeDescriptor} {middle : Children} {flowOf : Ra
         port := { (SourceTick.view s g x.packets).port with next_origin_seq := cursor } }))) with
       mechanism_transitions := transitions } node a middle = ok (.Ok (), y, out)) :
     Does sentBits flowOf qp x y node a blank out := by
-  obtain ⟨N, token, E, placed, told⟩ := L.live real still owner prio was kept seat sent ask
+  obtain ⟨N, token, E, placed, told⟩ := L.live real still owner prio was kept seat sent (ends := s.swift_receivers) rfl ask
   exact ⟨_, N, _, token, _, E, flow, position, i, g, some new, names, L.index, L.first, L.generator, step, rfl, placed, told⟩
 
 end DispatchProof.HostArm

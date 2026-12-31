@@ -807,8 +807,9 @@ inductive ExecutionInOrder
 
 /--
 Canonical serial execution restricted to a consistent cut. The least eligible event runs,
-and non-cut events remain pending unless explicitly superseded by feedback. This is the cut projection required when per-LP bounds differ; the
-global scalar loop (`drive` in `executor/src/scalar.rs`) is the constant-bound specialization.
+and non-cut events remain pending unless explicitly superseded by their sender.
+This is the cut projection required when per-LP bounds differ. The global scalar loop
+(`drive` in `executor/src/scalar.rs`) is the constant-bound specialization.
 -/
 def CanonicalSerialRestricted
     (image : SimulationImage State)
@@ -1234,8 +1235,8 @@ def CausallyClosed
     cut parent
 
 /--
-The round's live event universe excludes precisely the events removed by superseding
-feedback (`drain_lp_inner` in `executor/src/safe_horizon.rs`). Use complete events, not just
+The round's live event universe excludes precisely the timers retired by their senders
+(`drain_lp_inner` in `executor/src/safe_horizon.rs`). Use complete events, not just
 payloads or deadlines. The empty history reduces to ordinary recorded reachability.
 -/
 abbrev LiveReachableEvent

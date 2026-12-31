@@ -29,7 +29,7 @@ def DrainTicks (flow : event.FlowId) (k : Kept) (a : Raw) (b : Born) : Prop :=
     scalar.flow_position image.SwiftReceiverState.Insts.Days_executorScalarOfFlow rs.receivers flow = ok (some position) ∧
     rs.receivers.val[position.val]? = some r ∧ r.drain_timer_payload = a.payload ∧
     swift.on_drain r k.net.stop_time_ns a.key.time_ns = ok (.Ok due, r') ∧
-    b = ⟨{ k.state with swift_receivers := some { receivers := rs.receivers.set position r' } }, k.segments, [], [],
+    b = ⟨{ k.state with swift_receivers := some { rs with receivers := rs.receivers.set position r' } }, k.segments, [], [],
       drainOps a.target a.payload due⟩
 
 theorem DrainTicks.once {flow : event.FlowId} {k : Kept} {a : Raw} {b b' : Born} (one : DrainTicks flow k a b)
@@ -81,6 +81,7 @@ theorem DrainTicks.renewed {flow : event.FlowId} {k : Kept} {a : Raw} {b : Born}
   have drains : r'.drain_timer_payload = r.drain_timer_payload := congrArg (·.2.2) fixed
   simp only [Receivers.fixed, receiversOf, has, Option.map_some, Option.getD_some, Slice.set_val_eq]
   rw [set_view at' (fun r => (r.flow, r.ack_size_bytes)) (by simp only [flow, size]), set_view at' (·.drain_timer_payload) drains]
+  rfl
 
 /-- The parts of a host, lent to a drain timer. -/
 theorem drain_parts {x : Rust} {node : image.NodeDescriptor} {v : scalar.HostView} {index : stage_index.HostStageIndex}
@@ -122,7 +123,7 @@ theorem drain_does {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {packet 
       rs.receivers.val[position.val]? = some r ∧ r.drain_timer_payload = a.payload ∧
       swift.on_drain r x.image.stop_time_ns a.key.time_ns = ok (.Ok due, r') ∧
       Rehomed x z node.state_slot.val { s with
-        next_origin_seq := last, swift_receivers := some { receivers := rs.receivers.set position r' } } ∧
+        next_origin_seq := last, swift_receivers := some { rs with receivers := rs.receivers.set position r' } } ∧
       y = { z with mechanism_transitions := trace } ∧
       match due with
       | none => last = s.next_origin_seq ∧ out = before
@@ -237,13 +238,19 @@ theorem drain_turn {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
       · intro r mem; rw [List.mem_singleton] at mem; subst mem; exact ⟨rfl, rfl, rfl, rfl⟩
       · intro r mem r' mem'; rw [List.mem_singleton] at mem mem'; rw [mem, mem']
   let hN : image.HostState := { h with
-    next_origin_seq := last, swift_receivers := some { receivers := rs.receivers.set position r' } }
+    next_origin_seq := last, swift_receivers := some { rs with receivers := rs.receivers.set position r' } }
+  let privateRows : image.SwiftHostReceivers := { rs with falcon := rs.falcon.map fun f => { f with live := ⟨[]⟩ } }
+  have visible : (erase h).swift_receivers = some privateRows := by
+    change withoutBitmaps h.swift_receivers = _
+    rw [has]; rcases rs with ⟨_, _ | _⟩ <;> rfl
   refine ⟨hN, ⟨erase hN, (rowOf sentBits x node.state_slot.val h).rest.segments, [], [], drainOps a.target a.payload due⟩, ?_, rfl, rfl,
-    rs, position, r, r', due, has, found, at', named, step, rfl⟩
+    privateRows, position, r, r', due, visible, found, at', named, step, by rcases rs with ⟨_, _ | _⟩ <;> rfl⟩
   exact
     { old := stateAt, states := put, index := kept, other := ⟨rfl, rfl, rfl, rfl⟩, tables := ⟨rfl, rfl⟩
       calm := Calm.wrote ⟨rfl, rfl, congrArg Prod.snd kept⟩ rfl, erased := rfl, flows := rfl, line := rfl, wake := by cases due <;> simp [drainOps, waking, hN]
-      busy := rfl, departed := rfl, records := rfl, options := rfl, lengths := fun _ _ => rfl
+      busy := rfl, departed := rfl, records := rfl, options := rfl
+      bitmaps := by simp only [hN, has]; rcases rs with ⟨_, _ | _⟩ <;> rfl
+      lengths := fun _ _ => rfl
       names := fun o mem is => absurd is (drainOps_timer mem)
       sends := ⟨rows, last, batch, wires, cursor, fun j later => by
           rw [List.filterMap_eq_nil_iff]

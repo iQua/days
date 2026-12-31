@@ -118,6 +118,8 @@ theorem PairFrames.fits {c : scalar.host.pair.Context} {link : image.LinkDescrip
     rw [show o.packet = _ from step.data]
     exact size.trans_le price
 
+  | falcon kind => simp [scalar.credit.next_units, kind] at priced
+
 /-! ## The row -/
 
 /-- **A sender gets its turn only while no control packet can go.** The card asks the queue for a control packet first. -/
@@ -184,14 +186,26 @@ structure SenderTurn (r : Setting HeapT M A Y) (write : U64 → image.PacketDesc
     due.val = a.key.time_ns.val + serializationTimeNs o.packet.size_bytes.val hop.rate_bps.val ∧
     dest.val = due.val + hop.propagation_ns.val ∧
     res.children = emits a seq.val (asks a.target token o.new.tick o.new.deadline) ++ (servicePair service due dest next).map Recorded.wire
-  superseded : res.supersededTimer = none
+  superseded : res.supersededTimer = o.superseded.map (fun t => ⟨.roce token.val, t.val⟩)
+  /-- The exact call on the endpoint tables, including the Falcon sender. -/
+  builds : HostArm.Frames (asking input.privateState.rest.net count a.target a g.flow class' false) link
+    input.privateState.rest.state.roce_selective input.privateState.rest.state.swift_receivers
+    input.privateState.rest.state.next_payload_seq input.privateState.rest.state.sourced_packets g o
+
+/-- The previous protocols keep both endpoint tables and never retire a timer on this path.
+    Falcon writes only its own table. Its pair history gives the precise change. -/
+inductive AfterFrame (g : image.FlowGeneratorState) (s : image.HostState) (o : Shipment) : Prop
+  | ordinary (other : ∀ h, g.kind ≠ .Falcon h) (left : Left g.flow s.roce_selective o.new)
+      (same : o.superseded = none ∧ o.ends = s.swift_receivers)
+  | falcon {h h'} (was : g.kind = .Falcon h) (now : o.new.generator.kind = .Falcon h')
+      (same : o.new.selective = s.roce_selective) (own : o.new.generator.flow = g.flow)
 
 /-- **A turn at the card.** -/
 def HostTurns (r : Setting HeapT M A Y) (write : U64 → image.PacketDescriptor → image.PacketDescriptor) (a : Raw) (seq : U64)
     (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   ∃ place class' link g count token o port hop target,
     SenderTurn r write a seq input res place class' link g count token o port hop target ∧
-    Left g.flow input.privateState.rest.state.roce_selective o.new
+    AfterFrame g input.privateState.rest.state o
 
 variable {id slot : Nat} {h : model.TransitionHandler} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {seq : U64}
   {rows : List Recorded} {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host} {r : Setting HeapT M A Y}
@@ -199,7 +213,7 @@ variable {id slot : Nat} {h : model.TransitionHandler} {a : Raw} {mark : Bool} {
 /-- **A wake-up at a host whose card takes a sender is the turn of this sender**, if each sender that waits at the card stands. -/
 theorem turns_of {write} (writes : HeaderWrites write) {net : image.SimulationImage} (now : OccursAt net slot input.privateState.rest)
     (stands : ∀ {p : Nat} {g : image.FlowGeneratorState}, input.privateState.rest.state.generators.val[p]? = some g → scalar.card.waits g = ok true →
-      PairStands input.privateState.rest.state.roce_selective g)
+      (∀ h, g.kind ≠ .Falcon h) → PairStands input.privateState.rest.state.roce_selective g)
     (call : Builds r.image (senderDrafts write (pathsOf r.values.chosen)) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     HostTurns r write a seq input res := by
   obtain ⟨p, q, marks, _, _, d, timers, mid, due, dest, next, call⟩ := call
@@ -208,7 +222,19 @@ theorem turns_of {write} (writes : HeaderWrites write) {net : image.SimulationIm
   rw [← now.occurs.image] at seats
   have waits := taken_waits seats taken sends.sender
   have standing := stands sends.sender waits
-  obtain ⟨frame, left⟩ := standing.frames waits rfl sends.builds
+  have sameFlow : o.new.generator.flow = g.flow := congrArg Prod.fst sends.fixed
+  obtain ⟨frame, left⟩ :
+      PairFrames (asking input.privateState.rest.net count a.target a g.flow class' false) link
+        input.privateState.rest.state.roce_selective input.privateState.rest.state.next_payload_seq
+        input.privateState.rest.state.sourced_packets g o ∧ AfterFrame g input.privateState.rest.state o := by
+    by_cases other : ∀ h, g.kind ≠ .Falcon h
+    · obtain ⟨frame, left⟩ := (standing other).frames waits rfl sends.builds
+      exact ⟨frame, .ordinary other left (sends.quiet other)⟩
+    obtain ⟨h, kind⟩ := Classical.not_forall.mp other
+    have kind := Classical.not_not.mp kind
+    have fixed := sends.fixed
+    cases newer : o.new.generator.kind <;> simp [fixedOf, newer, kind] at fixed
+    exact ⟨.falcon kind sends.flow sends.builds, .falcon kind newer (sends.separate h kind) sameFlow⟩
   obtain ⟨seated, sat, round⟩ := sends.sits
   have fits : ∀ c, creditOf input.privateState.rest.state.pfc = some c →
       o.packet.size_bytes.val ≤ c.available_credits.val * c.unit_bytes.val := by
@@ -217,14 +243,16 @@ theorem turns_of {write} (writes : HeaderWrites write) {net : image.SimulationIm
     unfold covers at afford
     rw [credit] at afford
     simp only [Option.all_some, sends.sender, Option.any_some] at afford
-    exact frame.fits standing afford
+    refine frame.fits (standing ?_) afford
+    intro h kind
+    simp [needs, scalar.credit.next_units, kind] at afford
   obtain ⟨_, _, _, _, sent⟩ := call.sent
   obtain ⟨start, land, _⟩ := ServiceProof.sent_result sent
   have start : due.val = a.key.time_ns.val + serializationTimeNs o.packet.size_bytes.val link.rate_bps.val := by
     rw [← (writes.alike a.key.time_ns o.packet).size]; exact start
   refine ⟨place, class', link, g, count, token, o, port, _, target,
     ⟨call.ready, taken, sends.sender, sends.priority, sends.counted, sends.owned, sends.egress, frame, sends.issued,
-      .served seats sends.sender left.own sends.priority waits sat round fits, path, ⟨?_, ?_⟩, ⟨mid, due, dest, next, start, land, ?_⟩, ?_⟩, left⟩
+      .served seats sends.sender sameFlow sends.priority waits sat round fits, path, ⟨?_, ?_⟩, ⟨mid, due, dest, next, start, land, ?_⟩, ?_, sends.builds⟩, left⟩
   · rw [call.read]
   all_goals rw [call.result]
   · rw [call.read]

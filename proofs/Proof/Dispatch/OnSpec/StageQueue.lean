@@ -57,6 +57,7 @@ theorem Launches.queued {g : image.FlowGeneratorState} {s : image.CollectiveStag
       ∀ t, m.sender.kind = .Tcp t → m.sender.flow = g.flow ∧ ∃ t, g.kind = .Tcp t := by
   cases launch with
   | timer => exact ⟨⟨rfl, by simp⟩, fun t is => ⟨rfl, t, is⟩⟩
+  | falcon => exact ⟨⟨rfl, by simp⟩, fun _ is => by cases is⟩
   | pair _ stands =>
     exact ⟨⟨rfl, by simp⟩, fun t is => by rcases stands.pair with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is.symm.trans is'⟩
   | sack _ _ began queue => exact ⟨⟨queue, fun d mem => ⟨(began.each mem).1, _, began.kind⟩⟩, fun _ _ => ⟨began.flow, _, began.kind⟩⟩

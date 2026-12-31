@@ -1,3 +1,4 @@
+import Proof.Dispatch.OnSpec.NoTraffic
 import Proof.Dispatch.OnSpec.NsccLaunch
 import Proof.Dispatch.OnSpec.NsccFrame
 
@@ -41,20 +42,11 @@ abbrev MovedTo (run : Setting HeapT M A Y) (p : Pair) (u : MachineState Rows) (h
     k.state.generators.val k.state.stages.val w
 
 def NoPacket (run : Setting HeapT M A Y) (res : TransitionResult Rows .host) : Prop :=
-  ∀ e ∈ res.children, e.kind = .remoteArrival → ¬Carrying (run.image.packetIdentity e.payload).kind
+  NoTraffic run res
 
 theorem NoPacket.joins {from' to' q busy marks j}
     (joins : Model.Joins run.image (⟨id, .host, slot⟩ : NodeDescriptor) a mark from' to' q busy marks j rows)
-    (sent : res.children = rows.map Recorded.wire) : NoPacket run res := by
-  intro c mem remote carries
-  rw [sent] at mem
-  obtain ⟨x, inside, rfl⟩ := List.mem_map.mp mem
-  change kind x.event.kind = _ at remote
-  rcases joins.children x inside with ⟨_, _, k | ⟨k, _⟩ | k | ⟨k, _⟩⟩ | leaves
-  any_goals (rw [k] at remote; cases remote)
-  change Carrying (run.image.packetIdentity x.event.payload.val).kind at carries
-  rw [leaves.carries, leaves.notice] at carries
-  simp [Carrying] at carries
+    (sent : res.children = rows.map Recorded.wire) : NoPacket run res :=   NoTraffic.joins joins sent
 
 abbrev Handled (run : Setting HeapT M A Y) (p : Pair) (u : MachineState Rows) (h : Book)
     (id slot : Nat) (a : Raw) (mark : Bool) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=

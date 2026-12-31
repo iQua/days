@@ -23,7 +23,7 @@ unlabelled_premise
 /-- **The calls of `sack::validate`**, for the scoreboard of each sender and for each row of the receivers. -/
 theorem sacked : Sacked compiled where
   options := ⟨_, _, _, _, _, _, checked⟩
-  scan plain := absurd ⟨_, rfl⟩ (plain hosts[0] (by look []))
+  scan _ plain := absurd ⟨_, rfl⟩ (plain hosts[0] (by look []))
   senders h mh table is g mg s b kind row := by
     rw [show b = freshSender from (rows h mh table is).2 _ row]
     exact senders h mh g mg s (by simp [tcpOf, kind])

@@ -525,7 +525,7 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
         (x.switch_queue_bytes.val[port.state_slot.val]?.bind (·.val[0]?)) packet now
         (recordIn (recordsOf q.pfc) packet.id.val) ∧
       (left = none → (if HPCC then intOf q.pfc else none) = none) ∧
-      ∀ m r, (HostArm.held y m r).2 = (HostArm.held x m r).2 := by
+      ∀ m r bit, (HostArm.held y m r).read bit = (HostArm.held x m r).read bit := by
   have rows0 := row_at (sentBits := sentBits) (hosts := HostArm.hosts sentBits) read
   have rows0 : (x.switch_states.val.mapIdx (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image))[port.state_slot.val]? =
       some (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s) := rows0
@@ -533,7 +533,7 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
     simp [row, lone]
   rcases run with ⟨still, none'⟩ | ⟨rfl, ⟨int, is⟩, run⟩
   · obtain rfl := still.symm
-    refine ⟨none, ⟨⟨_, _, rfl, rfl⟩, rfl, single, ?_, fun _ _ => .inl rfl, fun _ _ no => (by cases no)⟩, by rw [none']; rfl, fun _ => none', fun _ _ => rfl⟩
+    refine ⟨none, ⟨⟨_, _, rfl, rfl⟩, rfl, single, ?_, fun _ _ => .inl rfl, fun _ _ no => (by cases no)⟩, by rw [none']; rfl, fun _ => none', fun _ _ _ => rfl⟩
     obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp rows0
     have same' : { row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s with
         rest := { (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest with
@@ -590,8 +590,9 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
         change recordIn (recordsOf (withInt q.pfc int')) r = recordIn (recordsOf q.pfc) r
         rw [after, before]
         exact others r fun eq => mine ⟨eq, kind, at'⟩
-    have repliesZ : ∀ m r, (HostArm.held { x with switch_states := zs } m r).2 = (HostArm.held x m r).2 := by
-      intro m r
+    have repliesZ : ∀ m r bit, (HostArm.held { x with switch_states := zs } m r).read bit =
+        (HostArm.held x m r).read bit := by
+      intro m r bit
       cases kind : m.kind with
       | host => simp only [HostArm.held, kind]
       | switch =>
@@ -599,7 +600,7 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
         split
         · rename_i here
           rw [← here, read, ite_eq_left (List.getElem?_eq_some_iff.mp read).1]
-          simp only [Option.bind_some, one, lone, List.head?_cons, optionsOf_withInt]
+          simp only [Option.bind_some, one, lone, List.head?_cons, optionsOf_withInt, SideRecords.read_port]
         · rfl
     have value : gauged (if (true : Bool) then intOf q.pfc else none) (begins x.image port.egress_link packet)
         (x.switch_queue_bytes.val[port.state_slot.val]?.bind (·.val[0]?)) packet now
@@ -608,7 +609,7 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
       simp only [gauged, ite_true, is, start, atV, atW, before, stamped', Option.bind_some, Option.map_some]
     suffices both : Departed sentBits x y port.state_slot.val s q target packet.id.val
         (some ({ bared int with tx_bytes := int'.tx_bytes }, out.map (·.hops))) ∧
-          ∀ m r, (HostArm.held y m r).2 = (HostArm.held x m r).2 from
+          ∀ m r bit, (HostArm.held y m r).read bit = (HostArm.held x m r).read bit from
       ⟨_, both.1, value.symm, fun no => (by cases no), both.2⟩
     cases out with
     | none =>
@@ -644,7 +645,7 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
           · exact clear R found
       obtain ⟨n, mem, aim, D⟩ := HostArm.delivered (sentBits := sentBits) (x := { x with switch_states := zs }) whole singleZ absentZ deliver
       obtain ⟨hs, ss, rfl, form⟩ := D.fields
-      refine ⟨⟨⟨_, _, rfl, form⟩, D.rows, D.single, ?_, fun m p => ?_, fun int hops is => ?_⟩, fun m p => ?_⟩
+      refine ⟨⟨⟨_, _, rfl, form⟩, D.rows, D.single, ?_, fun m p => ?_, fun int hops is => ?_⟩, fun m p bit => ?_⟩
       · exact D.switches.trans (rowsZ.trans (congrArg _ rowZ))
       · rcases D.others m p with same | ⟨same, kind, at'⟩
         · rcases heldZ m p with same' | ⟨same', here⟩
@@ -652,10 +653,10 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
           · exact .inr ⟨same', .inl here⟩
         · exact .inr ⟨by rw [same, titled], .inr ⟨n, mem, aim, kind, at'⟩⟩
       · obtain rfl : r.hops = hops := by simpa using (Prod.mk.inj (Option.some.inj is)).2
-        exact ⟨n, mem, aim, by rw [← titled]; exact congrArg Prod.fst D.held⟩
-      · refine Eq.trans ?_ (repliesZ m p)
+        exact ⟨n, mem, aim, by rw [← titled]; exact congrArg SideRecords.hops D.held⟩
+      · refine Eq.trans ?_ (repliesZ m p bit)
         rcases D.others m p with same | ⟨rfl, kind, at'⟩
         · rw [same]
-        · rw [held_at _ kind at', held_at _ kind at', D.held]
+        · rw [held_at _ kind at', held_at _ kind at', D.held]; rfl
 
 end DispatchProof.SwitchReady

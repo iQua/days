@@ -116,14 +116,14 @@ theorem Trimmed.paced {config : Option trim.TrimConfig} (t : Trimmed im config) 
 
 /-! ## TCP with SACK -/
 
-/-- `sack::gather` and `sack::settle` accepted the options, with the closures `ack` and `data` of `sack::validate`. -/
+/-- `sack::gather` and `sack::settle` accepted the options, with the closures `ack`, `extended` and `data` of `sack::validate`. -/
 def Sacked.Options (im : Image) : Prop :=
   ∃ (A D : Type) (ack : core.ops.function.Fn A (image.PacketDescriptor × image.TcpSackAckHeader × Option (event.NodeId × image.SackReply)) (core.result.Result Unit Str))
     (data : core.ops.function.Fn D (image.PacketDescriptor × image.TcpDataHeader) (core.result.Result Unit Str)) (a : A) (d : D), Accept.Options.Checked ack data im a d
 
-/-- **`sack::gather` ran with no port to expect**, if no host has SACK: the validator puts a switch into this set only for such a host. -/
+/-- **`sack::gather` ran with no port to expect**, if no host has SACK or a Falcon table. -/
 def Sacked.PortScan (im : Image) : Prop :=
-  (∀ h ∈ im.host_states.val, ¬PortRows.Sacks h) → ∃ ports live live',
+  im.has_falcon = ok false → (∀ h ∈ im.host_states.val, ¬PortRows.Sacks h) → ∃ ports live live',
     validate.sack.gather im.nodes.deref im.host_states.deref im.switch_states.deref ⟨[]⟩ live = ok (.Ok (), ports, live')
 
 /-- **The calls of `sack::validate`.** -/
@@ -142,7 +142,7 @@ structure Sacked (im : Image) : Prop where
   /-- A `BTreeMap` has each key once. -/
   keys : ∀ h ∈ im.host_states.val, ∀ table, h.tcp_receivers = .WithSack table →
     (table.senders.entries.map Prod.fst).Nodup ∧ (table.receivers.entries.map Prod.fst).Nodup
-  uncredited : image.SimulationImage.has_sack im = ok true → device_pfc.image_has_credit im = ok false
+  uncredited : im.has_reply_rows = ok true → device_pfc.image_has_credit im = ok false
 
 /-- **Each scoreboard of the image agrees with its sender.** -/
 theorem Sacked.boards (s : Sacked im) (good : ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, TcpProof.Host.Good g) :
@@ -168,11 +168,11 @@ theorem Sacked.ranged (s : Sacked im) : ∀ h ∈ im.host_states.val, HostArm.Ra
   exact ⟨q.total_bytes.val, _, ⟨t, mt, g, mg, own.trans flow.symm, q, kind, rfl⟩, SackHosts.held run room⟩
 
 /-- An image without SACK at a host, a switch or in a packet. -/
-theorem Sacked.off (hosts : ∀ h ∈ im.host_states.val, ¬PortRows.Sacks h) (gather : Sacked.Options im) (none' : image.SimulationImage.has_sack im = ok false)
+theorem Sacked.off (hosts : ∀ h ∈ im.host_states.val, ¬PortRows.Sacks h) (gather : Sacked.Options im) (none' : im.has_reply_rows = ok false)
     (scan : ∃ ports live live', validate.sack.gather im.nodes.deref im.host_states.deref im.switch_states.deref ⟨[]⟩ live = ok (.Ok (), ports, live')) :
     Sacked im where
   options := gather
-  scan _ := scan
+  scan _ _ := scan
   senders h mh table is := absurd ⟨table, is⟩ (hosts h mh)
   receivers h mh table is := absurd ⟨table, is⟩ (hosts h mh)
   ordered h mh table is := absurd ⟨table, is⟩ (hosts h mh)
@@ -181,10 +181,13 @@ theorem Sacked.off (hosts : ∀ h ∈ im.host_states.val, ¬PortRows.Sacks h) (g
 
 /-! ## PLB -/
 
-/-- **`spray::labelled_row` accepted the row of each flow with PLB**, with the Swift sender of the flow. -/
+/-- **`spray::labelled_row` accepted the row of each flow with PLB**, with the limits of the Swift or Falcon sender of the flow. -/
 def Labelled (im : Image) : Prop :=
   ∀ plan, im.spray = some plan → ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ f, plan.flows.val[(UScalar.cast .Usize g.flow).val]? = some f →
-    ∀ row, f.plb = some row → ∃ sender, g.kind = .Swift sender ∧ validate.spray.labelled_row im.seed plan.fabric f row sender g.rng_state = ok true
+    ∀ row, f.plb = some row →
+      (∃ sender, g.kind = .Swift sender ∧ validate.spray.labelled_row im.seed plan.fabric f row (PlbRows.swiftBounds sender) g.rng_state = ok true) ∨
+      ∃ handle tx, g.kind = .Falcon handle ∧ FalconProof.senderAt h.swift_receivers g.flow = some tx ∧
+        validate.spray.labelled_row im.seed plan.fabric f row (handle.total_bytes, handle.mtu_bytes, tx.control.max_cwnd_packets) g.rng_state = ok true
 
 theorem Labelled.off (none' : ∀ plan, im.spray = some plan → ∀ f ∈ plan.flows.val, f.plb = none) : Labelled im :=
   fun plan is _ _ _ _ f at' row has => by rw [none' plan is f (List.mem_of_getElem? at')] at has; cases has
@@ -192,13 +195,17 @@ theorem Labelled.off (none' : ∀ plan, im.spray = some plan → ∀ f ∈ plan.
 /-- **The state of each row of PLB**, in the words of the specification. -/
 theorem Labelled.rows (l : Labelled im) {plan : spray.SprayImage} (is : im.spray = some plan) {h : image.HostState} (mh : h ∈ im.host_states.val)
     {g : image.FlowGeneratorState} (mg : g ∈ h.generators.val) {f : spray.SprayFlowState} (at' : plan.flows.val[(UScalar.cast .Usize g.flow).val]? = some f)
-    {row : plb.PlbFlow} (has : f.plb = some row) : ∃ sender, g.kind = .Swift sender ∧ PlbRows.Row im.seed plan.fabric f row sender g.rng_state := by
-  obtain ⟨sender, kind, run⟩ := l plan is h mh g mg f at' row has
-  exact ⟨sender, kind, PlbRows.labelled run⟩
+    {row : plb.PlbFlow} (has : f.plb = some row) :
+    (∃ sender, g.kind = .Swift sender ∧ PlbRows.Row im.seed plan.fabric f row sender g.rng_state) ∨
+    ∃ handle tx, g.kind = .Falcon handle ∧ FalconProof.senderAt h.swift_receivers g.flow = some tx ∧
+      PlbRows.Limits im.seed plan.fabric f row handle.total_bytes handle.mtu_bytes tx.control.max_cwnd_packets g.rng_state := by
+  rcases l plan is h mh g mg f at' row has with ⟨sender, kind, run⟩ | ⟨handle, tx, kind, found, run⟩
+  · exact .inl ⟨sender, kind, PlbRows.labelled run⟩
+  · exact .inr ⟨handle, tx, kind, found, PlbRows.limits run⟩
 
 /-! ## Credits stand beside none of them -/
 
-/-- **A run with the options of a port has no port with credits.** The flag is on for a port that trims or marks at departure, for a host with SACK and for PLB. -/
+/-- **A run with the options of a port has no port with credits.** The flag is on for a port that trims or marks at departure, for a host with SACK or Falcon and for PLB. -/
 theorem Driven.uncredited {HPCC SPRAY SWIFT : Bool} {config : Option trim.TrimConfig} (d : Driven HPCC SPRAY SWIFT true im) (t : Trimmed im config) (s : Sacked im) :
     ∀ w ∈ im.switch_states.val, ∀ q ∈ w.queues.val, creditOf q.pfc = none := by
   have from' (none' : ∀ w ∈ im.switch_states.val, ∀ q ∈ w.queues.val, ∀ o, image.SwitchQueueState.credit_state q ≠ ok (some o)) :

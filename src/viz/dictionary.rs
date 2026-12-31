@@ -137,6 +137,9 @@ fn routes(image: &SimulationImage, links: &[Link]) -> Result<Vec<Route>, String>
     if image.has_sack() {
         return Err("the viewer does not support TCP SACK".to_owned());
     }
+    if image.has_falcon() {
+        return Err("the viewer does not support Falcon".to_owned());
+    }
     if image.has_plb() {
         return Err("the viewer does not support PLB".to_owned());
     }

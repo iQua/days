@@ -36,10 +36,10 @@ theorem AtCall.covers (c : AtCall run p m u h id slot a mark input res) {s : Mac
   rw [← same]
   exact finds l is g₀ (List.mem_of_getElem? at₀)
 
-theorem walks_for (swift : Bool) (run : Setting HeapT M A Y) : Walks run (ranBodies swift run) := by
+theorem walks_for (swift : Bool) (run : Setting HeapT M A Y) (sources : swift = true → FalconSources run.net) : Walks run (ranBodies swift run) := by
   cases swift
   · exact walks _
-  · exact swift_walks _
+  · exact swift_walks _ (sources rfl)
 
 /-- A row for this flow in addition to the transport-independent
     dispatcher row. Its source and time are those of the frame. -/
@@ -60,6 +60,7 @@ structure FollowsSpec (run : Setting HeapT M A Y) (p : Pair) (before : MachineSt
 /-- The two cuts of each actual invocation and the rows of the protocol
     between them. Both choices of the Swift flag use this same induction. -/
 theorem follow [Ord M] {via : Wiring.Choices}
+    (sources : swift = true → FalconSources run.net)
     (valid : Start.Passed run.net via) (bound : Start.Bound run.net) (first : HostsStart run.net)
     (nodes : run.image.nodes = run.net.nodes.val.map descriptor)
     (events : run.image.initialEvents = run.net.initial_events.val.map (project (Start.bitOf run.net)))
@@ -71,7 +72,7 @@ theorem follow [Ord M] {via : Wiring.Choices}
     (position : PlacedPair run p) (on : selectiveOn run.net = true) (early : run.net.stop_time_ns.val ≤ NsccProof.maxTimeNs)
     (initial : (history run p).At before h) :
     FollowsSpec run p before h frames after := by
-  have W := walks_for swift run
+  have W := walks_for swift run sources
   have rests := resting W valid bound first rfl nodes events stop fits machine listed mapped start exec init
   suffices advances : ∀ f ∈ frames, ∀ {m u book}, Crossing run m f u → (history run p).At m book →
       (∃ h', (history run p).Advances u book f h') ∧ Numbered (Actions run p m u book) f from

@@ -130,7 +130,7 @@ fn option(
 /// The options of the packets at one LP, each with its owner.
 type Rows = BTreeMap<PayloadId, (NodeId, SackReply)>;
 
-/// Exactly the ports on a reverse route of a SACK flow, `ports`, have a table. A port with a table
+/// Exactly the ports on a reverse route of a SACK or Falcon flow, `ports`, have a table. A port with a table
 /// that trims has neither INT nor PFC.
 fn seated(
     queues: &[SwitchQueueState],
@@ -165,9 +165,17 @@ fn port_table(queues: &[SwitchQueueState]) -> Option<&SackReplies> {
 
 /// Adds the options of `node` to `live`. Whether no other LP has one of them.
 #[allow(clippy::while_let_on_iterator)]
-fn take(rows: &SackReplies, node: NodeId, live: &mut Rows) -> bool {
+fn take(rows: &SackReplies, node: NodeId, live: &mut Rows, bitmaps: bool) -> bool {
     let mut rows = rows.range(PayloadId(0)..);
+    let mut previous = None;
     while let Some((id, row)) = rows.next() {
+        if bitmaps {
+            // Make the BTreeMap order explicit for the extracted bitmap list.
+            if !row.is_bitmap() || matches!(previous, Some(last) if last >= id.0) {
+                return false;
+            }
+            previous = Some(id.0);
+        }
         if live.insert(*id, (node, *row)).is_some() {
             return false;
         }
@@ -177,7 +185,7 @@ fn take(rows: &SackReplies, node: NodeId, live: &mut Rows) -> bool {
 
 fn add(rows: Option<&SackReplies>, node: NodeId, live: &mut Rows) -> Result<(), &'static str> {
     let single = match rows {
-        Some(rows) => take(rows, node, live),
+        Some(rows) => take(rows, node, live, false),
         None => true,
     };
     if single {
@@ -207,7 +215,15 @@ fn collect(
 ) -> Result<(), &'static str> {
     let slot = node.state_slot as usize;
     match node.kind {
-        NodeKind::Host => add(host_table(&hosts[slot]), node.id, live),
+        NodeKind::Host => {
+            let host = &hosts[slot];
+            if let Some(ends) = host.falcon() {
+                if !take(&ends.live, node.id, live, true) {
+                    return Err("a Falcon host holds a row that is not its own");
+                }
+            }
+            add(host_table(host), node.id, live)
+        }
         NodeKind::Switch => {
             let queues = &switches[slot].queues;
             seated(queues, node.id, ports)?;
@@ -232,8 +248,8 @@ fn gather(
     Ok(())
 }
 
-/// Each option belongs to a SACK ACK of the image. `ack` checks such a packet with its option, and
-/// `data` a data packet.
+/// Each row belongs to a TCP SACK ACK or Falcon extended ACK. `ack` and `extended` check
+/// these packets with their rows, and `data` checks TCP data.
 fn settle(
     packets: &[PacketDescriptor],
     mut live: Rows,
@@ -242,6 +258,7 @@ fn settle(
         TcpSackAckHeader,
         Option<(NodeId, SackReply)>,
     ) -> Result<(), &'static str>,
+    extended: &impl Fn(&PacketDescriptor, Option<(NodeId, SackReply)>) -> Result<(), &'static str>,
     data: &impl Fn(&PacketDescriptor, TcpDataHeader) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     let mut index = 0;
@@ -251,6 +268,10 @@ fn settle(
             PacketKind::TcpSackAck(header) => {
                 let row = live.remove(&packet.id);
                 ack(packet, header, row)?;
+            }
+            PacketKind::FalconExtendedAck(_) => {
+                let row = live.remove(&packet.id);
+                extended(packet, row)?;
             }
             PacketKind::TcpData(header) => data(packet, header)?,
             _ => {}
@@ -327,6 +348,24 @@ pub(super) fn validate(image: &SimulationImage, index: &FlowIndex) -> Result<(),
     if senders != 0 && crate::device_pfc::image_has_credit(image) {
         return error("TCP SACK cannot be combined with link credits");
     }
+    let falcon = image.has_falcon();
+    for flow in image.flows.iter().filter(|_| falcon) {
+        if image.falcon_sender(flow.id).is_none() {
+            continue;
+        }
+        for &link in image.link_union(flow, true).as_ref() {
+            let link = &image.links[link.0 as usize];
+            if image.nodes[link.source.0 as usize].kind == NodeKind::Switch {
+                ports.insert(link.source);
+            }
+            if link.delay_ns(super::falcon::MAX_REPLY_BYTES).is_err() {
+                return error("Falcon reply delay exceeds u64");
+            }
+        }
+    }
+    if falcon && crate::device_pfc::image_has_credit(image) {
+        return error("Falcon cannot be combined with link credits");
+    }
     let (nodes, hosts, switches) = (&image.nodes, &image.host_states, &image.switch_states);
     let mut live = BTreeMap::new();
     gather(nodes, hosts, switches, &mut ports, &mut live).map_err(ValidationError::new)?;
@@ -356,6 +395,15 @@ pub(super) fn validate(image: &SimulationImage, index: &FlowIndex) -> Result<(),
         }
         Ok(())
     };
+    let extended = |p: &PacketDescriptor, row: Option<(NodeId, SackReply)>| {
+        let Some((owner, row)) = row else {
+            return Err("missing bitmap of an extended ACK");
+        };
+        if owners.get(&p.id) != Some(&Some(owner)) || !super::falcon::row_agrees(image, p, &row) {
+            return Err("invalid bitmap of an extended ACK, or invalid owner");
+        }
+        Ok(())
+    };
     let data = |p: &PacketDescriptor, h: TcpDataHeader| {
         if let Some(tcp) = active.get(&p.flow) {
             if !index.live_payloads(image).contains(&p.id)
@@ -367,7 +415,7 @@ pub(super) fn validate(image: &SimulationImage, index: &FlowIndex) -> Result<(),
         }
         Ok(())
     };
-    settle(&image.initial_packets, live, &ack, &data).map_err(ValidationError::new)
+    settle(&image.initial_packets, live, &ack, &extended, &data).map_err(ValidationError::new)
 }
 
 pub(super) fn max_ack(network: &SimulationImage, flow: FlowId, bytes: u64) -> u64 {

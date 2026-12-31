@@ -11,7 +11,7 @@ open Model Completion SwitchArm
 def tokenIn : event.FlowId × Transport → Option event.PayloadId
   | (_, .roce token _ _) => some token
   | (_, .hpcc token _ _ _) => some token
-  | (_, .swift token ..) => some token
+  | (_, .swift token ..) | (_, .falcon token ..) => some token
   | _ => none
 
 /-- **The timer of a queue pair carries its token.** It is a fact about the image. -/

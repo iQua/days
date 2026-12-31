@@ -1,6 +1,6 @@
 # From the validator's checks to the premises about an image
 
-`Accepted` ([Accepted.lean](Accepted.lean)) lists what `validate_passes`
+`Accepted` ([Validated.lean](Validated.lean)) lists what `validate_passes`
 ([validate.rs](../../../executor/src/validate.rs)) checked of an image. `Accepted.premises`, `Accepted.watching` and `Accepted.walks`
 prove from it the premises of `whole_run` about the image. `accepted_run` ([Run.lean](Run.lean)), `accepted_on_spec`
 and `accepted_swift_on_spec` ([RunOnSpec.lean](RunOnSpec.lean)) and `accepted_spraying_on_spec` ([SprayOnSpec.lean](SprayOnSpec.lean)) state the theorems about a run for an accepted image.
@@ -9,6 +9,41 @@ below the recovery point. A sender without SACK has this hole in the queue of it
 SACK may have sent it again before. It has in the queue the segments that its scoreboard selects for this acknowledgment (RFC 6675), which need
 not contain the hole ([HoleResent.lean](../Dispatch/OnSpec/HoleResent.lean)). The theorems say nothing about delivery: the network may drop a segment again. `accepted_rounds_exist` says that a run of an accepted image can be
 executed in rounds ([Dispatch](../Dispatch/ASSUMPTIONS.md)). The [threat model](../../THREAT_MODEL.md) applies.
+
+## Falcon over a whole run
+
+[`accepted_falcon_on_spec`](RunFalcon.lean) takes the same driver, startup and channel tables as the other
+accepted run theorems. Choose a generator in a host by its slot and its Falcon handle (`FalconSource`).
+`Unsent` says that the next new packet number of the sender in the image is zero. It need not have a
+timer in the queue. For example, its stage may be waiting for release. The proof finds the receiver
+at the target of the same flow. It constructs one history with the actions of both endpoints through
+every frame, including the frames that change neither endpoint.
+
+[`accepted_falcon_with_history`](RunFalcon.lean) is the continuation theorem. For a saved pair that has
+already sent, its caller supplies the initial `(history r (z.pair k)).At before b` for that pair and that
+cut. This relates the two rows to the specification, with the time of the last action, the occupancy
+of the sending card, the receiver's clock and pending ACK, and the packets and reply rows still on
+their way. The saved image does not record the elapsed execution. The checks of window shape and
+occupancy alone cannot recover it. A sender can finish while its peer still owes an ACK.
+
+The following checks concern *all* accepted images, including saved ones.
+
+- [`FalconChecks`](Validated.lean) records the actual endpoint and packet checks of
+  [the validator](../../../executor/src/validate/falcon.rs). The caller of the extracted functions
+  supplies the handle and the counts from its traversals. [`FalconRows`](FalconRows.lean) checks the
+  endpoint counts, the status before release, the timer token and the absence of a reply before the
+  first frame. Generic Feedback cannot name a Falcon generator.
+- The window scan covers the ring, its two bitmaps and its tree of departure times. The current
+  fabric window is bounded by the configured maximum. A clamped timer may be later than the
+  computed deadline only up to the first pending time. The card and ACK timers use different
+  tokens. [`FalconBoot`](FalconBoot.lean) connects these checks to the run.
+- The TCP attempt map checks and the control and selective reply lookups exclude a second use
+  of a live packet number by another handler. The packet delay pass includes a receiver with a
+  pending ACK even when the sender has finished and no data packet remains.
+- The validator reads the bitmap tables in key order during the SACK pass. The extracted check
+  supplies `Accepted.bitmap_order`. The order of the old SACK tables remains a property of the
+  Rust map at the representation boundary.
+
 
 ## NSCC over a whole run
 
@@ -26,14 +61,21 @@ cannot recover the history of which copies were sent.
 
 ## Witnesses
 
-`image_accepted` in each of the 26 image files says that the validator's checks return `Ok` for one compiled image. The configurations
-of 22 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Nscc`, `Hpcc`,
+`image_accepted` in each of the 27 image files says that the validator's checks return `Ok` for one compiled image. The configurations
+of 23 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Nscc`, `Falcon`, `Hpcc`,
 `Credits`, `PfcClasses`, `Spray`, `SprayTcp`, `SprayFeedback`, `Stages`, `StagesSelective`, `StagesSwift`, `StageSource`, `Notice`, `Compute`,
 `Departure`, `PlbRail`, `CtsSend`. `Trim` is `configs/roce/trim.toml` and `Sack` is `configs/tcp_sack.toml`. [accept_images.rs](../../../tests/accept_images.rs) compiles them and
 compares the result with `Images/<name>.lean`. `Main` and `Swift` are the images of [Dispatch](../Dispatch/ASSUMPTIONS.md).
 All images are in their first state. In runs of `Trim`, `Departure`, `Sack`, `PlbRail` and `CtsSend`, a test in `accept_images.rs` finds
 a cut packet, a mark at departure, an acknowledgment with SACK blocks, a round of PLB, and a clear-to-send grant that
 leaves only after the chunk before it has arrived.
+
+In [Falcon.toml](../../../tests/accept/Falcon.toml) the first ACK arrives at 5,176 ns. A second source sends a competing
+frame. It fills a one-slot queue before packet 1 arrives. [FalconLoss](FalconLoss.lean) checks the drop at that
+switch. Packet 2 reaches host 2 and the extended ACK carries a bitmap with bit 1 set. The sender receives it
+at 11,512 ns and sends packet 1 again. The cumulative ACK advances the base to 3 at 16,688 ns.
+[The replay](FalconTrace.lean) supplies the 92 driver calls, proves the event list empty there and applies
+`accepted_falcon_on_spec` through [FalconRun](FalconRun.lean).
 
 In [Nscc.toml](../../../tests/accept/Nscc.toml) a plain selective sender and an NSCC sender compete for a port with room for
 one full packet. Both send to host 2. [NsccChecks](NsccChecks.lean) runs the extracted sender validator with the controller
@@ -90,11 +132,15 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **`arrivals.queued`.** That `trim::check_port` calls `trim::high` for each port that trims, with a closure that finds a packet by its id.
 - **`sacked`.** That `sack::validate` calls `gather` and `settle` once, `sack::sender` for each scoreboard with its sender, and `sack::receiver` for each row
   of a receiver with the size of its flow, and that it refuses SACK beside credits. That `gather` starts
-  with no switch to expect if no host has SACK (`scan`): `sack::validate` inserts one only for the reply route of a host with SACK. So a run without the
+  with no switch to expect if no host has SACK or a Falcon table (`scan`). Both kinds of reply can need a table on the reverse path. A run without the
   fourth flag has no port with a SACK table (`Accepted.untuned_sacks`). That `validate_generators` calls `senders::ascends` for each TCP
   receiver (`ordered`). That a table of scoreboards or of ranges has each flow once is a property of a `BTreeMap`.
-  The closures `ack` and `data` of `sack::settle` stay open, because no theorem uses what they check.
-- **`labelled`.** That `validate_spray_image` calls `spray::labelled_row` for each row of PLB, with the Swift sender of its flow.
+  The `ack` closure calls `sack::option`, which requires `acknowledged_bytes` in `1..=mss_bytes`. [The bitmap
+  proof](SackOptions.lean) uses this lower bound to exclude a TCP owner for a Falcon bitmap. It leaves the
+  `extended` and `data` closures abstract.
+- **`labelled`.** That `validate_spray_image` calls `spray::labelled_row` for each row of PLB, with the bounds of the
+  Swift or Falcon sender of its flow. For Falcon the handle supplies the byte count and MTU, and the sender's
+  control row supplies the maximum window.
 - **Clear-to-send.** `Accepted` has no premise of its own for it. A grant, its data and the copy of a chunk are stages with predecessors, and `shaped`,
   `depending` and `unstarted` are about them. The check of the slots, `rendezvous::window`, runs on the image of `CtsChecks` only.
 - **`packets`.** That `validate_packets_and_derive_delays` runs three loops over one set of notes: `packets::check`, then `packets::senders`, and, if a port trims,

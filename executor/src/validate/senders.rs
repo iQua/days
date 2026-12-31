@@ -14,6 +14,7 @@ pub(super) enum GeneratorTransport {
     Tcp,
     Roce,
     Swift,
+    Falcon,
     /// A constant source without a stage, and the size of its packets.
     Constant(u64),
     Other,
@@ -32,6 +33,7 @@ impl GeneratorTransport {
             FlowGeneratorKind::Tcp(_) => Self::Tcp,
             FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) => Self::Roce,
             FlowGeneratorKind::Swift(_) => Self::Swift,
+            FlowGeneratorKind::Falcon(_) => Self::Falcon,
         }
     }
 
@@ -41,13 +43,14 @@ impl GeneratorTransport {
             Self::Tcp => matches!(self, Self::Tcp),
             Self::Roce => matches!(self, Self::Roce),
             Self::Swift => matches!(self, Self::Swift),
+            Self::Falcon => matches!(self, Self::Falcon),
             Self::Constant(_) | Self::Other => false,
         }
     }
 }
 
 /// The generator of a flow, if it has one, can have a packet of this kind: a TCP packet needs a TCP
-/// sender, and the data of a TCP, RoCE or Swift sender carries a header. The checks of the other
+/// sender, and the data of a TCP, RoCE, Swift or Falcon sender carries a header. The checks of the other
 /// transports cover their own packets.
 pub(super) const fn carries(kind: PacketKind, transport: Option<GeneratorTransport>) -> bool {
     match kind {
@@ -57,10 +60,20 @@ pub(super) const fn carries(kind: PacketKind, transport: Option<GeneratorTranspo
         PacketKind::RoceTrimmed(_) => matches!(transport, Some(GeneratorTransport::Roce)),
         PacketKind::Data => !matches!(
             transport,
-            Some(GeneratorTransport::Tcp | GeneratorTransport::Roce | GeneratorTransport::Swift)
+            Some(
+                GeneratorTransport::Tcp
+                    | GeneratorTransport::Roce
+                    | GeneratorTransport::Swift
+                    | GeneratorTransport::Falcon
+            )
         ),
         _ => true,
     }
+}
+
+/// A Falcon sender only accepts its own reply headers.
+pub(super) fn generic_feedback(kind: &FlowGeneratorKind) -> bool {
+    !matches!(kind, FlowGeneratorKind::Falcon(_))
 }
 
 /// Why a sender is not the one of its flow.
@@ -129,11 +142,12 @@ pub(super) fn ticks_once(count: Option<usize>) -> bool {
     }
 }
 
-/// `packet` can be the timer token of an HPCC or Swift sender. `qp::token` checks a RoCE sender's.
+/// `packet` can be the timer token of an HPCC, Swift or Falcon sender. `qp::token` checks a RoCE sender's.
 pub(super) fn timer_token(generator: &FlowGeneratorState, packet: &PacketDescriptor) -> bool {
     let kind = match generator.kind {
         FlowGeneratorKind::Hpcc(_) => matches!(packet.kind, PacketKind::HpccPacingTimer),
         FlowGeneratorKind::Swift(_) => matches!(packet.kind, PacketKind::SwiftPacingTimer),
+        FlowGeneratorKind::Falcon(_) => matches!(packet.kind, PacketKind::FalconPacingTimer),
         _ => false,
     };
     kind && packet.flow == generator.flow && packet.size_bytes == 0 && !packet.ecn_marked
@@ -203,7 +217,7 @@ pub(super) fn awake(
     !(packet.kind.travels_forward() || packet.kind.is_feedback())
         || !matches!(
             sender,
-            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)
+            FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) | FlowGeneratorKind::Falcon(_)
         )
         || !matches!(stage, Some(stage) if !stage.activated)
 }
@@ -224,10 +238,13 @@ pub(super) fn tick(packet: &PacketDescriptor) -> bool {
         || !packet.ecn_marked && matches!(packet.kind, PacketKind::Data | PacketKind::StageNotify)
 }
 
-/// The host of a pending pacing timer. The timer of a Swift receiver is at the target of the flow,
+/// The host of a pending pacing timer. The timer of a Swift or Falcon receiver is at the target of the flow,
 /// and every other one is at the source.
 pub(super) const fn tick_owner(flow: &FlowDescriptor, packet: &PacketDescriptor) -> NodeId {
-    if matches!(packet.kind, PacketKind::SwiftDrainTimer) {
+    if matches!(
+        packet.kind,
+        PacketKind::SwiftDrainTimer | PacketKind::FalconAckTimer
+    ) {
         flow.target
     } else {
         flow.source

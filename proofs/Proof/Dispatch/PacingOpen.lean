@@ -35,7 +35,7 @@ theorem pacing_timer (m : Machine r) {choice : Choice Rows} (s : MachineState Ro
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
   have tokens := fun {x s p} (there : r.During x s) => start.token mapped run there (p := p)
   have calls : Routes w.d .HostPacingTimer (scalar.host.TransitionState.dispatch_host_pacing_timer r.SPRAY) := w.routed Into.pacing
-  exact pacing_arm m.owned m.ids m.oracle m.distinct listed given.count given.small calls
+  exact pacing_arm m.owned m.ids m.oracle m.distinct listed given.count given.small calls start.ordinary.senders
     (fun there _ _ => tokens there)
     (fun there at' one two same => (OneSender.still given.one (still there) at' at' one two same).2)
     o.sprayer.on o.sprayer.charted given.steady

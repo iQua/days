@@ -99,6 +99,7 @@ structure Left (SPRAY : Bool) (x y : Rust) (t : scalar.HostTables) (slot : Nat) 
   lengths : saved y.packets = saved x.packets
   /-- The SACK blocks of the queued acknowledgments stay. -/
   options : optionsOf h'.tcp_receivers = optionsOf h.tcp_receivers
+  bitmaps : bitmapsOf h'.swift_receivers = bitmapsOf h.swift_receivers
   distinct : b.ids.Nodup
   absent : ∀ p ∈ b.ids, packets x p = none ∧ p ≠ a.payload.val
   enters : ∀ p ∈ b.ids, ∃ (d : image.PacketDescriptor) (time : Option Nat), packets y p = some ⟨d, time, ⟨0, false⟩⟩ ∧
@@ -272,7 +273,7 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
           (fun p mem ne => others _ fun eq => ne (UScalar.eq_of_val_eq eq)) here
         wake := pending, busy := rfl, departed := rfl, pfc := rfl
         sends := ev
-        inv := inv', lengths := lengths', options := rfl, distinct := List.nodup_nil, absent := by simp [Born.ids], enters := by simp [Born.ids], fresh := by simp, later := by simp
+        inv := inv', lengths := lengths', options := rfl, bitmaps := rfl, distinct := List.nodup_nil, absent := by simp [Born.ids], enters := by simp [Born.ids], fresh := by simp, later := by simp
         kept := fun p _ => congrFun entries' p
         grows := Nat.le_refl _, numbered := by simp [Born.ids] }⟩
   | constant position found kind run =>
@@ -359,7 +360,7 @@ theorem quiet_left {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a 
         sends := by
           obtain ⟨rows, last, batch, wires, cursor, more⟩ := ev
           exact ⟨rows, last, batch, wires, by rw [eq]; exact cursor, more⟩
-        inv := inv2, lengths := lengths2.trans lengths', options := by rw [eq]
+        inv := inv2, lengths := lengths2.trans lengths', options := by rw [eq], bitmaps := by rw [eq]
         distinct := by change (([] : List Nat) ++ (next.map (·.1.id.val)).toList).Nodup; cases next <;> simp
         absent := fun p mem => by
           obtain ⟨d, time, is, rfl⟩ := fresh p (ids p mem)

@@ -429,7 +429,7 @@ theorem roce_data
   refine received (S := false) (how := static.imp_right fun s => ⟨rfl, s.2⟩) (straight := static.imp_right (·.1)) (ends := some .Delivered) (t₀ := s₁) (hops := none) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given
     buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T nofun sent act empty other target here named ?_ ?_
-    ⟨rfl, rfl, rfl, rfl⟩ hears rfl (blocks := none) rfl ?_
+    ⟨rfl, rfl, rfl, rfl⟩ hears rfl (blocks := none) rfl rfl ?_
     (logged := by exact ⟨e, stored, booked⟩) (trimmed := delivered_whole stored (by rw [data]; simp [kindOf]))
   · cases answer with
     | none => obtain rfl : out = none := carries; exact shape
@@ -453,7 +453,8 @@ theorem roce_data
       have mem : r' ∈ (receiversOf s₁).roce := by
         simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq]
         exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1)
-      refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow (fun is => nomatch (undated ends).symm.trans is) ?_
+      refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow (fun is => nomatch (undated ends).symm.trans is)
+        (by rw [data]; exact edge_ordinary ends) ?_
         (fun is => nomatch (not_nscc ends).symm.trans is) fun k is =>
         ⟨separate, r', mem, flow'.trans (called.trans flow.symm), ?_⟩
       · rw [show (reply.flow, reply.size_bytes) = (r'.flow, r'.ack_size_bytes) from Prod.ext

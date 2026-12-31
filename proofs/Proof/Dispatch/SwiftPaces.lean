@@ -106,7 +106,7 @@ theorem OneSided.here {net : RustTime.image.SimulationImage} {x : Rust} (apart :
     Receivers.fixed, Prod.mk.injEq, List.cons.injEq, and_true] at replies
   obtain ⟨g0, there, eq⟩ := List.mem_map.mp (gens ▸ List.mem_map_of_mem sender : fixedOf g ∈ h0.generators.val.map fixedOf)
   obtain ⟨r0, there', eq'⟩ := List.mem_map.mp
-    (replies.1.2.2 ▸ List.mem_map_of_mem receiver : (r.flow, r.ack_size_bytes) ∈ (receiversOf h0).swift.map fun r => (r.flow, r.ack_size_bytes))
+    (replies.1.2.2.1 ▸ List.mem_map_of_mem receiver : (r.flow, r.ack_size_bytes) ∈ (receiversOf h0).swift.map fun r => (r.flow, r.ack_size_bytes))
   have one : g0.flow = g.flow := congrArg Prod.fst eq
   have two : r0.flow = r.flow := congrArg Prod.fst eq'
   exact one ▸ two ▸ apart h0 (List.mem_of_getElem? first) r0 there' g0 there

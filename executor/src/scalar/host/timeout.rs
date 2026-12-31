@@ -101,7 +101,7 @@ impl TransitionState<'_> {
 
     /// A timeout that finds no armed timer does nothing. Disarming a live timer removes its event
     /// in the same transition, so only an imported event can arrive here.
-    fn retire_stale_timeout(&self, parent: Event) {
+    pub(super) fn retire_stale_timeout(&self, parent: Event) {
         debug_assert!(
             imported(&self.image.initial_events, parent),
             "a superseded retransmission timeout survived its disarm transition"

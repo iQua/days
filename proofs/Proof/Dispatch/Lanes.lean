@@ -168,7 +168,7 @@ include h claims in
 /-- **The second half of `Stage.start`'s `blank`**: no LP has a record of a booked packet. -/
 theorem Starts.unrecorded (start : Starts im mode x) (tabled : Tabled im)
     (ids : (im.initial_packets.val.map (·.id.val)).Nodup) {m : NodeDescriptor} {p : Nat}
-    (has : HostArm.held x m p ≠ (none, none)) : ∀ b ∈ net.initialEvents, Books net b → b.payload ≠ p := by
+    (has : HostArm.held x m p ≠ SideRecords.empty) : ∀ b ∈ net.initialEvents, Books net b → b.payload ≠ p := by
   intro b mem books same'
   obtain ⟨q, mq, id, _, plain⟩ := booked_packet h claims mem books
   obtain ⟨r, mr, id', tele⟩ := start.recorded tabled has

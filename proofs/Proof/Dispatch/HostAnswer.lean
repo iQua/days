@@ -49,6 +49,22 @@ theorem answered_notes {n : NodeDescriptor} {a : Raw} {mark : Bool} {start : Nat
     simp only [Ledger.Entry.note, eq, size, id', same]
     rfl
 
+/-- Even with senders that can replace a timer on their own turn,
+    a link arrival must satisfy the feedback rule. -/
+theorem arrival_timer {n : NodeDescriptor} {e : Event} {input : RoleState (family (Role Kept)) n.kind}
+    {r : TransitionResult (family (Role Kept)) n.kind} (remote : e.kind = .remoteArrival)
+    (action : TimerAction image n e input r) : FeedbackTimerEffect image n e input r := by
+  unfold TimerAction at action
+  split at action
+  · exact action
+  rcases action with reply | tick
+  · exact reply
+  unfold TickTimerEffect at tick
+  split at tick
+  · contradiction
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, sender⟩ := tick
+  split at sender <;> simp [remote] at sender
+
 /-- **From `Seats` to D1g's interface**, for the body `Answers`. The proof follows
     `Seats.shown`. New here are an echo, which may carry the event's bit, and the
     released timer `req`. `timed` comes from the run (`InRun.released`). No row is the arrival of a new packet at its source: a later packet comes with a timer. -/
@@ -94,7 +110,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     (wake : N.wake = plan.wake) (rest : N.rest = plan.rest)
     (waiting : plan.waiting = plan.join.queue.map fun p => ((hostStorage sentBits).table y p).map Resident.seen)
     (timers : y.superseded_timers.val = x.superseded_timers.val ++ req.toList)
-    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : AddsPaths x y)
+    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : PreservesPaths x y)
     (noted : ∀ p, Noted y p → Noted x p ∨ p ∈ plan.join.queue)
     (renewed : Renewed R.rest N.rest) (flag : y.has_selective_roce = x.has_selective_roce)
     (form : tabled y.hosts = tabled x.hosts)
@@ -224,7 +240,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
         does := does, joins := settled.joins, copies := order', trimmed := trimmed, silent := silent
         sent := ⟨last, children, batch⟩, wires := wires, result := rfl }⟩
   have body : Answers image replies h mid a (marks a) (before.localState mid) seq rows req result :=
-    ⟨replied, (timed rfl replied).1⟩
+    ⟨replied, arrival_timer (by change kind a.kind = _; rw [remote]; rfl) (timed rfl replied).1⟩
   refine ⟨seq, rows, req, result, ⟨body, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_, ?_⟩⟩
   rotate_right
   · obtain ⟨e, ds, arrives, wrote, same, drives⟩ := books

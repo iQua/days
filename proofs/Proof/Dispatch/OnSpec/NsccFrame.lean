@@ -37,7 +37,7 @@ theorem Current.frame (old : Current p run.net.stop_time_ns.val m sel g r s n H 
   cases does with
   | goBackN _ no => cases old.record.symm.trans no
   | selective _ _ _ _ plain => cases old.control.symm.trans plain
-  | hpcc kind | swift kind => cases old.kind.symm.trans kind
+  | hpcc kind | swift kind | falcon kind => cases old.kind.symm.trans kind
   | nscc kind recd ctrl waits call write =>
     cases old.kind.symm.trans kind; cases old.record.symm.trans recd; cases old.control.symm.trans ctrl
     have free := (show Occupied m f.node.id at_ by rw [source]; exact old.clock).free step idle

@@ -39,7 +39,7 @@ theorem takes_image (T : Takes n l fs l') : l'.image = l.image := by
   induction T with
   | nil => rfl
   | keep _ _ _ ih => exact ih
-  | take _ _ run _ ih => exact ih.trans (Image.scalar.sack.TransitionState.take_sack _ _ _ _ rfl _ run).2
+  | take _ _ run _ ih => exact ih.trans (Image.scalar.sack.TransitionState.take_sack _ _ _ _ _ rfl _ run).2
 
 theorem blocks_image {bs : List (event.PayloadId × image.SackReply)} (B : Blocks n bs l l') : l'.image = l.image := by
   induction B with

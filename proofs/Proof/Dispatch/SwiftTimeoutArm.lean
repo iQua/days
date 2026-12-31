@@ -45,8 +45,8 @@ theorem swift_host_timeouts {SPRAY TRIM : Bool} {image : SimulationImage (family
       (states x.hosts)[m.stateSlot]? = some h → fix.identity p = some f → f.kind = .data →
       TcpTimeout.sends h f.flow = true → m.id ∈ course p)
     (sized : ∀ t, Edges.Fits net t → fits t)
-    (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout (SwiftTimeout image fix.loaded) reached)
-    (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
+    (run : InRun (d.only fun _ _ a => ¬TimedBy image fix.loaded .FalconPacingTimer a) image (reads SPRAY net fits payloads) course fix .HostRetransmissionTimeout (SwiftTimeout image fix.loaded) reached)
+    (buf : TimerBuffer (d.only fun _ _ a => ¬TimedBy image fix.loaded .FalconPacingTimer a) (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (SwiftTimeout image fix.loaded) fix.marks .HostRetransmissionTimeout := by
@@ -57,6 +57,7 @@ theorem swift_host_timeouts {SPRAY TRIM : Bool} {image : SimulationImage (family
   · refine queue_pair_timeouts owned ids oracle distinct tokens (fun {x _ _ _ _ _ _} there live due real host ran => ?_) listed spares
       (run.only fun _ _ on call => .inl ⟨on, call⟩) (buf.only _) held rest'
     obtain ⟨⟨ticks, u, loaded, kind⟩, ran⟩ := Driver.only_ran ran
+    obtain ⟨_, ran⟩ := Driver.only_ran ran
     obtain ⟨u', e, loaded', stored, eq, _⟩ := start.token away run there ticks
     obtain rfl := Option.some.inj (loaded.symm.trans loaded')
     rw [← eq] at kind
@@ -72,6 +73,7 @@ theorem swift_host_timeouts {SPRAY TRIM : Bool} {image : SimulationImage (family
       (fun there => has_table (run.still there).form) one small filled starts sized (run.only fun _ _ off call => .inr ⟨off, call⟩)
       (buf.only _) held rest'
     obtain ⟨off, ran⟩ := Driver.only_ran ran
+    obtain ⟨outside, ran⟩ := Driver.only_ran ran
     -- A stored packet of a pair is a timer packet of the image, so it is the loaded one.
     have other : ∀ e, packets x a.payload.val = some e → ¬(e.descriptor.kind = .SwiftPacingTimer ∨ Token false e.descriptor.kind) := by
       intro e stored pair
@@ -81,7 +83,15 @@ theorem swift_host_timeouts {SPRAY TRIM : Bool} {image : SimulationImage (family
       obtain ⟨u, e', loaded, stored', eq, _⟩ := start.token away run there ticks
       obtain rfl := Option.some.inj (stored.symm.trans stored')
       exact off ⟨ticks, u, loaded, eq ▸ pair⟩
-    obtain ⟨blank, empty, ran⟩ := common (.timeout due real.store fun e stored is => other e stored (.inl is)) ran
+    obtain ⟨blank, empty, ran⟩ := common (.timeout due real.store fun e stored =>
+      ⟨fun is => other e stored (.inl is), fun is => by
+        have ticks : Ticks image a := by
+          unfold Ticks
+          rw [listed.packet (run.known there _ _ (identity_whole stored (by rw [is]; decide)))]
+          simp [factsOf, is, kindOf]
+        obtain ⟨u, e', loaded, stored', eq, _⟩ := start.token away run there ticks
+        obtain rfl := Option.some.inj (stored.symm.trans stored')
+        exact outside ⟨ticks, u, loaded, eq ▸ is⟩⟩) ran
     exact ⟨blank, empty, dispatched_tcp real (HPCC := false) (fun e stored token => other e stored (.inr token)) ran⟩
 
 /-- What the scheduling results need of this arm. -/

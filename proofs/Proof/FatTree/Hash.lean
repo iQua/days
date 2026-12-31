@@ -23,6 +23,7 @@ open Aeneas Aeneas.Std Result Protocols RustEndpoints RustEndpoints.scenario.com
 @[simp] theorem tag_swift : tag "SWIFT_CC" = 6005349194533913411 := by decide
 @[simp] theorem tag_hpcc : tag "HPCCINT" = 5210738725139403776 := by decide
 @[simp] theorem tag_nscc : tag "NSCC_CC" = 5643928714665476864 := by decide
+@[simp] theorem tag_falcon : tag "FALCON" = 5062411308118179840 := by decide
 @[simp] theorem tag_offset : tag "PAIR_OFF" = 5782984014655604294 := by decide
 @[simp] theorem tag_next : tag "PAIR_RAC" = 5782984014655799619 := by decide
 @[simp] theorem tag_ecmp : tag "ECMP_HAS" = 4990917819647934803 := by decide
@@ -45,6 +46,34 @@ theorem dcqcn_words (d : DcqcnTrafficKey) :
   simp [Array.to_slice, Array.make, dcqcnOf, Dcqcn.words, UScalar.cast_val_eq,
     UScalar.cast_fromBool_val_eq]
   constructor <;> scalar_tac
+
+theorem swift_words (s : SwiftTrafficKey) :
+    ∃ a, SwiftTrafficKey.seed_words s = ok a ∧ a.val.map (·.val) =
+      Swift.words { swiftOf s with plb := none } := by
+  simp only [SwiftTrafficKey.seed_words, lift, bind_ok]
+  refine ⟨_, rfl, ?_⟩
+  simp [Array.make, swiftOf, Swift.words, labelWords, cast32, cast8]
+
+/-- The words of a Falcon pair before those of PLB. -/
+theorem falcon_words (f : falcon.FalconTrafficKey) :
+    ∃ a, falcon.FalconTrafficKey.seed_words f = ok a ∧
+      (Array.to_slice a).val.map (·.val) ++ labelWords (swiftOf f.swift).plb =
+        tag "FALCON" :: (falconOf f).words := by
+  simp only [falcon.FalconTrafficKey.seed_words, SwiftTrafficKey.seed_words, lift, bind_ok]
+  cases recovery : f.config.recovery <;>
+    simp [Array.index_usize, Array.make, Array.to_slice, falconOf, Falcon.words, swiftOf, Swift.words, labelWords, recovery,
+      cast32, cast8]
+
+/-- `mix_plb_seed` absorbs the words of PLB. -/
+theorem label_words (state : U64) (s : SwiftTrafficKey) :
+    ∃ r, mix_plb_seed state s.plb = ok r ∧ r.val = absorb state.val (labelWords (swiftOf s).plb) := by
+  unfold mix_plb_seed
+  cases plb : s.plb with
+  | none => exact ⟨_, rfl, by simp [swiftOf, plb, labelWords, absorb_nil]⟩
+  | some p =>
+    simp only [lift, bind_ok, mix_words_eq]
+    refine ⟨_, rfl, ?_⟩
+    simp [wordsW_val, swiftOf, plb, labelWords, Array.to_slice, Array.make, cast32]
 
 /-- `mix_traffic_seed` absorbs the traffic's words, with its RoCE ordinal resolved in `rs`. -/
 theorem traffic_val (state : U64) (t : TrafficKey) (rs : Slice RoceTrafficKey) (T : Traffic)
@@ -73,31 +102,61 @@ theorem traffic_val (state : U64) (t : TrafficKey) (rs : Slice RoceTrafficKey) (
     obtain ⟨control, rto, every, nack, dup, ack, window, varw, recovery⟩ := x
     by_cases w : window.val = 0
     · have w' : (window != 0#u64) = false := by simp; scalar_tac
-      cases control <;> try (rename_i swift; cases plb : swift.plb)
+      cases control
+      case Falcon f =>
+        obtain ⟨a, seed, words⟩ := falcon_words f
+        cases plb : f.swift.plb <;> cases recovery <;> cases term
+        all_goals
+          simp only [mix_traffic_seed, lift, bind_ok, uncurry, mix_seed_eq, Bool.false_eq_true, ↓reduceIte, seed, mix_words_eq,
+            mix_plb_seed, RustEndpoints.core.option.Option.as_ref, plb, w', hr]
+          refine ⟨_, rfl, ?_⟩
+          simp only [swiftOf, plb, Option.map, labelWords] at words
+          simp only [Traffic.words, terminationOf, Roce.words, roceOf, controlOf, recoveryOf, ← words, w, absorb_append,
+            mixW_val, wordsW_val, UScalar.val_xor, List.cons_append, List.nil_append, absorb_cons,
+            List.append_nil, absorb_nil, lit64, tag_bytes, tag_duration, tag_roce, tag_selectiv, tag_plb,
+            Array.to_slice, Array.make, List.map_cons, List.map_nil, bit_eq, cast32, Slice.from_val, Array.from_val,
+            ne_eq, not_true_eq_false, not_false_eq_true, ↓reduceIte, core.convert.num.FromU64U16.from_val_eq,
+            core.convert.num.FromU64U32.from_val_eq, bool64]
+      all_goals try (rename_i swift; cases plb : swift.plb)
       all_goals cases recovery <;> cases term
       all_goals
         simp only [mix_traffic_seed, lift, bind_ok, uncurry, mix_seed_eq, Bool.false_eq_true, ↓reduceIte, DcqcnTrafficKey.seed_words,
-          SwiftTrafficKey.seed_words, mix_words_eq, *, Bool.false_eq_true, ↓reduceIte]
+          SwiftTrafficKey.seed_words, mix_words_eq, mix_plb_seed, RustEndpoints.core.option.Option.as_ref, *, Bool.false_eq_true, ↓reduceIte]
         refine ⟨_, rfl, ?_⟩
         simp only [Traffic.words, terminationOf, Roce.words, roceOf, controlOf, recoveryOf,
           mixW_val, wordsW_val, UScalar.val_xor, List.cons_append, List.nil_append, absorb_cons,
           List.append_nil, absorb_nil, lit64, tag_bytes, tag_duration, tag_roce, tag_selectiv,
-          tag_line, tag_swift, tag_plb, Option.map, *, tag_hpcc, tag_nscc, Nscc.words, nsccOf, Dcqcn.words, dcqcnOf, Swift.words, swiftOf, Hpcc.words, hpccOf, Array.to_slice, Array.make, List.map_cons, List.map_nil,
+          tag_line, tag_swift, tag_plb, Option.map, *, tag_hpcc, tag_nscc, Nscc.words, nsccOf, Dcqcn.words, dcqcnOf, Swift.words, labelWords, swiftOf, Hpcc.words, hpccOf, Array.to_slice, Array.make, List.map_cons, List.map_nil,
           bit_eq, UScalar.cast_fromBool_val_eq, cast32, cast8, Slice.from_val, Array.from_val,
           ne_eq, not_true_eq_false, ↓reduceIte, core.convert.num.FromU64U8.from_val_eq,
           core.convert.num.FromU64U16.from_val_eq, core.convert.num.FromU64U32.from_val_eq,
           bool64]
     · have w' : (window != 0#u64) = true := by simp; scalar_tac
-      cases control <;> try (rename_i swift; cases plb : swift.plb)
+      cases control
+      case Falcon f =>
+        obtain ⟨a, seed, words⟩ := falcon_words f
+        cases plb : f.swift.plb <;> cases recovery <;> cases term
+        all_goals
+          simp only [mix_traffic_seed, lift, bind_ok, uncurry, mix_seed_eq, Bool.false_eq_true, ↓reduceIte, seed, mix_words_eq,
+            mix_plb_seed, RustEndpoints.core.option.Option.as_ref, plb, w', hr]
+          refine ⟨_, rfl, ?_⟩
+          simp only [swiftOf, plb, Option.map, labelWords] at words
+          simp only [Traffic.words, terminationOf, Roce.words, roceOf, controlOf, recoveryOf, ← words, w, absorb_append,
+            mixW_val, wordsW_val, UScalar.val_xor, List.cons_append, List.nil_append, absorb_cons,
+            List.append_nil, absorb_nil, lit64, tag_bytes, tag_duration, tag_roce, tag_selectiv, tag_plb,
+            Array.to_slice, Array.make, List.map_cons, List.map_nil, bit_eq, cast32, Slice.from_val, Array.from_val,
+            ne_eq, not_true_eq_false, not_false_eq_true, ↓reduceIte, core.convert.num.FromU64U16.from_val_eq,
+            core.convert.num.FromU64U32.from_val_eq, bool64]
+      all_goals try (rename_i swift; cases plb : swift.plb)
       all_goals cases recovery <;> cases term
       all_goals
         simp only [mix_traffic_seed, lift, bind_ok, uncurry, mix_seed_eq, Bool.false_eq_true, ↓reduceIte, DcqcnTrafficKey.seed_words,
-          SwiftTrafficKey.seed_words, mix_words_eq, *, ↓reduceIte]
+          SwiftTrafficKey.seed_words, mix_words_eq, mix_plb_seed, RustEndpoints.core.option.Option.as_ref, *, ↓reduceIte]
         refine ⟨_, rfl, ?_⟩
         simp only [Traffic.words, terminationOf, Roce.words, roceOf, controlOf, recoveryOf,
           mixW_val, wordsW_val, UScalar.val_xor, List.cons_append, List.nil_append, absorb_cons,
           List.append_nil, absorb_nil, lit64, tag_bytes, tag_duration, tag_roce, tag_selectiv,
-          tag_line, tag_swift, tag_plb, Option.map, *, tag_hpcc, tag_nscc, Nscc.words, nsccOf, Dcqcn.words, dcqcnOf, Swift.words, swiftOf, Hpcc.words, hpccOf, Array.to_slice, Array.make, List.map_cons, List.map_nil,
+          tag_line, tag_swift, tag_plb, Option.map, *, tag_hpcc, tag_nscc, Nscc.words, nsccOf, Dcqcn.words, dcqcnOf, Swift.words, labelWords, swiftOf, Hpcc.words, hpccOf, Array.to_slice, Array.make, List.map_cons, List.map_nil,
           bit_eq, UScalar.cast_fromBool_val_eq, cast32, cast8, Slice.from_val, Array.from_val,
           ne_eq, not_false_eq_true, ↓reduceIte, core.convert.num.FromU64U8.from_val_eq,
           core.convert.num.FromU64U16.from_val_eq, core.convert.num.FromU64U32.from_val_eq,

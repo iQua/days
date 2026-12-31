@@ -229,15 +229,30 @@ def sprayed (s : scalar.SprayFlowStore) (f : event.FlowId) : Result (Option Path
 def flowed (x : Sprayer) (f : event.FlowId) : Option (Result (Option Path)) := x.map (sprayed ·.flows f)
 def picked (x : Sprayer) (p : Nat) : Option scalar.SprayPacketEntry := x.bind fun r => StoreProof.storeMap choiceOf r.packets p
 
+/-- A retired path choice in the Full observation log. -/
+def Archived (x : Sprayer) (p : Nat) : Prop :=
+  ∃ id : event.PayloadId, id.val = p ∧ ∃ r, x = some r ∧ Completion.newest r.departed.val id ≠ none
+
+/-- Retiring an active choice in Full mode moves it from the table to the log. -/
+def Recorded (mode : scalar.ObservationMode) (x : Sprayer) (p : Nat) : Prop :=
+  Archived x p ∨ mode = .Full ∧ picked x p ≠ none
+
+/-- When the active choice is absent, the lookup in the departure log also misses. -/
+def Current (x : Sprayer) (p : Nat) : Prop := picked x p = none → ¬Archived x p
+
+/-- Both engines read the same current choice. A miss on both sides can use the ordinary route. -/
+def Matching (x y : Sprayer) (p : Nat) : Prop := picked y p = picked x p ∧ Current x p
+
 /-- The two sprayers `x` and `y`, with the packet tables `a` and `b`. Both have the same path choice for a packet that
     the worker has, no choice for a packet that they do not have, and the same state of a flow that starts at `n`. -/
-structure Sprays (n : Node) (net : image.SimulationImage) (x y : Sprayer) (a b : Nat → Option Entry) : Prop where
+structure Sprays (n : Node) (net : image.SimulationImage) (x y : Sprayer) (a b : Nat → Option Entry) (mode : scalar.ObservationMode) : Prop where
   both : y.isSome = x.isSome
   store : ∀ r, x = some r → StoreProof.StoreInv choiceOf r.packets
   lstore : ∀ r, y = some r → StoreProof.StoreInv choiceOf r.packets
   lack : ∀ p, a p = none → picked x p = none
   same : ∀ p, picked y p = if b p = none then none else picked x p
   flows : ∀ f, owns net n f = true → flowed y f = flowed x f
+  archive : ∀ p, Archived y p → Recorded mode x p
 
 /-- **The state `l` of a worker is the part of the serial state `g` that belongs to LP `n`.** Without
     HPCC telemetry in flight. -/
@@ -246,7 +261,7 @@ structure Part (n : Node) (g l : State) : Prop where
   mine : l.local_node = some n
   net : l.image = g.image
   mode : l.observation_mode = g.observation_mode
-  sprays : Sprays n g.image g.spray l.spray (packets g) (packets l)
+  sprays : Sprays n g.image g.spray l.spray (packets g) (packets l) g.observation_mode
   role : Role n l
   selective : l.has_selective_roce = selects g.image n
   hosts : Mine n seats g.hosts l.hosts
@@ -355,7 +370,7 @@ def arrival (p : event.PayloadId) : Owned := { has := fun q => q = p.val }
 def starting (own : Nat → Prop) : Owned := { has := own, first := own }
 
 /-- The sprayer holds the choice for a data packet or reply that needs one. -/
-def Decided (net : image.SimulationImage) (x : Sprayer) (p : Nat) (d : Packet) : Prop := sprays net d = true → picked x p ≠ none
+def Decided (net : image.SimulationImage) (x : Sprayer) (p : Nat) (d : Packet) : Prop := sprays net d = true → SwitchArm.ordinaryReply net d = false → picked x p ≠ none
 
 /-- The packet was in the table before the call, but then `n` alone had it. So it may have left, and its id may have come back. -/
 def Alone (owned : Prop) (a₀ b₀ : Option Entry) : Prop := sent a₀ ≤ sent b₀ ∧ (owned ∨ ∃ x, a₀ = some x ∧ x.resident.terminal = true)
@@ -365,8 +380,12 @@ abbrev Read (n : Node) (A : Nat → Prop) (o : State × State) (p : Nat) : Prop 
   n.kind = .Switch ∨ ¬A p ∧ p ∈ waiting o.2 ∧ ∃ y, packets o.2 p = some y ∧ y.resident.transmitters = 0
 
 /-- Each packet whose path the call may read has its choice when the call begins. -/
-def Ready (n : Node) (A : Nat → Prop) (o : State × State) : Prop :=
+def RoutedPackets (n : Node) (A : Nat → Prop) (o : State × State) : Prop :=
   ∀ p y, packets o.2 p = some y → Read n A o p → Decided o.1.image o.1.spray p y.descriptor
+
+/-- A packet whose path a call may read has no stale choice after an active-table miss. -/
+def Ready (n : Node) (A : Nat → Prop) (o : State × State) : Prop :=
+  ∀ p y, packets o.2 p = some y → Read n A o p → sprays o.1.image y.descriptor = true → Current o.1.spray p
 
 /-- What a call for `n` did to the sprayer `x`, which was `o.1.spray`. A packet that was there keeps its choice, if it is still there.
     Only a packet that starts here may get one. The flows of the other hosts stay. -/
@@ -374,7 +393,9 @@ structure Steered (n : Node) (A : Owned) (o : State × State) (x : Sprayer) (a b
   on : x.isSome = o.1.spray.isSome
   kept : ∀ p x₀, packets o.1 p = some x₀ → Alone (A p) (packets o.1 p) (packets o.2 p) ∨ picked x p = picked o.1.spray p ∨ A.first p
   others : ∀ f, fits f = true → owns o.1.image n f = false → flowed x f = flowed o.1.spray f
-  ready : Ready n A o → ∀ p y, b p = some y → Read n A o p → Decided o.1.image x p y.descriptor
+  routed : RoutedPackets n A o → ∀ p y, b p = some y → Read n A o p → Decided o.1.image x p y.descriptor
+  ready : Ready n A o → ∀ p y, b p = some y → Read n A o p → sprays o.1.image y.descriptor = true → Current x p
+  recorded : ∀ p, Recorded o.1.observation_mode o.1.spray p → Recorded o.1.observation_mode x p
 
 /-- **The two states during a call for `n`** that began in `o`. -/
 structure Twin (n : Node) (A : Owned) (o : State × State) (g l : State) : Prop where
@@ -382,7 +403,7 @@ structure Twin (n : Node) (A : Owned) (o : State × State) (g l : State) : Prop 
   mine : l.local_node = some n
   net : l.image = g.image
   mode : l.observation_mode = g.observation_mode
-  sprays : Sprays n g.image g.spray l.spray (packets g) (packets l)
+  sprays : Sprays n g.image g.spray l.spray (packets g) (packets l) g.observation_mode
   steered : Steered n A o g.spray (packets g) (packets l)
   still : g.image = o.1.image ∧ g.observation_mode = o.1.observation_mode
   role : Role n o.2
@@ -438,7 +459,7 @@ theorem Grew.refl {α : Type} {g l : List α} : Grew g l g l := ⟨[], by simp, 
 /-- A call begins. -/
 theorem Part.twin (P : Part n g l) (A : Owned) (fresh : ∀ p, A p → ∀ y, packets l p = some y → y.resident.transmitters = 0) : Twin n A (g, l) g l :=
   { P with
-    steered := ⟨rfl, fun _ _ _ => .inr (.inl rfl), fun _ _ _ => rfl, id⟩
+    steered := ⟨rfl, fun _ _ _ => .inr (.inl rfl), fun _ _ _ => rfl, id, id, fun _ => id⟩
     still := ⟨rfl, rfl⟩, aside := fun _ _ => rfl, tables := ⟨rfl, rfl⟩, hosts := P.hosts.table, switches := P.switches.table, bytes := P.bytes.table
     orders := ⟨P.orders, fun _ _ _ => rfl⟩
     rests := fun p mem => .inr (P.rests p mem)
@@ -537,6 +558,7 @@ theorem Twin.keeps (T : Twin m A (g, k) g' k') (P : Part n g l) (apart : Apart m
   exact { P with
     whole := T.whole, store := T.store, sorted := T.sorted
     sprays := { T.sprays with
+      archive := fun p old => by rw [T.still.2]; exact T.steered.recorded p (P.sprays.archive p old)
       both := P.sprays.both.trans T.steered.on.symm, lstore := P.sprays.lstore
       flows := fun f mine => (P.sprays.flows f (T.still.1 ▸ mine)).trans (T.steered.others f (owns_fits mine) (foreign f (T.still.1 ▸ mine))).symm
       same := fun p => by

@@ -42,6 +42,7 @@ noncomputable def armedOf (selective : Option roce_selective.HostSelectiveRoceSt
       decide (q.rto_ns.val ≠ 0 ∧ q.snd_una.val < g.bytes_emitted.val)
   | .Swift q => pinned q.pacing_timer_payload q.rto_deadline_ns <|
       decide (q.rto_ns.val ≠ 0 ∧ q.snd_una.val < q.next_psn.val)
+  | .Falcon h => h.timer_ns.map fun d => ⟨.roce h.pacing_timer_payload.val, d.val⟩
   | _ => none
 
 /-- The armed timers of a list of senders, in its order. -/

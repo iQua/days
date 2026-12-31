@@ -148,14 +148,14 @@ theorem return_keeps (K : Keeps s x.packets) (slot : Usize) (parent : event.Even
 
 /-! ## The parts of the arm -/
 
-theorem live_keeps (K : Keeps s x.packets) (n : Node) :
-    Leads (scalar.sack.TransitionState.live_sack x n) fun out => ∀ t, out.1 = .Ok t → ∀ u, Keeps s (out.2 (.Ok u)).packets := by
+theorem live_keeps {bit} (K : Keeps s x.packets) (n : Node) :
+    Leads (scalar.sack.TransitionState.live_sack x n bit) fun out => ∀ t, out.1 = .Ok t → ∀ u, Keeps s (out.2 (.Ok u)).packets := by
   rintro ⟨r, b⟩ run t rfl u
   have rest := (Rowed.live run u).rest
   dsimp only at rest ⊢
   rw [rest]; exact K
 
-theorem take_keeps (K : Keeps s x.packets) (n : Node) (id : event.PayloadId) : Leads (scalar.sack.TransitionState.take_sack x n id) (Keeping s (·.packets)) := by
+theorem take_keeps (K : Keeps s x.packets) (n : Node) (id : event.PayloadId) (bit : Bool) : Leads (scalar.sack.TransitionState.take_sack x n id bit) (Keeping s (·.packets)) := by
   rintro ⟨r, y⟩ run a rfl
   obtain ⟨_, _, u, live, _, rfl⟩ := take_parts run
   exact live_keeps s K n _ live _ rfl u
@@ -189,8 +189,8 @@ local macro_rules
       | dsimp only [uncurry]
       | split)
 
-theorem forward_keeps (K : Keeps s x.packets) (n : Node) (t : core.result.Result event.NodeId scalar.ExecutionError) (id : event.PayloadId) :
-    Leads (scalar.sack.TransitionState.forward_sack x n t id) (Keeping s (·.packets)) := by
+theorem forward_keeps (K : Keeps s x.packets) (n : Node) (t : core.result.Result event.NodeId scalar.ExecutionError) (packet : image.PacketDescriptor) :
+    Leads (scalar.sack.TransitionState.forward_sack x n t packet) (Keeping s (·.packets)) := by
   unfold scalar.sack.TransitionState.forward_sack
   reads s [take_keeps, put_keeps]
 

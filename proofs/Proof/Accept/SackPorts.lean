@@ -3,7 +3,7 @@ import Proof.Accept.AcceptedOptions
 /-! # A switch cannot have an unsolicited SACK table
 
 The validator adds a reverse-route switch to the set of expected tables only while
-checking a host with SACK. With no such host the set starts empty. Each switch in
+checking SACK or Falcon. With no such host the set starts empty. Each switch in
 the scan must remove its id to use a SACK port, even if its live table is empty. -/
 
 namespace DispatchProof.Accept
@@ -67,10 +67,18 @@ private theorem collect {hosts : Slice image.HostState} {switches : Slice image.
   | Host =>
     simp only [kind] at run
     obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨_, _, run⟩ := bound run
-    obtain ⟨⟨_, _⟩, _, run⟩ := bound run
-    cases same run
-    exact ⟨rfl, fun h => nomatch kind.symm.trans h⟩
+    obtain ⟨ends, _, run⟩ := bound run
+    cases ends
+    case' some =>
+      simp only at run
+      obtain ⟨⟨good, mid⟩, _, run⟩ := bound run
+      cases good
+      · simp at run
+    all_goals
+      obtain ⟨_, _, run⟩ := bound run
+      obtain ⟨⟨_, _⟩, _, run⟩ := bound run
+      cases same run
+      exact ⟨rfl, fun h => nomatch kind.symm.trans h⟩
   | Switch =>
     simp only [kind] at run
     obtain ⟨s, read, run⟩ := bound run
@@ -127,7 +135,7 @@ theorem Accepted.sack_ports (a : Accepted HPCC SPRAY SWIFT TRIM im last)
     (off : scalar.port_options im = ok false) :
     ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, (tuningOf q).sacks = false := by
   obtain ⟨_, t⟩ := a.trimmed
-  obtain ⟨_, _, _, run⟩ := a.sacked.scan (PortRows.flag t.read t.alike off).2
+  obtain ⟨_, _, _, run⟩ := a.sacked.scan (PortRows.plain off).2.2.2 (PortRows.flag t.read t.alike off).2
   have all := Options.gather _ rfl run
   have slots := (Slots.state_slots a.slots).2
   intro s ms q mq

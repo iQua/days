@@ -1,4 +1,5 @@
 import Proof.Dispatch.Armed
+import Proof.Dispatch.TickSenders
 import Proof.Dispatch.Assembly
 import Proof.Dispatch.CutMap
 import Proof.Dispatch.Original
@@ -37,11 +38,18 @@ structure Sides where
   marked : image.FlowDescriptor → Bool
   ingress : Nat → Nat → Option (Nat × Nat)
 
-/-- A packet as the run stores it first. An id that the run never stores has no bytes. -/
-def packetOf (identity : Nat → Option SwitchArm.Facts) (p : Nat) : PacketIdentity :=
+/-- A saved TCP segment can be present only in the sent ledger. Keep its
+    flow and size in the packet oracle even without a copy on the wire. -/
+def savedData (im : Image) (p : Nat) : Nat × Nat :=
+  match im.initial_packets.val.find? (fun d => d.id.val == p) with
+  | some d => if isTcpData d then (d.flow.val, d.size_bytes.val) else (0, 0)
+  | none => (0, 0)
+
+/-- A packet as the run stores it first, or the saved data for its ID. -/
+def packetOf (identity : Nat → Option SwitchArm.Facts) (p : Nat) (saved : Nat × Nat := (0, 0)) : PacketIdentity :=
   match identity p with
   | some t => ⟨p, t.flow.val, t.size.val, t.kind⟩
-  | none => ⟨p, 0, 0, .data⟩
+  | none => ⟨p, saved.1, saved.2, .data⟩
 
 /-- The chunk that the stage of the flow announces. -/
 def chunkOf (im : Image) (f : image.FlowDescriptor) : Nat :=
@@ -84,7 +92,7 @@ def nodesOnly (im : Image) : SimulationImage Rows where
   links := []
   channels := []
   initialEvents := []
-  packetIdentity := packetOf fun _ => none
+  packetIdentity := fun p => packetOf (fun _ => none) p
   initialPacketStore _ := []
   initialNextOriginSeq _ := 0
   payloadBytes _ := 0
@@ -118,8 +126,8 @@ noncomputable def wholeImage (sides : Sides) (values : Values) (im : Image) (x�
       links := im.links.val.map TimeProof.link
       channels := im.channels.val.mapIdx (channelAt sides.control sides.notify)
       initialEvents := im.initial_events.val.map (project (bitOf im))
-      packetIdentity := packetOf values.identity
-      payloadBytes := fun p => (packetOf values.identity p).sizeBytes
+      packetIdentity := fun p => packetOf values.identity p (savedData im p)
+      payloadBytes := fun p => (packetOf values.identity p (savedData im p)).sizeBytes
       initialCE := fun p => (imageTable im p).any Resident.marked
       pinnedPayloads := pinsOf im
       initialPacketStore := fun _ => []
@@ -131,6 +139,7 @@ noncomputable def wholeImage (sides : Sides) (values : Values) (im : Image) (x�
       notifyFlows := (im.flows.val.filter sides.marked).map fun f =>
         ⟨f.id.val, f.source.val, f.target.val, chunkOf im f⟩
       armedTimers := HostArm.armedTimers
+      tickSenders := HostArm.tickSenders im
       tcpSegments := fun _ => sentAt
       markAtDeparture := departs im }
 
@@ -157,15 +166,17 @@ theorem runImage_listed : HostArm.Listed (runImage sides values im x₀) values.
 /-- `Remote.armed`. -/
 theorem runImage_armed : (runImage sides values im x₀).armedTimers = HostArm.armedTimers := rfl
 
+theorem runImage_ticks : (runImage sides values im x₀).tickSenders = HostArm.tickSenders im := rfl
+
 theorem runImage_id (p : Nat) : ((runImage sides values im x₀).packetIdentity p).id = p := by
-  change (packetOf values.identity p).id = p
+  change (packetOf values.identity p (savedData im p)).id = p
   unfold packetOf; split <;> rfl
 
 /-- `Machine.oracle`. `whole` is `valued_whole`. -/
 theorem runImage_oracle (whole : ∀ p t, values.identity p = some t → t.kind ≠ .roceTrimmed) :
     DescriptorOracleWellFormed (runImage sides values im x₀) := fun p => by
   refine ⟨runImage_id p, rfl, ?_⟩
-  change (packetOf values.identity p).kind ≠ _
+  change (packetOf values.identity p (savedData im p)).kind ≠ _
   unfold packetOf
   split
   · rename_i t known; exact whole p t known
@@ -181,7 +192,7 @@ theorem valued_whole {HeapT M : Type} {SPRAY : Bool} {net : Image} {fits : Switc
     {events : List Raw} {log : List (Visit HeapT M State)} (made : ∀ t, fits t → t.kind ≠ .roceTrimmed)
     (p : Nat) (t : SwitchArm.Facts)
     (known : (valuesOf (reads SPRAY net fits payloads) image x₀ events log).identity p = some t) : t.kind ≠ .roceTrimmed := by
-  rcases (identified_iff.mp known).2 with loaded | fit
+  rcases identified_source known with loaded | fit
   · obtain ⟨e, _, rfl⟩ := Option.map_eq_some_iff.mp loaded
     exact Facts.original_whole _ _
   · exact made t fit
@@ -193,11 +204,11 @@ theorem runImage_tokens {HeapT M : Type} {facts : Reads Rows State SwitchArm.Fac
     (unmade : ∀ t : SwitchArm.Facts, facts.fits t → t.kind ≠ .rocePacingTimer)
     (token : ((runImage sides (valuesOf facts (nodesOnly im) x₀ events log) im x₀).packetIdentity p).kind =
       .rocePacingTimer) : ∃ t, facts.identity x₀ p = some t ∧ t.kind = .rocePacingTimer := by
-  change (packetOf (identified facts x₀ log) p).kind = _ at token
+  change (packetOf (identified facts x₀ log) p (savedData im p)).kind = _ at token
   unfold packetOf at token
   split at token
   · rename_i t known
-    exact ((identified_iff.mp known).2).elim (⟨t, ·, token⟩) fun fits => absurd token (unmade t fits)
+    exact (identified_source known).elim (⟨t, ·, token⟩) fun fits => absurd token (unmade t fits)
   · cases token
 
 /-! ## The Rust image -/
@@ -232,7 +243,7 @@ theorem runImage_imports (ids : (im.nodes.val.map (·.id.val)).Nodup)
   original p := (runImage_oracle whole p).2.2
   copies := runImage_cuts.initial
   packets d mem := by
-    change packetOf values.identity d.id.val = _
+    change packetOf values.identity d.id.val (savedData im d.id.val) = _
     simp only [packetOf, loaded d mem, originalOf, Facts.original_flow]; rfl
   bytes _ := rfl
   marked _ := rfl
@@ -249,8 +260,8 @@ theorem runImage_imports (ids : (im.nodes.val.map (·.id.val)).Nodup)
       refine ⟨rfl, ?_⟩
       have small : ∀ d ∈ imported im, d.id.val = p → ((runImage sides values im x₀).packetIdentity p).sizeBytes = 0 := by
         rintro d mem rfl
-        change (packetOf values.identity d.id.val).kind = _ at kind
-        change (packetOf values.identity d.id.val).sizeBytes = 0
+        change (packetOf values.identity d.id.val (savedData im d.id.val)).kind = _ at kind
+        change (packetOf values.identity d.id.val (savedData im d.id.val)).sizeBytes = 0
         simp only [packetOf, loaded d mem] at kind ⊢
         have intact : (factsOf d).kind ≠ .roceTrimmed := fun is => by
           simp only [Facts.original, is, ite_true] at kind; cases kind
@@ -262,7 +273,7 @@ theorem runImage_imports (ids : (im.nodes.val.map (·.id.val)).Nodup)
         | some s =>
           simp only [here, Option.elim_some, List.mem_map, List.mem_filterMap] at token
           obtain ⟨q, ⟨g, mg, token⟩, rfl⟩ := token
-          obtain ⟨d, own, rfl, _, kind⟩ := tokens s (List.mem_of_getElem? here) g mg q token
+          obtain ⟨d, own, rfl, _, kind, _⟩ := tokens s (List.mem_of_getElem? here) g mg q token
           exact small d (Senders.token_imported own kind) rfl
       · obtain ⟨d, mem, id⟩ := List.mem_map.mp loose
         exact small d (List.mem_filter.mp mem).1 id

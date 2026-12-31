@@ -23,7 +23,7 @@ theorem rank_cmp (canon : Canonical rs) {i j : U64} {a b : RoceTrafficKey}
       (list_before _ _).mpr (ordered _ _ hj hi gt)]
     rfl
 
-/-- In a fixed-route manifest no pair has NSCC and both Swift settings have PLB disabled.
+/-- In a fixed-route manifest no pair has NSCC or Falcon and both Swift settings have PLB disabled.
 Dropping the two equal presence words preserves comparison, also when
 additional fields follow the controller. -/
 private theorem fixed_cmp (a b : RoceTrafficKey) (ha : fixedRoute a) (hb : fixedRoute b)

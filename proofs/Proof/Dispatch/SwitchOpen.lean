@@ -49,7 +49,7 @@ structure Switching (r : Setting HeapT M A Y) : Prop where
   /-- The image of the model marks at departure and cuts as the ports say. -/
   tuned : Tuned r.image r.net r.TRIM
   /-- A control frame of a switch is an admitted packet. -/
-  frames : ∀ flow h, r.fits ⟨64#u64, flow, .pfc h, none, false, false⟩
+  frames : ∀ flow h, r.fits ⟨64#u64, flow, .pfc h, none, false, false, false⟩
 
 /-- **The facts about control frames** follow from the accepted tables. -/
 theorem Switching.controls (o : Switching r) (given : Accepted r) {t : Tables r.d r.image} (mapped : Mapped r t) :

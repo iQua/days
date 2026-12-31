@@ -113,8 +113,16 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
     (counted : D.packet.id.val % image.nodes.length = id ∧ R.rest.payloads ≤ D.packet.id.val / image.nodes.length ∧
       D.packet.id.val / image.nodes.length < D.rest.payloads) (grows : R.rest.payloads ≤ D.rest.payloads)
     (routed : Routed image (D.service a front)) (onward : After course D.packet.id.val id D.target.val)
-    (superseded : y.superseded_timers = x.superseded_timers)
-    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : AddsPaths x y)
+    {req : Option scalar.SupersededTimer}
+    (superseded : y.superseded_timers.val = x.superseded_timers.val ++ req.toList)
+    (request : Request req (project marks a) D.retired)
+    (timing :
+      let mid : NodeDescriptor := ⟨id, .host, place⟩
+      let input := before.localState mid
+      let result := built image (n := mid) a seq.val input.privateState R.queue input.marked D
+        (servicePair (D.service a front) due dest next)
+      TimerUpdateValid image mid (project marks a) input result before.pending)
+    (still : (reads (H := Kept) SPRAY net fits payloads).still x) (paths : PreservesPaths x y)
     (noted : ∀ p, Noted y p → Noted x p ∨ p = D.packet.id.val)
     (renewed : Renewed R.rest D.rest) (flag : y.has_selective_roce = x.has_selective_roce)
     (form : tabled y.hosts = tabled x.hosts) (ledger : y.tcp_sent_segments = x.tcp_sent_segments)
@@ -229,16 +237,16 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
     rw [grown, List.map_map, List.map_congr_left (g := Recorded.wire) fun row inside => by
       change wire row.event (marks row.event) = _
       rw [marked' row inside]; rfl, List.map_append, wires]; rfl
-  have body : Built image drafts .HostTxReady mid a (marks a) (before.localState mid) seq (timers ++ pair) none result
+  have body : Built image drafts .HostTxReady mid a (marks a) (before.localState mid) seq (timers ++ pair) req result
       p R.queue bits R.rest.payloads D.rest.payloads D timers front due dest next :=
-    { member := mem, owner := owner, host := rfl, ready := ready, branch := rfl, phase := phase, plain := silent, timer := rfl
+    { member := mem, owner := owner, host := rfl, ready := ready, branch := rfl, phase := phase, plain := silent, timer := ⟨request, timing.1⟩
       read := readEq
       once := by
         have := sound.copies mid mem
         rw [readEq] at this; exact (List.nodup_append.mp this).1
       valid := sound.marks mid mem, does := does, flow := (congrArg PacketDescriptor.flow identified).symm, new := waits, counted := counted, grows := grows, local' := local'
       wires := wires, sent := ⟨between, last, children, batch, sent⟩, routed := routed, rows' := rfl, position := batch' ▸ position, result := rfl }
-  have whole : Builds image drafts .HostTxReady mid a (marks a) (before.localState mid) seq (timers ++ pair) none result :=
+  have whole : Builds image drafts .HostTxReady mid a (marks a) (before.localState mid) seq (timers ++ pair) req result :=
     ⟨p, R.queue, bits, _, _, D, timers, front, due, dest, next, body⟩
   have stop : D.rest.payloads = counters payloads result.nextState := rfl
   have moves := body.moves issued on distinct wf.1 ids live.1 start' stop onward
@@ -356,7 +364,7 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
   have stores : Stores image (reads SPRAY net fits payloads) x y before mid (project marks a) result :=
     { grows := by rw [low]; exact grows
       kept := kept
-      still := still.set (bits := sentBits) L.net paths L.old L.own (by rw [L.same]; exact renewed)
+      still := still.set (bits := sentBits) L.net paths.toAddsPaths L.old L.own (by rw [L.same]; exact renewed)
         (by rw [L.same]; exact grows) flag form (switches_kept (bits := sentBits) (hosts := hosts sentBits) (.inl L.switches)) segments
       chosen := fun q w chose there => by
         obtain ⟨t, now⟩ := Option.ne_none_iff_exists'.mp there
@@ -367,7 +375,7 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
         · have was := L.kept q new ▸ now
           exact chosen_stays L.net still.choosing paths L.store was now (.refl _) chose
       noted := fun q now => (noted q now).imp_right fun is => .inr (by rw [is]; exact direct)
-      spent := spent_kept paths still.choosing
+      spent := spent_kept paths.toAddsPaths still.choosing
       queued := fun q inside => .inl (body.goes.1 ▸ inside)
       records := fun m _ q => .inl (records m q)
       content := fun q => by
@@ -394,19 +402,21 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
         · exact .inl ⟨v, (L.kept q new).symm.trans now, kind⟩
       portUse := fun sw => by cases sw
       resides := body.resides same (logs_kept (r := result) (SPRAY := SPRAY) (net := net) (fits := fits) mem ledger kept) }
-  refine ⟨seq, timers ++ pair, none, result, ⟨whole, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_, ?_⟩⟩
+  have requests : (hostStorage sentBits).timers y = req.toList := by
+    change y.superseded_timers.val = _
+    rw [superseded, show x.superseded_timers.val = [] from sync.valid.1, List.nil_append]
+  refine ⟨seq, timers ++ pair, req, result, ⟨whole, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_, ?_⟩⟩
   · rw [held]
-    change y.superseded_timers.val = x.superseded_timers.val ++ []
-    rw [superseded, List.append_nil]
+    exact superseded
   · change Model.arena (hostStorage sentBits) y = _
     rw [wrote.arena, written]; rfl
   · refine wrote.cursor owned ids range mem ?_
     rw [L.same, List.length_append, length]; rfl
   · rw [rest']
     refine ⟨wrote.range range, real', ?_, ?_, moves.course, ?_, moves.issued, ⟨lining.1.step trivial, copies⟩,
-      next' whole first grown marked' ((congrArg (fun t => t.val) superseded).trans sync.valid.1) stores moves⟩
+      next' whole first grown marked' requests stores moves⟩
     · intro r inside; exact fine r (L.switches ▸ inside)
-    · exact sound.step wf.1 ids mem live.1 owner (whole.effects before).wire keeps
+    · exact sound.step wf.1 ids mem live.1 owner (whole.effects before timing).wire keeps
     · exact ticking.step wf.1 mem live.1 (least_first live) ⟨trivial, trivial, body.later⟩
   · refine reports ?_ (fun q inside => ?_) (fun c inside is => ?_) (unissued_free wf sound issued fresh) sees
     · change _ = Ledger.notes kindOf ([D.packet].map .sourced)

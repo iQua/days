@@ -208,25 +208,35 @@ theorem Twin.flowing {r r' : scalar.SprayRuntime} (T : Twin n A o g l) (x : g.sp
   others f fit away := by simpa [flowed, x] using T.steered.others f fit away
 
 /-- The tables of a sprayer after a call: the states of the flows changed, and at most the packet `p` got a choice. -/
-theorem Twin.sprayer {r r' : scalar.SprayRuntime} {p : Nat} {fl fl' ps ps' d d'} (T : Twin n A o g l) (x : g.spray = some r) (y : l.spray = some r')
+theorem Twin.sprayer {r r' : scalar.SprayRuntime} {p : Nat} {fl fl' ps ps'} (T : Twin n A o g l) (x : g.spray = some r) (y : l.spray = some r')
     (F : Flowing n o.1.image o.1.spray fl fl') (inv : StoreInv choiceOf ps) (inv' : StoreInv choiceOf ps')
     (choice : ps = r.packets ∧ ps' = r'.packets ∨ (packets g p ≠ none ∧ packets l p ≠ none ∧ Fresh A o p) ∧ ∃ e, StoreProof.storeMap choiceOf ps = (StoreProof.storeMap choiceOf r.packets).put p e ∧
       StoreProof.storeMap choiceOf ps' = (StoreProof.storeMap choiceOf r'.packets).put p e) :
-    Twin n A o { g with spray := some ⟨fl, ps, d⟩ } { l with spray := some ⟨fl', ps', d'⟩ } :=
+    Twin n A o { g with spray := some ⟨fl, ps, r.departed⟩ } { l with spray := some ⟨fl', ps', r'.departed⟩ } :=
   have lack := T.sprays.lack
   have same' := T.sprays.same
   have kept := T.steered.kept
   have ready := T.steered.ready
-  have pick : ∀ q, (picked (some ⟨fl, ps, d⟩) q = picked g.spray q ∧ picked (some ⟨fl', ps', d'⟩) q = picked l.spray q) ∨
-      q = p ∧ (packets g p ≠ none ∧ packets l p ≠ none ∧ Fresh A o p) ∧ ∃ e, picked (some ⟨fl, ps, d⟩) q = some e ∧ picked (some ⟨fl', ps', d'⟩) q = some e := fun q => by
+  have pick : ∀ q, (picked (some ⟨fl, ps, r.departed⟩) q = picked g.spray q ∧ picked (some ⟨fl', ps', r'.departed⟩) q = picked l.spray q) ∨
+      q = p ∧ (packets g p ≠ none ∧ packets l p ≠ none ∧ Fresh A o p) ∧ ∃ e, picked (some ⟨fl, ps, r.departed⟩) q = some e ∧ picked (some ⟨fl', ps', r'.departed⟩) q = some e := fun q => by
     rw [x, y]
     rcases choice with ⟨rfl, rfl⟩ | ⟨here, e, one, two⟩
     · exact .inl ⟨rfl, rfl⟩
     · by_cases h : q = p
       · exact .inr ⟨h, here, e, by simp [picked, one, StoreSpec.Map.put, h], by simp [picked, two, StoreSpec.Map.put, h]⟩
       · exact .inl ⟨by simp [picked, one, StoreSpec.Map.put, h], by simp [picked, two, StoreSpec.Map.put, h]⟩
+  have logs (q) : Archived (some ⟨fl, ps, r.departed⟩) q ↔ Archived g.spray q := by simp [Archived, x]
+  have logs' (q) : Archived (some ⟨fl', ps', r'.departed⟩) q ↔ Archived l.spray q := by simp [Archived, y]
+  have keep (mode q) : Recorded mode g.spray q → Recorded mode (some ⟨fl, ps, r.departed⟩) q := fun h => by
+    rcases h with hit | ⟨full, stored⟩
+    · exact .inl ((logs q).mpr hit)
+    · refine .inr ⟨full, ?_⟩
+      rcases pick q with ⟨e, _⟩ | ⟨_, _, _, e, _⟩ <;> rw [e]
+      · exact stored
+      · nofun
   { T with
     sprays := {
+      archive := fun q old => keep _ q (T.sprays.archive _ ((logs' q).mp old))
       both := rfl, store := fun _ h => by cases h; exact inv, lstore := fun _ h => by cases h; exact inv'
       lack := fun q gone => by
         rcases pick q with ⟨e, _⟩ | ⟨rfl, ⟨some', _⟩, _⟩
@@ -244,10 +254,15 @@ theorem Twin.sprayer {r r' : scalar.SprayRuntime} {p : Nat} {fl fl' ps ps' d d'}
         · rw [e]; exact kept q x₀ was
         · exact fresh.elim (fun h => .inr (.inr h)) fun h => .inl (h x₀ was)
       others := F.others
-      ready := fun R q z some' read => by
+      recorded := fun q old => keep _ q (T.steered.recorded q old)
+      ready := fun R q z some' read need miss old => by
         rcases pick q with ⟨e, _⟩ | ⟨_, _, _, e, _⟩
-        · unfold Decided; rw [e]; exact ready R q z some' read
-        · exact fun _ => by rw [e]; nofun } }
+        · exact ready R q z some' read need (e.symm.trans miss) ((logs q).mp old)
+        · cases e.symm.trans miss
+      routed := fun R q z some' read => by
+        rcases pick q with ⟨e, _⟩ | ⟨_, _, _, e, _⟩
+        · unfold Decided; rw [e]; exact T.steered.routed R q z some' read
+        · exact fun _ _ => by rw [e]; nofun } }
 
 /-! ## The choice of a packet -/
 
@@ -267,8 +282,8 @@ theorem Twin.pick (T : Twin n A o g l) {p : Nat} (here : packets l p ≠ none) :
     intro a b i j; exact same (i.symm.trans j)
 
 /-- Both engines decode the same path for a packet that has its choice. -/
-theorem settled_path_agree {a b : Packet} (T : Twin n A o g l) (same' : b.id = a.id ∧ b.flow = a.flow ∧ b.kind = a.kind) (here : sprays l.image b = true → packets l b.id.val ≠ none)
-    (settled : sprays l.image b = true → l.spray.isSome = true → picked l.spray b.id.val ≠ none) :
+theorem settled_path_agree {a b : Packet} (T : Twin n A o g l) (same' : b.id = a.id ∧ b.flow = a.flow ∧ b.kind = a.kind)
+    (settled : sprays l.image b = true → l.spray.isSome = true → Matching g.spray l.spray b.id.val) :
     Agree Eq (scalar.TransitionState.spray_decoded_path g a) (scalar.TransitionState.spray_decoded_path l b) := by
   obtain ⟨id, flow, kind⟩ := same'
   by_cases needs : sprays l.image b = true
@@ -277,28 +292,38 @@ theorem settled_path_agree {a b : Packet} (T : Twin n A o g l) (same' : b.id = a
       HostArm.decoded_plain (SPRAY := true) (by simpa using h)
     have needs' : sprays g.image a ≠ true := by rw [T.net] at needs; unfold sprays at needs ⊢; rwa [← kind, ← flow]
     rw [plain needs, plain needs']; exact fun _ _ x y => same (x.symm.trans y)
-  have pick := T.pick (here needs)
   have both := T.sprays.both
-  have some' := settled needs
   unfold scalar.TransitionState.spray_decoded_path
   rw [← kind, ← flow, ← id, ← T.net]
   cases y : l.spray <;> cases x : g.spray <;> rw [x, y] at both <;> try cases both
   · exact fun _ _ one two => same (one.symm.trans two)
-  · rw [x, y] at pick
-    rw [y] at some'
-    obtain ⟨e, chosen⟩ := Option.ne_none_iff_exists'.mp (some' rfl)
+  · rename_i local' serial
+    obtain ⟨pick, current⟩ := settled needs (by rw [y]; rfl)
+    rw [x, y] at pick
     simp only [StoreProof.store_get choiceInst choiceCopy choiceOf choice_reads _ (T.sprays.store _ x) b.id,
       StoreProof.store_get choiceInst choiceCopy choiceOf choice_reads _ (T.sprays.lstore _ y) b.id, bind_ok,
-      show StoreProof.storeMap choiceOf _ b.id.val = some e from pick.symm.trans chosen, show StoreProof.storeMap choiceOf _ b.id.val = some e from chosen]
-    exact fun _ _ one two => same (one.symm.trans two)
+      show StoreProof.storeMap choiceOf local'.packets b.id.val = StoreProof.storeMap choiceOf serial.packets b.id.val from pick]
+    cases which : StoreProof.storeMap choiceOf serial.packets b.id.val with
+    | some e => exact fun _ _ one two => same (one.symm.trans two)
+    | none =>
+      have miss : picked g.spray b.id.val = none := by rw [x]; exact which
+      have absent (r : scalar.SprayRuntime) (noted : Archived (some r) b.id.val → Recorded g.observation_mode g.spray b.id.val) :
+          scalar.departed_choice (alloc.vec.Vec.deref r.departed) b.id = ok none := by
+        rw [Completion.departed_read]
+        suffices Completion.newest r.departed.val b.id = none by simpa [alloc.vec.Vec.deref] using this
+        by_contra old
+        exact (noted (archived_at.mpr old)).elim (current miss) fun h => h.2 miss
+      have one := absent serial fun h => .inl (x ▸ h)
+      have two := absent local' fun h => T.sprays.archive _ (y ▸ h)
+      simp only [one, two]
+      exact fun _ _ u v => same (u.symm.trans v)
 
-/-- Both engines decode the same path for a packet. A call that decodes one for a sprayed packet finds a choice in both tables. -/
+/-- The engines agree on active choices and on ordinary routes, even in Full mode. -/
 @[agree] theorem path_agree {a b : Packet} (T : Twin n A o g l) (same' : b.id = a.id ∧ b.flow = a.flow ∧ b.kind = a.kind)
-    (ready : Ready n A o) (read : Read n A o b.id.val) (asked : Asked n A o l.spray b) :
+    (ready : Ready n A o) (read : Read n A o b.id.val) (asked : Asked n A o g.spray l.spray b) :
     Agree Eq (scalar.TransitionState.spray_decoded_path g a) (scalar.TransitionState.spray_decoded_path l b) :=
-  have known := asked ready read
   have net : l.image = o.1.image := T.net.trans T.still.1
-  settled_path_agree T same' (fun needs gone => known (net ▸ needs) ((T.sprays.same _).trans (ite_eq_left gone))) fun needs _ => known (net ▸ needs)
+  settled_path_agree T same' fun needs _ => asked ready read (net ▸ needs)
 
 /-! ## Calls that write to the sprayer -/
 

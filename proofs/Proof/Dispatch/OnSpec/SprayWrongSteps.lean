@@ -281,7 +281,7 @@ theorem SpraySteps.copied {now : U64} {asks : Asks} {p : event.PayloadId} (woven
 /-- **If a call sends no data packet for the first time, each new choice is a copy that goes to the reply, or the label of a flow with PLB.** -/
 theorem SprayCall.copied (call : SprayCall SWIFT d im plan z visit node handler frame) (woven : Woven im plan) (has : im.spray = some plan) {p : event.PayloadId}
     (silent : firstSent im frame.parent frame.result.observedPackets = []) (new : ¬ Held z p value) (gets : Held visit.shown p value) :
-    (∃ packet reply, reply.id = p ∧ CopyFor z node visit.parent.payload packet reply value) ∨
+    (∃ packet reply, reply.id = p ∧ ReplyChoice z node visit.parent.payload packet reply value) ∨
       LabelledBy im plan visit.parent.key.time_ns.val p value := by
   obtain ⟨w, ps, same, _, _, _, draws, eq⟩ := call.order
   rw [silent, List.map_eq_nil_iff] at eq
@@ -307,6 +307,9 @@ theorem other_choice_refused (woven : Woven im plan) (has : im.spray = some plan
     (there : z.packet visit.parent.payload = ok (.Ok arrived)) (other : choiceNow z arrived.id ≠ some value) :
     ¬ SprayCall SWIFT d im plan z visit node handler frame := fun call => by
   obtain ⟨packet, reply, _, copy⟩ := (call.copied woven has silent new gets).resolve_right (LabelledBy.none has plain)
+  have copy := copy.resolve_right fun label => by
+    obtain ⟨_, mem, some'⟩ := label.needs_plb call.table.net has
+    exact some' (plain _ mem)
   cases Completion.same (there.symm.trans copy.there)
   exact other copy.had
 
@@ -316,6 +319,9 @@ theorem other_reply_refused (woven : Woven im plan) (has : im.spray = some plan)
     (silent : firstSent im frame.parent frame.result.observedPackets = []) (new : ¬ Held z p value) (gets : Held visit.shown p value)
     (next : NextNumber z node q) (other : p ≠ q) : ¬ SprayCall SWIFT d im plan z visit node handler frame := fun call => by
   obtain ⟨packet, reply, rfl, copy⟩ := (call.copied woven has silent new gets).resolve_right (LabelledBy.none has plain)
+  have copy := copy.resolve_right fun label => by
+    obtain ⟨_, mem, some'⟩ := label.needs_plb call.table.net has
+    exact some' (plain _ mem)
   exact other (copy.number.same next)
 
 /-- Before the first call only the image gives choices. -/
@@ -325,7 +331,7 @@ theorem first_choice_refused {d : Driver A Rust Y} {x : Rust} {log : List (Visit
   cases h with
   | image mem => exact new mem
   | drawn before => exact absurd before (Nat.not_lt_zero _)
-  | copied before => exact absurd before (Nat.not_lt_zero _)
+  | copied before | labelled before => exact absurd before (Nat.not_lt_zero _)
 
 /-! ## S2. A choice that no reply may get -/
 

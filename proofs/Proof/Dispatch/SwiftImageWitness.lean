@@ -90,6 +90,9 @@ theorem tables : Tabled compiled := by
   · intro s ms p some'
     look [] at ms
     rcases ms with rfl | rfl <;> simp [replyIn, HostArm.optionsOf] at some'
+  · intro s ms p some'
+    look [] at ms
+    rcases ms with rfl | rfl <;> simp [replyIn, HostArm.bitmapsOf] at some'
   · intro s ms q mq p some'
     look [] at ms
     rcases ms with rfl | rfl | rfl | rfl <;> look [] at mq <;> subst mq <;> simp [replyIn, SwitchArm.optionsOf] at some'
@@ -316,7 +319,7 @@ theorem walks : Wiring.Walks notebook walkedHops compiled := by
   · intro s _ g _ _ on; cases on
   · intro s ms row mr _
     look [] at ms
-    rcases ms with rfl | rfl <;> look [Edges.replies, HostArm.receiversOf, HostArm.tcpRows, HostArm.Receivers.fixed, HostArm.recorded] at mr
+    rcases ms with rfl | rfl <;> look [Edges.replies, HostArm.receiversOf, HostArm.tcpRows, HostArm.Receivers.fixed, HostArm.recorded, HostArm.falconReceivers] at mr
     subst mr
     exact reverse_walked _
 
@@ -407,6 +410,21 @@ theorem approved : SwiftApproved false compiled where
   unpaced := unpaced
   sided := sided
   drained := drained
+  separatePackets := by
+    intro _ _ _ s ms g mg _ h kind
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mg
+    subst mg
+    cases kind
+  acked := by unfold Acked; look [HostArm.receiversOf, HostArm.falconReceivers]
+  sources := by unfold OnSpec.FalconSources; look [HostArm.receiversOf, HostArm.falconReceivers]
+  pacing := by unfold OnSpec.Falcon.Pacing; look []
+  boot := by
+    rintro ⟨s, ms, g, mg, h, kind⟩
+    look [] at ms
+    rcases ms with rfl | rfl <;> look [] at mg
+    subst mg
+    cases kind
 
 /-- **The premises of `first_swift_run` about the image hold together** for an image of the compiler.
     `marked` is the choice of the notified flows; this image has none. -/

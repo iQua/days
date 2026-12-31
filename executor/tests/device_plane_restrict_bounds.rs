@@ -130,10 +130,10 @@ fn metal_attempt_kernel_buffers_are_not_restrict_qualified() {
             );
         }
     }
-    // HPCC and SACK reset outbound counts in the sweep. They compile into
-    // separate libraries and use the same argument slot.
+    // HPCC and the side table of SACK and Falcon reset outbound counts in the sweep. HPCC
+    // compiles into libraries of its own and uses the same argument slot.
     let sweep = kernel_body(METAL, METAL_MARKER, "days_horizon_sweep");
-    for flag in ["DAYS_HPCC", "DAYS_SACK"] {
+    for flag in ["DAYS_HPCC", "DAYS_SACK || DAYS_FALCON"] {
         assert!(sweep.contains(&format!(
             "#if {flag}\n    device ulong *tcp_state [[buffer(30)]],\n#endif"
         )));

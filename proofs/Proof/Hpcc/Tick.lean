@@ -24,11 +24,13 @@ structure Ticks (context : scalar.host.pair.Context) (g : FlowGeneratorState) (q
   tick : tick.map (·.val) = (senderOf g' q' history).pacer.due
   moved : Moved g q g' q'
 
-/-- **`host::pair::tick` is `Sender.tick`** for an HPCC sender, and the sender stands. The step writes no row of the trace. -/
-theorem tick_spec {context : scalar.host.pair.Context} {selective selective' : Option roce_selective.HostSelectiveRoceState}
-    {rows rows' : scalar.host.RoceRows} {tick : Option U64} (stands : Stands hops g q history)
-    (run : scalar.host.pair.tick context g selective rows = ok (.Ok tick, g', selective', rows')) :
-    selective' = selective ∧ rows' = rows ∧ ∃ q', Stands hops g' q' history ∧ Ticks context g q history tick g' q' := by
+/-- **`host::pair::tick` is `Sender.tick`** for an HPCC sender, and the sender stands. The step writes no row of the trace.
+It sets no timeout and replaces none, and the ends of the other transports stay as they were. -/
+theorem tick_spec {context : scalar.host.pair.Context} {ends ends' : Option roce_selective.HostSelectiveRoceState × Option SwiftHostReceivers}
+    {rows rows' : scalar.host.RoceRows} {timers : scalar.qp.Timers} (stands : Stands hops g q history)
+    (run : scalar.host.pair.tick context g ends rows = ok (.Ok timers, g', ends', rows')) :
+    ends' = ends ∧ rows' = rows ∧ timers.superseded_ns = none ∧ timers.timer_ns = none ∧
+      ∃ q', Stands hops g' q' history ∧ Ticks context g q history timers.tick_ns g' q' := by
   unfold scalar.host.pair.tick scalar.card.release at run
   rw [stands.kind] at run
   dsimp only at run
@@ -36,11 +38,12 @@ theorem tick_spec {context : scalar.host.pair.Context} {selective selective' : O
   pass run as u
   simp only [bind_ok] at run
   obtain ⟨⟨res, g₂, q₂⟩, decided, run⟩ := ran run
+  pass run as tick
   cases CardProof.same run
   obtain ⟨stands', after, timer, settled⟩ := Stands.settled (g₁ := { g with next_emission := { g.next_emission with status := .Blocked }, kind := .Hpcc q })
     (q₁ := { q with pacer_armed := false }) (history := history) stands.flow (stands.valid.paced _)
     (by simp) decided
-  exact ⟨rfl, rfl, q₂, stands', ⟨expected_spec expected, after, timer,
+  exact ⟨rfl, rfl, rfl, rfl, q₂, stands', ⟨expected_spec expected, after, timer,
     ⟨by rw [settled.sender], by rw [settled.generator], settled.departure, fun quiet idle => by
       rw [settled.sender]; rw [settled.sender, settled.generator] at idle; exact quiet idle⟩⟩⟩
 

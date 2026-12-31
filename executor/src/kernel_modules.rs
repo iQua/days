@@ -29,10 +29,12 @@ pub(crate) const MECHANISM_PLB: u64 = 16384;
 pub(crate) const MECHANISM_TCP_SACK: u64 = 32768;
 /// Departure marking changes service. The ECN bit alone only selects admission.
 pub(crate) const MECHANISM_MARK_AT_DEPARTURE: u64 = 65536;
+/// The image contains a Falcon sender, receiver, packet or timer token.
+pub(crate) const MECHANISM_FALCON: u64 = 131_072;
 
 /// The mechanisms that need a build of their own, with the macro that compiles each of them in.
 /// Every other mechanism is in all builds but the plain one.
-pub(crate) const MODULE_MACROS: [(u64, &str); 10] = [
+pub(crate) const MODULE_MACROS: [(u64, &str); 11] = [
     (MECHANISM_CREDIT, "DAYS_CREDIT"),
     (MECHANISM_ROCE_SELECTIVE, "DAYS_SELECTIVE"),
     (MECHANISM_SPRAY, "DAYS_SPRAY"),
@@ -43,6 +45,7 @@ pub(crate) const MODULE_MACROS: [(u64, &str); 10] = [
     (MECHANISM_MARK_AT_DEPARTURE, "DAYS_MARK_AT_DEPARTURE"),
     (MECHANISM_PLB, "DAYS_PLB"),
     (MECHANISM_TCP_SACK, "DAYS_SACK"),
+    (MECHANISM_FALCON, "DAYS_FALCON"),
 ];
 
 /// Spray builds before module 16 also compile selective recovery.
@@ -54,7 +57,7 @@ const SPRAY: u64 = MECHANISM_SPRAY | MECHANISM_ROCE_SELECTIVE;
 ///
 /// Admission refuses an image that combines HPCC with selective recovery, spraying or Swift, or
 /// Swift with spraying unless Swift has PLB. Modules 14 and 15 also serve departure marking.
-pub(crate) const KERNEL_MODULES: [(u64, &str); 17] = [
+pub(crate) const KERNEL_MODULES: [(u64, &str); 18] = [
     (0, "days_cuda_kernels"),
     (0, "days_cuda_kernels_mechanisms"),
     (0, "days_cuda_kernels_partitioned"),
@@ -96,6 +99,10 @@ pub(crate) const KERNEL_MODULES: [(u64, &str); 17] = [
         MECHANISM_SPRAY | MECHANISM_TCP_SACK,
         "days_cuda_kernels_sack",
     ),
+    (
+        MECHANISM_SPRAY | MECHANISM_SWIFT | MECHANISM_PLB | MECHANISM_FALCON,
+        "days_cuda_kernels_falcon",
+    ),
 ];
 
 /// The module of the partitioned engine in [`KERNEL_MODULES`].
@@ -117,6 +124,9 @@ pub(crate) fn kernel_module(flags: u64) -> Option<usize> {
         .fold(0, |wanted, (flag, _)| wanted | flags & flag);
     if wanted & MECHANISM_TCP_SACK != 0 {
         return (wanted | MECHANISM_SPRAY == KERNEL_MODULES[16].0).then_some(16);
+    }
+    if wanted & MECHANISM_FALCON != 0 {
+        return (wanted | KERNEL_MODULES[17].0 == KERNEL_MODULES[17].0).then_some(17);
     }
     if wanted & MECHANISM_PLB != 0 {
         if wanted & MECHANISM_MARK_AT_DEPARTURE != 0 && wanted & MECHANISM_ROCE_SELECTIVE == 0 {

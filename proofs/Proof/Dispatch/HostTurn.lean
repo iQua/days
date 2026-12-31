@@ -1,5 +1,5 @@
 import Proof.Dispatch.HostArm
-import Proof.Dispatch.HostBuilds
+import Proof.Dispatch.FrameSupport
 import Proof.Dispatch.Injection
 import Proof.Dispatch.Settles
 import Proof.Dispatch.TcpTimeoutArm
@@ -70,6 +70,8 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     (tokens : Tokens image net) (lone : OneSender net) (sprayer : Sprayer SPRAY net)
     (sized : ∀ t, Edges.Fits net t → fits t)
     (filled : ∀ {x s}, reached x s → Filled fix.sent image x)
+    {scope : MachineState (family (Role Kept)) → Prop}
+    (supports : ∀ {s}, scope s → Supported image net fix.marks d.cut s)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostTxReady body reached)
     (into : ∀ {n a mark s seq rows req r}, TakesSender n a s →
       Builds image (senderDrafts write (pathsOf fix.chosen)) .HostTxReady n a mark s seq rows req r → body .HostTxReady n a mark s seq rows req r)
@@ -78,8 +80,8 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     (held : buf.held = (hostStorage fix.sent).timers)
     (rest' : buf.rest = Rest (hostStorage fix.sent) image
       (Inv fix.sent image (hosts fix.sent) good course payloads reached)) :
-    HandlesCase buf image body fix.marks .HostTxReady fun x n _ => SenderNext fix.sent x n := by
-  intro x shown before n h a old children slot this sender sync wf live mem owner role call read ran
+    HandlesFrom buf image body fix.marks .HostTxReady scope (fun x n _ => SenderNext fix.sent x n) := by
+  intro x shown before n h a old children slot prior this sender sync wf live mem owner role call read ran
   subst this
   have call' : Call d image fix.marks (hostStorage fix.sent).timers x shown before n .HostTxReady a old
       children := ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
@@ -95,6 +97,7 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     | Host => rfl
     | Switch => simp only [descriptor, k] at kindN; cases kindN
   obtain ⟨blank, x1, empty, arm, wrote⟩ := routes isHost kindA ran
+  have released := fun {req r} => run.released (r := r) (req := req) here' call'
   have told := run.marked here' call'
   have sends := run.sent here' call'
   have made' := run.made here' call'
@@ -138,13 +141,24 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     have := below mid mem home.symm
     rw [input] at this
     exact Nat.not_lt.mpr least this
+  have hostAt : (states x.hosts)[n.state_slot.val]? = some s := by simpa using F.read
+  have support : ∀ {g : RustTime.image.FlowGeneratorState}, s.generators.val[place.val]? = some g →
+      ∀ h, g.kind = .Falcon h → FrameSupport image x.image before n.state_slot.val a fix.marks s place g := by
+    intro g sits
+    rw [onNet]
+    exact supports prior mem kindA live (by rw [input]; rfl) sits
+      (from_image still (List.mem_of_getElem? hostAt) (List.mem_of_getElem? sits))
+  have phase : a.key.phase.val = 2 :=
+    (sound.phases _ live.1).trans (by change eventPhase (kind a.kind) = 2; rw [kindA]; rfl)
   obtain ⟨N, link, g, count', token, o, port', target, via, timers, front, due, dest, next', last, D⟩ :=
     departs real own (by simpa [row] using free) (onNet ▸ still) F kept0 taken port waits frame serve
-      (single _ oldRow) low fun p home least inside => by
+      (single _ oldRow) low (fun p home least inside => by
         rw [count] at home least
         have unused := (issued.fresh (above p home least)).1 mid mem
         rw [input] at unused
-        exact unused (List.mem_append_left _ inside)
+        exact unused (List.mem_append_left _ inside)) phase (fun P waits h kind => by
+          rw [own] at P
+          exact (support P.sender h kind).prepare P waits)
   let R : Row Kept := row fix.sent (indices x.hosts) x.tcp_sent_segments x.image n.state_slot.val s
   -- The packet in service gets the write, and it is the new one.
   have busy : serviced x1 n = some o.packet.id.val := by
@@ -171,7 +185,6 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     rw [← count, number, idOf_mod low, idOf_div low]; exact ⟨rfl, rfl⟩
   have fresh : ¬Below image (counters payloads) before o.packet.id.val := above _ counted.1 (Nat.le_of_eq counted.2)
   -- What the run knows of the packet.
-  have hostAt : (states x.hosts)[n.state_slot.val]? = some s := by simpa using F.read
   have at' : s.generators.val[place.val]? = some g := D.sending.sender
   have busyG : ¬Idle g := by unfold Idle; rw [(waits_free D.waits).1]; nofun
   have fit : fits (factsOf (write a.key.time_ns o.packet)) := by
@@ -222,13 +235,15 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
           rw [Bool.not_eq_false] at on'
           rw [← on', show sprays shown.image (write a.key.time_ns o.packet) = sprays x.image o.packet by
             unfold sprays; rw [alike.choice, alike.flow, L.net]]
-        obtain ⟨path, has⟩ := drawn.path _ (List.mem_singleton_self _) on'
+        obtain ⟨path, has⟩ := (drawn.path _ (List.mem_singleton_self _)).data D.shipped.made.kind on'
         have : decodes SPRAY shown o.packet = decodes SPRAY shown (write a.key.time_ns o.packet) := by
           unfold decodes; rw [alike.path]
         rw [this, choice, which] at has
         simp at has
       simp [off]
-  have adds : AddsPaths x shown := drawn.adds
+  have adds : PreservesPaths x shown := drawn.preserves L.store fun p inside => by
+    obtain rfl : p = o.packet.id.val := by simpa using inside
+    exact .inl (by rw [← idW]; exact L.absent)
   have segments : Segments net shown.tcp_sent_segments := calm.2 ▸ still.sent
   have apart : ∀ i g', s.generators.val[i]? = some g' → i ≠ place.val → g'.flow ≠ g.flow := fun i g' there other flow =>
     other (OneSender.still lone still hostAt hostAt there at' flow).2
@@ -239,7 +254,7 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     have := D.shipped.next'
     change o.next.val = s.next_payload_seq.val + 1 at this
     omega
-  have stillY : Still net shown := still.set (bits := fix.sent) L.net adds L.old L.own (by rw [L.same]; exact renewed)
+  have stillY : Still net shown := still.set (bits := fix.sent) L.net adds.toAddsPaths L.old L.own (by rw [L.same]; exact renewed)
     (by rw [L.same]; exact grows) calm.1 calm.3 (switches_kept (bits := fix.sent) (hosts := hosts fix.sent) (.inl L.switches)) segments
   have fixed : pathsOf fix.chosen o.packet.id = via := by
     unfold pathsOf
@@ -282,6 +297,34 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     unfold SwitchArm.Facts.travels
     rw [show (factsOf (write a.key.time_ns o.packet)).kind = .data from data]; rfl
   have takes' : TakesSender mid a (before.localState mid) := ⟨place.val, by rw [input]; exact taken⟩
+  have pushed : shown.superseded_timers.val = x.superseded_timers.val ++ (o.request a.target token).toList := by
+    rw [timersW]; exact D.superseded
+  have timing :
+      let st := before.localState mid
+      let draft := o.draft write R.rest a place link token port' target
+      TimerUpdateValid image mid (project fix.marks a) st
+        (built image (n := mid) a s.next_origin_seq.val st.privateState R.queue st.marked draft
+          (servicePair (draft.service a front) due dest next')) before.pending := by
+    intro st draft
+    refine released (req := o.request a.target token) ?_ (o.matches fix.marks a token) ?_
+    · change shown.superseded_timers.val = _
+      rw [pushed, show x.superseded_timers.val = [] from sync.valid.1, List.nil_append]
+    by_cases other : ∀ h, g.kind ≠ .Falcon h
+    · have kept := (D.sending.quiet other).1
+      exact (no_timer _ _ _ (by change kind a.kind ≠ _; rw [kindA]; decide)
+        (by simp [built, draft, Shipment.draft, kept]) before.pending).1
+    obtain ⟨h, is⟩ := Classical.not_forall.mp other
+    have kind' : (image.packetIdentity o.packet.id.val).kind = .data := by rw [listed.packet known]; exact data
+    have flow' : (image.packetIdentity o.packet.id.val).flow = g.flow.val := by
+      rw [listed.packet known]; exact congrArg UScalar.val (alike.flow.trans D.shipped.flow)
+    have ok := (support at' h (Classical.not_not.mp is)).timer (seq := s.next_origin_seq) (target := target)
+      (front := front) (due := due) (dest := dest) (next := next') (write := write) D.sending
+      (sent_later phase D.batch D.wires)
+      idW kind' flow'
+      ((issued.fresh fresh).1 mid mem)
+    dsimp only [draft, st]
+    rw [input] at ok ⊢
+    exact ok
   suffices S : ∃ seq rows req r, Shown buf image (Builds image (senderDrafts write (pathsOf fix.chosen))) fix.marks before x shown
       mid .HostTxReady a children seq rows req r by
     obtain ⟨seq, rows, req, r, S⟩ := S
@@ -291,7 +334,7 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     sync wf live mem rfl kindA empty D.batch D.wires sent (fun t inside => ?_)
     ⟨place, _, link, g, count', token, o, port', target, by rw [input]; exact taken, by rw [input]; exact D.sending,
       by rw [input, fixed]; exact D.path, by rw [input]; rfl⟩
-    ?counts grows routed ?way (timersW.trans D.superseded) still adds
+    ?counts grows routed ?way pushed (o.matches fix.marks a token) timing still adds
     ?noted renewed calm.1 calm.3 calm.2 segments fit ⟨travels, ?path⟩
     (fun m p => by rw [W.held, D.records]) (fun op => next (into takes' op)) run.mode ?drives ?hosted ?same record ?reports
   · obtain ⟨aim, plain, which, own'⟩ := D.rings t inside
@@ -422,6 +465,8 @@ theorem wake_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {oth
     (tokens : Tokens image net) (lone : OneSender net) (sprayer : Sprayer SPRAY net)
     (sized : ∀ t, Edges.Fits net t → fits t)
     (filled : ∀ {x s}, reached x s → Filled fix.sent image x)
+    {scope : MachineState (family (Role Kept)) → Prop}
+    (supports : ∀ {s}, scope s → Supported image net fix.marks d.cut s)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostTxReady
       (Wakes image write (pathsOf fix.chosen) (writing write (portOf net HPCC fix other))) reached)
     (buf : TimerBuffer d (view (hostStorage fix.sent) image
@@ -429,17 +474,17 @@ theorem wake_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {oth
     (held : buf.held = (hostStorage fix.sent).timers)
     (rest' : buf.rest = Rest (hostStorage fix.sent) image
       (Inv fix.sent image (hosts fix.sent) good course payloads reached)) :
-    HandlesAt buf image (Wakes image write (pathsOf fix.chosen) (writing write (portOf net HPCC fix other))) fix.marks .HostTxReady := by
+    HandlesFrom buf image (Wakes image write (pathsOf fix.chosen) (writing write (portOf net HPCC fix other))) fix.marks .HostTxReady scope := by
   have known : ∀ p, Known reached p → Identified net fits fix.identity p := by
     rintro p ⟨x, s, there, held⟩
     obtain ⟨e, is⟩ := Option.ne_none_iff_exists'.mp held
     have now := identity_of (SPRAY := SPRAY) (net := net) (fits := fits) (payloads := payloads) is
     exact ⟨_, run.known there _ _ now, run.fits there _ _ now⟩
-  intro x shown before n h a old children slot
-  refine HandlesCase.all (HandlesCase.or
-    (sender_handles owned ids oracle distinct writes routes wired listed nodes small tokens lone sprayer sized filled run
-      (fun on op => .inl ⟨on, op⟩) buf held rest')
-    (ready_writes owned ids distinct writes first routes (wired.mono known) listed run (fun off op => .inr ⟨off, op⟩) buf held rest'))
-    fun _ _ _ _ => Classical.em _
+  intro x shown before n h a old children slot prior this _ sync wf live mem owner role call read ran
+  by_cases sender : SenderNext fix.sent x n
+  · exact sender_handles owned ids oracle distinct writes routes wired listed nodes small tokens lone sprayer sized filled supports run
+      (fun on op => .inl ⟨on, op⟩) buf held rest' prior this sender sync wf live mem owner role call read ran
+  · exact ready_writes owned ids distinct writes first routes (wired.mono known) listed run (fun off op => .inr ⟨off, op⟩)
+      buf held rest' this sender sync wf live mem owner role call read ran
 
 end DispatchProof.HostArm

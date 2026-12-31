@@ -7,6 +7,7 @@
 
 use super::*;
 
+mod falcon;
 mod pair;
 mod timeout;
 
@@ -818,7 +819,7 @@ impl TransitionState<'_> {
         // Service has the same completion-before-delivery order at both roles.
         let target = self.packet_remote_target_for_mode::<SPRAY>(packet, link.id);
         if sack::carries_option(packet.kind) {
-            self.forward_sack(node, &target, packet.id)?;
+            self.forward_sack(node, &target, &packet)?;
         }
         self.send_host_int::<HPCC>(node, &target, packet, hpcc_outbound)?;
         let Some((state, _)) = self.hosts.entry_mut(slot) else {
@@ -2532,7 +2533,8 @@ impl TransitionState<'_> {
         self.stamp_swift_tx_ready(node.id, payload, now_ns)
     }
 
-    /// Stamps `T1` (data) or `T3` (feedback) on a Swift packet at host `TxReady` and mirrors
+    /// Stamps `T1` (data) or `T3` (feedback) on a Swift packet, or `T3` on a Falcon reply, at host
+    /// `TxReady` and mirrors
     /// the stamped descriptor into `observed_packets` in Full mode so Scalar and CPU match.
     #[inline(never)]
     fn stamp_swift_tx_ready(
@@ -2550,6 +2552,9 @@ impl TransitionState<'_> {
                 | PacketKind::SwiftAck(_)
                 | PacketKind::SwiftNack(_)
                 | PacketKind::SwiftResourceNack(_)
+                | PacketKind::FalconAck(_)
+                | PacketKind::FalconExtendedAck(_)
+                | PacketKind::FalconNack(_)
         ) {
             return Ok(());
         }

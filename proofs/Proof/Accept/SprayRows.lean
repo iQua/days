@@ -434,7 +434,8 @@ theorem Sprayed.sprayable (rows : Sprayed im) (placing : Placing im)
       plan.fabric.host_switch.val.length = im.host_states.val.length)
     (ids : (im.initial_packets.val.map (·.id.val)).Nodup)
     (labelled : ∀ plan, im.spray = some plan → ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ f,
-      plan.flows.val[(UScalar.cast .Usize g.flow).val]? = some f → ∀ row, f.plb = some row → ∃ sender, g.kind = .Swift sender) : Sprayable im := by
+      plan.flows.val[(UScalar.cast .Usize g.flow).val]? = some f → ∀ row, f.plb = some row →
+        (∃ sender, g.kind = .Swift sender) ∨ ∃ handle, g.kind = .Falcon handle) : Sprayable im := by
   have woven : ∀ plan, im.spray = some plan → Completion.Woven im plan := fun plan is =>
     (rows plan is).woven ((rows plan is).joined placing numbered (shapes plan is).1 (shapes plan is).2.1 (shapes plan is).2.2)
   refine ⟨woven, fun plan is => (rows plan is).seated, ?_, labelled⟩

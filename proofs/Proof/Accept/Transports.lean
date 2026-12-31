@@ -138,11 +138,11 @@ theorem quiet_port {p : image.PfcQueueState}
 
 /-- **Without a sender that waits, the scan of the validator finds empty sets.** -/
 theorem waiting_quiet {T : Type} {rd : core.ops.function.Fn T event.FlowId (Option U8)} {gens : Slice image.FlowGeneratorState}
-    {stages : Slice (Option image.CollectiveStage)} {records : Option roce_selective.HostSelectiveRoceState} {p : T}
-    (none' : ∀ (j : Nat) g, gens.val[j]? = some g → validate.card.waits_in rd g (stageAt stages.val j) records p = ok none) :
-    validate.card.waiting rd gens stages records p = ok (Array.make 8#usize [⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩]) := by
+    {stages : Slice (Option image.CollectiveStage)} {records : Option roce_selective.HostSelectiveRoceState} {ends : Option image.FalconHost} {p : T}
+    (none' : ∀ (j : Nat) g, gens.val[j]? = some g → validate.card.waits_in rd g (stageAt stages.val j) records ends p = ok none) :
+    validate.card.waiting rd gens stages records ends p = ok (Array.make 8#usize [⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩, ⟨[]⟩]) := by
   have loop : ∀ (n : Nat) {i : Usize} {sets : HostArm.Waiting}, gens.val.length - i.val = n →
-      validate.card.waiting_loop rd gens stages records p sets i = ok sets := by
+      validate.card.waiting_loop rd gens stages records ends p sets i = ok sets := by
     intro n
     induction n with
     | zero =>
@@ -173,7 +173,7 @@ theorem carded_of {im : Image}
     (scheduled : ∀ s ∈ im.host_states.val, ∀ x ∈ s.generators.val.zipIdx, ∃ record, scalar.selective.find_sender s.roce_selective x.1.flow = ok record ∧
       Scheduled im.stop_time_ns s.roce_selective x.1 record (gated (stageAt s.stages.val x.2)))
     (quiet : ∀ s ∈ im.host_states.val, s.pfc.isSome → ∀ x ∈ s.generators.val.zipIdx,
-      validate.card.waits_in (reads (classOf im)) x.1 (stageAt s.stages.val x.2) s.roce_selective () = ok none) : Carded im where
+      validate.card.waits_in (reads (classOf im)) x.1 (stageAt s.stages.val x.2) s.roce_selective (FalconProof.endsOf s.swift_receivers) () = ok none) : Carded im where
   ascending s ms l is c mem := by simp [SwitchArm.Ascending, (still s ms l is).1 c mem]
   listed s ms l is := by
     obtain ⟨_, empty, start⟩ := still s ms l is

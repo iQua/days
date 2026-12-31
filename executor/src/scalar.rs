@@ -10,7 +10,7 @@ mod queue;
 mod record;
 mod residency;
 mod round_robin;
-mod sack;
+pub(crate) mod sack;
 pub(crate) mod selective;
 mod source;
 mod sp;
@@ -491,6 +491,22 @@ fn collective_progress_record(
             stage_kind: crate::CollectiveStageKind::Roce,
             ..record
         }),
+        (FlowGeneratorKind::Falcon(sender), crate::StageRole::Collective(identity)) => {
+            Some(crate::CollectiveProgressRecord {
+                collective_id: identity.collective_id,
+                algorithm: Some(identity.algorithm),
+                group_size: identity.group_size,
+                declared_total_bytes: identity.declared_total_bytes,
+                rank: identity.rank,
+                phase: Some(identity.phase),
+                step: identity.step,
+                chunk_offset_bytes: identity.chunk_offset_bytes,
+                chunk_bytes: identity.chunk_bytes,
+                packet_size_bytes: sender.mtu_bytes,
+                stage_kind: crate::CollectiveStageKind::Roce,
+                ..record
+            })
+        }
         (FlowGeneratorKind::Constant(constant), crate::StageRole::Collective(identity)) => {
             Some(crate::CollectiveProgressRecord {
                 collective_id: identity.collective_id,
@@ -558,6 +574,8 @@ struct SourceView<'a> {
     pfc: &'a mut Option<Box<crate::HostPfcState>>,
     /// The host's selective-recovery state, or `None`.
     selective: &'a mut Option<Box<crate::HostSelectiveRoceState>>,
+    /// The host's Swift receivers and Falcon ends, or `None`.
+    swift_receivers: &'a mut Option<Box<crate::SwiftHostReceivers>>,
     port: HostPort<'a>,
 }
 
@@ -1073,6 +1091,8 @@ pub(crate) fn run_scalar_events<'image>(
 /// original pop, shared with the round executors.
 /// Returns whether `image` contains any Swift generator, receiver, or packet.
 /// Checked once per run so non-Swift runs specialize to the zero-cost `HAS_SWIFT = false` loop.
+pub(crate) use swift::control as swift_control;
+
 pub(crate) fn image_has_swift(image: &SimulationImage) -> bool {
     swift::image_has_swift(image)
 }
@@ -1103,10 +1123,10 @@ pub(crate) fn handlers(image: &SimulationImage) -> Handlers {
     }
 }
 
-/// The same specialization enables trim, marking at departure and SACK. Other runs keep their
+/// The same specialization enables trim, departure marking and reply rows. Other runs keep their
 /// ordinary arrival and service paths. HPCC excludes selective pairs.
 fn port_options(network: &SimulationImage) -> bool {
-    network.trim_config().is_some() || network.marks_at_departure() || network.has_sack()
+    network.trim_config().is_some() || network.marks_at_departure() || network.has_reply_rows()
 }
 
 fn run_scalar_event_loop<'image, const HOT_POP: bool>(
@@ -2615,6 +2635,17 @@ impl<'image> TransitionState<'image> {
         }
     }
 
+    /// Whether the packets of a flow carry a PLB label.
+    fn has_label(&self, flow: FlowId) -> bool {
+        let Some(plan) = &self.image.spray else {
+            return false;
+        };
+        match plan.flows.get(flow.0 as usize) {
+            Some(row) => row.plb.is_some(),
+            None => false,
+        }
+    }
+
     /// Only the source owns the mutable row. A plain flow can share this image.
     fn plb_ack(&mut self, flow: FlowId, event: crate::plb::AckEvent) -> Result<(), ExecutionError> {
         let Some(runtime) = &mut self.spray else {
@@ -3032,19 +3063,40 @@ impl<'image> TransitionState<'image> {
                                 children,
                             );
                         }
-                        _ => {}
+                        PacketKind::FalconData(header) => {
+                            self.stage_probe.note_dispatch();
+                            return self
+                                .host_falcon_data::<SPRAY>(node, parent, packet, header, children);
+                        }
+                        _ => {
+                            if let Some(reply) = crate::falcon::FalconReplyKind::of(packet.kind) {
+                                self.stage_probe.note_dispatch();
+                                return self.host_falcon_reply::<SPRAY>(
+                                    node, parent, packet, reply, children,
+                                );
+                            }
+                        }
                     }
                 }
                 EventKind::PacingTimer => {
                     let packet = self.packet(parent.payload)?;
                     match packet.kind {
-                        PacketKind::SwiftPacingTimer => {
+                        PacketKind::SwiftPacingTimer | PacketKind::FalconPacingTimer => {
                             self.stage_probe.note_dispatch();
                             return self.host_pair_tick(node, parent, packet.flow, children);
                         }
                         PacketKind::SwiftDrainTimer => {
                             self.stage_probe.note_dispatch();
                             return self.host_swift_drain_timer(node, parent, packet, children);
+                        }
+                        PacketKind::FalconAckTimer => {
+                            self.stage_probe.note_dispatch();
+                            return self.host_falcon_ack_due::<SPRAY>(
+                                node,
+                                parent,
+                                packet.flow,
+                                children,
+                            );
                         }
                         _ => {}
                     }
@@ -3056,6 +3108,14 @@ impl<'image> TransitionState<'image> {
                 {
                     self.stage_probe.note_dispatch();
                     return self.host_swift_timeout(node, parent, children);
+                }
+                EventKind::RetransmissionTimeout
+                    if self.packets.get(&parent.payload).is_some_and(|resident| {
+                        matches!(resident.descriptor.kind, PacketKind::FalconPacingTimer)
+                    }) =>
+                {
+                    self.stage_probe.note_dispatch();
+                    return self.host_falcon_timeout(node, parent, children);
                 }
                 _ => {}
             }
@@ -4686,6 +4746,7 @@ fn source_view<'a>(
         sourced_packets: &mut state.sourced_packets,
         pfc: &mut state.pfc,
         selective: &mut state.roce_selective,
+        swift_receivers: &mut state.swift_receivers,
         port: HostPort {
             queue: &mut state.queue,
             packets,

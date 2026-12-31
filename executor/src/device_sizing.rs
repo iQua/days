@@ -452,6 +452,21 @@ pub(crate) fn swift_data_packet_estimate(
     usize::try_from(u128::from(fresh) + u128::from(resend) + 4).unwrap_or(usize::MAX)
 }
 
+/// The packets that a Falcon sender still sends without a loss, and those that are on their way.
+pub(crate) fn falcon_data_packet_estimate(
+    generator: &crate::FlowGeneratorState,
+    falcon: crate::FalconHandle,
+) -> usize {
+    if matches!(
+        generator.next_emission.status,
+        GeneratorStatus::Finished | GeneratorStatus::Stopped
+    ) {
+        return 0;
+    }
+    let left = falcon.total_bytes - generator.bytes_emitted + generator.feedback.outstanding_bytes;
+    usize::try_from(left.div_ceil(falcon.mtu_bytes.max(1)).saturating_add(4)).unwrap_or(usize::MAX)
+}
+
 impl fmt::Display for DeviceSizingError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
@@ -547,7 +562,7 @@ pub fn size_default_device_plan(
             Some(FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_)) => {
                 (2, ROCE_FALLBACK_SLOTS)
             }
-            Some(FlowGeneratorKind::Swift(_)) => {
+            Some(FlowGeneratorKind::Swift(_) | FlowGeneratorKind::Falcon(_)) => {
                 legacy_fel_capacities[flow.target.0 as usize] =
                     legacy_fel_capacities[flow.target.0 as usize].saturating_add(1);
                 runtime_timer_slots =
@@ -722,7 +737,7 @@ pub fn size_default_device_plan(
         control: CONTROL_WORDS,
         params: if image.trim_config().is_some() || image.marks_at_departure() || image.has_nscc() {
             44
-        } else if image.has_sack() {
+        } else if image.has_reply_rows() {
             42
         } else if image.spray.is_some() || has_hpcc {
             // Metal places the shared spray and HPCC word at 40 (41 words) and CUDA at 36 (37).
@@ -750,7 +765,7 @@ pub fn size_default_device_plan(
         .as_ref()
         .is_some_and(|concurrency| concurrency.has_stages());
     let tcp_words = packed_tcp_state_words(image, has_stages, &flow_data_counts, &context)?;
-    let hpcc_words = if has_hpcc || image.has_sack() {
+    let hpcc_words = if has_hpcc || image.has_reply_rows() {
         let fel_caps = vec![fallback_fel_event_slots / node_count.max(1); node_count];
         let remote_caps = vec![0_usize; node_count];
         crate::device_hpcc::plan_hpcc_region(
@@ -885,6 +900,7 @@ impl<'a> CapacityContext<'a> {
                     }
                     FlowGeneratorKind::Roce(_)
                     | FlowGeneratorKind::Swift(_)
+                    | FlowGeneratorKind::Falcon(_)
                     | FlowGeneratorKind::Hpcc(_) => {
                         *data = ROCE_MIN_PACKET_BYTES;
                         *feedback = ROCE_MIN_PACKET_BYTES;
@@ -899,6 +915,8 @@ impl<'a> CapacityContext<'a> {
                     | PacketKind::SwiftPacingTimer
                     | PacketKind::SwiftDrainTimer
                     | PacketKind::HpccPacingTimer
+                    | PacketKind::FalconPacingTimer
+                    | PacketKind::FalconAckTimer
                     | PacketKind::StageNotify
                     | PacketKind::CreditReturn(_)
             ) || (packet.kind == PacketKind::Data && packet.size_bytes == 0)
@@ -1017,6 +1035,8 @@ pub(crate) fn initial_packet_is_routed(packet: &crate::PacketDescriptor) -> bool
             | PacketKind::SwiftPacingTimer
             | PacketKind::SwiftDrainTimer
             | PacketKind::HpccPacingTimer
+            | PacketKind::FalconPacingTimer
+            | PacketKind::FalconAckTimer
             | PacketKind::Pfc(_)
             | PacketKind::CreditReturn(_)
             | PacketKind::StageNotify
@@ -1102,6 +1122,10 @@ pub(crate) fn flow_packet_counts(
                 FlowGeneratorKind::Swift(swift) => {
                     data_counts[index] = data_counts[index]
                         .saturating_add(swift_data_packet_estimate(generator, swift));
+                }
+                FlowGeneratorKind::Falcon(falcon) => {
+                    data_counts[index] = data_counts[index]
+                        .saturating_add(falcon_data_packet_estimate(generator, falcon));
                 }
                 FlowGeneratorKind::Hpcc(hpcc) => {
                     data_counts[index] = data_counts[index].saturating_add(
@@ -1260,9 +1284,19 @@ pub(crate) fn swift_region_words_filtered(
             .checked_add(record_words)
             .ok_or_else(|| sizing_error("Swift region overflows usize"))?;
     }
+    // Admission refuses Falcon in a partitioned run, so both filters own all of its flows.
+    total = crate::device_falcon::region_words(&image.host_states)
+        .and_then(|words| total.checked_add(words))
+        .ok_or_else(|| sizing_error("Falcon records overflow usize"))?;
     let mut tables = BTreeSet::<(u64, u64, u64)>::new();
-    for generator in image.host_states.iter().flat_map(|state| &state.generators) {
-        if let FlowGeneratorKind::Swift(swift) = generator.kind {
+    let senders = image.host_states.iter().flat_map(|state| {
+        state
+            .generators
+            .iter()
+            .map(move |generator| (state, generator))
+    });
+    for (state, generator) in senders {
+        if let Some(swift) = crate::scalar::swift_control(state, generator) {
             if owns_source(generator.flow.0 as usize) && swift.flow_scale_ns > 0 {
                 tables.insert((
                     swift.min_cwnd_q16,
@@ -1944,6 +1978,7 @@ pub(crate) fn generator_round_burst(
         FlowGeneratorKind::Tcp(_)
         | FlowGeneratorKind::Roce(_)
         | FlowGeneratorKind::Swift(_)
+        | FlowGeneratorKind::Falcon(_)
         | FlowGeneratorKind::Hpcc(_) => {
             return packets;
         }

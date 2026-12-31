@@ -118,6 +118,12 @@ theorem Passed.nonempty {via : Wiring.Choices} (p : Passed im via) (one : HostAr
     cases HostArm.OneSender.single one s₀ inS₀ g₀ inG₀ s inS g inG (own.trans flow.symm)
     simpa only [HostArm.fixedOf, tcp, HostArm.Transport.least] using least
 
+theorem Bound.segments_positive {fits : SwitchArm.Facts → Prop} (bound : Bound im)
+    (full : Edges.Nonempty im fits) : HostArm.NonemptySegments im fits := by
+  intro t known data s mem r inside flow
+  obtain ⟨h, mh, g, mg, same, tcp, kind, _⟩ := bound.heard s mem r inside
+  exact full t known data h mh g mg (same.trans flow) ⟨tcp, kind⟩
+
 /-- **`Open.covered`**: a declared channel covers each packet that the run knows. `walks` and `ledger` are the walks of
     `validate_packets_and_derive_delays` and the use of their notes in `validate_channels`, and `short` is its last loop, about the
     packets that a port cuts. -/
@@ -159,7 +165,7 @@ theorem Launch.covered [Ord M] {mode : scalar.ObservationMode} (moded : l.SPRAY 
       obtain ⟨way, run, route⟩ := (spraying.seated plan is).back f mem s at' routed
       exact ⟨way, ⟨plan, s, 0#u32, is, at', routed, run⟩, route⟩
   · obtain ⟨u, is, _⟩ := known
-    refine ⟨u, is, ((identified_iff.mp is).2).imp (fun held => ?_) fun new => ?_⟩
+    refine ⟨u, is, (identified_source is).imp (fun held => ?_) fun new => ?_⟩
     · obtain ⟨e, stored, facts⟩ := Option.map_eq_some_iff.mp held
       obtain ⟨inside, id, _⟩ := start.entry stored
       exact ⟨e.descriptor, image_packet inside, id, facts, p.keeps moded start inside⟩
@@ -198,7 +204,7 @@ theorem Launch.rooted {HPCC : Bool} {claimed : List (Nat × Nat × Nat)} (linkin
   | Switch => exact linking.homed _ own rfl s found q inside
 
 /-- `Switching.frames`: a control frame meets the validator's channel check. -/
-theorem frame_fits (im : Image) (flow : event.FlowId) (h : DaysExecutor.PfcHeader) : Edges.Fits im ⟨64#u64, flow, .pfc h, none, false, false⟩ :=
+theorem frame_fits (im : Image) (flow : event.FlowId) (h : DaysExecutor.PfcHeader) : Edges.Fits im ⟨64#u64, flow, .pfc h, none, false, false, false⟩ :=
   ⟨fun _ is => by simp at is, nofun, trivial⟩
 
 /-- No arm makes a timer token. -/
@@ -208,8 +214,14 @@ theorem Launch.unmade (fits : l.fits = Edges.Fits l.im) (t : SwitchArm.Facts) (m
 /-- **The run starts with the token of each queue pair**, one of RoCE or HPCC, for `Loaded`. `plain` says that
     only an image of a run with HPCC has tokens of HPCC, and no image has those of Swift. -/
 theorem Launch.loaded {mode : scalar.ObservationMode} (start : Starts l.im mode l.x) (fits : l.fits = Edges.Fits l.im)
-    (plain : ∀ d ∈ l.im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token l.HPCC d.kind) :
-    Assembly.Loaded l.setting :=
-  fun p token => start.tokens (Token := HostArm.Token l.HPCC) (Launch.unmade fits) plain p token
+    (plain : ∀ d ∈ l.im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token l.HPCC d.kind)
+    (initial : ∀ d ∈ l.im.initial_packets.val, falconPacket d.kind = false) : Tokens l.im → Assembly.Loaded l.setting := by
+  intro tokens
+  refine ⟨⟨?_, initial⟩, fun p token => start.tokens (Token := HostArm.Token l.HPCC) (Launch.unmade fits) plain p token⟩
+  intro s host g mem h kind
+  obtain ⟨d, given, _, _, pacing, falcon⟩ := tokens s host g mem h.pacing_timer_payload (by simp [tokenOf, kind])
+  have tok := plain d given pacing
+  rw [falcon h kind] at tok
+  rcases tok with is | ⟨_, is⟩ <;> cases is
 
 end DispatchProof.Start

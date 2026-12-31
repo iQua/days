@@ -55,8 +55,8 @@ theorem dated_twin {ps ps' : Packets} {e f : Entry} {p : event.PayloadId} {t} (T
   · rw [y] at h
     unfold StoreSpec.Map.put at h
     by_cases e : q = p.val
-    · subst e; simp only [ite_true, Option.some.injEq] at h; exact ⟨f, hereL, h ▸ rfl⟩
-    · simp only [e, ite_false] at h; exact ⟨z, h, rfl⟩
+    · subst e; simp only [ite_true, Option.some.injEq] at h; exact ⟨f, hereL, h ▸ rfl, h ▸ rfl⟩
+    · simp only [e, ite_false] at h; exact ⟨z, h, rfl, rfl⟩
   · rw [x] at h
     unfold StoreSpec.Map.put at h
     by_cases e : q = p.val
@@ -122,16 +122,16 @@ abbrev queueSource : Source → Library.Ids
   | _ => ⟨[], 0⟩
 
 inductive Sources (n : Node) (g l : State) : Source × (Source → State) → Source × (Source → State) → Prop
-  | host {gen next sent pfc sel q serv pend seq h h'} : Borrow n g.hosts l.hosts q likeSource queueSource h h' →
-      Sources n g l (.Ok ⟨gen, next, sent, pfc, sel, ⟨q, g.packets, serv, pend, seq⟩⟩, fun r => { g with hosts := h r })
-        (.Ok ⟨gen, next, sent, pfc, sel, ⟨q, l.packets, serv, pend, seq⟩⟩, fun r => { l with hosts := h' r })
+  | host {gen next sent pfc sel ends q serv pend seq h h'} : Borrow n g.hosts l.hosts q likeSource queueSource h h' →
+      Sources n g l (.Ok ⟨gen, next, sent, pfc, sel, ends, ⟨q, g.packets, serv, pend, seq⟩⟩, fun r => { g with hosts := h r })
+        (.Ok ⟨gen, next, sent, pfc, sel, ends, ⟨q, l.packets, serv, pend, seq⟩⟩, fun r => { l with hosts := h' r })
   | left {e k y} : Sources n g l (.Err e, k) y
   | right {e k x} : Sources n g l x (.Err e, k)
 
-theorem Sources.of {gen next sent pfc sel q serv pend seq k k'} (K : Hosts g k) (K' : Hosts l k')
+theorem Sources.of {gen next sent pfc sel ends q serv pend seq k k'} (K : Hosts g k) (K' : Hosts l k')
     (B : Borrow n g.hosts l.hosts q likeSource queueSource (fun r => (k r).hosts) (fun r => (k' r).hosts)) :
-    Sources n g l (.Ok ⟨gen, next, sent, pfc, sel, ⟨q, g.packets, serv, pend, seq⟩⟩, k)
-      (.Ok ⟨gen, next, sent, pfc, sel, ⟨q, l.packets, serv, pend, seq⟩⟩, k') := by
+    Sources n g l (.Ok ⟨gen, next, sent, pfc, sel, ends, ⟨q, g.packets, serv, pend, seq⟩⟩, k)
+      (.Ok ⟨gen, next, sent, pfc, sel, ends, ⟨q, l.packets, serv, pend, seq⟩⟩, k') := by
   rw [K.eq, K'.eq]; exact .host B
 
 @[agree] theorem source_agree {position} (T : Twin n A o g l) : Agree (Sources n g l) (scalar.TransitionState.source_mut g n position) (scalar.TransitionState.source_mut l n position) := by

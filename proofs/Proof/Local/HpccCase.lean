@@ -132,10 +132,10 @@ theorem unsent : Unsent W n₂ g ready.payload .SwitchTxReady := by
 
 /-- A state has as many tables of SACK blocks as the state with the records on their way. -/
 theorem untabled {W : Way} {g k : State} (X : Ahead W g k) (none : ¬Tabled g) : ¬Tabled k := by
-  rintro (⟨s, mem, t, has⟩ | ⟨s, mem, q, mem', p, has⟩)
+  rintro (⟨s, mem, has⟩ | ⟨s, mem, q, mem', p, has⟩)
   · rw [X.hosts.rows] at mem
     obtain ⟨i, inside, rfl⟩ := List.mem_mapIdx.mp mem
-    exact none (.inl ⟨_, List.getElem_mem inside, t, has⟩)
+    exact none (.inl ⟨_, List.getElem_mem inside, has⟩)
   · obtain ⟨i, here⟩ := List.getElem?_of_mem mem
     obtain ⟨s₀, at'⟩ : ∃ s₀, g.switch_states.val[i]? = some s₀ := by
       have := (List.getElem?_eq_some_iff.mp here).1

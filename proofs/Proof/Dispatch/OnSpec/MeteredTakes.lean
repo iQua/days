@@ -22,7 +22,7 @@ theorem brings_record (port : OnSpec.Port a.key.time_ns.val input)
     (call : Lands r.image (landings (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried) h
       (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) (joins : a.payload.val ∈ res.nextState.serviceQueue) :
     (res.nextState.privateState.rest.records a.payload.val, res.nextState.privateState.rest.options a.payload.val) =
-      r.values.carried a.payload.val a.target.val := by
+      ((r.values.carried a.payload.val a.target.val).1, (r.values.carried a.payload.val a.target.val).2) := by
   obtain ⟨⟨q0, one⟩, _, _, _⟩ := port
   obtain ⟨p, q, busy, marks, l, call⟩ := call
   have mem := call.mem (u := a.payload.val)

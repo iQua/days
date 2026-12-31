@@ -37,7 +37,7 @@ structure Departs (sentBits : SentBits) (SPRAY : Bool) (x y : Rust) (node : imag
   wires : timers.map Recorded.wire = emits a seq.val (asks a.target token o.new.tick o.new.deadline)
   rings : ∀ t ∈ timers, Rings a token t
   sent : ServiceProof.Sent ⟨a, link, o.packet.id, target, o.packet.size_bytes, front, 0, false⟩ between due dest next last out
-  superseded : y.superseded_timers = x.superseded_timers
+  superseded : y.superseded_timers.val = x.superseded_timers.val ++ (o.request a.target token).toList
   calm : Calm x y
   draws : DrawsAll x y (drawing SPRAY [o.packet])
   wrote : Completion.Wrote [.sourced o.packet] x y
@@ -71,7 +71,11 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
     (run : serve HPCC SPRAY x2 node a (UScalar.cast .Usize node.state_slot) 0#usize mid none = ok (.Ok (), y, out, outbound))
     (once : (s.queue.contents.map (·.val)).Nodup) (small : a.target.val < x.image.nodes.val.length)
     (fresh : ∀ p, p % x.image.nodes.val.length = a.target.val → s.next_payload_seq.val ≤ p / x.image.nodes.val.length →
-      p ∉ s.queue.contents.map (·.val)) :
+      p ∉ s.queue.contents.map (·.val))
+    (phase : a.key.phase.val = 2)
+    (prepared : ∀ {link g count token o port cursor},
+      Placement x.image { s with tx_ready_pending := false } node.id a place (UScalar.cast .U8 class') blank mid link g count token o port cursor →
+      scalar.card.waits g = ok true → ∀ h, g.kind = .Falcon h → Submitted x.image { s with tx_ready_pending := false } a (UScalar.cast .U8 class') link g count o) :
     ∃ N link g count token o port target via timers front due dest next last,
       Departs sentBits SPRAY x y node a blank out (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s) N
         place (UScalar.cast .U8 class') link g count token o port target via s.next_origin_seq timers front due dest next last mid := by
@@ -92,11 +96,14 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
   obtain rfl := Option.some.inj (F.now.symm.trans L.read)
   obtain rfl : g = g1 := Option.some.inj (at'.symm.trans P.sender)
   rw [F.net] at P
-  obtain ⟨S, ships, records0⟩ := P.sending own waits priority counted
-  have data : reply o.packet.kind = false := data_plain ships.made.kind
-  obtain ⟨bare, intact⟩ := data_whole ships.made.kind
+  have step := P.submitted own waits counted (prepared P waits)
+  obtain ⟨S, records0⟩ := P.sending own priority step
+  have bits : bitmapsOf o.ends = bitmapsOf s.swift_receivers := step.bits
+  have frameKind : kindOf o.packet.kind = .data := step.data
+  have data : reply o.packet.kind = false := data_plain frameKind
+  obtain ⟨bare, intact⟩ := data_whole frameKind
   have number : o.packet.id.val = idOf x.image.nodes.val.length a.target.val s.next_payload_seq.val := by
-    rw [made S.names, nodes_total S.counted]; rfl
+    exact (made S.names).trans (by rw [nodes_total S.counted]; rfl)
   have new : o.packet.id.val ∉ s.queue.contents.map (·.val) :=
     fresh _ (by rw [number]; exact idOf_mod small) (by rw [number, idOf_div small])
   have line : queue.contents = o.packet.id :: s.queue.contents := line
@@ -135,7 +142,7 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
       some ⟨o.packet, some a.key.time_ns.val, ⟨1, false⟩⟩ := by
     rw [here2]; exact ite_eq_left rfl
   have plain : nsccAck x2.has_selective_roce o.packet.kind = false := by
-    have made := ships.made.kind
+    have made := frameKind
     cases k : o.packet.kind <;> rw [k] at made <;> first | rfl | cases made
   obtain rfl := (stamp.action rfl active).1 plain
   have net2 : x2.image = x.image := L.net.trans F.net
@@ -168,19 +175,24 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
   obtain ⟨next, sent'⟩ := service_sent (v := ⟨a, link, o.packet.id, target, o.packet.size_bytes, cursor, 0, false⟩) sent.arrives
     sent.departs sent.send
   obtain ⟨_, _, _, more, _⟩ := sent_result sent'
+  have size : 0 < o.packet.size_bytes.val :=
+    ((sent_iff ⟨a, link, o.packet.id, target, o.packet.size_bytes, cursor, 0, false⟩ mid phase).mp
+      ⟨_, _, _, _, _, sent'⟩).2.1
+  have ships := step.shipped size
   have flow : o.new.generator.flow = g.flow := congrArg Prod.fst ships.kept.fixed
-  refine ⟨N, link, g, count, token, o, unrecorded port, target, via, timers, cursor, due, dest, next, last, {
+  refine ⟨N, link, g, count, token, o.visible, unrecorded port, target, via, timers, cursor, due, dest, next, last, {
     taken := taken, sending := S, shipped := ships, waits := waits, source := sent.source
     choice := (decodes_same shifted.net shifted.choices _).trans sent.choice, path := path
     launch := ?launch, batch := batch, wires := wires, rings := rings, sent := sent'
-    superseded := shifted.timers.trans (L.timers.trans F.timers)
+    superseded := by rw [shifted.timers, L.timers, F.timers, own]; rfl
     calm := ⟨shifted.calm.1.trans (L.calm.1.trans F.calm.1), shifted.calm.2.trans (L.calm.2.trans F.calm.2),
       shifted.calm.3.trans (L.calm.3.trans F.calm.3)⟩
     draws := (L.draws.before (x := x) F.net F.choices).after shifted.net shifted.choices
     wrote := L.wrote.frame F.silent sent.silent
     records := (sent.calm data bare).trans (funext fun m => funext fun p =>
       held_host (slot := node.state_slot.val) (t := s) (t' := s2) read (by rw [L.states, F.states, List.set_set, slotted])
-        (L.switches.trans F.switches) (fun _ _ => by rw [show recordsOf s2.pfc = recordsOf s.pfc from records0]) fun _ _ => rfl) }⟩
+        (L.switches.trans F.switches) (fun _ _ => by rw [show recordsOf s2.pfc = recordsOf s.pfc from records0])
+        (fun _ _ => rfl) fun _ _ => by rw [show bitmapsOf s2.swift_receivers = _ from bits]) }⟩
   refine {
     old := rows0, own := ?own, switches := shifted.switches.trans switches2, free := by simp only [row, idle]; rfl
     same := ?same, start := rfl, whole := shifted.whole.trans (L.whole.trans F.whole), single := shifted.single
@@ -226,20 +238,28 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
       exact (visible_erase (packet := (some a.key.time_ns.val, o.packet)) here (by
         change (queue.contents.map (·.val)).Nodup
         rw [line, List.map_cons, List.nodup_cons]; exact ⟨new, once⟩) fun _ _ => rfl).symm
+    have bitmaps : without (visible (s2.queue.contents.map (·.val)) (bitmapsOf s2.swift_receivers)) (some (some a.key.time_ns.val, o.packet)) =
+        visible (s.queue.contents.map (·.val)) (bitmapsOf s.swift_receivers) := by
+      rw [← tail, show bitmapsOf s2.swift_receivers = _ from bits]
+      exact (visible_erase (packet := (some a.key.time_ns.val, o.packet)) here (by
+        change (queue.contents.map (·.val)).Nodup
+        rw [line, List.map_cons, List.nodup_cons]; exact ⟨new, once⟩) fun _ _ => rfl).symm
     have seen : (resident ⟨o.packet, some a.key.time_ns.val, ⟨0, false⟩⟩).seen = (some a.key.time_ns.val, o.packet) := by
-      simp only [resident, Resident.seen, ← ships.plain]
+      simp only [resident, Resident.seen, ← show o.packet.ecn_marked = false from ships.plain]
     rw [seen]
     have ends : last.val = s.next_origin_seq.val + (asks a.target token o.new.tick o.new.deadline).length + 2 := by
       rw [more, ← count']
     have rest : (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s2).rest.leave
         (unrecorded (billed (some (some a.key.time_ns.val, o.packet)) port)) (some (some a.key.time_ns.val, o.packet)) =
-        (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s).rest.sends a.key.time_ns place o
+        (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s).rest.sends a.key.time_ns place o.visible
           (unrecorded port) := by
-      change (⟨_, _, _, _, _, _⟩ : Kept) = ⟨_, _, _, _, _, _⟩
+      change (⟨_, _, _, _, _, _, _⟩ : Kept) = ⟨_, _, _, _, _, _, _⟩
       rw [show (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s2).rest.records =
         shown (s2.queue.contents.map (·.val)) (recordsOf s2.pfc) from rfl, records, ← billed_unrecorded]
       rw [show (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s2).rest.options =
         visible (s2.queue.contents.map (·.val)) (optionsOf s.tcp_receivers) from rfl, options]
+      rw [show (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s2).rest.bitmaps =
+        visible (s2.queue.contents.map (·.val)) (bitmapsOf s2.swift_receivers) from rfl, bitmaps]
       simp only [row, ledger]
       rfl
     exact congrArg₂ (fun (q : List Nat) (rest : Nat × Kept) => (⟨q, some o.packet.id.val,

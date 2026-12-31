@@ -374,6 +374,11 @@ pub fn run_partitioned(
             "partitioned execution does not support switch.trim",
         )));
     }
+    if image.has_falcon() {
+        return Err(PartitionError::Execution(ExecutionError::InvalidPartition(
+            "partitioned execution does not support Falcon",
+        )));
+    }
     if image.has_plb() {
         return Err(PartitionError::Execution(ExecutionError::InvalidPartition(
             "partitioned execution does not support PLB",

@@ -159,24 +159,35 @@ private theorem hosts_sack {im : image.SimulationImage} {b : Bool} (run : image.
       rw [(test h).mpr is] at this
       simp at this
 
-/-- **Without the flag of the driver no port trims, no port marks at departure and no host has SACK.** -/
-theorem flag {im : image.SimulationImage} {o : Option trim.TrimConfig} (trims : image.SimulationImage.trim_config im = ok o)
-    (each : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, validate.trim.alike q o = ok true)
-    (run : scalar.port_options im = ok false) :
-    (∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, settings q = none ∧ ¬ Departs q) ∧ ∀ h ∈ im.host_states.val, ¬ Sacks h := by
+/-- The ordinary port path has neither of the two host reply tables. -/
+theorem plain {im : image.SimulationImage} (run : scalar.port_options im = ok false) :
+    im.trim_config = ok none ∧ im.marks_at_departure = ok false ∧ im.has_sack = ok false ∧ im.has_falcon = ok false := by
   unfold scalar.port_options at run
-  rw [trims] at run
+  obtain ⟨o, trims, run⟩ := bound run
   cases o with
   | some c => simp [core.option.Option.is_some] at run
   | none =>
-    simp only [bind_ok, core.option.Option.is_some] at run
+    simp only [core.option.Option.is_some] at run
     obtain ⟨b, marks, run⟩ := bound run
     cases b with
     | true => simp at run
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte] at run
-      exact ⟨fun s ms q mq => ⟨Trims.alike (each s ms q mq), fun is => by simpa using (marked marks).mpr ⟨s, ms, q, mq, is⟩⟩,
-        fun h mh is => by simpa using (hosts_sack run).mpr ⟨h, mh, is⟩⟩
+      unfold image.SimulationImage.has_reply_rows at run
+      obtain ⟨sacks, sack, run⟩ := bound run
+      cases sacks with
+      | true => simp at run
+      | false => exact ⟨trims, marks, sack, run⟩
+
+/-- **Without the flag of the driver no port trims, no port marks at departure and no host has SACK.** -/
+theorem flag {im : image.SimulationImage} {o : Option trim.TrimConfig} (trims : image.SimulationImage.trim_config im = ok o)
+    (each : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, validate.trim.alike q o = ok true)
+    (run : scalar.port_options im = ok false) :
+    (∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, settings q = none ∧ ¬ Departs q) ∧ ∀ h ∈ im.host_states.val, ¬ Sacks h := by
+  obtain ⟨none', marks, sack, _⟩ := plain run
+  cases same (none'.symm.trans trims)
+  exact ⟨fun s ms q mq => ⟨Trims.alike (each s ms q mq), fun is => by simpa using (marked marks).mpr ⟨s, ms, q, mq, is⟩⟩,
+    fun h mh is => by simpa using (hosts_sack sack).mpr ⟨h, mh, is⟩⟩
 
 /-! ## The refusals of marking at departure -/
 

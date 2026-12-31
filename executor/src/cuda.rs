@@ -805,6 +805,12 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, CudaEr
                 code: 93,
                 node: None,
             }),
+        code @ 28..=33 => {
+            crate::packet_words::falcon_of_words(code, metadata).ok_or(CudaError::DeviceExecution {
+                code: 93,
+                node: None,
+            })
+        }
         _ => Err(CudaError::DeviceExecution {
             code: 93,
             node: None,
@@ -1710,7 +1716,8 @@ impl CudaExecutor {
                     || plan.hpcc_offset.is_some()
                         != (flags
                             & (crate::kernel_modules::MECHANISM_HPCC
-                                | crate::kernel_modules::MECHANISM_TCP_SACK)
+                                | crate::kernel_modules::MECHANISM_TCP_SACK
+                                | crate::kernel_modules::MECHANISM_FALCON)
                             != 0)
                 {
                     return Err(CudaError::Validation(
@@ -2780,6 +2787,7 @@ fn prepare_tcp_state(
             });
         crate::device_mechanism::append_swift_region_filtered(
             receivers,
+            &[],
             generators,
             receiver_offset,
             &mut state,
@@ -2805,7 +2813,7 @@ fn prepare_tcp_state(
         ),
         None => None,
     };
-    if let Some(start) = hpcc_offset.filter(|_| image.has_sack()) {
+    if let Some(start) = hpcc_offset.filter(|_| image.has_reply_rows()) {
         crate::device_sack::append(image, start, &mut state, tcp_capacity_floors);
     }
     debug_assert_eq!(state.len(), storage.total_words);
@@ -3467,7 +3475,7 @@ impl CudaPlan {
             params: partition.map_or(
                 if image.trim_config().is_some() || image.marks_at_departure() || image.has_nscc() {
                     PARAM_SPRAY_OFFSET + 4
-                } else if image.has_sack() {
+                } else if image.has_reply_rows() {
                     PARAM_SPRAY_OFFSET + 2
                 } else if image.has_spray() || hpcc_region_plan.is_some() {
                     PARAM_SPRAY_OFFSET + 1
@@ -3676,6 +3684,17 @@ impl CudaPlan {
                                     &mut generators[offset..offset + GENERATOR_WORDS],
                                 );
                             }
+                            FlowGeneratorKind::Falcon(falcon) => {
+                                let sender = state
+                                    .falcon()
+                                    .and_then(|host| host.senders.get(&generator.flow))
+                                    .expect("validate pairs a Falcon generator with its sender");
+                                crate::device_mechanism::encode_falcon_generator(
+                                    falcon,
+                                    sender,
+                                    &mut generators[offset..offset + GENERATOR_WORDS],
+                                );
+                            }
                         }
                     }
                 }
@@ -3744,6 +3763,7 @@ impl CudaPlan {
                             PacketKind::RocePacingTimer
                                 | PacketKind::SwiftPacingTimer
                                 | PacketKind::HpccPacingTimer
+                                | PacketKind::FalconPacingTimer
                         ) =>
                     {
                         *token
@@ -4809,6 +4829,12 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
         PacketKind::RoceTrimmed(header) => crate::packet_words::roce_trimmed_words(header),
         PacketKind::RoceNsccAck(header) => crate::packet_words::roce_nscc_ack_words(header),
         PacketKind::TcpSackAck(header) => crate::packet_words::tcp_sack_ack_words(header),
+        PacketKind::FalconData(_)
+        | PacketKind::FalconAck(_)
+        | PacketKind::FalconExtendedAck(_)
+        | PacketKind::FalconNack(_)
+        | PacketKind::FalconPacingTimer
+        | PacketKind::FalconAckTimer => crate::packet_words::falcon_words(kind),
     }
 }
 
@@ -6011,6 +6037,18 @@ impl CudaBuffers {
                                 crate::device_mechanism::decode_swift_generator(
                                     &generators[offset..offset + GENERATOR_WORDS],
                                     swift,
+                                )
+                                .map_err(|_| {
+                                    CudaError::DeviceExecution {
+                                        code: 96,
+                                        node: Some(node.id),
+                                    }
+                                })?;
+                            }
+                            FlowGeneratorKind::Falcon(falcon) => {
+                                crate::device_mechanism::decode_falcon_generator(
+                                    &generators[offset..offset + GENERATOR_WORDS],
+                                    falcon,
                                 )
                                 .map_err(|_| {
                                     CudaError::DeviceExecution {

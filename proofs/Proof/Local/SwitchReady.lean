@@ -68,8 +68,8 @@ theorem record_marked_agree {p p' : Packet} (T : Twin n A o g l) (near : Near p 
       rw [two] at h
       unfold SwitchReady.marking at h
       split at h
-      · obtain ⟨y, was, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl ⟨y, was, rfl⟩
-      · exact .inl ⟨z, h, rfl⟩) (calm := fun q _ idle => .inr (by
+      · obtain ⟨y, was, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl ⟨y, was, rfl, rfl⟩
+      · exact .inl ⟨z, h, rfl, rfl⟩) (calm := fun q _ idle => .inr (by
       obtain ⟨y, h, zero⟩ := idle
       rw [two]; unfold SwitchReady.marking
       split
@@ -86,7 +86,8 @@ theorem record_marked_agree {p p' : Packet} (T : Twin n A o g l) (near : Near p 
 theorem held_too {s : State} {a b : event.PayloadId} (same : a = b) (known : packets s b.val ≠ none) : packets s a.val ≠ none := same ▸ known
 
 /-- **A port that marks at departure decides the same in both engines.** The packet that leaves had waited at the switch. -/
-@[agree] theorem mark_leaving_agree {p p' : Packet} {policy} (T : Twin n A o g l) (near : Near p p') (own : ∀ p, ¬A p) (new : A.stamped p'.id.val) (known : packets o.2 p'.id.val ≠ none) :
+@[agree]
+theorem mark_leaving_agree {p p' : Packet} {policy} (T : Twin n A o g l) (near : Near p p') (own : ∀ p, ¬A p) (new : A.stamped p'.id.val) (known : packets o.2 p'.id.val ≠ none) :
     Agree (Step fun a b x y => a = b ∧ ∃ u d v w, x = (u, d) ∧ y = (v, w) ∧ Twin n A o u v ∧ Near d w)
       (scalar.switch.TransitionState.mark_leaving g parent ⟨home n, q, e⟩ p policy) (scalar.switch.TransitionState.mark_leaving l parent ⟨0#usize, q, e⟩ p' policy) := by
   have near' := near
@@ -289,7 +290,7 @@ theorem cut_all {q : Library.Ids} {left right} (cut : Library.queueOps.slices q 
 
 @[agree] theorem waiting_agree {ps ps' : Packets} {u : image.SwitchQueueState} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps')
     (idle : ∀ p ∈ u.queue.contents, Idle l p.val) :
-    Agree (Both fun a b => Nears (Asked n A o l.spray) a.val b.val ∧ ∀ p ∈ u.queue.contents, Has ps' p) (scalar.switch.waiting_packets ps u) (scalar.switch.waiting_packets ps' u) := by
+    Agree (Both fun a b => Nears (Asked n A o g.spray l.spray) a.val b.val ∧ ∀ p ∈ u.queue.contents, Has ps' p) (scalar.switch.waiting_packets ps u) (scalar.switch.waiting_packets ps' u) := by
   intro a b x y a b rfl rfl
   obtain ⟨⟨left, right⟩, cut, x⟩ := bound x
   obtain ⟨⟨left', right'⟩, cut', y⟩ := bound y
@@ -396,7 +397,7 @@ theorem whole {s u} (here : vec l.switch_states 0 = some s) (at' : alloc.vec.Vec
 
 /-- Both engines read a packet that waits at the switch, and find the same. -/
 theorem waiting_read_agree {p : event.PayloadId} (T : Twin n A o g l) (free : ∀ p, ¬A.busy p) (fits : Suits l K₁) (waits : p.val ∈ queued l) :
-    Agree (Both fun a b => Near a b ∧ Asked n A o l.spray b ∧ K₁ b) (scalar.resident_packet g.packets p) (scalar.resident_packet l.packets p) := by
+    Agree (Both fun a b => Near a b ∧ Asked n A o g.spray l.spray b ∧ K₁ b) (scalar.resident_packet g.packets p) (scalar.resident_packet l.packets p) := by
   intro x y one two a b ea eb
   have ⟨near, _, asked⟩ := read_idle T rfl rfl ((T.rests _ waits).resolve_left (free _)) x y one two a b ea eb
   subst eb
@@ -409,12 +410,12 @@ theorem stands_in {s : image.SwitchState} {u : image.SwitchQueueState} {p : even
   exact List.mem_flatMap.mpr ⟨u, List.mem_of_getElem? (vec_get at'), List.mem_map_of_mem mem⟩
 
 @[agree] theorem eligible_agree {H : Bool} (T : Twin n A o g l) (free : ∀ p, ¬A.busy p) (fits : Suits l K₁) (once : (queued l).Nodup) :
-    Agree (Step fun a b x y => Alikes (fun d => Asked n A o y.spray d ∧ K₁ d) a b ∧ Twin n A o x y ∧ Whole y q ∧ (queued y).Nodup)
+    Agree (Step fun a b x y => Alikes (fun d => Asked n A o x.spray y.spray d ∧ K₁ d) a b ∧ Twin n A o x y ∧ Whole y q ∧ (queued y).Nodup)
       (scalar.switch.TransitionState.eligible_packets H g ⟨home n, q, e⟩)
       (scalar.switch.TransitionState.eligible_packets H l ⟨0#usize, q, e⟩) := by
   unfold scalar.switch.TransitionState.eligible_packets scalar.switch.unpaused_packets
   have reads := fun p waits => @waiting_read_agree n A o g l K₁ p T free fits waits
-  have offers := @offered_agree fun d => Asked n A o l.spray d ∧ K₁ d
+  have offers := @offered_agree fun d => Asked n A o g.spray l.spray d ∧ K₁ d
   walk <;> first | exact stands_in (by assumption) (by assumption) (data_waits (by assumption)) | exact whole ‹_› ‹_› ‹_› | assumption
 
 /-! ## The service -/
@@ -508,41 +509,6 @@ variable {S : Bool} {c c' : alloc.vec.Vec event.Event} {m : Node} {g' l' k k' : 
 
 /-- A packet that this call may take into service: it waited at the switch when the call began. -/
 abbrev Departs (A : Owned) (o : State × State) (d : Packet) : Prop := A.stamped d.id.val ∧ packets o.2 d.id.val ≠ none
-
-/-- The packet test in the generated switch. Keep the unit constructors
-    explicit, since the code returns them together with the SACK bit. -/
-def serviceKind (p : Packet) : Result (image.PacketKind × Bool) :=
-  match p.kind with
-  | .Data => ok (.Data, false)
-  | .Feedback => ok (.Feedback, false)
-  | .TcpData _ => ok (p.kind, false)
-  | .TcpAck _ => ok (p.kind, false)
-  | .Pfc _ => ok (p.kind, false)
-  | .RoceData _ => ok (p.kind, false)
-  | .RoceAck _ => ok (p.kind, false)
-  | .RoceNack _ => ok (p.kind, false)
-  | .RocePacingTimer => ok (.RocePacingTimer, false)
-  | .StageNotify => ok (.StageNotify, false)
-  | .CreditReturn _ => ok (p.kind, false)
-  | .RoceSelectiveAck _ => ok (p.kind, false)
-  | .RoceSelectiveNack _ => ok (p.kind, false)
-  | .SwiftData _ => ok (p.kind, false)
-  | .SwiftAck _ => ok (p.kind, false)
-  | .SwiftNack _ => ok (p.kind, false)
-  | .SwiftResourceNack _ => ok (p.kind, false)
-  | .SwiftPacingTimer => ok (.SwiftPacingTimer, false)
-  | .SwiftDrainTimer => ok (.SwiftDrainTimer, false)
-  | .HpccData _ => ok (p.kind, false)
-  | .HpccAck _ => ok (p.kind, false)
-  | .HpccNack _ => ok (p.kind, false)
-  | .HpccPacingTimer => ok (.HpccPacingTimer, false)
-  | .RoceTrimmed _ => ok (p.kind, false)
-  | .RoceNsccAck _ => ok (p.kind, false)
-  | .TcpSackAck _ => ok (p.kind, true)
-
-theorem kind_sort (p : Packet) : serviceKind p = ok (p.kind, HostArm.SackTable.carries p.kind) := by
-  rcases p with ⟨_, _, _, _, kind⟩
-  cases kind <;> rfl
 
 /-- A start at the switch owns no packet. It may set the congestion bit of a packet that waits there. -/
 def leaving (l : State) : Owned := { has := fun _ => False, stamped := fun p => p ∈ queued l }

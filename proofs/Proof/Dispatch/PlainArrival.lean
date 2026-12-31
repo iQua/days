@@ -196,7 +196,7 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
   refine alone (SPRAY := SPRAY) (mark := none) (ops := []) (rows := []) (req := none) (timer := none)
     owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
     (s := s) (s' := { s with received_packets := total }) ⟨host, hosts1 ▸ state, hosts1 ▸ kept, switches1,
-      node1.trans real.whole, image1, ledger1, flag1, store, named ▸ drop, paths.around rfl rfl rfl rfl rfl, lengths, rfl, fun _ _ => rfl, Nat.le_refl _,
+      node1.trans real.whole, image1, ledger1, flag1, store, named ▸ drop, paths.around rfl rfl rfl rfl rfl, lengths, rfl, fun _ _ => rfl, fun _ _ => rfl, Nat.le_refl _,
       rfl, rfl, rfl, fun tcp net => ⟨(row sentBits (indices x.hosts) tcp net n.state_slot.val { s with received_packets := total }).rest,
         rfl⟩⟩ empty (.nil ..) rfl (by simp) (Reception.renewed (net := x.image) (.same rfl rfl rfl)) trivial (by rw [timers1]; simp) (fun silent _ => ?_) ?_
     (ends := some .Delivered) (logged := ⟨e, stored, wrote⟩) (untrimmed stored (by rw [data.data]; decide) nofun)

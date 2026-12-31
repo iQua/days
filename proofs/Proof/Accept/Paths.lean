@@ -43,6 +43,7 @@ theorem tables : Tabled compiled := by
   · each []
     all_goals exact ⟨_, empty_table, by simp [lit_val, SwitchArm.recordsOf, vec_val]⟩
   · look [HostArm.optionsOf, SwitchArm.replyIn]
+  · look [HostArm.bitmapsOf, SwitchArm.replyIn]
   · look [SwitchArm.optionsOf, SwitchArm.replyIn]
 theorem policy : ∀ s ∈ compiled.switch_states.val, ∀ q ∈ s.queues.val, QueueRole.Admitted q.drop_mark := by
   look [QueueRole.Admitted]

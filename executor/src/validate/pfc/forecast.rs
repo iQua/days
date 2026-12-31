@@ -75,6 +75,7 @@ pub(in crate::validate) fn sizes(
         FlowGeneratorKind::Swift(swift) => swift
             .mtu_bytes
             .min(swift.total_bytes.saturating_sub(swift.snd_una)),
+        FlowGeneratorKind::Falcon(falcon) => falcon.mtu_bytes.min(falcon.total_bytes),
         FlowGeneratorKind::Hpcc(hpcc) => super::super::hpcc_future_data_max_bytes(hpcc),
     };
     let reply = match generator.kind {
@@ -93,6 +94,13 @@ pub(in crate::validate) fn sizes(
         FlowGeneratorKind::Swift(swift)
             if executable
                 || swift.snd_una < generator.bytes_emitted
+                || transport.resident_roce(flow.id) =>
+        {
+            transport.reply_size(flow)
+        }
+        FlowGeneratorKind::Falcon(_)
+            if executable
+                || generator.feedback.outstanding_bytes > 0
                 || transport.resident_roce(flow.id) =>
         {
             transport.reply_size(flow)

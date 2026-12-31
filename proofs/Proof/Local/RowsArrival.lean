@@ -36,7 +36,7 @@ set_option maxHeartbeats 800000 in
   unfold scalar.host.TransitionState.host_trimmed
   walk
 
-@[agree] theorem sack_ack {packet : Packet} (O : Owing R g k) (own : R.host (home n).val packet.id.val = none) :
+@[agree] theorem sack_ack {packet : Packet} (O : Owing R g k) (own : R.host (home n).val false packet.id.val = none) :
     Follow (Steps fun a b x y => a = b ∧ Side R x y) (scalar.host.TransitionState.host_sack_ack S g n parent packet children)
       (scalar.host.TransitionState.host_sack_ack S k n parent packet children) := by
   unfold scalar.host.TransitionState.host_sack_ack
@@ -49,7 +49,7 @@ set_option maxHeartbeats 800000 in
   walk
 
 set_option maxHeartbeats 800000 in
-@[agree] theorem try_sack {packet : Packet} (O : Owing R g k) (own : R.host (home n).val packet.id.val = none) :
+@[agree] theorem try_sack {packet : Packet} (O : Owing R g k) (own : R.host (home n).val false packet.id.val = none) :
     Follow (Steps fun a b x y => a = b ∧ Side R x y) (scalar.host.TransitionState.try_sack_arrival S g n parent packet children)
       (scalar.host.TransitionState.try_sack_arrival S k n parent packet children) := by
   unfold scalar.host.TransitionState.try_sack_arrival
@@ -57,10 +57,10 @@ set_option maxHeartbeats 800000 in
 
 set_option maxHeartbeats 1600000 in
 @[agree] theorem host_arrival (O : Owing R g k) (store : StoreProof.StoreInv StoreProof.payloadOf g.packets)
-    (own : R.host (home n).val parent.payload.val = none) :
+    (own : ∀ b, R.host (home n).val b parent.payload.val = none) :
     Follow (Steps fun a b x y => a = b ∧ Side R x y) (scalar.host.TransitionState.host_remote_arrival HPCC S g n parent children)
       (scalar.host.TransitionState.host_remote_arrival HPCC S k n parent children) := by
   unfold scalar.host.TransitionState.host_remote_arrival
-  walk <;> exact (congrArg _ (congrArg UScalar.val ‹_ = parent.payload›)).trans own
+  walk <;> exact (congrArg _ (congrArg UScalar.val ‹_ = parent.payload›)).trans (own false)
 
 end LocalProof.Rows

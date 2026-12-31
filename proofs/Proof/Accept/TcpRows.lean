@@ -73,9 +73,11 @@ theorem scheduled_below {p : event.PayloadId} {owner : event.NodeId} {nodes next
   rw [eq, Nat.add_mul_div_left _ _ (by omega), Nat.div_eq_of_lt low]
   omega
 
-theorem attempts_below {t : image.TcpGenerator} {owner : event.NodeId} {nodes next : U64} {timer : image.TcpTimerState}
-    (run : validate.tcp.attempts t owner nodes next = ok (.Ok timer)) (low : owner.val < nodes.val) :
-    t.active_timer = some timer ∧ timer.attempt.val / nodes.val < next.val ∧ t.last_attempt.val / nodes.val < next.val := by
+theorem attempts_read {t : image.TcpGenerator} {owner : event.NodeId} {nodes next : U64} {timer : image.TcpTimerState}
+    (run : validate.tcp.attempts t owner nodes next = ok (.Ok timer)) :
+    t.active_timer = some timer ∧
+      validate.senders.allocated timer.attempt owner nodes next = ok true ∧
+      validate.senders.allocated t.last_attempt owner nodes next = ok true := by
   unfold validate.tcp.attempts at run
   obtain ⟨r, armed, run⟩ := bound run
   cases r with
@@ -90,7 +92,7 @@ theorem attempts_below {t : image.TcpGenerator} {owner : event.NodeId} {nodes ne
   | false => simp at run
   | true =>
   obtain rfl : found = timer := by simpa using run
-  refine ⟨?_, (Check.allocated one low).2, (Check.allocated two low).2⟩
+  refine ⟨?_, one, two⟩
   unfold validate.tcp.armed at armed
   cases on : t.active_timer with
   | none => simp [on] at armed
@@ -98,6 +100,12 @@ theorem attempts_below {t : image.TcpGenerator} {owner : event.NodeId} {nodes ne
     simp only [on] at armed
     repeat (split at armed; · simp at armed)
     simp_all
+
+theorem attempts_below {t : image.TcpGenerator} {owner : event.NodeId} {nodes next : U64} {timer : image.TcpTimerState}
+    (run : validate.tcp.attempts t owner nodes next = ok (.Ok timer)) (low : owner.val < nodes.val) :
+    t.active_timer = some timer ∧ timer.attempt.val / nodes.val < next.val ∧ t.last_attempt.val / nodes.val < next.val := by
+  obtain ⟨armed, one, two⟩ := attempts_read run
+  exact ⟨armed, (Check.allocated one low).2, (Check.allocated two low).2⟩
 
 /-- **Each id that a TCP sender holds is below the counter of its host.** -/
 theorem Attempted.issued (a : Attempted im) (u : Unstarted im) (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length)

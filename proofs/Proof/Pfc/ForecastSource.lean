@@ -21,7 +21,7 @@ def Inventory.liveTcp (v : Inventory) (id : FlowId) : Bool :=
 
 def Inventory.residentRoce (v : Inventory) (id : FlowId) : Bool :=
   (v.packets id).any fun d => match d.kind with
-    | .RoceData _ | .SwiftData _ | .HpccData _ => true
+    | .RoceData _ | .SwiftData _ | .HpccData _ | .FalconData _ => true
     | _ => false
 
 /-- `TransportFrames` supplies ordinary transport lookups by flow ID
@@ -49,6 +49,8 @@ def source (v : Inventory) (f : FlowDescriptor) (g : FlowGeneratorState)
   | .Hpcc h => .hpcc h.pacer.mtu_bytes.val (h.pacer.total_bytes.val - h.snd_una.val)
       h.int_wire_bytes.val (v.maxReply f).val (decide (h.snd_una.val < g.bytes_emitted.val))
       (v.residentRoce f.id)
+  | .Falcon s => .falcon s.mtu_bytes.val s.total_bytes.val (v.maxReply f).val
+      (decide (0 < g.feedback.outstanding_bytes.val)) (v.residentRoce f.id)
 
 def Trimmed (v : Inventory) (g : FlowGeneratorState) (suffix : Nat) : Prop :=
   ∀ t, g.kind = .Tcp t →
@@ -132,5 +134,13 @@ theorem sizes_cover {f : FlowDescriptor} {g : FlowGeneratorState} {attempts data
       cases answer <;> simp [source, kind, offers, enabled, issued, live,
         u64_saturating_add_val, core.cmp.impls.OrdU64.min_val,
         PfcControl.InFlight.difference] at offered ⊢ <;> omega
+  case Falcon s =>
+    by_cases enabled : attempts.val = 0 <;>
+      by_cases issued : 0 < g.feedback.outstanding_bytes.val <;>
+      cases live : v.residentRoce f.id <;>
+      simp [lift, enabled, issued, live] at run <;>
+      rw [← run.1, ← run.2] <;>
+      cases answer <;> simp [source, kind, offers, enabled, issued, live,
+        core.cmp.impls.OrdU64.min_val] at offered ⊢ <;> omega
 
 end PfcControl.Validated.Forecast

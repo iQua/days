@@ -123,15 +123,15 @@ structure TransitionResult (State : StateFamily) (kind : NodeKind) where
   supersededTimer : Option ArmedTimer := none
 
 /-- The feedback flow's own re-arm emits exactly one carrier of the next identity.
-RoCE feedback can only re-arm an already outstanding QP (`acknowledge` in
-`executor/src/scalar/qp.rs`). -/
+Ordinary RoCE feedback can only re-arm an outstanding QP (qp::acknowledge).
+A Falcon reply can also bring its first deadline into range (falcon::settle). -/
 def timerScheduleMatches (host : NodeId) (old next : Option ArmedTimer)
-    (timers : List Event) : Bool :=
+    (timers : List Event) (firstRoce : Option ArmedTimer := none) : Bool :=
   match next, timers with
   | none, [] => true
   | some timer, [child] =>
       let allowed := match old, timer.token with
-        | none, .roce _ => false
+        | none, .roce _ => firstRoce == some timer
         | none, .tcp _ => true
         | some previous, _ => previous.token.canRearm timer.token
       allowed && decide (timer.carries host child)
@@ -183,9 +183,9 @@ def senderTimersValid (image : SimulationImage State) (node : NodeDescriptor)
 /-- Exact cancellation interface for host feedback. A stale ACK leaves the timer
 alone. A new ACK or fast retransmit (`progress` and `duplicate` in `executor/src/scalar/tcp.rs`)
 or a non-stale RoCE ACK/NACK (`acknowledge` in `executor/src/scalar/qp.rs`) retires the old arm,
-even when the new deadline and payload coincide. RTOs are positive, including when a deadline
-exceeds the stop. Who owns a timer's payload is a fact about the state (`senderTimersValid`) and
-not part of the effect. -/
+even when the new deadline and payload coincide. A Falcon reply can shorten the
+timeout of a packet already in flight. Its deadline is clamped to now before
+the stop check (`settle` in `executor/src/scalar/host/falcon.rs`). -/
 def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (state : RoleState State node.kind)
     (result : TransitionResult State node.kind) : Prop :=
@@ -194,13 +194,105 @@ def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     let old := image.armedTimer node state packet.flow
     let next := image.armedTimer node result.nextState packet.flow
     let emitted := result.children.filter fun child => child.kind == .retransmissionTimeout
-    (∀ child ∈ emitted, event.key.timeNs < child.key.timeNs) ∧
+    let sender := image.tickSenders.lookup packet.flow
+    let firstRoce : Option ArmedTimer := match sender with
+      | some (.falcon token dueNs) =>
+        if event.target = node.id ∧ timerTokenOwned image node state packet.flow (.roce token) = true ∧
+            (∀ d ∈ (dueNs node state).toList, image.stopTimeNs < d) then next else none
+      | _ => none
+    (match sender with
+     | some (.falcon token dueNs) =>
+       let due := (dueNs node result.nextState).map (max event.key.timeNs)
+       next = (due.filter (· ≤ image.stopTimeNs)).map (fun d => ⟨.roce token, d⟩) ∧
+         ∀ child ∈ emitted, event.key.timeNs < child.key.timeNs ∨
+           (event.key.timeNs = child.key.timeNs ∧ ∃ timer ∈ next.toList, timer.carries node.id child)
+     | _ => ∀ child ∈ emitted, event.key.timeNs < child.key.timeNs) ∧
       releasedTcpTimersMatch image node state result.nextState packet.flow
         (if next.isSome then [] else emitted) = true ∧
       if old = next ∧ emitted = [] then result.supersededTimer = none
       else result.supersededTimer = old ∧
-        timerScheduleMatches node.id old next (if next.isSome then emitted else []) = true
+        timerScheduleMatches node.id old next (if next.isSome then emitted else []) firstRoce = true
   else result.supersededTimer = none
+
+/--
+All completions and exactly the service arrivals carry the decided payloads in order
+(`host_tx_ready` in `executor/src/scalar/host.rs`, `Suffix::emit` in
+`executor/src/scalar/pfc/egress.rs`). A RESUME may precede the service pair.
+`OutOfBandChildrenValid` states the obligations of PFC frames and stage notifies.
+-/
+def ServiceDecisionChildrenMatch
+    (image : SimulationImage State)
+    (result : TransitionResult State kind) : Prop :=
+  (result.children.filter fun child => child.kind = .txComplete).map Event.payload =
+      result.decisions.map ServiceDecision.packet ∧
+    (result.children.filter fun child =>
+        child.kind = .remoteArrival ∧
+          (image.packetIdentity child.payload).kind.deliveryLane = some .service).map Event.payload =
+      result.decisions.map ServiceDecision.packet
+
+/-- Exact bidirectional decision/child coverage is executable for finite transition results. -/
+instance
+    (image : SimulationImage State)
+    (result : TransitionResult State kind) :
+    Decidable (ServiceDecisionChildrenMatch image result) := by
+  unfold ServiceDecisionChildrenMatch
+  infer_instance
+
+/-- A sender replaces its own arm. A host completion only wakes the card.
+The next ready event can name the *previous* packet, so use the frame the
+card actually committed (host_tx_ready and pair::build_frame). A BBR
+departure instead queues a fresh retry at SND.UNA (sack::bbr::on_tick).
+Only Falcon drops a replacement past the inclusive stop (falcon::settle). -/
+def TickTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
+    (event : Event) (state : RoleState State node.kind)
+    (result : TransitionResult State node.kind) : Prop :=
+  match result.supersededTimer with
+  | none => False
+  | some old =>
+    let pin := match old.token with
+      | .roce p => p
+      | .tcp _ => event.payload
+    let flow := (image.packetIdentity pin).flow
+    let next := image.armedTimer node result.nextState flow
+    let emitted := result.children.filter fun child => child.kind == .retransmissionTimeout
+    node.kind = .host ∧ event.target = node.id ∧ event.key.originNode = node.id ∧
+      timerTokenOwned image node state flow (.roce pin) = true ∧
+      image.armedTimer node state flow = some old ∧
+      senderTimersValid image node state = true ∧
+      senderTimersValid image node result.nextState = true ∧
+      releasedTcpTimersMatch image node state result.nextState flow [] = true ∧
+      (∀ child ∈ emitted, event.key.timeNs < child.key.timeNs) ∧
+      timerScheduleMatches node.id (some old) next emitted = true ∧
+      ServiceDecisionChildrenMatch image result ∧
+      match image.tickSenders.lookup flow, old.token with
+      | some (.falcon token dueNs), .roce p =>
+        event.kind = .txReady ∧ p = token ∧ old.deadlineNs ≤ image.stopTimeNs ∧
+        (∃ frame ∈ result.nextState.committedService,
+          result.decisions = [⟨node.id, event.key, frame, true⟩] ∧
+          (image.packetIdentity frame).kind = .data ∧ (image.packetIdentity frame).flow = flow ∧
+          frame ∉ state.wireCopies ∧ frame ∉ result.nextState.serviceQueue) ∧
+        ∃ due ∈ (dueNs node result.nextState).toList,
+          event.key.timeNs < due ∧ due ≠ old.deadlineNs ∧
+          next = if due ≤ image.stopTimeNs then some ⟨.roce token, due⟩ else none
+      | some (.bbr token window), .tcp attempt =>
+        let (una, sent) := window node state
+        event.kind = .pacingTimer ∧ event.payload = token ∧ result.decisions = [] ∧ una < sent ∧
+        ∃ child ∈ emitted,
+          (image.packetIdentity child.payload).kind = .data ∧
+          (image.packetIdentity child.payload).flow = flow ∧
+          image.tcpAttempt child.payload = some una ∧ child.payload ≠ attempt ∧
+          child.payload ∉ state.wireCopies ∧ child.payload ∈ result.nextState.serviceQueue
+      | _, _ => False
+
+instance (image : SimulationImage State) (node : NodeDescriptor)
+    (event : Event) (state : RoleState State node.kind)
+    (result : TransitionResult State node.kind) :
+    Decidable (TickTimerEffect image node event state result) := by
+  unfold TickTimerEffect
+  split
+  · infer_instance
+  · dsimp only
+    split <;> split <;> infer_instance
 
 /-- Successful queue-owner side of dispatch. Missing requests fail, just as in
 `remove_superseded_timer` in `executor/src/scalar.rs`. Only an event still ahead of this LP can
@@ -208,7 +300,9 @@ be retired. -/
 def TimerUpdateValid (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (state : RoleState State node.kind)
     (result : TransitionResult State node.kind) (pending : List Event) : Prop :=
-  FeedbackTimerEffect image node event state result ∧
+  let feedback := FeedbackTimerEffect image node event state result
+  (if image.tickSenders.isEmpty then feedback
+   else feedback ∨ TickTimerEffect image node event state result) ∧
     (cancelledTimer event result.supersededTimer pending).isSome =
       result.supersededTimer.isSome ∧
     ∀ stale ∈ (cancelledTimer event result.supersededTimer pending).toList, event.key < stale.key
@@ -219,7 +313,9 @@ instance (image : SimulationImage State) (node : NodeDescriptor)
     Decidable (TimerUpdateValid image node event state result pending) := by
   unfold TimerUpdateValid FeedbackTimerEffect
   dsimp only
-  infer_instance
+  cases image.tickSenders.lookup (image.packetIdentity event.payload).flow with
+  | none => infer_instance
+  | some sender => cases sender <;> infer_instance
 
 theorem TimerUpdateValid.transfer {image : SimulationImage State} {node : NodeDescriptor}
     {event : Event} {state : RoleState State node.kind}
@@ -591,30 +687,6 @@ def TransitionObservationsUseEventKey
   ∀ node event state result,
     transition node event state result →
     ObservationRecordsUseEventKey event result
-
-/--
-All completions and exactly the service arrivals carry the decided payloads in order
-(`host_tx_ready` in `executor/src/scalar/host.rs`, `Suffix::emit` in
-`executor/src/scalar/pfc/egress.rs`). A RESUME may precede the service pair.
-`OutOfBandChildrenValid` states the obligations of PFC frames and stage notifies.
--/
-def ServiceDecisionChildrenMatch
-    (image : SimulationImage State)
-    (result : TransitionResult State kind) : Prop :=
-  (result.children.filter fun child => child.kind = .txComplete).map Event.payload =
-      result.decisions.map ServiceDecision.packet ∧
-    (result.children.filter fun child =>
-        child.kind = .remoteArrival ∧
-          (image.packetIdentity child.payload).kind.deliveryLane = some .service).map Event.payload =
-      result.decisions.map ServiceDecision.packet
-
-/-- Exact bidirectional decision/child coverage is executable for finite transition results. -/
-instance
-    (image : SimulationImage State)
-    (result : TransitionResult State kind) :
-    Decidable (ServiceDecisionChildrenMatch image result) := by
-  unfold ServiceDecisionChildrenMatch
-  infer_instance
 
 /--
 Every initial event has a supported handler for its target role, mirroring `header` in

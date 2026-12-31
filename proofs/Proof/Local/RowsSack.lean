@@ -40,15 +40,16 @@ inductive Ready (F : Rows) : scalar.sack.Input → Prop
 @[write] theorem keep_table {t u} (H : Holding F t) (same : u = t) : Holding F u := same.symm ▸ H
 
 set_option maxHeartbeats 1600000 in
-@[agree] theorem step {source pos input} (H : Holding F (optionsOf s.tcp_receivers)) (visible : Ready F input) :
-    Follow (Steps fun a b x y => a = b ∧ y = { x with tcp_receivers := lessReceivers F x.tcp_receivers } ∧
-      Holding F (optionsOf x.tcp_receivers))
+@[agree] theorem step {source pos input} {B : Rows} (H : Holding F (optionsOf s.tcp_receivers))
+    (bits : Holding B (HostArm.bitmapsOf s.swift_receivers)) (visible : Ready F input) :
+    Follow (Steps fun a b x y => a = b ∧ y = { x with tcp_receivers := lessReceivers F x.tcp_receivers, swift_receivers := lessEnds B x.swift_receivers } ∧
+      Holding F (optionsOf x.tcp_receivers) ∧ Holding B (HostArm.bitmapsOf x.swift_receivers))
       (scalar.sack.step source s pos input)
-      (scalar.sack.step source { s with tcp_receivers := lessReceivers F s.tcp_receivers } pos input) := by
+      (scalar.sack.step source { s with tcp_receivers := lessReceivers F s.tcp_receivers, swift_receivers := lessEnds B s.swift_receivers } pos input) := by
   unfold scalar.sack.step
   cases visible <;> walk
 
-@[agree] theorem run_step {flow now input} (O : Owing R g k) (visible : Ready (R.host (home n).val) input) :
+@[agree] theorem run_step {flow now input} (O : Owing R g k) (visible : Ready (R.host (home n).val false) input) :
     Follow (Steps fun a b x y => a = b ∧ Owing R x y) (sack_step g n flow now input) (sack_step k n flow now input) := by
   unfold sack_step
   walk

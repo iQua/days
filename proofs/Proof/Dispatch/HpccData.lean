@@ -309,7 +309,7 @@ theorem hpcc_data
     run.known there _ _ (identity_whole stored (by rw [data]; simp [kindOf]))
   have other : (image.packetIdentity a.payload.val).kind ≠ .feedback := by
     rw [listed.packet identity]; simp [factsOf, data, kindOf]
-  have carried := congrArg Prod.fst (brought_record run there live.1 call mem owner (Prod.mk.inj role).1.symm T.host brings)
+  have carried := congrArg SideRecords.hops (brought_record run there live.1 call mem owner (Prod.mk.inj role).1.symm T.host brings)
   rw [own] at receive
   obtain ⟨⟨action, gone⟩, shape⟩ := hpcc_received receive
   let s₁ : RustTime.image.HostState := { t with
@@ -336,7 +336,7 @@ theorem hpcc_data
     cases answer : step.feedback <;> (rw [answer] at moves; exact moves)
   refine received (S := false) (SPRAY := false) (ends := some .Delivered) (t₀ := s₁) (hops := some hops) (echoes := false) owned ids distinct listed returns begin'
     (fun t => (sized t).2) run given buf held rest' sync wf live mem owner rfl role ran' own call real.whole slot counts T nofun sent act empty other target here named
-    ?_ ?_ ⟨rfl, rfl, rfl, rfl⟩ hears pfc' (blocks := none) rfl ?_
+    ?_ ?_ ⟨rfl, rfl, rfl, rfl⟩ hears pfc' (blocks := none) rfl rfl ?_
     (logged := by exact ⟨e, stored, booked⟩) (trimmed := delivered_whole stored (by rw [data]; simp [kindOf]))
   · cases answer : step.feedback with
     | none => rw [answer] at shape; exact shape
@@ -355,7 +355,8 @@ theorem hpcc_data
     have mem : r' ∈ (receiversOf s₁).roce := by
       simp only [receiversOf, s₁, Option.map_some, Option.getD_some, Slice.set_val_eq]
       exact List.mem_of_getElem? (List.getElem?_set_self (List.getElem?_eq_some_iff.mp at').1)
-    refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow (fun is => nomatch (undated (Edges.hpcc_reply data receive answer)).symm.trans is) ?_
+    refine hears.answer_fits sized run there T.host stored (by rw [data]; rfl) kind' flow (fun is => nomatch (undated (Edges.hpcc_reply data receive answer)).symm.trans is)
+        (by rw [data]; exact edge_ordinary (Edges.hpcc_reply data receive answer)) ?_
         (fun is => nomatch (not_nscc (Edges.hpcc_reply data receive answer)).symm.trans is) fun k is =>
       ⟨separate, r', mem, flow'.trans (called.trans flow.symm), ?_⟩
     · rw [show (reply.flow, reply.size_bytes) = (r'.flow, r'.ack_size_bytes) from Prod.ext

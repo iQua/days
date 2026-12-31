@@ -454,7 +454,7 @@ theorem Matched.packet {table : Slice hpcc.HpccPacketInt} (matched : Matched im 
 
 /-- The packets that have a row of SACK blocks. -/
 def optioned : image.PacketKind → Bool
-  | .TcpSackAck _ => true
+  | .TcpSackAck _ | .FalconExtendedAck _ => true
   | _ => false
 
 /-- Each table of telemetry records and of SACK options in the image was checked. -/
@@ -465,6 +465,9 @@ structure Tabled (im : Image) : Prop where
   /-- A live SACK option at a host is that of a SACK acknowledgment of the image (`validate::sack`). -/
   options : ∀ s ∈ im.host_states.val, ∀ p, replyIn (HostArm.optionsOf s.tcp_receivers) p ≠ none →
     ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ optioned q.kind = true
+  /-- A host's Falcon rows belong to checked extended acknowledgments. -/
+  bitmaps : ∀ s ∈ im.host_states.val, ∀ p, replyIn (HostArm.bitmapsOf s.swift_receivers) p ≠ none →
+    ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ ∃ h, q.kind = .FalconExtendedAck h
   /-- The same at a port of a switch. -/
   ports : ∀ s ∈ im.switch_states.val, ∀ u ∈ s.queues.val, ∀ p, replyIn (SwitchArm.optionsOf u.pfc) p ≠ none →
     ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ optioned q.kind = true
@@ -478,7 +481,7 @@ theorem Starts.recorded_int (start : Starts im mode x) (tabled : Tabled im) {m :
     obtain ⟨r, found, _⟩ := Option.map_eq_some_iff.mp found
     obtain ⟨q, mq, id, kind⟩ := matched.packet (List.mem_of_find?_eq_some found)
     exact ⟨q, mq, (congrArg UScalar.val id).trans (by simpa using List.find?_some found), kind⟩
-  unfold HostArm.held at has
+  unfold HostArm.held SideRecords.port at has
   split at has
   · cases here : (HostArm.states x.hosts)[m.stateSlot]? with
     | none => simp [here] at has
@@ -519,7 +522,7 @@ theorem Starts.recorded_int (start : Starts im mode x) (tabled : Tabled im) {m :
 /-- An LP has live SACK blocks only of a SACK acknowledgment of the image. -/
 theorem Starts.recorded_option (start : Starts im mode x) (tabled : Tabled im) {m : NodeDescriptor} {p : Nat}
     (has : (HostArm.held x m p).2 ≠ none) : ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ optioned q.kind = true := by
-  unfold HostArm.held at has
+  unfold HostArm.held SideRecords.port at has
   split at has
   · cases here : (HostArm.states x.hosts)[m.stateSlot]? with
     | none => simp [here] at has
@@ -555,15 +558,36 @@ theorem Starts.recorded_option (start : Starts im mode x) (tabled : Tabled im) {
           rw [← (copied_control Q.pfc).2.2.2, ← one.fields.2.2.2.1]
           simpa [ports] using has
 
-/-- **An LP has a record only of an HPCC packet or of a SACK acknowledgment of the image.** -/
+theorem Starts.recorded_bitmap (start : Starts im mode x) (tabled : Tabled im) {m : NodeDescriptor} {p : Nat}
+    (has : (HostArm.held x m p).3 ≠ none) : ∃ q ∈ im.initial_packets.val, q.id.val = p ∧ optioned q.kind = true := by
+  cases k : m.kind with
+  | switch =>
+    apply start.recorded_option tabled (m := m)
+    simpa only [HostArm.held, k, SideRecords.port] using has
+  | host =>
+    simp only [HostArm.held, k] at has
+    cases here : (HostArm.states x.hosts)[m.stateSlot]? with
+    | none => simp [here] at has
+    | some s =>
+      obtain ⟨H, own, copy⟩ := start.host here
+      rw [here, Option.bind_some] at has
+      have same : s.swift_receivers = H.swift_receivers := congrArg (·.swift_receivers) copy.1
+      obtain ⟨q, mq, key, h, kind⟩ := tabled.bitmaps H (List.mem_of_getElem? own) p (same ▸ has)
+      exact ⟨q, mq, key, by rw [kind]; rfl⟩
+
+/-- An LP has a record only of an HPCC packet, a SACK acknowledgment or an extended ACK. -/
 theorem Starts.recorded (start : Starts im mode x) (tabled : Tabled im) {m : NodeDescriptor} {p : Nat}
-    (has : HostArm.held x m p ≠ (none, none)) : ∃ q ∈ im.initial_packets.val, q.id.val = p ∧
-      (((HostArm.held x m p).1 ≠ none ∧ telemetry q.kind = true) ∨ ((HostArm.held x m p).2 ≠ none ∧ optioned q.kind = true)) := by
+    (has : HostArm.held x m p ≠ SideRecords.empty) : ∃ q ∈ im.initial_packets.val, q.id.val = p ∧
+      (((HostArm.held x m p).1 ≠ none ∧ telemetry q.kind = true) ∨ (((HostArm.held x m p).2 ≠ none ∨ (HostArm.held x m p).3 ≠ none) ∧ optioned q.kind = true)) := by
   by_cases first : (HostArm.held x m p).1 ≠ none
   · obtain ⟨q, mq, id, is⟩ := start.recorded_int tabled first
     exact ⟨q, mq, id, .inl ⟨first, is⟩⟩
-  · have second : (HostArm.held x m p).2 ≠ none := fun none' => has (Prod.ext (not_not.mp first) none')
-    obtain ⟨q, mq, id, is⟩ := start.recorded_option tabled second
-    exact ⟨q, mq, id, .inr ⟨second, is⟩⟩
+  · by_cases second : (HostArm.held x m p).2 ≠ none
+    · obtain ⟨q, mq, id, is⟩ := start.recorded_option tabled second
+      exact ⟨q, mq, id, .inr ⟨.inl second, is⟩⟩
+    · have third : (HostArm.held x m p).3 ≠ none :=
+        fun eq => has (SideRecords.ext (not_not.mp first) (not_not.mp second) eq)
+      obtain ⟨q, mq, id, is⟩ := start.recorded_bitmap tabled third
+      exact ⟨q, mq, id, .inr ⟨.inr third, is⟩⟩
 
 end DispatchProof.Start

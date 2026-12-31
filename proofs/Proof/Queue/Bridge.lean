@@ -151,7 +151,7 @@ theorem ecn_action_spec (p : model.EcnRampPolicy)
 /-- An already trimmed header keeps its old mark but cannot acquire another. -/
 theorem capable_iff (k : image.PacketKind) :
     data k = true ↔ k = .Data ∨ (∃ h, k = .TcpData h) ∨ (∃ h, k = .RoceData h) ∨
-      (∃ h, k = .SwiftData h) ∨ (∃ h, k = .HpccData h) := by
+      (∃ h, k = .SwiftData h) ∨ (∃ h, k = .HpccData h) ∨ (∃ h, k = .FalconData h) := by
   cases k <;> simp [data, kindName, AqmEventLog.dataKind, pure, Except.pure]
 
 /-- The shipped tail drop, including the counter error and the byte limit. -/

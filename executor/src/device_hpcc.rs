@@ -6,7 +6,7 @@
 //!   resume and collective stage logic remain unified.
 //! - The per-flow receiver row (reusing `ROCE_RECEIVER_MARKER = 4` and the RoCE receiver region).
 //! - The flat `hpcc_region` appended to `tcp_state` only for images containing HPCC state
-//!   or serving as a packet side table for SACK (see `device_sack`).
+//!   or serving as a packet side table for SACK and Falcon (see `device_sack`).
 //!
 //! All word indices and constants below are mirrored by `metal_kernels.metal` and
 //! `cuda_kernels.cu` and pinned by `device_mechanism::tests::plan_check_word_indices_match_both_kernels`.
@@ -291,7 +291,7 @@ pub(crate) fn plan_hpcc_region(
     remote_caps: &[usize],
     streams_enabled: bool,
 ) -> Result<Option<HpccRegionPlan>, &'static str> {
-    let sack = image.has_sack();
+    let sack = image.has_reply_rows();
     if !sack && !image_has_hpcc(image) {
         return Ok(None);
     }

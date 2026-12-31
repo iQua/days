@@ -284,7 +284,7 @@ theorem Shipped.fits (E : Shipped r t false) (alone : s.before.has_selective_roc
     have token : x.descriptor.kind = .RocePacingTimer ∨ x.descriptor.kind = .HpccPacingTimer := by
       unfold LocalProof.token at token
       cases kind : x.descriptor.kind <;> simp [kind] at token ⊢
-    exact E.keeps_token T member pinned (role.1 trivial) keeps here (token.imp_right .inr) (paced_sends T.sync.valid.2.2.1.store alone here token one)
+    exact E.keeps_token T member pinned (role.1 trivial) keeps here (token.imp_right fun h => .inr (.inl h)) (paced_sends T.sync.valid.2.2.1.store alone here token one)
 
 /-! ## The call -/
 

@@ -32,7 +32,7 @@ def hosts : List image.HostState := [
     generators := vec [],
     stages := vec [], tcp_receivers := .Plain (slice []),
     roce_receivers := none,
-    roce_selective := none, swift_receivers := some ⟨slice [⟨0#u64, 4000#u64, 1000#u64, 0#u64, 1#u64, 0#u64, 64#u64, 500000#u64, none, true, 1#u64, 2#u64, 4000#u64, 8000000000#u64, 16384#u32, 0#u64, 0#u64, 0#u64, 0#u128, 0#u64, false, 0#u32, 0#u32, vec [⟨0#u64, 0#u64⟩, ⟨0#u64, 0#u64⟩]⟩]⟩, pfc := none,
+    roce_selective := none, swift_receivers := some ⟨slice [⟨0#u64, 4000#u64, 1000#u64, 0#u64, 1#u64, 0#u64, 64#u64, 500000#u64, none, true, 1#u64, 2#u64, 4000#u64, 8000000000#u64, 16384#u32, 0#u64, 0#u64, 0#u64, 0#u128, 0#u64, false, 0#u32, 0#u32, vec [⟨0#u64, 0#u64⟩, ⟨0#u64, 0#u64⟩]⟩], none⟩, pfc := none,
     next_origin_seq := 0#u64, next_payload_seq := 1#u64,
     sourced_packets := 0#u64, departed_packets := 0#u64, received_packets := 0#u64 }]
 

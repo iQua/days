@@ -67,7 +67,7 @@ theorem spare_pinned (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) {mode :
   | true =>
     obtain ⟨k, at'⟩ := named a md is
     obtain ⟨j, inside⟩ := listed _ _ at'
-    obtain ⟨n, _, here, _⟩ := names _ _ inside
+    obtain ⟨n, _, here, _⟩ := home_of a md (names _ _ inside)
     obtain ⟨lp, mem', slot⟩ := L.at (List.getElem?_eq_some_iff.mp here).1
     obtain ⟨s, S, B⟩ := L.each lp mem'
     exact enough lp mem' (B.pinned ▸ S.timers d md is j inside slot.symm)

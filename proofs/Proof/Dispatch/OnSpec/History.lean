@@ -19,43 +19,56 @@ variable {H M A Y X : Type} {r : Setting H M A Y} {s t : MachineState Rows} {f :
 def Carries (r : Setting H M A Y) (e : DaysExecutor.Event) (p : image.PacketDescriptor) : Prop :=
   ∃ time, r.values.content e.payload e.target = some (time, p)
 
+/-- A protocol may keep a bound on the time in a packet, or the reply
+    row beside it. At a port the bound holds for all remaining events.
+    On a link it holds at the pending arrival. -/
+structure WireView where
+  Item : Type
+  read : (Nat → Prop) → image.PacketDescriptor → Option image.SackReply → Item
+
+def packetOnly : WireView := ⟨image.PacketDescriptor, fun _ p _ => p⟩
+
 /-- `onWire` applies to arrivals and to packets waiting at a switch.
     `atHost` also sees the host queue, before any stamp at service. -/
-structure History (X : Type) where
+structure History (X : Type) (view : WireView := packetOnly) where
   atHost : MachineState Rows → X → NodeDescriptor → RoleState Rows .host → Prop
-  onWire : X → image.PacketDescriptor → Prop
+  onWire : X → view.Item → Prop
   record : X → Frame Rows → X → Prop
   beside : ∀ {s t f h h' n st}, Crossing r s f t → record h f h' → n ≠ f.node →
     atHost s h n st → atHost t h' n st
-  later : ∀ {f h h' p}, record h f h' → onWire h p → onWire h' p
+  later : ∀ {f h h' p row} {P Q : Nat → Prop}, record h f h' → (∀ t, P t → Q t) →
+    onWire h (view.read P p row) → onWire h' (view.read Q p row)
 
 namespace History
 
-variable {C : History (r := r) X} {h h' : X}
+variable {view : WireView} {C : History (r := r) X view} {h h' : X}
 
-def localAt (C : History (r := r) X) (s : MachineState Rows) (h : X) :
+def localAt (C : History (r := r) X view) (s : MachineState Rows) (h : X) :
     (n : NodeDescriptor) → RoleState Rows n.kind → Prop
   | ⟨id, .host, slot⟩, st => C.atHost s h ⟨id, .host, slot⟩ st
-  | ⟨_, .switch, _⟩, st => ∀ time p, some (time, p) ∈ st.privateState.waiting → C.onWire h p
+  | ⟨_, .switch, _⟩, st => ∀ time p, some (time, p) ∈ st.privateState.waiting →
+      C.onWire h (view.read (Since s) p (st.privateState.rest.options p.id.val))
 
 /-- All the witnesses at one cut. -/
-structure At (C : History (r := r) X) (s : MachineState Rows) (h : X) : Prop where
+structure At (C : History (r := r) X view) (s : MachineState Rows) (h : X) : Prop where
   nodes : ∀ n ∈ r.image.nodes, C.localAt s h n (s.localState n)
-  links : ∀ e ∈ s.pending, e.kind = .remoteArrival → ∀ p, Carries r e p → C.onWire h p
+  links : ∀ e ∈ s.pending, e.kind = .remoteArrival → ∀ p, Carries r e p →
+    C.onWire h (view.read (· ≤ e.key.timeNs) p (r.values.carried e.payload e.target).bitmap)
 
 /-- The three obligations of one call. The protocol supplies the row of
     this flow or a step beside it, the state it writes, and any new packets. -/
-structure Advances (C : History (r := r) X) (t : MachineState Rows) (h : X) (f : Frame Rows) (h' : X) : Prop where
+structure Advances (C : History (r := r) X view) (t : MachineState Rows) (h : X) (f : Frame Rows) (h' : X) : Prop where
   record : C.record h f h'
   here : C.localAt t h' f.node f.result.nextState
-  sends : ∀ e ∈ f.result.children, e.kind = .remoteArrival → ∀ p, Carries r e p → C.onWire h' p
+  sends : ∀ e ∈ f.result.children, e.kind = .remoteArrival → ∀ p, Carries r e p →
+    C.onWire h' (view.read (· ≤ e.key.timeNs) p (r.values.carried e.payload e.target).bitmap)
 
 theorem At.input (a : C.At s h) (step : Crossing r s f t) : C.localAt s h f.node f.input :=
   step.input.symm ▸ a.nodes _ step.member
 
 theorem At.arrives {a : Raw} {mark : Bool} {p : image.PacketDescriptor} (old : C.At s h)
     (live : wire a mark ∈ s.pending) (remote : a.kind = .RemoteArrival) (came : Brings r.values.content a p) :
-    C.onWire h p :=
+    C.onWire h (view.read (· ≤ a.key.time_ns.val) p (r.values.carried a.payload.val a.target.val).bitmap) :=
   old.links _ live (by change kind a.kind = _; rw [remote]; rfl) _ came
 
 theorem Advances.keeps (step : Crossing r s f t) (a : C.At s h) (move : C.Advances t h f h') : C.At t h' := by
@@ -68,14 +81,14 @@ theorem Advances.keeps (step : Crossing r s f t) (a : C.At s h) (move : C.Advanc
     obtain ⟨id, role, slot⟩ := n
     cases role with
     | host => exact C.beside step move.record same old
-    | switch => exact fun time p inside => C.later move.record (old time p inside)
+    | switch => exact fun time p inside => C.later move.record (fun _ prev => prev.moves step) (old time p inside)
   · intro e mem remote p carried
     rcases step.sent mem with child | was
     · exact move.sends e child remote p carried
-    · exact C.later move.record (a.links e was remote p carried)
+    · exact C.later move.record (fun _ prev => prev) (a.links e was remote p carried)
 
 /-- Consecutive rows share the same history and machine state at the cut. -/
-inductive Trace (C : History (r := r) X) :
+inductive Trace (C : History (r := r) X view) :
     MachineState Rows → X → List (Frame Rows) → MachineState Rows → X → Prop
   | done {s : MachineState Rows} {h : X} (atEnd : C.At s h) : Trace C s h [] s h
   | next {s t u : MachineState Rows} {h h' last : X} {f : Frame Rows} {fs : List (Frame Rows)} (atStart : C.At s h) (step : Crossing r s f t) (move : C.Advances t h f h')

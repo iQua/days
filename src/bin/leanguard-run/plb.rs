@@ -61,7 +61,7 @@ pub(super) fn certificate(
         let flow = &plan.flows[g.flow.0 as usize];
         let Some(plb) = &flow.plb else { continue };
         let FlowGeneratorKind::Swift(sender) = g.kind else {
-            return Err("missing Swift sender".into());
+            return Err("the PLB certificate does not support Falcon senders".into());
         };
         let table = swift::build_scale_table(
             sender.min_cwnd_q16,

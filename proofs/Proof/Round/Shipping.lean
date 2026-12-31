@@ -19,15 +19,6 @@ open Model (family)
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {arms : model.TransitionHandler → Body Rows} {choice : Choice Rows}
 
-/-- The calls of this run are those of the model. -/
-theorem bound (m : Machine r) (each : ∀ h, Proves m choice h (arms h)) :
-    Binding r.c r.d r.image (pinned (Dispatched arms) Model.origin) r.shape := by
-  have arm : ∀ h, Arm m.buffer r.image (arms h) r.c.marks h := fun h => by
-    rw [m.marks]
-    exact ⟨(each h).protocol, (each h).handles (Stage.inRun m.reuse m.nodes m.stop (each h).protocol m.owned
-      m.distinct (sent_ready (each h).lawful) m.marks m.mode h)⟩
-  exact Arms.binding_decoded m.buffer arm m.nodes m.stop m.static (Model.valid_decoded m.ids)
-
 /-- **A host is the first LP of the packets that it sends.** `HostArm.Relayed.first` gives it for a run without spraying. -/
 def First (r : Setting HeapT M A Y) : Prop :=
   ∀ {p t : Nat} {m : NodeDescriptor}, m ∈ r.image.nodes → m.kind = .host → Next r.course p m.id t → (r.course p).head? = some m.id
@@ -48,7 +39,7 @@ def AckEnds (im : image.SimulationImage) : Prop :=
 structure Shipped (r : Setting HeapT M A Y) (t : Tables r.d r.image) (SWIFT : Bool) : Prop where
   machine : Machine r
   shared : Shared machine t
-  proves : ∀ h, Proves machine (HostArm.wakeChoice r.port) h (ranBodies SWIFT r h)
+  proves : ∀ h, Guarded machine (HostArm.wakeChoice r.port) (ranBodies SWIFT r) h
   nodes : r.d.nodes = r.net.nodes.deref
   ops : r.d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch r.HPCC r.SPRAY SWIFT r.TRIM
   /-- The packet of a timer that carries no packet for later is there from the start, and it goes nowhere. -/
@@ -57,6 +48,7 @@ structure Shipped (r : Setting HeapT M A Y) (t : Tables r.d r.image) (SWIFT : Bo
   /-- In a run with Swift a host is the first LP of the packets that it sends. -/
   ends : SWIFT = true → First r
   acknowledgments : AckEnds r.net
+  woven : ∀ plan, r.net.spray = some plan → Completion.Woven r.net plan
   /-- The number of a flow is its place. -/
   dense : ∀ (i : Nat) w, r.net.flows.val[i]? = some w → w.id.val = i
   /-- A run with HPCC has no Swift, no spraying and no selective repeat. The validator refuses the others. -/
@@ -70,6 +62,13 @@ structure Point (r : Setting HeapT M A Y) (last : Queue HeapT M) (final x : Stat
   memory : ∀ visit ∈ rest, StorageOK r.c visit
   sync : Synced r.image r.shape x s
   routed : Routed r x
+
+/-- At startup the history needed by the guarded handlers is the empty prefix.
+    The round induction carries it between horizons. -/
+theorem Shipped.initial_prior {t : Tables r.d r.image} {SWIFT : Bool} (E : Shipped r t SWIFT)
+    {last : Queue HeapT M} {final : State} {s : MachineState Rows} {log : List (Visit HeapT M State)}
+    (P : Point r last final r.x₀ s log) (init : InitialMachine r.image s) : Prior r (ranBodies SWIFT r) s :=
+  ⟨(Guarded.binding E.proves).protocol, s, [], init, P.sync, .done _⟩
 
 /-- A step of the shipped engine, and the step of the model. -/
 abbrev Taken (r : Setting HeapT M A Y) (SWIFT : Bool) (s : Step) (before : MachineState Rows) (b : Reply) (f : Frame Rows) : Prop :=
@@ -95,20 +94,25 @@ theorem Shipped.keeps_routed {t : Tables r.d r.image} {SWIFT : Bool} (E : Shippe
       have := E.machine.mode off.symm
       rw [on] at this; cases this
   | true =>
-    exact routed_kept E.shared.listed still (still_of sync') (fun _ _ => sync.valid.2.2.2.2.2.2.2.2.2.identified) (E.shared.remoteArrival.sprayer.charted on)
-      ((bound E.machine E.proves).protocol.laws.descriptors _ _ _ _ call.transition).2.2 told routed
+    exact routed_kept E.shared.listed still (still_of sync') (fun _ _ => sync.valid.2.2.2.2.2.2.2.2.2.identified) E.woven
+      ((Guarded.binding E.proves).protocol.laws.descriptors _ _ _ _ call.transition).2.2 told routed
 
 /-- **The steps before a horizon**, for the shipped engine: from a point of the run to another. The horizon is not behind the end of the run. -/
 theorem Shipped.steps {t : Tables r.d r.image} {SWIFT : Bool} (E : Shipped r t SWIFT) {horizon : Nat}
     (within : ∀ t ∈ r.d.cut, horizon ≤ t) (stops : horizon ≤ r.image.stopTimeNs + 1) {last : Queue HeapT M} {final x : State}
-    {before : MachineState Rows} {log : List (Visit HeapT M State)} (P : Point r last final x before log) :
+    {before : MachineState Rows} {log : List (Visit HeapT M State)} (P : Point r last final x before log)
+    (prior : Prior r (ranBodies SWIFT r) before) :
     ∃ done rest steps x' after, log = done ++ rest ∧ Serial r.c.marks r.HPCC r.SPRAY SWIFT r.TRIM horizon x before.pending steps x' after.pending ∧
-      (∀ s ∈ steps, ∃ before b f, Taken r SWIFT s before b f) ∧ Point r last final x' after rest := by
+      (∀ s ∈ steps, ∃ before b f, Taken r SWIFT s before b f) ∧
+      Point r last final x' after rest ∧ Prior r (ranBodies SWIFT r) after := by
   obtain ⟨⟨q, y, old, ts, calls, start⟩, memory, sync, routed⟩ := P
   obtain ⟨done, rest, steps, q', x', y', old', ts', after, split, run, backed, calls', start', sync', routed'⟩ :=
-    steps_before (fun sync _ call sync' told => E.keeps_routed sync call sync' told) (bound E.machine E.proves) (.of E.ops) E.machine.takes (fun sync => by rw [(still_of sync).image, E.nodes]) within stops
-      calls memory start sync routed
-  exact ⟨done, rest, steps, x', after, split, run, backed, ⟨_, _, _, _, calls', start'⟩, fun visit mem => memory visit (split ▸ List.mem_append_right _ mem), sync', routed'⟩
+    steps_before (fun sync _ call sync' told => E.keeps_routed (Guarded.plain sync) call (Guarded.plain sync') told) (Guarded.binding E.proves) (.of E.ops) E.machine.takes (fun sync => by rw [(still_of (Guarded.plain sync)).image, E.nodes]) within stops
+      calls memory start ⟨sync.arena, sync.cursor, sync.valid, prior⟩ routed
+  refine ⟨done, rest, steps, x', after, split, run, ?_, ⟨⟨_, _, _, _, calls', start'⟩, fun visit mem => memory visit (split ▸ List.mem_append_right _ mem), Guarded.plain sync', routed'⟩, sync'.valid.2⟩
+  intro s mem
+  obtain ⟨z, b, f, h⟩ := backed s mem
+  exact ⟨z, b, f, h.queue, Guarded.plain h.sync, h.kept, h.pending, h.least, h.called, h.output, h.timers, h.effects, Guarded.plain h.after, h.next⟩
 
 /-- A token goes nowhere. -/
 theorem token_spare {s : MachineState Rows} (init : InitialMachine r.image s) (sync : Synced r.image r.shape r.x₀ s) {p : Nat}
@@ -127,7 +131,7 @@ theorem token_spare {s : MachineState Rows} (init : InitialMachine r.image s) (s
 
 /-- A state for an LP that the image does not have. The model needs some value there, and no theorem says anything about it. -/
 def unused (im : Image) : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind := fun n => ⟨⟨false, 0, 0, [], [], match n.kind with
-  | .host => ⟨⟨0#u64, ⟨[], 0⟩, none, false, alloc.vec.Vec.new _, alloc.vec.Vec.new _, .Plain (Slice.new _), none, none, none, none, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64⟩, none, [], im, fun _ => none, fun _ => none⟩
+  | .host => ⟨⟨0#u64, ⟨[], 0⟩, none, false, alloc.vec.Vec.new _, alloc.vec.Vec.new _, .Plain (Slice.new _), none, none, none, none, 0#u64, 0#u64, 0#u64, 0#u64, 0#u64⟩, none, [], im, fun _ => none, fun _ => none, fun _ => none⟩
   | .switch => ⟨0#u64, [], 0#u64, 0#u64, none, none, im, fun _ => none, fun _ => none⟩⟩, [], [], []⟩
 
 variable [Ord M] {HPCC SPRAY SWIFT TRIM : Bool} {c : Containers HeapT M A} {d : Driver A State Y} {sides : Sides} {im : Image} {x : State}
@@ -179,11 +183,13 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
       (options.cutting.along (l := first HPCC SPRAY TRIM c d sides im x log) p.moded p.spraying p.toPassed start) p.once p.toScreened.steers options.choosing.mix p.paced p.flowing
       (Passed.ported (l := first HPCC SPRAY TRIM c d sides im x log) passed start inner first_whole options.choosing linking channels) (unused im) startup calls memory
     have arms := p.arms start o ops ledger walks options short linking channels staging machine
-    exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync, routed_start passed start inner.choices⟩, machine, arms.toShared, arms.proves (prepared r.image (unused im)), o.nodes, ops,
+    have handlers : ∀ h, Guarded machine (HostArm.wakeChoice r.port) (ranBodies false r) h :=
+      fun h => .of_proves (arms.proves (prepared r.image (unused im)) h)
+    exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync, routed_start passed start inner.choices⟩, machine, arms.toShared, handlers, o.nodes, ops,
       fun p kind => by
-        obtain ⟨u, is, token⟩ := arms.tokens p kind
+        obtain ⟨u, is, token⟩ := arms.tokens.all p kind
         have away := arms.mapped.away p kind
-        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, nofun, acks, dense, fun on => ⟨rfl, p.alone on, p.apart on⟩, fun _ => .of o.tabled⟩
+        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, nofun, acks, p.spraying.woven, dense, fun on => ⟨rfl, p.alone on, p.apart on⟩, fun _ => .of o.tabled⟩
   | true =>
     obtain ⟨rfl, p⟩ := p
     have linking := p.toScreened.linking watching
@@ -197,10 +203,11 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
       (options.cutting.along (l := first false SPRAY TRIM c d sides im x log) p.moded p.spraying p.toPassed start) p.once p.toScreened.steers options.choosing.mix p.paced p.flowing
       (Passed.ported (l := first false SPRAY TRIM c d sides im x log) passed start inner first_whole options.choosing linking channels) (unused im) startup calls memory
     have arms := p.arms start o ops ledger walks options short linking channels staging machine
-    exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync, routed_start passed start inner.choices⟩, machine, arms.toShared, arms.proves (prepared r.image (unused im)), o.nodes, ops,
+    have handlers := arms.proves (prepared r.image (unused im))
+    exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync, routed_start passed start inner.choices⟩, machine, arms.toShared, handlers, o.nodes, ops,
       fun p kind => by
         obtain ⟨u, is, token⟩ := arms.tokens p kind
         have away := arms.mapped.away p kind
-        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, fun _ => first_of arms, acks, dense, nofun, fun _ => .of o.tabled⟩
+        exact ⟨token_spare init whole.sync kind (fun no => nomatch is.symm.trans no) away, away, u, is, token⟩, fun _ => first_of arms, acks, p.spraying.woven, dense, nofun, fun _ => .of o.tabled⟩
 
 end RoundProof

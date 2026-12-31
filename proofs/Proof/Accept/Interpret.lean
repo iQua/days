@@ -133,31 +133,43 @@ theorem lit_shr {ty tys} (x : UScalar ty) (s : IScalar tys) (c : ℕ) (hc : c �
   change UScalar.shiftRight_IScalar x s = _
   simp only [UScalar.shiftRight_IScalar, ge_iff_le, pos, ite_true, UScalar.shiftRight, short]
   subst is; congr 1
+theorem lit_shlu {ty tys} (x : UScalar ty) (s : UScalar tys) (c : ℕ) (hc : c ≤ UScalar.cMax ty)
+    (short : Nat.blt s.val ty.numBits = true) (is : (x.bv.shiftLeft s.val).toNat = c) : (x <<< s : Result (UScalar ty)) = ok (UScalar.ofNat c hc) := by
+  have short : s.val < ty.numBits := by simpa [Nat.blt_eq] using short
+  change UScalar.shiftLeft_UScalar x s = _
+  simp only [UScalar.shiftLeft_UScalar, ite_true, UScalar.shiftLeft, short]
+  subst is; congr 1
+theorem lit_shru {ty tys} (x : UScalar ty) (s : UScalar tys) (c : ℕ) (hc : c ≤ UScalar.cMax ty)
+    (short : Nat.blt s.val ty.numBits = true) (is : (x.bv.ushiftRight s.val).toNat = c) : (x >>> s : Result (UScalar ty)) = ok (UScalar.ofNat c hc) := by
+  have short : s.val < ty.numBits := by simpa [Nat.blt_eq] using short
+  change UScalar.shiftRight_UScalar x s = _
+  simp only [UScalar.shiftRight_UScalar, ite_true, UScalar.shiftRight, short]
+  subst is; congr 1
 open Lean Meta Simp in
 /-- A shift of literals of a fixed width. -/
-def closedShift (lemma' value : Name) : Simproc := fun e => do
+def closedShift (signedLemma unsignedLemma value : Name) : Simproc := fun e => do
   if e.hasFVar || e.hasMVar then return .continue
   try
     let args := e.getAppArgs
     let s := args.back!
     let x := args[args.size - 2]!
     let ty := (← whnfR (← inferType x)).getAppArgs[0]!
-    let shift ← mkAppM ``IScalar.toNat #[s]
+    let unsigned := (← whnfR (← inferType s)).isAppOf ``UScalar
+    let shift ← mkAppM (if unsigned then ``UScalar.val else ``IScalar.toNat) #[s]
     let v ← mkAppM ``BitVec.toNat #[← mkAppM value #[← mkAppM ``UScalar.bv #[x], shift]]
     let some n ← withTransparency .all (do getNatValue? (← whnf v)) | return .continue
     let n := mkNatLit n
     let hc ← within ty n
-    let proof ← mkAppM lemma' #[x, s, n, hc]
-    let .forallE _ p _ _ ← whnf (← inferType proof) | return .continue
+    let proof ← mkAppM (if unsigned then unsignedLemma else signedLemma) #[x, s, n, hc]
     let yes := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)
-    let proof := mkApp3 proof yes yes (← mkEqRefl n)
-    let _ := p
+    let proof := if unsigned then proof else mkApp proof yes
+    let proof := mkApp2 proof yes (← mkEqRefl n)
     let some (_, _, rhs) := (← inferType proof).eq? | return .continue
     check proof
     return .done { expr := rhs, proof? := proof }
   catch e => trace[Meta.Tactic.simp] "{e.toMessageData}"; return .continue
-simproc_decl closedShl ((HShiftLeft.hShiftLeft _ _ : Result (UScalar _))) := closedShift ``lit_shl ``BitVec.shiftLeft
-simproc_decl closedShr ((HShiftRight.hShiftRight _ _ : Result (UScalar _))) := closedShift ``lit_shr ``BitVec.ushiftRight
+simproc_decl closedShl ((HShiftLeft.hShiftLeft _ _ : Result (UScalar _))) := closedShift ``lit_shl ``lit_shlu ``BitVec.shiftLeft
+simproc_decl closedShr ((HShiftRight.hShiftRight _ _ : Result (UScalar _))) := closedShift ``lit_shr ``lit_shru ``BitVec.ushiftRight
 simproc_decl closedSatSub (core.num.U64.saturating_sub _ _) := closed
 theorem sat_add (x y : U64) (c : ℕ) (hc : c ≤ UScalar.cMax .U64) (is : Nat.min 18446744073709551615 (x.val + y.val) = c) :
     core.num.U64.saturating_add x y = UScalar.ofNat c hc := by
@@ -331,7 +343,7 @@ def stepwise (ls : Array (TSyntax `Lean.Parser.Tactic.simpLemma)) : TacticM Unit
   -- Each call sees the same literal tables. Keep their simplifications
   -- for this evaluation only, under the same context and rules.
   let cache ← IO.mkRef ({} : Simp.Cache)
-  let (a, h) ← LocalCase.valueOf (known := [``scalar.card.first_packet]) (m := lhs) fun e => do
+  let (a, h) ← LocalCase.valueOf (known := [``scalar.card.first_packet, ``swift.build_scale_table_loop]) (m := lhs) fun e => do
     let (r, s) ← tryCatchRuntimeEx (do
       Meta.simpCore (← instantiateMVars e) ctx simprocs (s := { cache := ← cache.get }))
       fun f => throwError "{f.toMessageData}"

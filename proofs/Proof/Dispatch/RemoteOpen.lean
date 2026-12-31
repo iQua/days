@@ -17,6 +17,27 @@ open Model Completion SwitchArm HostArm
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y}
 
+/-- Neither the source nor the initial table can introduce Falcon packets
+    into a run that uses the common dispatcher alone. -/
+theorem OrdinaryImage.ordinary {net : RustTime.image.SimulationImage} (plain : OrdinaryImage net)
+    {t : SwitchArm.Facts} (known : Given net t ∨ Edges.Fits net t) (wire : t.kind = .data ∨ t.kind = .feedback) :
+    t.falcon = false := by
+  have sender : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, (fixedOf g).2.isFalcon = false := by
+    intro s host g mem
+    have other := plain.senders s host g mem
+    unfold fixedOf
+    cases k : g.kind <;> first | rfl | exact (other _ k).elim
+  rcases known with ⟨⟨q, mem, rfl⟩, _⟩ | fits
+  · unfold Facts.original
+    split <;> exact plain.initial q mem
+  · have own := fits.2.2
+    rcases wire with kind | kind <;> simp only [kind] at own
+    · obtain ⟨s, host, g, mem, _, _, _, _, _, tag⟩ := own
+      exact tag.symm.trans (sender s host g mem)
+    · rcases own.1 with ⟨s, host, g, mem, _, _, tag⟩ | ⟨q, mem, _, _, tag⟩
+      · exact tag.symm.trans (sender s host g mem)
+      · exact tag.symm.trans (plain.initial q mem)
+
 /-- The step of the arm in this run. -/
 noncomputable def Setting.replies (r : Setting HeapT M A Y) : Replies (Role HostArm.Kept) :=
   hostReplies r.HPCC r.values.content r.values.carried
@@ -30,10 +51,12 @@ structure Remote (r : Setting HeapT M A Y) : Prop where
   /-- A run with spraying has a sprayed image, and each choice of a sprayed flow leads to a path of the fabric. -/
   sprayer : Sprayer r.SPRAY r.net
   armed : r.image.armedTimers = armedTimers
+  ordinary : TimerOwners r.image r.net
   /-- A TCP sender runs the congestion control that its flow asks for. -/
   controlled : Controlled r.net
   /-- A TCP receiver is at the target of its flow. -/
   aimed : Aimed r.image r.net
+  segments : NonemptySegments r.net r.fits
   /-- A TCP flow has bytes to send. -/
   positive : Positive r.net
   /-- An image whose ports trim has a pair with selective recovery. -/
@@ -62,7 +85,7 @@ theorem Remote.starting (o : Remote r) (given : Accepted r) (listed : Listed r.i
     {t : Tables r.d r.image} (mapped : Mapped r t) {d : Driver A Rust Y} {arm : model.TransitionHandler} {body : Body Rows}
     (run : InRun d r.image r.facts r.course r.values arm body r.During) :
     Starting r.SPRAY r.image r.net r.course r.values.identity r.During :=
-  { nodes := given.count, small := given.small, tokens := given.steady, lone := given.one, sprayer := o.sprayer, timers := o.timers
+  { nodes := given.count, small := given.small, tokens := given.steady, ordinary := o.ordinary, lone := given.one, sprayer := o.sprayer, timers := o.timers
     starts := fun there => mapped.opener listed (run.still there), pinned := o.pinned
     opening := run.opening }
 
@@ -89,7 +112,7 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
     intro i x shown before n h a old children slot
     cases i with
     | plain => exact plain_data m.owned m.ids m.distinct routed listed (includes .plain) run fits w.buffer w.held w.rest
-    | tcpData => exact tcp_data m.owned m.ids m.distinct routed listed returns begin' o.aimed o.sized (includes .tcpData) run fits w.buffer w.held w.rest
+    | tcpData => exact tcp_data m.owned m.ids m.distinct routed listed returns begin' o.aimed o.segments o.sized (includes .tcpData) run fits w.buffer w.held w.rest
     | tcpAck =>
       exact tcp_ack m.owned m.ids m.distinct routed listed o.armed o.controlled (fun t => (o.sized t).2)
         (includes .tcpAck) once run fits begin' w.buffer w.held w.rest
@@ -100,7 +123,7 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
     | roceData =>
       exact roce_data m.owned m.ids m.distinct routed o.separate o.selecting listed returns begin' o.sized (includes .roceData) run fits
         w.buffer w.held w.rest
-    | plainFeedback => exact tallied_feedback m.owned m.ids m.distinct routed (includes .plainFeedback) run fits once listed o.armed w.buffer w.held w.rest
+    | plainFeedback => exact tallied_feedback m.owned m.ids m.distinct routed (includes .plainFeedback) run fits once listed o.armed o.ordinary o.sized w.buffer w.held w.rest
     | roceFeedback =>
       exact roce_feedback m.owned m.ids m.distinct routed (includes .roceFeedback) once listed o.armed run fits o.separate
         o.selecting begin' o.sized
@@ -130,6 +153,19 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
         (includes .notice) run
         (fun there => given.filled (still there)) w.buffer w.held w.rest
   intro x shown before n h a old children slot
-  exact arrivals routed w.buffer each (fun there stored => mapped.still listed run there stored)
+  refine arrivals routed w.buffer each ?_ (fun there stored => mapped.still listed run there stored)
+  intro x s n a old y out e there role ran stored
+  rcases w.common with plain | common
+  · by_cases ordinary : falconPacket e.descriptor.kind = false
+    · exact .inl ordinary
+    by_cases timer : kindOf e.descriptor.kind = .rocePacingTimer
+    · exact .inr timer
+    have wire : (factsOf e.descriptor).kind = .data ∨ (factsOf e.descriptor).kind = .feedback := by
+      cases k : e.descriptor.kind <;> simp [k, falconPacket, kindOf, factsOf] at ordinary timer ⊢
+    have whole : kindOf e.descriptor.kind ≠ .roceTrimmed := by
+      change (factsOf e.descriptor).kind ≠ _
+      rcases wire with h | h <;> rw [h] <;> decide
+    exact .inl (plain.ordinary ((run.fits there _ _ (identity_whole stored whole)).imp_right (o.sized _).mp) wire)
+  · exact common role ran stored
 
 end DispatchProof.Assembly

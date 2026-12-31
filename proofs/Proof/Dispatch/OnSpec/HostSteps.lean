@@ -5,7 +5,7 @@ import Proof.Dispatch.OnSpec.OtherCalls
 import Proof.Dispatch.OnSpec.PairReplies
 import Proof.Dispatch.OnSpec.StageRows
 import Proof.Dispatch.OnSpec.StageSelective
-import Proof.Dispatch.SwiftOpen
+import Proof.Dispatch.OnSpec.FalconPlans
 
 /-! # Each step of a host keeps its state
 
@@ -485,8 +485,12 @@ theorem wakes_steps {write} (writes : HeaderWrites write) (now : OccursAt net sl
     obtain ⟨mid, due, dest, next, _, _, sent⟩ := turn.children
     refine ⟨?_, .none' fun c mem => ?_⟩
     · rw [turn.state.2]
-      exact .paired now one old turn.sender left (old.senders.awake turn.sender (taken_waits seats turn.taken turn.sender)) rfl rfl rfl
-        (turn.issued ▸ Nat.le_succ _) turn.link'.paused
+      cases left with
+      | ordinary other left =>
+        exact .paired now one old turn.sender left (old.senders.awake turn.sender (taken_waits seats turn.taken turn.sender) other)
+          rfl rfl rfl (turn.issued ▸ Nat.le_succ _) turn.link'.paused
+      | falcon _ kind same =>
+        exact .others old (.at turn.sender (.falcon kind)) rfl same (turn.issued ▸ Nat.le_succ _) turn.link'.paused
     · rw [sent] at mem
       refine (List.mem_append.mp mem).elim (emits_away ?_ c) (pair_away c)
       cases o.new.tick <;> cases o.new.deadline <;> simp [HostArm.asks]
@@ -577,11 +581,67 @@ theorem host_steps (now : OccursAt r.net slot input.privateState.rest) (one : On
     obtain ⟨_, _, _, _, _, call⟩ := call
     exact absurd call.switch (by simp)
 
+theorem ack_away {ack token due} :
+    ∀ o ∈ ackOps a ack token due, o.kind ≠ .PacketArrival := by
+  intro o mem
+  refine (List.mem_append.mp mem).elim (wakes_away o) fun mem => ?_
+  obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp mem)
+  simp
+
+theorem falcon_ack_steps {image : SimulationImage Rows} (old : HostStands net input.privateState.rest)
+    (does : falconAck image .host input a plan) : PlanSteps net a.target input.privateState.rest plan := by
+  obtain ⟨_, _, _, _, ⟨_, _, _, _, _, _, _, _, _, _, _, _, issued, rfl, rfl⟩, rfl⟩ := does
+  exact ⟨.quiet old rfl rfl rfl (issued_grows issued), ack_away⟩
+
+theorem falcon_alarm_steps {image : SimulationImage Rows} (old : HostStands net input.privateState.rest)
+    (call : FalconRings image h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    CallSteps net a input.privateState.rest res := by
+  refine ⟨?_, .none' fun c mem is => ?_⟩
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, step, _, _, _, _, rfl⟩ := call
+    obtain ⟨_, _, _, _, _, o, _, _, _, at', _, kind, _, placed⟩ := step
+    cases o with
+    | none => obtain ⟨rfl, _⟩ := placed; exact .quiet old rfl rfl rfl le_rfl
+    | some new =>
+      obtain ⟨_, ⟨_, _, _, _, _, seat, rfl⟩, _, spares, _⟩ := placed
+      obtain ⟨_, last⟩ := falcon_changed kind spares.fixed
+      exact .others old (.at at' (.falcon last)) rfl rfl le_rfl (reseat_gates seat)
+  · rcases call.children c mem with ⟨⟨k | k, _⟩ | ⟨k, _⟩, _⟩ <;> cases k.symm.trans is
+
+theorem falcon_replies_steps {label nodes spray} (now : OccursAt net slot input.privateState.rest)
+    (one : OneSender net) (joined : Joined net) (old : HostStands net input.privateState.rest)
+    (time : a.key.time_ns.val ≤ net.stop_time_ns.val)
+    (does : falconAnswers content carried label nodes spray .host input a plan timer) :
+    PlanSteps net a.target input.privateState.rest plan := by
+  rcases does with data | reply
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, first, _, _, _, _, _, _, issued, index, made, arrived, rfl, _⟩ := data
+    rw [now.occurs.image] at arrived
+    have mid : PlanSteps net a.target input.privateState.rest first := by
+      subst made
+      exact ⟨.quiet old rfl rfl rfl (issued_grows issued), ack_away⟩
+    exact .starts mid (arrived.feeds (hosted_after now one joined index (by rw [made]; rfl) (by rw [made]; rfl)) mid.stands.senders rfl)
+  · obtain ⟨packet, place, i, g, out, ends, after, token, c, ms, first, _, index, finds, at', heard,
+        ⟨_, _, port, _, _, seat, rfl⟩, _, made, starts, rfl, _⟩ := reply
+    rw [now.occurs.image] at heard starts
+    obtain ⟨flow, ⟨_, kind⟩, sel, link⟩ := falcon_heard_fields time heard
+    have mid : PlanSteps net a.target input.privateState.rest first := by
+      subst made
+      exact ⟨.others old (.at at' (.falcon kind)) rfl sel le_rfl
+        ((reseat_gates seat).trans (congrArg _ link)), reaction_away⟩
+    have stands := old.senders.others (.set at' (.falcon kind))
+    rcases follows_feeds now one joined index finds at' flow (fun _ is => by cases is.symm.trans kind)
+        (by rw [made]) (by rw [made]) old.within stands starts with ⟨_, rfl, rfl⟩ | ⟨_, feeds⟩
+    · rw [withStarts_quiet (by rw [made]; exact index) (by rw [made])]
+      exact mid
+    · apply PlanSteps.starts mid
+      have eq : first.rest.state.roce_selective = input.privateState.rest.state.roce_selective := by rw [made]; exact sel
+      rw [eq]; exact feeds
+
 /-- **A packet from a link**, in a run with Swift. -/
-theorem swift_replies_steps (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
+theorem swift_replies_steps {label nodes spray} (now : OccursAt net slot input.privateState.rest) (one : OneSender net) (joined : Joined net)
     (all : Controlled net) (told : Told net content a) (quiet : Unheard content a input.privateState.rest)
     (old : HostStands net input.privateState.rest) (remote : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
-    (does : swiftReplies content carried .host input a plan timer) :
+    (time : a.key.time_ns.val ≤ net.stop_time_ns.val)
+    (does : swiftReplies content carried (falconAnswers content carried label nodes spray) .host input a plan timer) :
     PlanSteps net a.target input.privateState.rest plan := by
   obtain ⟨packet, _, does⟩ := does
   have data : swiftDataReplies content .host input a plan timer → PlanSteps net a.target input.privateState.rest plan := fun does => by
@@ -596,7 +656,9 @@ theorem swift_replies_steps (now : OccursAt net slot input.privateState.rest) (o
     fun does => (pair_plans now one joined told old quiet (.inr ∘ .inr ∘ .inr) does).steps now one old quiet
   have rest : hostReplies false content carried .host input a plan timer → PlanSteps net a.target input.privateState.rest plan :=
     replies_steps now one joined all told quiet old remote phase
-  cases kind : packet.kind <;> rw [kind] at does <;> first | exact data does | exact pairs does | exact rest does
+  have special : falconAnswers content carried label nodes spray .host input a plan timer → PlanSteps net a.target input.privateState.rest plan :=
+    falcon_replies_steps now one joined old time
+  cases kind : packet.kind <;> rw [kind] at does <;> first | exact data does | exact pairs does | exact rest does | exact special does
 
 /-- **Each step of a host keeps its state**, in a run with Swift. -/
 theorem swift_steps (now : OccursAt r.net slot input.privateState.rest) (one : OneSender r.net) (joined : Joined r.net) (all : Controlled r.net)
@@ -606,13 +668,19 @@ theorem swift_steps (now : OccursAt r.net slot input.privateState.rest) (one : O
   cases h with
   | HostTxReady => exact wakes_steps stamped_writes now one old call
   | HostRetransmissionTimeout =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · exact falcon_alarm_steps old call
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact alarms_steps now one old (.inr call)
     · exact (expiry_steps now old call.does).call (queued_follows call)
   | HostRemoteArrival =>
     obtain ⟨⟨p, q, busy, marks, _, _, plan, timer, call⟩, _⟩ := call
-    exact (swift_replies_steps now one joined all (heeds.told call.remote) (heeds.quiet call.remote) old call.remote (heeds.phase' call.remote) call.does).call (answered_follows call)
+    exact (swift_replies_steps now one joined all (heeds.told call.remote) (heeds.quiet call.remote) old call.remote (heeds.phase' call.remote) heeds.time call.does).call (answered_follows call)
   | HostPacingTimer =>
+    rcases call with ⟨_, call⟩ | ⟨_, call⟩
+    · rcases call with ⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩
+      · exact falcon_alarm_steps old call
+      · exact (falcon_ack_steps old call.does).call (queued_follows call)
     rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
     · exact alarms_steps now one old (.inl call)
     · refine PlanSteps.call ?_ (queued_follows call)

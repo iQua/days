@@ -187,6 +187,9 @@ fn least(sender: &FlowGeneratorState) -> u64 {
         FlowGeneratorKind::Tcp(_) => 1,
         FlowGeneratorKind::Roce(roce) => roce_future_data_min_bytes(roce),
         FlowGeneratorKind::Swift(swift) => swift_future_data_min_bytes(swift),
+        FlowGeneratorKind::Falcon(falcon) => {
+            super::least_packet_bytes(falcon.total_bytes, falcon.mtu_bytes)
+        }
         FlowGeneratorKind::Hpcc(hpcc) => hpcc_future_data_min_bytes(hpcc),
     }
 }
@@ -207,6 +210,10 @@ fn reply(
         FlowGeneratorKind::Swift(swift) => {
             Some((reply_bytes(flow), swift.snd_una < sender.bytes_emitted))
         }
+        FlowGeneratorKind::Falcon(_) => Some((
+            super::falcon::MIN_REPLY_BYTES,
+            sender.feedback.outstanding_bytes > 0,
+        )),
         FlowGeneratorKind::Hpcc(hpcc) => {
             Some((reply_bytes(flow), hpcc.snd_una < sender.bytes_emitted))
         }
@@ -240,8 +247,8 @@ fn spread(
 }
 
 /// Only a finished sender stays silent. Feedback can restart a stopped one. The reply channels are
-/// required as long as the image has any data of the flow, also data that can no longer cause a
-/// reply: the proofs know only which packets the image has.
+/// required for outstanding bytes, any data of the flow in the image (even data that can
+/// no longer cause a reply), or an ACK still owed by the Falcon receiver.
 #[allow(clippy::too_many_arguments)]
 fn sender<'a>(
     links: &[LinkDescriptor],
@@ -447,6 +454,7 @@ impl SenderRefusal<'_> {
             match self.sender.kind {
                 FlowGeneratorKind::Tcp(_) => "TCP ACK",
                 FlowGeneratorKind::Swift(_) => "Swift feedback",
+                FlowGeneratorKind::Falcon(_) => "Falcon feedback",
                 FlowGeneratorKind::Hpcc(_) => "HPCC feedback",
                 FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Constant(_) => "RoCE feedback",
             }

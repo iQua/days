@@ -107,12 +107,14 @@ theorem QueuePair.of_timeout {net : image.SimulationImage} {flow sel position g 
 
 theorem QueuePair.of_tick {net : image.SimulationImage} {flow sel position g a out} (step : tickQp net flow sel position g a out) :
     QueuePair g := by
+  have other := tickQp.other step
   obtain ⟨_, _, _, _, _, run, _⟩ := step
   unfold scalar.host.pair.tick at run
   cases kind : g.kind <;> simp only [kind] at run
   case Roce r => exact .inl ⟨r, kind⟩
   case Hpcc q => exact .inr (.inl ⟨q, kind⟩)
   case Swift q => exact .inr (.inr ⟨q, kind⟩)
+  case Falcon h => exact absurd kind (other h)
   all_goals obtain ⟨_, _, run⟩ := bound run; cases same run
 
 end DispatchProof.OnSpec

@@ -453,11 +453,34 @@ structure CopyFor (x : scalar.TransitionState) (node : image.NodeDescriptor) (a 
   answers : ReplyTo packet reply
   number : NextNumber x node reply.id
 
+/-- A labelled Falcon reply may use the label held by the receiver. A
+    successful lookup of the PLB row is required even for a delayed ACK. -/
+def LabelledReply (x : scalar.TransitionState) (node : image.NodeDescriptor) (a : event.PayloadId)
+    (packet reply : image.PacketDescriptor) (value : U32) : Prop :=
+  x.packet a = ok (.Ok packet) ∧ FalconCopy x node a packet reply value ∧ x.has_label reply.flow = ok true
+
+def ReplyChoice (x : scalar.TransitionState) (node : image.NodeDescriptor) (a : event.PayloadId)
+    (packet reply : image.PacketDescriptor) (value : U32) : Prop :=
+  CopyFor x node a packet reply value ∨ LabelledReply x node a packet reply value
+
+theorem LabelledReply.needs_plb {node : image.NodeDescriptor} {a packet reply value}
+    (got : LabelledReply x node a packet reply value) (net : x.image = im) (has : im.spray = some plan) :
+    ∃ f ∈ plan.flows.val, f.plb ≠ none := by
+  have read := got.2.2
+  simp only [scalar.TransitionState.has_label, net, has, lift, bind_ok, HostArm.flow_read] at read
+  split at read
+  · cases Completion.same read
+  · rename_i row at'
+    refine ⟨row, List.mem_of_getElem? at', ?_⟩
+    intro plain
+    rw [plain] at read
+    cases Completion.same read
+
 /-- **What the event of the call permits.** The host `node` has the state `z`, and `a` is the packet of its event. The reply to a data packet gets the
     choice of this packet (`CopyFor`). If the packet tells of congestion (`Congested`), its flow hears of it on the path of the choice of this packet. If the
     packet is a reply to a Swift sender, its acknowledgment event goes to the PLB step of its flow. -/
 def Permits (z : scalar.TransitionState) (node : image.NodeDescriptor) (a : event.PayloadId) : Asks where
-  copy reply value := ∃ packet, CopyFor z node a packet reply value
+  copy reply value := ∃ packet, ReplyChoice z node a packet reply value
   note flow value := ∃ packet, z.packet a = ok (.Ok packet) ∧ Congested z node packet ∧ choiceNow z packet.id = some value ∧ flow = packet.flow
   label := (Echo z node a).label
   drop := True

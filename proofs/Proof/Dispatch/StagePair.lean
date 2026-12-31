@@ -246,6 +246,23 @@ theorem AllBegin.arms {net : image.SimulationImage} {node : event.NodeId} {now :
         rfl
     · exact ih entry mem
 
+/-- Only the endpoint tables of a sender can affect its deadlines on the two sides
+    of the feedback. The stages change neither table. -/
+def HostExchange (image : SimulationImage HostRoles) (host flow now : Nat)
+    (was after : Option RustTime.image.SwiftHostReceivers) (old next gone : Option ArmedTimer)
+    (sent : List Event) : Prop :=
+  ∀ {id slot : Nat} {s t : RoleState HostRoles .host}, id = host →
+    s.privateState.rest.state.swift_receivers = was →
+    t.privateState.rest.state.swift_receivers = after →
+    Exchange image ⟨id, .host, slot⟩ s t flow now old next gone sent
+
+theorem HostExchange.ordinary {image : SimulationImage HostRoles} {host flow now : Nat}
+    {was after : Option RustTime.image.SwiftHostReceivers} {old next gone : Option ArmedTimer} {sent : List Event}
+    (other : OrdinaryTimer image flow) (swap : Swap host now old next gone sent) :
+    HostExchange image host flow now was after old next gone sent := by
+  rintro id slot s t rfl _ _
+  exact .ordinary other swap
+
 /-- **The effect of feedback on the timers of its host, with the starts** `ms` after the plan `first`. The feedback
     does `own` to the timer of its flow. A sender that starts has another flow, and it starts only if the
     feedback leaves its own flow without a timer (`done`). -/
@@ -268,7 +285,8 @@ theorem feedback_starts {image : SimulationImage (family (Role Kept))} {replies 
     (sole : ((armedIn first.rest.state.roce_selective c.senders.val).map (·.1)).Nodup)
     (apart : ∀ entry ∈ ms.flatMap Begun.armed, entry.1 ≠ flow)
     (others : besides flow (armedIn first.rest.state.roce_selective first.rest.state.generators.val) = besides flow (armedAt R))
-    (own : ∀ seq, Swap a.target.val a.key.time_ns.val ((armedAt R).lookup flow)
+    (own : ∀ seq, HostExchange image a.target.val flow a.key.time_ns.val
+      R.privateState.rest.state.swift_receivers first.rest.state.swift_receivers ((armedAt R).lookup flow)
       ((armedIn first.rest.state.roce_selective first.rest.state.generators.val).lookup flow) timer
       ((emits a seq first.ops).filter fun child => child.kind == .retransmissionTimeout))
     (done : ms ≠ [] → (armedIn first.rest.state.roce_selective first.rest.state.generators.val).lookup flow = none)
@@ -283,9 +301,9 @@ theorem feedback_starts {image : SimulationImage (family (Role Kept))} {replies 
   obtain rfl := call.result
   obtain ⟨tells, each⟩ := begins.alarms (flow := fun p => (image.packetIdentity p).flow) fun q inside => (news.data q inside).2
   rw [← recovery.armed c.senders.val] at timers sole
-  refine starting_effect armed (a := a) (seq := seq.val) (ops1 := first.ops) (ops2 := ms.flatMap Begun.ops) rfl owner rfl
+  refine starting_effect armed (a := a) (seq := seq.val) (ops1 := first.ops) (ops2 := ms.flatMap Begun.ops) (fun _ => rfl) rfl owner rfl
     (by change kind a.kind = _; rw [came]; rfl) feedback others timers sole apart rfl tells
-    (fun o inside alarm => ?_) (by change Swap id _ _ _ _ _; rw [show id = a.target.val from owner]; exact own seq.val)
+    (fun o inside alarm => ?_) (own seq.val owner rfl rfl)
     fun some' => done fun none' => some' (by rw [none']; rfl)
   · obtain ⟨target, later, q, new, is⟩ := each o inside alarm
     obtain ⟨wired, start, timed⟩ := news.new q new

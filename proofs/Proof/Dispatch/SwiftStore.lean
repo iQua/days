@@ -18,10 +18,25 @@ def scaleOf (q : image.SwiftGenerator) : Result swift.SwiftScaleTable := do
 
 /-- **What a store answers about the Swift pairs of these hosts.** -/
 structure Lists (hosts : List image.HostState) (store : scalar.HostStore) : Prop where
-  /-- The delay table of a pair is computed from the configuration of the pair. -/
-  scales : ∀ {slot p : Usize} {h : image.HostState} {g : image.FlowGeneratorState} {q : image.SwiftGenerator}
+  /-- The same extracted construction supplies Swift and Falcon senders. -/
+  table : ∀ {slot p : Usize} {h : image.HostState} {g : image.FlowGeneratorState}
     {t : swift.SwiftScaleTable}, hosts[slot.val]? = some h → h.generators.val[p.val]? = some g →
-      g.kind = .Swift q → scalar.HostStore.swift_table store slot p = ok (some t) → scaleOf q = ok t
+      scalar.HostStore.swift_table store slot p = ok (some t) → scalar.swift.sender_table h g = ok (some t)
+
+private theorem swift_scale {s : image.HostState} {g : image.FlowGeneratorState}
+    {q : image.SwiftGenerator} {t : swift.SwiftScaleTable} (kind : g.kind = .Swift q)
+    (run : scalar.swift.sender_table s g = ok (some t)) : scaleOf q = ok t := by
+  simp only [scalar.swift.sender_table, scalar.swift.control, kind, bind_ok] at run
+  obtain ⟨most, one, run⟩ := bound run
+  obtain ⟨built, two, run⟩ := bound run
+  cases Option.some.inj (same run)
+  simp only [scaleOf, one, bind_ok, two]
+
+theorem Lists.scales {hosts : List image.HostState} {store : scalar.HostStore} (lists : Lists hosts store)
+    {slot p : Usize} {h : image.HostState} {g : image.FlowGeneratorState} {q : image.SwiftGenerator}
+    {t : swift.SwiftScaleTable} (host : hosts[slot.val]? = some h) (at' : h.generators.val[p.val]? = some g)
+    (kind : g.kind = .Swift q) (read : scalar.HostStore.swift_table store slot p = ok (some t)) :
+    scaleOf q = ok t := swift_scale kind (lists.table host at' read)
 
 private theorem same_answers {a b : scalar.HostStore} (form : tabled a = tabled b) (slot p : Usize) :
     scalar.HostStore.swift_table a slot p = scalar.HostStore.swift_table b slot p := by
@@ -37,18 +52,22 @@ private theorem same_answers {a b : scalar.HostStore} (form : tabled a = tabled 
 /-- **No call writes the tables**, so the answers stay. -/
 theorem Lists.same {hosts : List image.HostState} {a b : scalar.HostStore} (lists : Lists hosts a) (form : tabled b = tabled a) :
     Lists hosts b where
-  scales host at' kind read := lists.scales host at' kind (same_answers form _ _ ▸ read)
+  table host at' read := lists.table host at' (same_answers form _ _ ▸ read)
 
-/-- The answers depend on the senders of the hosts alone. -/
+/-- The answers depend on the generators and the Falcon senders of the hosts. -/
 theorem Lists.copied {hosts copies : List image.HostState} {store : scalar.HostStore} (lists : Lists copies store)
-    (senders : hosts.map (·.generators) = copies.map (·.generators)) : Lists hosts store := by
+    (senders : hosts.map (·.generators) = copies.map (·.generators))
+    (ends : hosts.map (·.swift_receivers) = copies.map (·.swift_receivers)) : Lists hosts store := by
   have here {slot : Nat} {h : image.HostState} (at' : hosts[slot]? = some h) : ∃ c, copies[slot]? = some c ∧ c.generators = h.generators := by
     have eq := congrArg (·[slot]?) senders
     simp only [List.getElem?_map, at', Option.map_some] at eq
     exact Option.map_eq_some_iff.mp eq.symm
-  refine ⟨fun {slot p h g q t} host at' kind read => ?_⟩
+  refine ⟨fun {slot p h g t} host at' read => ?_⟩
   obtain ⟨c, there, eq⟩ := here host
-  exact lists.scales there (eq ▸ at') kind read
+  have same := congrArg (·[slot.val]?) ends
+  simp only [List.getElem?_map, host, there, Option.map_some, Option.some.injEq] at same
+  simpa only [scalar.swift.sender_table, scalar.swift.control, image.HostState.falcon, same]
+    using lists.table there (eq ▸ at') read
 
 /-! ## The tables at the start -/
 
@@ -70,63 +89,56 @@ private theorem pushed {T : Type} {v w : alloc.vec.Vec T} {a : T} (run : alloc.v
   · cases same run; simp
   · simp at run
 
-private theorem scales_loop {l : alloc.vec.Vec image.FlowGeneratorState} :
+private theorem scales_loop {s : image.HostState} :
     ∀ (n : Nat) {i : Usize} {a b : alloc.vec.Vec (Option swift.SwiftScaleTable)},
-    l.val.length - i.val = n → a.val.length = i.val →
-    (∀ (p : Nat) g q t, l.val[p]? = some g → g.kind = .Swift q → a.val[p]? = some (some t) → scaleOf q = ok t) →
-    scalar.swift.build_host_swift_tables_loop l a i = ok b →
-    ∀ (p : Nat) g q t, l.val[p]? = some g → g.kind = .Swift q → b.val[p]? = some (some t) → scaleOf q = ok t := by
+    s.generators.val.length - i.val = n → a.val.length = i.val →
+    (∀ (p : Nat) g t, s.generators.val[p]? = some g → a.val[p]? = some (some t) →
+      scalar.swift.sender_table s g = ok (some t)) →
+    scalar.swift.build_host_swift_tables_loop s.egress_link s.queue s.in_service s.tx_ready_pending s.generators
+      s.stages s.tcp_receivers s.roce_receivers s.roce_selective s.swift_receivers s.pfc s.next_origin_seq
+      s.next_payload_seq s.sourced_packets s.departed_packets s.received_packets a i = ok b →
+    ∀ (p : Nat) g t, s.generators.val[p]? = some g → b.val[p]? = some (some t) →
+      scalar.swift.sender_table s g = ok (some t) := by
   intro n
   induction n using Nat.strongRecOn with
   | _ n ih =>
     intro i a b left size done run
     rw [scalar.swift.build_host_swift_tables_loop] at run
-    by_cases more : i < alloc.vec.Vec.len l
-    · have inside : i.val < l.val.length := by simpa using more
+    by_cases more : i < alloc.vec.Vec.len s.generators
+    · have inside : i.val < s.generators.val.length := by simpa using more
       simp only [more, ite_true] at run
       obtain ⟨g, get, run⟩ := bound run
-      have here := vec_at get
-      -- One entry more, and the rest of the loop.
-      have grow : ∀ {o : Option swift.SwiftScaleTable} {a' : alloc.vec.Vec (Option swift.SwiftScaleTable)} {j : Usize},
-          alloc.vec.Vec.push a o = ok a' → i + 1#usize = ok j →
-          scalar.swift.build_host_swift_tables_loop l a' j = ok b →
-          (∀ q t, g.kind = .Swift q → o = some t → scaleOf q = ok t) →
-          ∀ (p : Nat) g q t, l.val[p]? = some g → g.kind = .Swift q → b.val[p]? = some (some t) → scaleOf q = ok t := by
-        intro o a' j push step run right
-        have at' := next step
-        have grown := pushed push
-        refine ih _ (by omega) rfl (by rw [grown]; simp; omega) (fun p g' q t there kind entry => ?_) run
-        rw [grown, List.getElem?_append] at entry
-        split at entry
-        · exact done p g' q t there kind entry
-        · obtain rfl : p = i.val := by
-            have := (List.getElem?_eq_some_iff.mp entry).1; simp at this; omega
-          obtain rfl := Option.some.inj (here.symm.trans there)
-          exact right q t kind (by simpa [size] using entry)
-      cases kind : g.kind <;> rw [kind] at run
-      case Swift q =>
-        obtain ⟨most, one, run⟩ := bound run
-        obtain ⟨table, two, run⟩ := bound run
-        obtain ⟨a', push, run⟩ := bound run
-        obtain ⟨j, step, run⟩ := bound run
-        refine grow push step run fun q' t kind' is => ?_
-        obtain rfl := image.FlowGeneratorKind.Swift.inj (kind.symm.trans kind')
-        obtain rfl := Option.some.inj is
-        simp only [scaleOf, one, bind_ok, two]
-      all_goals
-        obtain ⟨a', push, run⟩ := bound run
-        obtain ⟨j, step, run⟩ := bound run
-        exact grow push step run fun _ _ kind' => absurd (kind.symm.trans kind') (by simp)
+      obtain ⟨o, table, run⟩ := bound run
+      obtain ⟨a', push, run⟩ := bound run
+      obtain ⟨j, step, run⟩ := bound run
+      have at' := next step
+      have grown := pushed push
+      refine ih _ (by omega) rfl (by rw [grown]; simp; omega) (fun p g' t there entry => ?_) run
+      rw [grown, List.getElem?_append] at entry
+      split at entry
+      · exact done p g' t there entry
+      · obtain rfl : p = i.val := by
+          have := (List.getElem?_eq_some_iff.mp entry).1; simp at this; omega
+        obtain rfl := Option.some.inj ((vec_at get).symm.trans there)
+        obtain rfl : o = some t := by simpa [size] using entry
+        exact table
     · simp only [more, ite_false] at run
       cases same run; exact done
+
+theorem table_built {s : image.HostState} {v : alloc.vec.Vec (Option swift.SwiftScaleTable)}
+    (run : scalar.swift.build_host_swift_tables s = ok v) {p : Nat} {g : image.FlowGeneratorState}
+    {t : swift.SwiftScaleTable} (at' : s.generators.val[p]? = some g) (entry : v.val[p]? = some (some t)) :
+    scalar.swift.sender_table s g = ok (some t) := by
+  unfold scalar.swift.build_host_swift_tables at run
+  exact scales_loop (s := s) _ rfl (by simp [alloc.vec.Vec.with_capacity])
+    (by simp [alloc.vec.Vec.with_capacity]) run p g t at' entry
 
 /-- **The delay table of each Swift pair of a host.** -/
 theorem scales_built {s : image.HostState} {v : alloc.vec.Vec (Option swift.SwiftScaleTable)}
     (run : scalar.swift.build_host_swift_tables s = ok v) {p : Nat} {g : image.FlowGeneratorState}
     {q : image.SwiftGenerator} {t : swift.SwiftScaleTable} (at' : s.generators.val[p]? = some g) (kind : g.kind = .Swift q)
     (entry : v.val[p]? = some (some t)) : scaleOf q = ok t := by
-  unfold scalar.swift.build_host_swift_tables at run
-  exact scales_loop _ rfl (by simp [alloc.vec.Vec.with_capacity]) (by simp [alloc.vec.Vec.with_capacity]) run p g q t at' kind entry
+  exact swift_scale kind (table_built run at' entry)
 
 /-- The store holds the tables that these hosts give. -/
 def Tabling (states : List image.HostState) (tables : List (alloc.vec.Vec (Option swift.SwiftScaleTable))) : Prop :=
@@ -167,13 +179,13 @@ theorem built_lists {states : alloc.vec.Vec image.HostState} {joins : Slice even
   unfold scalar.HostStore.tables at run
   obtain ⟨⟨_, swift⟩, _, run⟩ := bound run
   cases swift with
-  | false => cases same run; exact ⟨fun _ _ _ read => by cases same read⟩
+  | false => cases same run; exact ⟨fun _ _ read => by cases same read⟩
   | true =>
   obtain ⟨tables, build, run⟩ := bound run
   cases same run
   have built := tables_loop _ rfl (by simp [alloc.vec.Vec.with_capacity])
     (fun _ _ _ _ none' => by simp [alloc.vec.Vec.with_capacity] at none') build
-  refine ⟨fun {slot p h g q t'} host at' kind read => ?_⟩
+  refine ⟨fun {slot p h g t'} host at' read => ?_⟩
   simp only [scalar.HostStore.swift_table] at read
   split at read
   · obtain ⟨v, get, read⟩ := bound read
@@ -187,7 +199,7 @@ theorem built_lists {states : alloc.vec.Vec image.HostState} {joins : Slice even
       | none => cases same read
       | some table =>
         cases same read
-        exact scales_built (built _ _ v host (vec_at get)) at' kind look
+        exact table_built (built _ _ v host (vec_at get)) at' look
   · cases same read
 
 end DispatchProof.HostArm

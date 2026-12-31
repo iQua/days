@@ -74,15 +74,17 @@ theorem Serial.nonempty {m : Mark} {HPCC S F T : Bool} {horizon : Nat} {g g' : S
     behind `globalHorizon`, and they meet the premises of `Whole.round`. -/
 theorem Shipped.course (E : Shipped r t SWIFT)
     {last : Queue HeapT M} {final x : State} {before : MachineState Rows} {log : List (Visit HeapT M State)} (P : Point r last final x before log)
+    (prior : Prior r (ranBodies SWIFT r) before)
     {horizon : Nat} (within : ∀ t ∈ r.d.cut, horizon ≤ t) (bound : horizon ≤ globalHorizon r.image before) :
     ∃ done rest steps x' after, log = done ++ rest ∧ Serial r.c.marks r.HPCC r.SPRAY SWIFT r.TRIM horizon x before.pending steps x' after.pending ∧
-      Course r.c.marks SWIFT (Left r) (Stands r SWIFT) horizon steps x' after.pending ∧ Point r last final x' after rest := by
+      Course r.c.marks SWIFT (Left r) (Stands r SWIFT) horizon steps x' after.pending ∧
+      Point r last final x' after rest ∧ Prior r (ranBodies SWIFT r) after := by
   have stops : horizon ≤ r.image.stopTimeNs + 1 := bound.trans (by
     simp only [globalHorizon, stopExclusive]; split
     · exact Nat.le_refl _
     · exact Nat.min_le_left _ _)
-  obtain ⟨done, rest, steps, x', after, split, run, taken, P'⟩ := E.steps within stops P
-  refine ⟨done, rest, steps, x', after, split, run, ?_, P'⟩
+  obtain ⟨done, rest, steps, x', after, split, run, taken, P', prior'⟩ := E.steps within stops P prior
+  refine ⟨done, rest, steps, x', after, split, run, ?_, P', prior'⟩
   obtain ⟨⟨_, _, _, _, _, start⟩, _⟩ := P
   refine { settled := fun s mem => ?_, passes := fun s mem n member owner => ?_, later := fun s mem c inside => ?_, final := ?_ }
   · obtain ⟨m, _, _, T⟩ := taken s mem

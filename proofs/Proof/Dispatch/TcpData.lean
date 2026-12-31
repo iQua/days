@@ -397,6 +397,7 @@ theorem sack_received {x w : Rust} {node : image.NodeDescriptor} {packet : image
 theorem sack_attached {x y : Rust} {node : image.NodeDescriptor} {ack reply : image.PacketDescriptor} {found : sack.SackBlocks}
     {s : image.HostState} (whole : x.local_node = none) (hostly : node.kind = .Host)
     (host : (states x.hosts)[node.state_slot.val]? = some s)
+    (nonzero : ∀ h, ack.kind = .TcpAck h → h.acknowledged_bytes ≠ 0#u64)
     (run : scalar.sack.TransitionState.attach_sack x node ack found = ok (.Ok (), y, reply)) :
     ∃ blocks receivers hs, y = { x with hosts := hs } ∧ layout hs = layout x.hosts ∧
       states hs = (states x.hosts).set node.state_slot.val { s with tcp_receivers := receivers } ∧ Attached ack (some found) reply blocks ∧
@@ -417,7 +418,8 @@ theorem sack_attached {x y : Rust} {node : image.NodeDescriptor} {ack reply : im
     obtain ⟨size, sum, run⟩ := bound run
     obtain ⟨⟨r0, z⟩, put, run⟩ := bound run
     cases same run
-    unfold scalar.sack.TransitionState.put_sack at put
+    simp only [scalar.sack.TransitionState.put_sack, image.SackReply.is_bitmap, nonzero header kind,
+      decide_false, bind_ok] at put
     obtain ⟨⟨r1, back⟩, lend, put⟩ := bound put
     cases r1 with
     | Err _ => cases same put
@@ -441,6 +443,7 @@ theorem sack_attached {x y : Rust} {node : image.NodeDescriptor} {ack reply : im
     have E := entered read
     have at' : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
     obtain rfl := Option.some.inj ((at' ▸ E.state).symm.trans host)
+    simp only [Bool.false_eq_true, ite_false] at lend
     obtain ⟨⟨o2, back2⟩, loan, lend⟩ := bound lend
     cases table : s2.tcp_receivers with
     | Plain rows =>
@@ -538,7 +541,8 @@ theorem Receives.hears (net : image.SimulationImage)
     obtain ⟨fits, at'⟩ := List.getElem?_eq_some_iff.mp does.receiver
     rw [List.map_set, flow, size, ← at', ← List.map_set, List.set_getElem_self]
   unfold Receivers.fixed
-  rw [kept, heard.1, heard.2]
+  have falcon : (receiversOf s').falcon = (receiversOf s).falcon := by unfold receiversOf; rw [swift]
+  rw [kept, heard.1, heard.2, falcon]
 
 end
 
@@ -593,6 +597,10 @@ theorem tcp_received {SPRAY DCTCP SACK : Bool} {x y : Rust} {node : image.NodeDe
     {packet : image.PacketDescriptor} {header : image.TcpDataHeader} {blank children : Children}
     (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (hostly : node.kind = .Host)
     (row : ∀ s, (states x.hosts)[node.state_slot.val]? = some s → sacked s.tcp_receivers packet.flow false = SACK)
+    (nonzero : SACK = true → ∀ {s : image.HostState} {i : stage_index.HostStageSlot} {position : Usize} {r},
+      (states x.hosts)[node.state_slot.val]? = some s → (indices x.hosts)[node.state_slot.val]? = some i →
+      stage_index.HostStageIndex.first_receiver i.index packet.flow = ok (some position, i.index) →
+      (tcpRows s.tcp_receivers).val[position.val]? = some r → packet.size_bytes ≠ 0#u64)
     (run : scalar.host.TransitionState.tcp_data_with SPRAY DCTCP SACK x node a packet header blank = ok (.Ok (), y, children)) :
     ∃ w x1 mid s s' i stages index causes position r r' advance id count total cursor echoed table receivers found reply blocks,
       Receives SPRAY DCTCP x w x1 y node a packet header blank mid children s s' i stages index causes position r r' advance id count total cursor
@@ -744,7 +752,8 @@ theorem tcp_received {SPRAY DCTCP SACK : Bool} {x y : Rust} {node : image.NodeDe
       next_payload_seq := cursor, sourced_packets := total, received_packets := count } { i with index := index2 }
     rw [show states ({ x with hosts := hs } : Rust).hosts = _ from wrote, List.set_set] at stored
     obtain ⟨sent, receivers, hs3, rfl, lay3, wrote3, answers, attaches, stripped⟩ := sack_attached (by exact whole) hostly
-      (by change (states (entry _))[node.state_slot.val]? = _; rw [stored, List.getElem?_set_self inside]) attach
+      (by change (states (entry _))[node.state_slot.val]? = _; rw [stored, List.getElem?_set_self inside])
+      (fun h ack => by cases ack; exact nonzero rfl host slot first item) attach
     simp only [bind_ok, uncurry] at run
     obtain ⟨⟨r6, x1⟩, ends, run⟩ := bound run
     cases r6 with

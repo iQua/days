@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use crate::roce_selective::HostSelectiveRoceState;
 use crate::scalar::card::Need;
 use crate::{
-    CollectiveStage, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorStatus, HostPfcState,
-    ScheduledEmission,
+    CollectiveStage, FalconHost, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorStatus,
+    HostPfcState, ScheduledEmission,
 };
 
 #[cfg(test)]
@@ -65,7 +65,10 @@ pub(crate) fn frames(
 pub(crate) fn takes_part(kind: &FlowGeneratorKind) -> bool {
     matches!(
         kind,
-        FlowGeneratorKind::Roce(_) | FlowGeneratorKind::Hpcc(_) | FlowGeneratorKind::Swift(_)
+        FlowGeneratorKind::Roce(_)
+            | FlowGeneratorKind::Hpcc(_)
+            | FlowGeneratorKind::Swift(_)
+            | FlowGeneratorKind::Falcon(_)
     )
 }
 
@@ -82,9 +85,11 @@ pub(crate) fn has_sender(generators: &[FlowGeneratorState]) -> bool {
 }
 
 /// What a sender could do if it were its turn, or `None` for another generator.
+#[allow(clippy::manual_map)]
 fn need(
     generator: &FlowGeneratorState,
     records: &Option<Box<HostSelectiveRoceState>>,
+    ends: Option<&FalconHost>,
 ) -> Option<(Need, bool)> {
     match &generator.kind {
         FlowGeneratorKind::Roce(sender) => {
@@ -110,6 +115,13 @@ fn need(
             Some((crate::scalar::hpcc::need(sender), sender.pacer_armed))
         }
         FlowGeneratorKind::Swift(sender) => Some((crate::swift::need(sender), sender.pacer_armed)),
+        FlowGeneratorKind::Falcon(handle) => match ends {
+            Some(host) => match host.senders.get(&generator.flow) {
+                Some(sender) => Some((crate::falcon::need(sender), handle.pacer_armed)),
+                None => None,
+            },
+            None => None,
+        },
         _ => None,
     }
 }
@@ -120,6 +132,7 @@ fn waits_in(
     generator: &FlowGeneratorState,
     stage: Option<&CollectiveStage>,
     records: &Option<Box<HostSelectiveRoceState>>,
+    ends: Option<&FalconHost>,
     priority: &impl Fn(FlowId) -> Option<u8>,
 ) -> Option<u8> {
     // A stage that is not released has not started.
@@ -131,7 +144,7 @@ fn waits_in(
     if generator.next_emission.status == GeneratorStatus::Stopped {
         return None;
     }
-    match need(generator, records) {
+    match need(generator, records, ends) {
         Some((Need::Send, false)) => priority(generator.flow),
         _ => None,
     }
@@ -142,6 +155,7 @@ pub(super) fn waiting(
     generators: &[FlowGeneratorState],
     stages: &[Option<CollectiveStage>],
     records: &Option<Box<HostSelectiveRoceState>>,
+    ends: Option<&FalconHost>,
     priority: impl Fn(FlowId) -> Option<u8>,
 ) -> [BTreeSet<usize>; 8] {
     let mut sets = [
@@ -162,7 +176,7 @@ pub(super) fn waiting(
         } else {
             None
         };
-        if let Some(class) = waits_in(&generators[place], stage, records, &priority) {
+        if let Some(class) = waits_in(&generators[place], stage, records, ends, &priority) {
             sets[usize::from(class)].insert(place);
         }
         place += 1;

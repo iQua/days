@@ -188,7 +188,7 @@ theorem constant_departed {x y : Rust} {node : image.NodeDescriptor} {parent : e
       Departs look parent packet (arriving node.id next) (view h g x.packets).port port
         before out ∧
       Stored h h' position { generator := g', next_payload_seq := seq, sourced_packets := sourced
-                             pfc := h.pfc, selective := h.roce_selective, port := port } ∧
+                             pfc := h.pfc, selective := h.roce_selective, swift_receivers := h.swift_receivers, port := port } ∧
       Rehosted x y t node.state_slot.val h' := by
   unfold scalar.host.TransitionState.constant_departure at run
   obtain ⟨r0, convert, run⟩ := bound run
@@ -226,7 +226,7 @@ theorem constant_departed {x y : Rust} {node : image.NodeDescriptor} {parent : e
   cases same run
   obtain ⟨h', stored, moved⟩ := put
     { generator := g', next_payload_seq := seq, sourced_packets := sourced, pfc := h.pfc
-      selective := h.roce_selective, port := port }
+      selective := h.roce_selective, swift_receivers := h.swift_receivers, port := port }
   exact ⟨h, h', g, g', count, seq, sourced, port, hostAt, generatorAt, node_count convert read, ticked, counted count', went,
     stored, moved⟩
 

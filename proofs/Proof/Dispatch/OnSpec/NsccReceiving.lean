@@ -28,7 +28,7 @@ variable {swift : Bool}
 private theorem takes (branch : handler arm = (NodeKind.host, EventProof.kind a.kind))
     (call : Start.ranBodies swift run arm arm (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res)
     (remote : a.kind = .RemoteArrival) (brought : Brings run.values.content a packet)
-    (plain : dated packet.kind = false) {k : HostArm.Kind} (right : ∀ hpcc, k.takes hpcc packet input.privateState.rest.state) :
+    (plain : dated packet.kind = false) (otherKind : falconPacket packet.kind = false) {k : HostArm.Kind} (right : ∀ hpcc, k.takes hpcc packet input.privateState.rest.state) :
     ∃ hpcc plan timer, k.replies hpcc run.values.content run.values.carried .host input a plan timer ∧
       Follows input a mark seq.val plan res timer := by
   have is : arm = .HostRemoteArrival := by
@@ -46,7 +46,7 @@ private theorem takes (branch : handler arm = (NodeKind.host, EventProof.kind a.
       obtain ⟨other, came, does⟩ := answer.does
       obtain rfl := brought.once came
       refine ⟨false, plan, timer, ?_, answered_follows answer⟩
-      cases eq : packet.kind <;> rw [eq] at does plain <;> first | exact does | cases plain
+      cases eq : packet.kind <;> rw [eq] at does plain otherKind <;> first | exact does | (cases plain; done) | cases otherKind
   obtain ⟨hpcc, plan, timer, ⟨got, does⟩, follows⟩ := serves
   obtain ⟨_, came, pick⟩ := Kind.brings does
   obtain rfl := brought.once came
@@ -70,12 +70,12 @@ theorem AtCall.receiving (c : AtCall run p m u h id slot a mark input res)
     ReceiverSteps run p h a mark seq input res where
   data := by
     intro d hdr table i r remote came own kind has picked
-    obtain ⟨_, _, _, does, fired⟩ := takes (k := .selectiveData) branch call remote came (by rw [kind]; rfl)
+    obtain ⟨_, _, _, does, fired⟩ := takes (k := .selectiveData) branch call remote came (by rw [kind]; rfl) (by rw [kind]; rfl)
       (fun _ => ⟨⟨_, kind⟩, table, i, r, has, picked⟩)
     exact c.delivered remote came own kind has picked does fired
   trimmed := by
     intro d hdr remote came own kind
-    obtain ⟨_, _, _, does, fired⟩ := takes (k := .header) branch call remote came (by rw [kind]; rfl) (fun _ => ⟨_, kind⟩)
+    obtain ⟨_, _, _, does, fired⟩ := takes (k := .header) branch call remote came (by rw [kind]; rfl) (by rw [kind]; rfl) (fun _ => ⟨_, kind⟩)
     have names := c.arrived remote came own
     rw [kind] at names
     refine ⟨names, trimmed_segment c.now does fired, ?_⟩

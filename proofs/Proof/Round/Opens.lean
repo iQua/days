@@ -163,7 +163,7 @@ theorem checked_of {m : Mark} {pending : List Event} (start : Starts im mode x) 
         · rw [sources e listed (.inl kind) n mem target] at switch; cases switch
         · rw [sources e listed (.inr kind) n mem target] at switch; cases switch
       · rw [H.hosts on n mem _ pinned] at switch; cases switch) need
-    intro none'
+    intro _ none'
     rw [picked_start start few] at none'
     refine path ?_
     unfold imagePath

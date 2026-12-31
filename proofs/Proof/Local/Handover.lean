@@ -1,9 +1,9 @@
 import Proof.Local.Ahead
 import Proof.Dispatch.SackHostSend
 
-/-! # The SACK blocks of a reply move to the next LP last
+/-! # A reply's option row moves to the next LP last
 
-The start of a transmission of a TCP acknowledgment with SACK moves its blocks to the next LP. The serial engine does this in the
+The start of a transmission of a TCP SACK or Falcon extended ACK moves its row to the next LP. The serial engine does this in the
 call that starts the transmission, before the call takes its sequence numbers. A worker sends the blocks with the event, after the
 call. This file shows that the serial engine could also move the blocks last: the rest of the call neither reads nor writes them. So
 a serial start is a start that keeps the blocks, and then a handover of the blocks.
@@ -44,7 +44,10 @@ structure Later (h : Nat → image.HostState → image.HostState) (w : Nat → i
 
 /-- The change writes no table of blocks at a host. -/
 def HostQuiet (h : Nat → image.HostState → image.HostState) : Prop :=
-  ∀ i s, (h i s).tcp_receivers = s.tcp_receivers ∧ ∀ t, h i { s with tcp_receivers := t } = { h i s with tcp_receivers := t }
+  ∀ i s, (h i s).tcp_receivers = s.tcp_receivers ∧
+    (∀ t, h i { s with tcp_receivers := t } = { h i s with tcp_receivers := t }) ∧
+    (h i s).swift_receivers = s.swift_receivers ∧
+    ∀ t, h i { s with swift_receivers := t } = { h i s with swift_receivers := t }
 
 /-- The change writes no table of blocks at a switch. The first port of a switch has the table. -/
 def PortQuiet (w : Nat → image.SwitchState → image.SwitchState) : Prop :=
@@ -56,7 +59,7 @@ def PortQuiet (w : Nat → image.SwitchState → image.SwitchState) : Prop :=
 /-- Carries out the matches whose value is known, in `run` and in the goal. -/
 macro "opens" " at " h:ident : tactic => `(tactic| ((try dsimp only [uncurry] at $h:ident); try dsimp only [uncurry]))
 
-variable {h : Nat → image.HostState → image.HostState} {w : Nat → image.SwitchState → image.SwitchState} {ps : Packets} {os : Observed} {x y y' z : State} {n m : Node}
+variable {bit : Bool} {h : Nat → image.HostState → image.HostState} {w : Nat → image.SwitchState → image.SwitchState} {ps : Packets} {os : Observed} {x y y' z : State} {n m : Node}
 
 theorem Later.unique (a : Later h w ps os x y) (b : Later h w ps os x y') : y = y' := by
   have hosts := store_same (a.laid.trans b.laid.symm) (a.rows.trans b.rows.symm)
@@ -86,8 +89,8 @@ theorem mapped_set {α : Type} (f : Nat → α → α) (l : List α) (i : Nat) (
   · simp
 
 /-- **The table of blocks at an LP is the same before and after the change**, and a write to it goes the same way. -/
-theorem Later.live {t b} (L : Later h w ps os x y) (hq : HostQuiet h) (wq : PortQuiet w) (run : scalar.sack.TransitionState.live_sack x m = ok (.Ok t, b)) :
-    ∃ b', scalar.sack.TransitionState.live_sack y m = ok (.Ok t, b') ∧ ∀ t', Later h w ps os (b (.Ok t')) (b' (.Ok t')) := by
+theorem Later.live {t b} (L : Later h w ps os x y) (hq : HostQuiet h) (wq : PortQuiet w) (run : scalar.sack.TransitionState.live_sack x m bit = ok (.Ok t, b)) :
+    ∃ b', scalar.sack.TransitionState.live_sack y m bit = ok (.Ok t, b') ∧ ∀ t', Later h w ps os (b (.Ok t')) (b' (.Ok t')) := by
   have slots : scalar.TransitionState.local_state_slot y m = scalar.TransitionState.local_state_slot x m := by rw [L.rest]; rfl
   unfold scalar.sack.TransitionState.live_sack at run ⊢
   rw [slots]
@@ -111,17 +114,36 @@ theorem Later.live {t b} (L : Later h w ps os x y) (hq : HostQuiet h) (wq : Port
     have E' := entered lent'
     rw [lent', bind_ok]
     opens at run
-    rw [(hq _ s).1]
-    obtain ⟨⟨o, put⟩, sack, run⟩ := bound run
-    rw [sack, bind_ok]
-    cases o with
-    | none => obtain ⟨_, _, run⟩ := bound run; cases same run
-    | some table =>
-    cases same run
-    refine ⟨_, rfl, fun t' => ⟨?_, ?_, ?_, L.ports⟩⟩
-    · dsimp only; rw [L.rest]
-    · dsimp only; rw [E'.stored, E.stored, L.rows, mapped_set]; exact congrArg (List.set _ _) ((hq _ s).2 _).symm
-    · dsimp only; rw [E'.kept, E.kept]; exact L.laid
+    cases bit with
+    | true =>
+      simp only [ite_true] at run ⊢
+      obtain ⟨⟨o, put⟩, loan, run⟩ := bound run
+      cases o with
+      | none => obtain ⟨_, _, run⟩ := bound run; cases same run
+      | some table =>
+      cases same run
+      unfold image.HostState.falcon_mut at loan ⊢
+      rcases port : s.swift_receivers with _ | ⟨rows, _ | fh⟩ <;> rw [port] at loan <;> cases same loan
+      rw [(hq _ s).2.2.1, port]
+      simp only [bind_ok, uncurry]
+      refine ⟨_, rfl, fun t' => ⟨?_, ?_, ?_, L.ports⟩⟩
+      · dsimp only; rw [L.rest]
+      · dsimp only; rw [E'.stored, E.stored, L.rows, mapped_set]
+        exact congrArg (List.set _ _) ((hq _ s).2.2.2 _).symm
+      · dsimp only; rw [E'.kept, E.kept]; exact L.laid
+    | false =>
+      simp only [Bool.false_eq_true, ite_false] at run ⊢
+      rw [(hq _ s).1]
+      obtain ⟨⟨o, put⟩, sack, run⟩ := bound run
+      rw [sack, bind_ok]
+      cases o with
+      | none => obtain ⟨_, _, run⟩ := bound run; cases same run
+      | some table =>
+      cases same run
+      refine ⟨_, rfl, fun t' => ⟨?_, ?_, ?_, L.ports⟩⟩
+      · dsimp only; rw [L.rest]
+      · dsimp only; rw [E'.stored, E.stored, L.rows, mapped_set]; exact congrArg (List.set _ _) ((hq _ s).2.1 _).symm
+      · dsimp only; rw [E'.kept, E.kept]; exact L.laid
   | Switch =>
     rw [kind] at run
     opens at run
@@ -151,8 +173,8 @@ theorem Later.live {t b} (L : Later h w ps os x y) (hq : HostQuiet h) (wq : Port
       · dsimp only; rw [write', write, L.ports, mapped_set, writes]
     | _ => obtain ⟨_, _, run⟩ := bound run; cases same run
 
-theorem Later.take {id row} (L : Later h w ps os x y) (hq : HostQuiet h) (wq : PortQuiet w) (run : scalar.sack.TransitionState.take_sack x m id = ok (.Ok row, z)) :
-    ∃ z', scalar.sack.TransitionState.take_sack y m id = ok (.Ok row, z') ∧ Later h w ps os z z' := by
+theorem Later.take {id row} (L : Later h w ps os x y) (hq : HostQuiet h) (wq : PortQuiet w) (run : scalar.sack.TransitionState.take_sack x m id bit = ok (.Ok row, z)) :
+    ∃ z', scalar.sack.TransitionState.take_sack y m id bit = ok (.Ok row, z') ∧ Later h w ps os z z' := by
   unfold scalar.sack.TransitionState.take_sack at run ⊢
   obtain ⟨⟨r, b⟩, live, run⟩ := bound run
   cases r with
@@ -173,6 +195,8 @@ theorem Later.take {id row} (L : Later h w ps os x y) (hq : HostQuiet h) (wq : P
 theorem Later.put {id row} (L : Later h w ps os x y) (hq : HostQuiet h) (wq : PortQuiet w) (run : scalar.sack.TransitionState.put_sack x m id row = ok (.Ok (), z)) :
     ∃ z', scalar.sack.TransitionState.put_sack y m id row = ok (.Ok (), z') ∧ Later h w ps os z z' := by
   unfold scalar.sack.TransitionState.put_sack at run ⊢
+  obtain ⟨_, flag, run⟩ := bound run
+  rw [flag, bind_ok]
   obtain ⟨⟨r, b⟩, live, run⟩ := bound run
   cases r with
   | Err e => cases same run
@@ -187,8 +211,8 @@ theorem Later.put {id row} (L : Later h w ps os x y) (hq : HostQuiet h) (wq : Po
   | none => cases same run; exact ⟨_, rfl, later _⟩
 
 /-- **A handover goes the same way after the change.** -/
-theorem Later.forward {target id} (L : Later h w ps os x y) (hq : HostQuiet h) (wq : PortQuiet w) (run : scalar.sack.TransitionState.forward_sack x n target id = ok (.Ok (), z)) :
-    ∃ z', scalar.sack.TransitionState.forward_sack y n target id = ok (.Ok (), z') ∧ Later h w ps os z z' := by
+theorem Later.forward {target packet} (L : Later h w ps os x y) (hq : HostQuiet h) (wq : PortQuiet w) (run : scalar.sack.TransitionState.forward_sack x n target packet = ok (.Ok (), z)) :
+    ∃ z', scalar.sack.TransitionState.forward_sack y n target packet = ok (.Ok (), z') ∧ Later h w ps os z z' := by
   have mine : y.local_node = x.local_node := by rw [L.rest]
   have nodes : ∀ {u v : State} {i}, v.image = u.image → scalar.TransitionState.node v i = scalar.TransitionState.node u i := fun e => by
     unfold scalar.TransitionState.node; rw [e]
@@ -203,6 +227,8 @@ theorem Later.forward {target id} (L : Later h w ps os x y) (hq : HostQuiet h) (
   | Err e => cases same run; exact ⟨_, rfl, L⟩
   | Ok next =>
   opens at run
+  obtain ⟨_, flag, run⟩ := bound run
+  rw [flag, bind_ok]
   obtain ⟨⟨r, x₁⟩, take, run⟩ := bound run
   cases r with
   | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
@@ -241,10 +267,28 @@ theorem Relinked.trans {a b c} (one : Relinked a b) (two : Relinked b c) : Relin
   · exact .inr ⟨p, t, rfl, rfl⟩
   · cases h; exact .inr ⟨p, t', rfl, rfl⟩
 
+/-- Handover can write the TCP table or the live reply map of a Falcon
+    endpoint. The sender, receiver and even the presence of that endpoint
+    stay the same. -/
+abbrev ReplyRows := image.TcpReceivers × Option SwitchArm.ReplyTable
+
+def reblock (s : image.HostState) (t : ReplyRows) : image.HostState :=
+  { s with tcp_receivers := t.1, swift_receivers :=
+    match t.2 with
+    | none => s.swift_receivers
+    | some table => s.swift_receivers.map fun r =>
+        { r with falcon := r.falcon.map fun e => { e with live := table } } }
+
+theorem reblock_twice (s : image.HostState) (t u : ReplyRows) :
+    reblock (reblock s t) u = reblock s (u.1, u.2.or t.2) := by
+  rcases s with ⟨⟩
+  rcases t with ⟨_, _ | a⟩ <;> rcases u with ⟨_, _ | b⟩ <;> try rfl
+  simp [reblock, Option.map_map, Function.comp_def]
+
 /-- `y` is the state `x` with other tables of blocks. -/
 structure Rowed (x y : State) : Prop where
   rest : y = { x with hosts := y.hosts, switch_states := y.switch_states }
-  rows : ∀ (j : Nat) s', (states y.hosts)[j]? = some s' → ∃ (s : image.HostState) (t : image.TcpReceivers), (states x.hosts)[j]? = some s ∧ s' = { s with tcp_receivers := t }
+  rows : ∀ (j : Nat) s', (states y.hosts)[j]? = some s' → ∃ (s : image.HostState) (t : ReplyRows), (states x.hosts)[j]? = some s ∧ s' = reblock s t
   many : (states y.hosts).length = (states x.hosts).length
   laid : layout y.hosts = layout x.hosts
   size : y.switch_states.val.length = x.switch_states.val.length
@@ -252,14 +296,14 @@ structure Rowed (x y : State) : Prop where
     s'.queues.val.length = s.queues.val.length ∧ ∀ (q : Nat) u', s'.queues.val[q]? = some u' → ∃ (u : image.SwitchQueueState) (c : Option image.SwitchLinkControl), s.queues.val[q]? = some u ∧ u' = { u with pfc := c } ∧ Relinked u.pfc c
 
 theorem Rowed.refl (x : State) : Rowed x x :=
-  ⟨rfl, fun _ s h => ⟨s, s.tcp_receivers, h, rfl⟩, rfl, rfl, rfl, fun _ s h => ⟨s, h, rfl, rfl, fun _ u h => ⟨u, u.pfc, h, rfl, .inl rfl⟩⟩⟩
+  ⟨rfl, fun _ s h => ⟨s, (s.tcp_receivers, none), h, rfl⟩, rfl, rfl, rfl, fun _ s h => ⟨s, h, rfl, rfl, fun _ u h => ⟨u, u.pfc, h, rfl, .inl rfl⟩⟩⟩
 
 theorem Rowed.trans (one : Rowed x y) (two : Rowed y z) : Rowed x z where
   rest := by rw [two.rest, one.rest]
   rows := fun j s h => by
     obtain ⟨u, t, h₁, rfl⟩ := two.rows j s h
-    obtain ⟨v, _, h₂, rfl⟩ := one.rows j u h₁
-    exact ⟨v, t, h₂, rfl⟩
+    obtain ⟨v, t', h₂, rfl⟩ := one.rows j u h₁
+    exact ⟨v, _, h₂, reblock_twice ..⟩
   many := two.many.trans one.many
   laid := two.laid.trans one.laid
   size := two.size.trans one.size
@@ -272,13 +316,24 @@ theorem Rowed.trans (one : Rowed x y) (two : Rowed y z) : Rowed x z where
     exact ⟨w, c, h₂, rfl, r'.trans r⟩
 
 /-- A host differs only in its receivers. -/
-theorem Rowed.host (R : Rowed x y) {j : Nat} {s : image.HostState} (here : (states x.hosts)[j]? = some s) : ∃ t : image.TcpReceivers, (states y.hosts)[j]? = some { s with tcp_receivers := t } := by
+theorem Rowed.host (R : Rowed x y) {j : Nat} {s : image.HostState} (here : (states x.hosts)[j]? = some s) : ∃ t : ReplyRows, (states y.hosts)[j]? = some (reblock s t) := by
   have inside := (List.getElem?_eq_some_iff.mp here).1
   obtain ⟨s', there⟩ : ∃ s', (states y.hosts)[j]? = some s' := ⟨_, List.getElem?_eq_getElem (R.many.symm ▸ inside)⟩
   obtain ⟨_, t, h, rfl⟩ := R.rows j s' there
   cases h.symm.trans here; exact ⟨t, there⟩
 
-theorem Rowed.live {t b} (run : scalar.sack.TransitionState.live_sack x m = ok (.Ok t, b)) (t') : Rowed x (b (.Ok t')) := by
+private theorem Rowed.write {slot s i back} (E : Entered x.hosts slot s i back) (t : ReplyRows) :
+    Rowed x { x with hosts := back (some (reblock s t, i)) } := by
+  refine { Rowed.refl x with rest := rfl, many := by dsimp only; rw [E.stored, List.length_set], laid := E.kept _, rows := fun j s' h => ?_ }
+  dsimp only at h
+  rw [E.stored, List.getElem?_set] at h
+  split at h
+  · subst_vars; split at h
+    · cases h; exact ⟨s, t, E.state, rfl⟩
+    · cases h
+  · exact ⟨s', (s'.tcp_receivers, none), h, rfl⟩
+
+theorem Rowed.live {t b} (run : scalar.sack.TransitionState.live_sack x m bit = ok (.Ok t, b)) (t') : Rowed x (b (.Ok t')) := by
   unfold scalar.sack.TransitionState.live_sack at run
   obtain ⟨r, slot, run⟩ := bound run
   cases r with
@@ -295,19 +350,27 @@ theorem Rowed.live {t b} (run : scalar.sack.TransitionState.live_sack x m = ok (
     obtain ⟨s, i⟩ := p
     have E := entered lent
     opens at run
-    obtain ⟨⟨o, put⟩, sack, run⟩ := bound run
-    cases o with
-    | none => obtain ⟨_, _, run⟩ := bound run; cases same run
-    | some table =>
-    cases same run
-    refine { Rowed.refl x with rest := rfl, many := by dsimp only; rw [E.stored, List.length_set], laid := E.kept _, rows := fun j s' h => ?_ }
-    dsimp only at h
-    rw [E.stored, List.getElem?_set] at h
-    split at h
-    · subst_vars; split at h
-      · cases h; exact ⟨s, _, E.state, rfl⟩
-      · cases h
-    · exact ⟨s', s'.tcp_receivers, h, rfl⟩
+    cases bit with
+    | true =>
+      simp only [ite_true] at run
+      obtain ⟨⟨o, put⟩, loan, run⟩ := bound run
+      cases o with
+      | none => obtain ⟨_, _, run⟩ := bound run; cases same run
+      | some table =>
+      cases same run
+      unfold image.HostState.falcon_mut at loan
+      rcases port : s.swift_receivers with _ | ⟨rows, _ | fh⟩ <;> rw [port] at loan <;> cases same loan
+      have H := Rowed.write E (s.tcp_receivers, some t')
+      simp only [reblock, port, Option.map_some] at H
+      exact H
+    | false =>
+      simp only [Bool.false_eq_true, ite_false] at run
+      obtain ⟨⟨o, put⟩, sack, run⟩ := bound run
+      cases o with
+      | none => obtain ⟨_, _, run⟩ := bound run; cases same run
+      | some table =>
+      cases same run
+      exact Rowed.write E (put (some { table with live := t' }), none)
   | Switch =>
     rw [kind] at run
     opens at run
@@ -342,8 +405,8 @@ theorem Rowed.live {t b} (run : scalar.sack.TransitionState.live_sack x m = ok (
       · exact ⟨s', h, rfl, rfl, fun _ u h => ⟨u, u.pfc, h, rfl, .inl rfl⟩⟩
     | _ => obtain ⟨_, _, run⟩ := bound run; cases same run
 
-theorem Rowed.forward {target id} (run : scalar.sack.TransitionState.forward_sack x n target id = ok (.Ok (), z)) : Rowed x z := by
-  have took : ∀ {x z m r}, scalar.sack.TransitionState.take_sack x m id = ok (.Ok r, z) → Rowed x z := fun run => by
+theorem Rowed.forward {target packet} (run : scalar.sack.TransitionState.forward_sack x n target packet = ok (.Ok (), z)) : Rowed x z := by
+  have took : ∀ {x z m r bit}, scalar.sack.TransitionState.take_sack x m packet.id bit = ok (.Ok r, z) → Rowed x z := fun run => by
     unfold scalar.sack.TransitionState.take_sack at run
     obtain ⟨⟨r, b⟩, live, run⟩ := bound run
     cases r with
@@ -353,8 +416,9 @@ theorem Rowed.forward {target id} (run : scalar.sack.TransitionState.forward_sac
     obtain ⟨⟨o, t'⟩, remove, run⟩ := bound run
     obtain ⟨r, some', run⟩ := bound run
     cases same run; exact .live live _
-  have put : ∀ {x z m r}, scalar.sack.TransitionState.put_sack x m id r = ok (.Ok (), z) → Rowed x z := fun run => by
+  have put : ∀ {x z m r}, scalar.sack.TransitionState.put_sack x m packet.id r = ok (.Ok (), z) → Rowed x z := fun run => by
     unfold scalar.sack.TransitionState.put_sack at run
+    obtain ⟨_, flag, run⟩ := bound run
     obtain ⟨⟨r, b⟩, live, run⟩ := bound run
     cases r with
     | Err e => cases same run
@@ -371,6 +435,7 @@ theorem Rowed.forward {target id} (run : scalar.sack.TransitionState.forward_sac
   | Err e => cases same run; exact .refl _
   | Ok next =>
   opens at run
+  obtain ⟨_, flag, run⟩ := bound run
   obtain ⟨⟨r, x₁⟩, take, run⟩ := bound run
   cases r with
   | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
@@ -407,11 +472,13 @@ theorem HandedOver.local {k} (H : HandedOver n z y) (mine : z.local_node = some 
     exact (congrArg (·.2) (same pass)).symm
   · exact pass
 
-/-- A host or a switch has a table of SACK blocks. A run has one only if one of its TCP flows uses SACK. -/
+/-- Some endpoint or port has a table for TCP blocks or Falcon bits. -/
 def Tabled (x : State) : Prop :=
-  (∃ s ∈ states x.hosts, ∃ t, s.tcp_receivers = .WithSack t) ∨ ∃ s ∈ x.switch_states.val, ∃ q ∈ s.queues.val, ∃ p, q.pfc = some (.Sack p)
+  (∃ s ∈ states x.hosts, (∃ t, s.tcp_receivers = .WithSack t) ∨
+    ∃ rows e, s.swift_receivers = some ⟨rows, some e⟩) ∨
+    ∃ s ∈ x.switch_states.val, ∃ q ∈ s.queues.val, ∃ p, q.pfc = some (.Sack p)
 
-theorem Tabled.live {t b} (run : scalar.sack.TransitionState.live_sack x m = ok (.Ok t, b)) : Tabled x ∧ ∀ t', Tabled (b (.Ok t')) := by
+theorem Tabled.live {t b} (run : scalar.sack.TransitionState.live_sack x m bit = ok (.Ok t, b)) : Tabled x ∧ ∀ t', Tabled (b (.Ok t')) := by
   unfold scalar.sack.TransitionState.live_sack at run
   obtain ⟨r, slot, run⟩ := bound run
   cases r with
@@ -428,19 +495,35 @@ theorem Tabled.live {t b} (run : scalar.sack.TransitionState.live_sack x m = ok 
     obtain ⟨s, i⟩ := p
     have E := entered lent
     opens at run
-    obtain ⟨⟨o, put⟩, sack, run⟩ := bound run
-    cases o with
-    | none => obtain ⟨_, _, run⟩ := bound run; cases same run
-    | some table =>
-    cases same run
-    unfold image.TcpReceivers.sack_mut at sack
-    cases tr : s.tcp_receivers with
-    | Plain l => rw [tr] at sack; cases same sack
-    | WithSack host =>
-      rw [tr] at sack; cases same sack
-      refine ⟨.inl ⟨s, List.mem_of_getElem? E.state, _, tr⟩, fun t' => .inl ⟨{ s with tcp_receivers := .WithSack { table with live := t' } }, ?_, _, rfl⟩⟩
+    cases bit with
+    | true =>
+      simp only [ite_true] at run
+      obtain ⟨⟨o, put⟩, loan, run⟩ := bound run
+      cases o with
+      | none => obtain ⟨_, _, run⟩ := bound run; cases same run
+      | some table =>
+      cases same run
+      unfold image.HostState.falcon_mut at loan
+      rcases port : s.swift_receivers with _ | ⟨rows, _ | fh⟩ <;> rw [port] at loan <;> cases same loan
+      refine ⟨.inl ⟨s, List.mem_of_getElem? E.state, .inr ⟨_, _, port⟩⟩, fun t' =>
+        .inl ⟨{ s with swift_receivers := some ⟨rows, some { table with live := t' }⟩ }, ?_, .inr ⟨_, _, rfl⟩⟩⟩
       dsimp only; rw [E.stored]
       exact List.mem_set (List.getElem?_eq_some_iff.mp E.state).1 _
+    | false =>
+      simp only [Bool.false_eq_true, ite_false] at run
+      obtain ⟨⟨o, put⟩, sack, run⟩ := bound run
+      cases o with
+      | none => obtain ⟨_, _, run⟩ := bound run; cases same run
+      | some table =>
+      cases same run
+      unfold image.TcpReceivers.sack_mut at sack
+      cases tr : s.tcp_receivers with
+      | Plain l => rw [tr] at sack; cases same sack
+      | WithSack host =>
+        rw [tr] at sack; cases same sack
+        refine ⟨.inl ⟨s, List.mem_of_getElem? E.state, .inl ⟨_, tr⟩⟩, fun t' => .inl ⟨{ s with tcp_receivers := .WithSack { table with live := t' } }, ?_, .inl ⟨_, rfl⟩⟩⟩
+        dsimp only; rw [E.stored]
+        exact List.mem_set (List.getElem?_eq_some_iff.mp E.state).1 _
   | Switch =>
     rw [kind] at run
     opens at run
@@ -478,6 +561,7 @@ theorem HandedOver.plain (H : HandedOver n z y) (none : ¬Tabled z) : y = z := b
   | Err e => exact (congrArg (·.2) (same pass)).symm
   | Ok next =>
   opens at pass
+  obtain ⟨_, flag, pass⟩ := bound pass
   obtain ⟨⟨r, x₁⟩, take, pass⟩ := bound pass
   cases r with
   | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at pass
@@ -504,6 +588,7 @@ theorem HandedOver.bare (H : HandedOver n z y) (none : ¬Tabled y) : y = z := by
   | Err e => exact (congrArg (·.2) (same pass)).symm
   | Ok next =>
   opens at pass
+  obtain ⟨_, flag, pass⟩ := bound pass
   obtain ⟨⟨r, x₁⟩, take, pass⟩ := bound pass
   cases r with
   | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at pass
@@ -523,6 +608,7 @@ theorem HandedOver.bare (H : HandedOver n z y) (none : ¬Tabled y) : y = z := by
   simp only [bind_ok] at pass
   cases same pass
   unfold scalar.sack.TransitionState.put_sack at place
+  obtain ⟨_, flag, place⟩ := bound place
   obtain ⟨⟨r, b⟩, live, place⟩ := bound place
   cases r with
   | Err e => cases same place
@@ -591,7 +677,7 @@ theorem HandedOver.stamp {node p now y'} (H : HandedOver n z y) (run : scalar.ho
   simp only [*, ite_true]
   have L : ∀ x : State, Later (fun _ s => s) (fun _ s => s) ps os x { x with packets := ps, observed_packets := os } := fun x =>
     ⟨rfl, (List.mapIdx_eq_iff.mpr fun i => by simp).symm, rfl, (List.mapIdx_eq_iff.mpr fun i => by simp).symm⟩
-  obtain ⟨z'', forward, L'⟩ := (L z).forward (fun _ _ => ⟨rfl, fun _ => rfl⟩) (fun _ s q b p at' is => ⟨q, b, p, at', is, rfl, fun _ => rfl⟩) pass
+  obtain ⟨z'', forward, L'⟩ := (L z).forward (fun _ _ => ⟨rfl, fun _ => rfl, rfl, fun _ => rfl⟩) (fun _ s q b p at' is => ⟨q, b, p, at', is, rfl, fun _ => rfl⟩) pass
   rw [forward, L'.unique (L y)]
   exact congrArg (fun y : State => (ok (core.result.Result.Ok (), { y with packets := ps, observed_packets := os }) : Result (core.result.Result Unit scalar.ExecutionError × State))) R.rest
 

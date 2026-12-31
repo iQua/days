@@ -162,7 +162,12 @@ theorem pins_host (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (names : �
     exact ⟨_, id ▸ uses_event listed there (UScalar.eq_of_val_eq (V.nodes _ _ there).symm) (.inl kind)⟩
   cases pins with
   | timer is j named at' =>
-    obtain ⟨m, _, there, host, _⟩ := names _ _ named
+    have h : ∃ m, im.nodes.val[j.val]? = some m ∧ m.kind = .Host := by
+      rcases names _ _ named with ⟨m, _, there, host, _⟩ | ⟨_, _, _, _, eq, called⟩
+      · exact ⟨m, there, host⟩
+      · obtain ⟨m, there, host, _⟩ := ack_read.mp called
+        exact ⟨m, eq ▸ there, host⟩
+    obtain ⟨m, there, host⟩ := h
     rw [at', here] at there
     exact Option.some.inj there ▸ host
   | rest no rests served =>
@@ -294,8 +299,8 @@ theorem handed_of (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) {left : Na
     obtain ⟨i, at'⟩ := List.getElem?_of_mem mv
     obtain ⟨f, source, label, place, _⟩ := Senders.placed_at V.sends mn host slot at'
     refine (pin' _).mpr ⟨_, token here S md ?_ (List.mem_of_getElem? place) (label.trans flow.symm) ?_, rfl⟩
-    · unfold isTimer; rcases paces with h | h | h <;> simp [h]
-    · unfold ownerOf; rcases paces with h | h | h <;> simp [h, source]
+    · unfold isTimer; rcases paces with h | h | h | h <;> simp [h]
+    · unfold ownerOf; rcases paces with h | h | h | h <;> simp [h, source]
   · obtain ⟨k, s, here, S, res, pin', _⟩ := given n mn
     obtain ⟨id, kept, rfl⟩ := (pin' _).mp pinned
     obtain ⟨d, _, _, pins⟩ := S.pins _ kept

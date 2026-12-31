@@ -16,8 +16,8 @@ open StoreProof (StoreInv)
 
 variable {n : Node} {A : Owned} {o : State × State} {g l x y : State}
 
-/-- The packet has its path choice, if it needs one. -/
-def Settled (l : State) (p : Nat) : Prop := ∀ z, packets l p = some z → sprays l.image z.descriptor = true → l.spray.isSome = true → picked l.spray p ≠ none
+/-- The two engines agree on a choice or on a lookup that falls through to the ordinary route. -/
+def Settled (s : Sprayer) (l : State) (p : Nat) : Prop := ∀ z, packets l p = some z → sprays l.image z.descriptor = true → l.spray.isSome = true → Matching s l.spray p
 
 /-- **After the commit the packet has its choice**, if its flow is sprayed. -/
 theorem commit_picks {flow : event.FlowId} {p : event.PayloadId} {now : U64} (table : ∀ r, x.spray = some r → StoreInv choiceOf r.packets)
@@ -69,15 +69,15 @@ theorem commit_picks {flow : event.FlowId} {p : event.PayloadId} {now : U64} (ta
       | (dsimp only [uncurry]; unwind)
   exact fun all run => all _ run rfl
 
-theorem settled_target_agree {S : Bool} {a b : Packet} {e} (T : Twin n A o g l) (near : Near a b) (here : packets l b.id.val ≠ none)
-    (settled : S = true → sprays l.image b = true → l.spray.isSome = true → picked l.spray b.id.val ≠ none) :
+theorem settled_target_agree {S : Bool} {a b : Packet} {e} (T : Twin n A o g l) (near : Near a b)
+    (settled : S = true → sprays l.image b = true → l.spray.isSome = true → Matching g.spray l.spray b.id.val) :
     Agree Eq (scalar.TransitionState.packet_remote_target_for_mode S g a e) (scalar.TransitionState.packet_remote_target_for_mode S l b e) := by
   obtain ⟨_, rfl, _⟩ := near
   unfold scalar.TransitionState.packet_remote_target_for_mode scalar.TransitionState.packet_remote_target_for scalar.TransitionState.next_lp
     scalar.TransitionState.flow
   cases S
   · walk
-  · have := fun (a b : Packet) same' (here : packets l b.id.val ≠ none) => settled_path_agree (a := a) (b := b) T same' fun _ => here
+  · have := fun (a b : Packet) same' => settled_path_agree (a := a) (b := b) T same'
     have picks := settled rfl
     walk
     exact picks ‹_› ‹_›

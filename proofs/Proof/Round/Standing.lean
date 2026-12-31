@@ -358,7 +358,7 @@ theorem Shipped.agree_off (E : Shipped r t SWIFT) {pin : Node → Nat → Prop} 
   obtain ⟨y, call', O'⟩ : ∃ y, Calls false r.SPRAY SWIFT r.TRIM n s.parent k y s.children ∧ Owing W s.called y := by
     have look : scalar.dispatch_target k.image.nodes.deref s.parent = ok (.Ok (n, h)) := by rw [O.image]; exact look
     cases SWIFT with
-    | true => obtain ⟨y, run', O'⟩ := dispatch_swift_rows O whole store own run; exact ⟨y, ⟨h, c, look, run', kids⟩, O'⟩
+    | true => obtain ⟨y, run', O'⟩ := dispatch_swift_rows O whole store own branch run; exact ⟨y, ⟨h, c, look, run', kids⟩, O'⟩
     | false =>
       obtain ⟨o, run⟩ := run
       obtain ⟨y, run', O'⟩ := dispatch_rows O whole store own run

@@ -55,8 +55,8 @@ def state (mode : scalar.ObservationMode) (node : Option image.NodeDescriptor) (
     mechanism_transitions := vec [], tcp_sent_segments := ⟨[]⟩, superseded_timers := vec [], stage_probe := (), pfc_service_probe := (), image := net }
 
 /-- Without a spray plan there is no path choice. -/
-theorem bare {n net a b} : LocalProof.Sprays n net none none a b :=
-  ⟨rfl, nofun, nofun, fun _ _ => rfl, fun _ => by simp [LocalProof.picked], fun _ _ => rfl⟩
+theorem bare {n net a b mode} : LocalProof.Sprays n net none none a b mode :=
+  ⟨rfl, nofun, nofun, fun _ _ => rfl, fun _ => by simp [LocalProof.picked], fun _ _ => rfl, by rintro _ ⟨_, _, _, ⟨⟩, _⟩⟩
 
 /-- Then no packet needs one. -/
 theorem needless {n A o} (no : o.1.image.spray = none) : LocalProof.Ready n A o := fun _ _ _ _ h => by simp [HostArm.sprays, no] at h

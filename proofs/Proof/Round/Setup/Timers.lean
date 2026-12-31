@@ -1,10 +1,11 @@
-import Proof.Round.Setup.Lists
+import Proof.Round.Setup.Ack
 import Proof.Accept.SenderKinds
 
 /-! # The timer packets of an accepted image
 
-A queue pair has a timer packet at the host that sends, and a receiver of Swift one at the host that receives. The validator finds the packet of each pair (`Tokened`, `Vetted`), and it finds an owner
-for each timer packet (`Noted.owned`). So each timer packet of the image has exactly one host that names it: the source of its flow, or the target for the drain timer of Swift (`named`, `home_of`). -/
+Pacing tokens are named at their source. A Swift drain timer or a
+Falcon ACK timer belongs to its receiver. The two loader scans
+agree on the unique host for every token of the image. -/
 
 namespace SetupProof
 
@@ -14,9 +15,9 @@ open DispatchProof.HostArm (kindOf)
 
 variable {HPCC SPRAY SWIFT TRIM : Bool} {im : image.SimulationImage} {last : DispatchProof.Accept.Notes} {p : Packet}
 
-/-- The LP where the timer packet `p` of flow `f` fires: the target for the drain timer of Swift, and otherwise the source. -/
+/-- The LP where the timer packet `p` of flow `f` fires: the target for receiver timers and the source for pacing. -/
 def ownerOf (p : Packet) (f : image.FlowDescriptor) : event.NodeId := match p.kind with
-  | .SwiftDrainTimer => f.target
+  | .SwiftDrainTimer | .FalconAckTimer => f.target
   | _ => f.source
 
 theorem timer_kind : isTimer p = true ↔ kindOf p.kind = .rocePacingTimer := by
@@ -81,15 +82,31 @@ theorem drain_of (vetted : OnSpec.Vetted im) {s : image.HostState} (mem : s ∈ 
   | false => simp at run
   | true => exact ⟨d, md, id, (by cases k : d.kind <;> rw [k] at kind <;> exact nomatch same kind), flow⟩
 
+/-- The target descriptor index used by the loader. -/
+theorem target_slot (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) {f : image.FlowDescriptor}
+    (mf : f ∈ im.flows.val) :
+    (UScalar.cast .Usize f.target).val = f.target.val ∧
+      ∃ n, im.nodes.val[f.target.val]? = some n ∧ n.id = f.target ∧ n.kind = .Host := by
+  obtain ⟨n, mn, eq, role⟩ := Accept.target_host a.flows.routed mf
+  obtain ⟨i, at'⟩ := List.getElem?_of_mem mn
+  have pos : f.target.val = i := by rw [← eq]; exact a.dense _ _ at'
+  refine ⟨?_, n, by rw [pos]; exact at', eq, role⟩
+  rw [UScalar.cast_val_eq, pos]
+  apply Nat.mod_eq_of_lt
+  have lt := (List.getElem?_eq_some_iff.mp at').1
+  have size := im.nodes.len.hBounds
+  simpa using lt.trans (show im.nodes.val.length < 2 ^ UScalarTy.Usize.numBits by simpa using size)
+
 /-- **Each timer packet of the image is named by a host.** -/
 theorem named (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (mem : p ∈ im.initial_packets.val) (is : isTimer p = true) : ∃ k, TokenAt im k p.id := by
-  obtain ⟨f, id, owns⟩ := a.packets.owned p mem (timer_kind.mp is)
+  obtain ⟨f, flow, owns⟩ := a.packets.timer p mem (timer_kind.mp is)
+  have mf : f ∈ im.flows.val := by simpa [slice_val] using (Wiring.flow_known flow).1
   have host : ∀ h ∈ im.host_states.val, hostTokens h p.id → ∃ k, TokenAt im k p.id := by
     intro h mh names
     obtain ⟨i, at'⟩ := List.getElem?_of_mem mh
     obtain ⟨n, mn, kind, slot⟩ := host_node a at'
     obtain ⟨k, here⟩ := List.getElem?_of_mem mn
-    exact ⟨k, n, h, here, kind, slot ▸ at', names⟩
+    exact ⟨k, .inl ⟨n, h, here, kind, slot ▸ at', names⟩⟩
   have sender : ∀ {k : image.FlowGeneratorKind}, (Accept.senderOf im f.id).map (·.1.kind) = some k → (∀ g : image.FlowGeneratorState, g.kind = k → tokenOf g = some p.id) → ∃ k, TokenAt im k p.id := by
     intro k found token
     obtain ⟨g, look, rfl⟩ := Option.map_eq_some_iff.mp found
@@ -98,6 +115,15 @@ theorem named (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (mem : p ∈ i
   unfold Accept.ownToken at owns
   unfold isTimer at is
   cases kind : p.kind <;> rw [kind] at is <;> simp only [kind] at owns <;> cases is
+  case FalconAckTimer =>
+    obtain ⟨r, found, eq⟩ := Option.any_eq_true _ _ |>.mp owns
+    obtain ⟨d, s, at', slot, read⟩ := Accept.FalconEnds.read found
+    obtain ⟨i, here⟩ := List.getElem?_of_mem mf
+    obtain ⟨index, n, there, _, host⟩ := target_slot a mf
+    have same := Option.some.inj (there.symm.trans at')
+    subst d
+    exact ⟨_, .inr ⟨scans_acks (List.mem_of_getElem? slot) read, i, f, here, rfl,
+      ack_read.mpr ⟨n, by rw [index]; exact there, host, s, slot, r, read, of_decide_eq_true eq⟩⟩⟩
   case SwiftDrainTimer =>
     obtain ⟨r, mr, eq⟩ := List.any_eq_true.mp owns
     obtain ⟨h, mh, mr⟩ := List.mem_flatMap.mp mr
@@ -116,8 +142,21 @@ theorem named (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (mem : p ∈ i
 theorem home_of (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (mem : p ∈ im.initial_packets.val) {k : Nat} (at' : TokenAt im k p.id) :
     ∃ n f, im.nodes.val[k]? = some n ∧ f ∈ im.flows.val ∧ f.id = p.flow ∧ n.id = ownerOf p f := by
   obtain ⟨_, P⟩ := a.passed
-  obtain ⟨n, h, here, host, slot, names⟩ := at'
   have same_one : ∀ d ∈ im.initial_packets.val, d.id = p.id → d = p := fun d md id => List.inj_on_of_nodup_map P.packets md mem (congrArg UScalar.val id)
+  rcases at' with ordinary | ⟨_, i, f, pos, rfl, called⟩
+  case inr =>
+    have mf := List.mem_of_getElem? pos
+    obtain ⟨n, here, _, s, slot, r, found, key⟩ := ack_read.mp called
+    obtain ⟨index, m, there, target, _⟩ := target_slot a mf
+    rw [index] at here ⊢
+    have same := Option.some.inj (here.symm.trans there)
+    subst m
+    obtain ⟨d, md, id, kind, flow⟩ := a.falcons.ack_packet a.lone (List.mem_of_getElem? slot)
+      (OnSpec.Falcon.receiver_mem found)
+    have same := same_one d md (id.trans key)
+    subst d
+    exact ⟨n, f, here, mf, flow.symm, by rw [ownerOf, kind]; exact target⟩
+  obtain ⟨n, h, here, host, slot, names⟩ := ordinary
   refine ⟨n, ?_⟩
   rcases names with ⟨g, mg, token⟩ | ⟨s, swift, r, mr, token⟩
   · obtain ⟨d, md, id, check⟩ := a.tokened h (List.mem_of_getElem? slot) g mg p.id token
@@ -130,12 +169,13 @@ theorem home_of (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (mem : p ∈
     have : ownerOf d' f = f.source := by
       unfold ownerOf
       cases kind : d'.kind <;> try rfl
-      cases sender : g.kind <;> simp only [sender] at check
-      case Roce r =>
-        obtain ⟨q, eq, good⟩ := (RoceProof.token_refines ..).mp check
-        cases eq
-        simp [RoceProof.tokenOk, RoceSpec.token, kind] at good
-      all_goals simp [validate.senders.timer_token, sender, kind] at check
+      all_goals
+        cases sender : g.kind <;> simp only [sender] at check
+        case Roce r =>
+          obtain ⟨q, eq, good⟩ := (RoceProof.token_refines ..).mp check
+          cases eq
+          simp [RoceProof.tokenOk, RoceSpec.token, kind] at good
+        all_goals simp [validate.senders.timer_token, sender, kind] at check
     rw [this, source]
   · have mr' : r ∈ (HostArm.receiversOf h).swift := by simpa [HostArm.receiversOf, swift] using mr
     obtain ⟨d, md, id, kind, flow⟩ := drain_of a.vetted (List.mem_of_getElem? slot) mr'

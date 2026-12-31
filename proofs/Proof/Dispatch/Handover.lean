@@ -341,7 +341,7 @@ structure Delivered (sentBits : SentBits) (x y : Rust) (n : NodeDescriptor) (p :
   rows : hosts sentBits y = hosts sentBits x
   switches : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
-  held : held y n p = (some hops, (HostArm.held x n p).2)
+  held : held y n p = { HostArm.held x n p with hops := some hops }
   others : ∀ m q, HostArm.held y m q = HostArm.held x m q ∨ q = p ∧ m.kind = n.kind ∧ m.stateSlot = n.stateSlot
 
 /-- Replacing an entry that maps to the same row changes no row. -/
@@ -412,7 +412,7 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
       exact set_same here (row_repacked away calm fun q ne => by rw [now, old]; exact others q ne)
     · simp only [held, descriptor, eq, written, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1,
         here, Option.bind_some, now]
-      exact Prod.ext mine rfl
+      exact SideRecords.ext mine rfl rfl
     · refine fun m q => or_iff_not_imp_right.mpr fun away => ?_
       rw [eq]
       refine held_host here written rfl (fun kind at' => ?_) (fun _ _ => rfl)
@@ -473,7 +473,7 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
       · simp [after]
     · simp only [held, descriptor, wrote, slotted, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1,
         here, Option.bind_some, after, lone, List.head?_cons, now, options]
-      exact Prod.ext mine rfl
+      exact SideRecords.ext mine rfl rfl
     · refine fun m q => or_iff_not_imp_right.mpr fun away => ?_
       refine held_switch here ((wrote _).trans (by rw [slotted])) rfl (fun kind at' => ?_) (fun _ _ => ?_)
       · simp only [after, lone, List.head?_cons, Option.bind_some, now, old]

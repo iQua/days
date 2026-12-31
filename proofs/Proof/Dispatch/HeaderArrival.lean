@@ -275,7 +275,8 @@ theorem header_arrival {image : SimulationImage (family (Role Kept))} {HPCC SPRA
     have cause := (run.fits there a.payload.val u (identity_of stored)).imp_right (sized _).1
     have noEdge : ∀ k, edgeOf q.1 = some k → False := by intro k is; rw [eq] at is; cases is
     refine (sized _).2 (Edges.fits_forward_reply (base := q.1.size_bytes) still others' cause data (by rw [eq]; rfl)
-      (by rw [Facts.original_flow, eq]; rfl) (fun is => by rw [eq] at is; cases is) ?_ (.base _) (fun is => by rw [eq] at is; cases is) (fun k is => (noEdge k is).elim) fun k is => (noEdge k is).elim)
+      (by rw [Facts.original_flow, eq]; rfl) (fun is => by rw [eq] at is; cases is)
+      (by rw [eq]; simp [u, Facts.original, factsOf, cut, kindOf, falconPacket]) ?_ (.base _) (fun is => by rw [eq] at is; cases is) (fun k is => (noEdge k is).elim) fun k is => (noEdge k is).elim)
     refine List.mem_append_right _ ?_
     obtain ⟨r0, there', called⟩ := position_flow chosen.1
     obtain rfl : r0 = r := Option.some.inj (there'.symm.trans chosen.2)
@@ -296,7 +297,7 @@ theorem header_arrival {image : SimulationImage (family (Role Kept))} {HPCC SPRA
         (echoed_back still.choosing read named (fun _ => ⟨e, stored, rfl, by rw [cut]; rfl⟩) (made _ rfl).flow) ⟨rfl, rfl, rfl, rfl⟩
   refine replying (SPRAY := SPRAY) (ends := some .Trimmed) (hops := none) (blocks := none) (echoes := false) owned ids distinct listed returns
     run given buf held rest' sync wf live mem owner rfl role ran' F empty sends other target (own ▸ here)
-    (by rw [row']; exact .same rfl rfl rfl) (by rw [row']; rfl) (by rw [row']; rfl) timers
+    (by rw [row']; exact .same rfl rfl rfl) (by rw [row']; rfl) (by rw [row']; rfl) (by rw [row']) timers
     (fun q is => ⟨(made q is).id, by rw [row']; exact (made q is).counter, (made q is).mark, (made q is).kind, (made q is).flow⟩)
     (sent.steered listed run begin'.sprayer there live.1 call real.whole T
       (fun _ => ⟨e, stored, rfl, by rw [cut]; rfl⟩) F named (fun q is => ⟨(made q is).flow, (made q is).kind⟩) (.inl rfl))

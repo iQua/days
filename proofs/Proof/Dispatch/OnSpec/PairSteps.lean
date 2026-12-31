@@ -57,11 +57,13 @@ inductive PairFrames (c : scalar.host.pair.Context) (link : image.LinkDescriptor
       HpccProof.Frames c link g q history next sourced o.frame o.new.generator q' o.next o.sourced ends packet wire)
   | swift {q q' ends packet} (kind : g.kind = .Swift q) (same : o.new.selective = sel)
       (step : SwiftProof.Frames c link g q next sourced o.frame o.new.generator q' o.next o.sourced ends packet)
+  | falcon {h table} (kind : g.kind = .Falcon h) (flow : o.packet.flow = c.flow)
+      (run : HostArm.Frames c link sel table next sourced g o)
 
 /-- **The turn of a pair is the frame of its specification.** -/
 theorem PairStands.frames {c : scalar.host.pair.Context} {link : image.LinkDescriptor} {next sourced : U64} {o : Shipment}
     (stands : PairStands sel g) (waits : scalar.card.waits g = ok true) (own : c.flow = g.flow)
-    (step : HostArm.Frames c link sel next sourced g o) :
+    {ends : Option image.SwiftHostReceivers} (step : HostArm.Frames c link sel ends next sourced g o) :
     PairFrames (untraced c) link sel next sourced g o ∧ Left g.flow sel o.new := by
   obtain ⟨rows, run⟩ := step
   cases stands with
@@ -77,7 +79,7 @@ theorem PairStands.frames {c : scalar.host.pair.Context} {link : image.LinkDescr
     obtain ⟨⟨res, g1, r1, next1, sourced1, rows1⟩, call, run⟩ := bound run
     have e := same run
     simp only [Prod.mk.injEq] at e
-    obtain ⟨rfl, rfl, kept, rfl, rfl, rfl⟩ := e
+    obtain ⟨rfl, rfl, ⟨kept, _⟩, rfl, rfl, rfl⟩ := e
     obtain ⟨stands', ends, packet, step⟩ := RoceProof.frame_spec s chosen call
     have kept : o.new.selective = sel := kept.symm.trans (written_none look)
     have flow : o.new.generator.flow = g.flow := step.moved.flow
@@ -94,7 +96,7 @@ theorem PairStands.frames {c : scalar.host.pair.Context} {link : image.LinkDescr
     obtain ⟨⟨res, g1, r1, s1, ctrl, next1, sourced1, rows1⟩, call, run⟩ := bound run
     have e := same run
     simp only [Prod.mk.injEq] at e
-    obtain ⟨rfl, rfl, kept, rfl, rfl, rfl⟩ := e
+    obtain ⟨rfl, rfl, ⟨kept, _⟩, rfl, rfl, rfl⟩ := e
     obtain ⟨rfl, stands', ends, packet, step⟩ := SelectiveProof.frame_spec s chosen rfl call
     have flow : o.new.generator.flow = g.flow := step.moved.flow
     have wrote := written_some look step.moved.selective.1 rfl kept
@@ -109,7 +111,7 @@ theorem PairStands.frames {c : scalar.host.pair.Context} {link : image.LinkDescr
     obtain ⟨⟨res, g1, r1, s1, ctrl, next1, sourced1, rows1⟩, call, run⟩ := bound run
     have e := same run
     simp only [Prod.mk.injEq] at e
-    obtain ⟨rfl, rfl, kept, rfl, rfl, rfl⟩ := e
+    obtain ⟨rfl, rfl, ⟨kept, _⟩, rfl, rfl, rfl⟩ := e
     obtain ⟨flow, kind', named, shape⟩ := frame_rows call
     obtain ⟨n1, rfl⟩ := Option.isSome_iff_exists.mp shape
     have wrote := written_some (c' := some n1) look named rfl kept
@@ -119,14 +121,16 @@ theorem PairStands.frames {c : scalar.host.pair.Context} {link : image.LinkDescr
     have chosen : ∀ history, (HpccProof.senderOf g q history).pacer = .waiting := fun history => by
       have : (HpccProof.senderOf g q []).pacer = .waiting := by simpa [s.waits] using waits
       exact this
-    obtain ⟨kept, _, q', _, _, _, stands', step⟩ := HpccProof.frame_spec s (chosen []) run
+    obtain ⟨kept, _, _, q', _, _, _, stands', step⟩ := HpccProof.frame_spec s (chosen []) run
+    have kept := congrArg Prod.fst kept
     refine ⟨.hpcc s.kind kept fun history => ?_, .plain (.hpcc stands') step.moved.flow kept⟩
-    obtain ⟨_, _, q', ends, packet, wire, _, step⟩ := HpccProof.frame_spec (hpcc_anew s (.inr rfl)) (chosen history) run
+    obtain ⟨_, _, _, q', ends, packet, wire, _, step⟩ := HpccProof.frame_spec (hpcc_anew s (.inr rfl)) (chosen history) run
     exact ⟨q', ends, packet, wire, step⟩
   | swift s =>
     rename_i q
     have chosen : (SwiftProof.senderOf g q).pacer = .waiting := by simpa [s.waits] using waits
-    obtain ⟨kept, q', ends, packet, stands', step, _⟩ := SwiftProof.frame_spec s chosen run
+    obtain ⟨kept, _, q', ends, packet, stands', step, _⟩ := SwiftProof.frame_spec s chosen run
+    have kept := congrArg Prod.fst kept
     exact ⟨.swift s.kind kept step, .plain (.swift stands') step.moved.flow kept⟩
 
 /-! ## The tick of a pair -/
@@ -168,10 +172,15 @@ theorem PairStands.ticks {net : image.SimulationImage} {position : Usize} {a : R
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     obtain ⟨⟨found, back⟩, look, run⟩ := bound run
     obtain rfl := record_none look record
-    obtain ⟨⟨res, g1, r1, rows1⟩, call, run⟩ := bound run
-    have e := same run
-    simp only [Prod.mk.injEq] at e
-    obtain ⟨rfl, rfl, kept, rfl⟩ := e
+    obtain ⟨_, branch, run⟩ := bound run
+    obtain ⟨⟨res, g1, r1, rows1⟩, call, branch⟩ := bound branch
+    cases same branch
+    cases res with
+    | Err e => simp [uncurry, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok t =>
+    simp only [uncurry, bind_ok, ok.injEq, Prod.mk.injEq,
+      core.result.Result.Ok.injEq, scalar.qp.Timers.mk.injEq, true_and] at run
+    obtain ⟨rfl, rfl, ⟨kept, _⟩, rfl⟩ := run
     obtain ⟨stands', step⟩ := RoceProof.tick_spec s call
     have kept : new.selective = sel := kept.symm.trans (written_none look)
     have flow : new.generator.flow = g.flow := step.moved.flow
@@ -188,10 +197,15 @@ theorem PairStands.ticks {net : image.SimulationImage} {position : Usize} {a : R
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     obtain ⟨⟨found, back⟩, look, run⟩ := bound run
     obtain rfl := record_some look record plain
-    obtain ⟨⟨res, g1, r1, ctrl, rows1⟩, call, run⟩ := bound run
-    have e := same run
-    simp only [Prod.mk.injEq] at e
-    obtain ⟨rfl, rfl, kept, rfl⟩ := e
+    obtain ⟨_, branch, run⟩ := bound run
+    obtain ⟨⟨res, g1, r1, ctrl, rows1⟩, call, branch⟩ := bound branch
+    cases same branch
+    cases res with
+    | Err e => simp [uncurry, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok t =>
+    simp only [uncurry, bind_ok, ok.injEq, Prod.mk.injEq,
+      core.result.Result.Ok.injEq, scalar.qp.Timers.mk.injEq, true_and] at run
+    obtain ⟨rfl, rfl, ⟨kept, _⟩, rfl⟩ := run
     obtain ⟨rfl, stands', step⟩ := SelectiveProof.tick_spec s rfl call
     have wrote := written_some look rfl rfl kept
     exact ⟨.selective s.kind record wrote.record (CardProof.expected_spec expected) step plain,
@@ -207,20 +221,27 @@ theorem PairStands.ticks {net : image.SimulationImage} {position : Usize} {a : R
     simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok] at run
     obtain ⟨⟨found, back⟩, look, run⟩ := bound run
     obtain rfl := record_some look record control
-    obtain ⟨⟨res, g1, r1, ctrl, rows1⟩, call, run⟩ := bound run
-    have e := same run
-    simp only [Prod.mk.injEq] at e
-    obtain ⟨rfl, rfl, kept, rfl⟩ := e
+    obtain ⟨_, branch, run⟩ := bound run
+    obtain ⟨⟨res, g1, r1, ctrl, rows1⟩, call, branch⟩ := bound branch
+    cases same branch
+    cases res with
+    | Err e => simp [uncurry, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    | Ok t =>
+    simp only [uncurry, bind_ok, ok.injEq, Prod.mk.injEq,
+      core.result.Result.Ok.injEq, scalar.qp.Timers.mk.injEq, true_and] at run
+    obtain ⟨rfl, rfl, ⟨kept, _⟩, rfl⟩ := run
     obtain ⟨rfl, _, kind', S⟩ := selective_tick_rows call
     have wrote := written_some look rfl rfl kept
     exact ⟨.nscc kind record control (CardProof.expected_spec expected) call wrote, .nscc wrote S.flow kind'⟩
   | hpcc s =>
-    obtain ⟨kept, _, q', stands', step⟩ := HpccProof.tick_spec s run
+    obtain ⟨kept, _, _, _, q', stands', step⟩ := HpccProof.tick_spec s run
+    have kept := congrArg Prod.fst kept
     refine ⟨.hpcc s.kind kept fun history => ?_, .plain (.hpcc stands') step.moved.flow kept⟩
-    obtain ⟨_, _, q', _, step⟩ := HpccProof.tick_spec (hpcc_anew s (.inr rfl)) run
+    obtain ⟨_, _, _, _, q', _, step⟩ := HpccProof.tick_spec (hpcc_anew s (.inr rfl)) run
     exact ⟨q', step⟩
   | swift s =>
-    obtain ⟨kept, q', stands', step, _⟩ := SwiftProof.tick_spec s run
+    obtain ⟨kept, _, _, q', stands', step, _⟩ := SwiftProof.tick_spec s run
+    have kept := congrArg Prod.fst kept
     exact ⟨.swift s.kind kept step, .plain (.swift stands') step.moved.flow kept⟩
 
 /-! ## The timeout of a pair -/

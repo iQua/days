@@ -262,7 +262,8 @@ def inject (st : Source) (a : Raw) (d : image.PacketDescriptor) (carried : SideR
   let l := line a.key.time_ns (st.serviceQueue, p.waiting) (d :: b.fresh)
   { rest := { p.rest with state := b.state, segments := b.segments
                           records := fun q => if q = a.payload.val then carried.1 else p.rest.records q
-                          options := fun q => if q = a.payload.val then carried.2 else p.rest.options q }
+                          options := fun q => if q = a.payload.val then carried.2 else p.rest.options q
+                          bitmaps := fun q => if q = a.payload.val then carried.3 else p.rest.bitmaps q }
     wake := p.wake || idle st
     waiting := l.2
     join := { stays := true, fresh := b.fresh.map (·.id.val), later := b.later, echo := [], queue := l.1 }

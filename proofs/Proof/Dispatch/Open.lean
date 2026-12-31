@@ -130,28 +130,30 @@ theorem Shared.wired {t : Tables r.d r.image} (m : Machine r) (o : Shared m t) :
 
 /-- **The arms that do not depend on the timer tokens.** -/
 theorem Shared.arms {m : Machine r} {t : Tables r.d r.image} (o : Shared m t) (s : MachineState Rows) :
-    ∀ h, h ≠ .HostRetransmissionTimeout → h ≠ .HostPacingTimer → Shares r (wakeChoice r.port) h (bodies r h)
-  | .HostTxReady, _, _ => ⟨Wakes.protocol m.ids m.oracle, Wakes.lawful unwritten s, fun w run => by
+    ∀ h, h ≠ .HostRetransmissionTimeout → h ≠ .HostPacingTimer → (h = .HostTxReady → OrdinaryImage r.net) →
+      Shares r (wakeChoice r.port) h (bodies r h)
+  | .HostTxReady, _, _, ordinary => ⟨Wakes.protocol m.ids m.oracle, Wakes.lawful unwritten s, fun w run => by
       have port : writing (fun _ d => d) r.port = r.port := writing_none
       change InRun w.d r.image r.facts r.course r.values .HostTxReady (Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port) r.During at run
       change HandlesAt w.buffer r.image (Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port) r.values.marks .HostTxReady
       rw [← port] at run ⊢
-      exact wake_handles m.owned m.ids m.oracle m.distinct unwritten
+      exact HandlesFrom.everywhere (wake_handles (scope := fun _ => True) m.owned m.ids m.oracle m.distinct unwritten
         ⟨o.first, fun there => o.accepted.filled (run.still there)⟩
         (ready_plain (w.routed Into.host_ready)) (o.wired m) o.listed o.accepted.count o.accepted.small o.accepted.steady o.accepted.one
-        o.packetArrival.sprayer o.packetArrival.sized (fun there => o.accepted.filled (run.still there)) run w.buffer w.held w.rest⟩
-  | .HostTxComplete, _, _ => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun w run =>
+        o.packetArrival.sprayer o.packetArrival.sized (fun there => o.accepted.filled (run.still there))
+        (fun _ => Supported.ordinary (ordinary rfl).senders) run w.buffer w.held w.rest)⟩
+  | .HostTxComplete, _, _, _ => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun w run =>
       finishing_arm m.owned m.ids m.oracle m.distinct o.listed.packet (w.routed Into.host_done) run w.buffer w.held w.rest
-  | .SwitchTxComplete, _, _ => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun w run =>
+  | .SwitchTxComplete, _, _, _ => .of_arm (Completes.protocol m.ids m.oracle) (Completes.lawful m.oracle s) fun w run =>
       ports_arm finishing hosts_agree m.owned m.ids m.oracle m.distinct o.switchReady.remains o.listed.packet (w.routed Into.switch_done) run w.buffer w.held w.rest
-  | .HostPacketArrival, _, _ => packet_arrival m s o.accepted o.listed o.mapped o.packetArrival
-  | .HostRemoteArrival, _, _ => remote_arrival m o.accepted o.listed o.mapped o.remoteArrival
-  | .SwitchTxReady, _, _ => ⟨Wakes.protocol m.ids m.oracle, Wakes.lawful unwritten s, fun w run =>
+  | .HostPacketArrival, _, _, _ => packet_arrival m s o.accepted o.listed o.mapped o.packetArrival
+  | .HostRemoteArrival, _, _, _ => remote_arrival m o.accepted o.listed o.mapped o.remoteArrival
+  | .SwitchTxReady, _, _, _ => ⟨Wakes.protocol m.ids m.oracle, Wakes.lawful unwritten s, fun w run =>
       HandlesAt.second ((switch_ready m s o.accepted o.listed o.mapped o.switchReady fun run => (o.wired m).mono (stored run)).handles w
         (run.second TakesSender.host)) TakesSender.host⟩
-  | .SwitchRemoteArrival, _, _ => switch_arrival m s o.accepted o.listed o.mapped o.switchReady o.switchArrival
-  | .HostRetransmissionTimeout, no, _ => absurd rfl no
-  | .HostPacingTimer, _, no => absurd rfl no
+  | .SwitchRemoteArrival, _, _, _ => switch_arrival m s o.accepted o.listed o.mapped o.switchReady o.switchArrival
+  | .HostRetransmissionTimeout, no, _, _ => absurd rfl no
+  | .HostPacingTimer, _, no, _ => absurd rfl no
 
 /-- **What the final theorem needs of the arms** in a run without Swift. -/
 structure Open (m : Machine r) (t : Tables r.d r.image) : Prop extends Shared m t where
@@ -160,12 +162,12 @@ structure Open (m : Machine r) (t : Tables r.d r.image) : Prop extends Shared m 
 
 theorem Open.proves {m : Machine r} {t : Tables r.d r.image} (o : Open m t) (s : MachineState Rows) (h : model.TransitionHandler) :
     Proves m (wakeChoice r.port) h (bodies r h) := by
-  refine Shares.proves ?_ o.enters
+  refine Shares.proves ?_ o.enters o.tokens.ordinary
   by_cases timeout : h = .HostRetransmissionTimeout
   · subst timeout; exact retransmission m s o.accepted o.listed o.mapped o.tokens o.timeout
   by_cases pacing : h = .HostPacingTimer
   · subst pacing; exact pacing_timer m s o.accepted o.listed o.mapped o.tokens o.staffed o.pacing
-  exact o.arms s h timeout pacing
+  exact o.arms s h timeout pacing (fun _ => o.tokens.ordinary)
 
 /-- **The run of the shipped driver, from its nine arms.** -/
 theorem Open.assembled {m : Machine r} {t : Tables r.d r.image} (o : Open m t) {q last : Queue HeapT M} {y : Y}

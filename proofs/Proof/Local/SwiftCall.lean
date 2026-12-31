@@ -1,4 +1,5 @@
 import Proof.Local.SwiftStart
+import Proof.Local.FalconOff
 import Proof.Dispatch.SwiftRoutes
 import Proof.Dispatch.SwiftDrain
 import Proof.Dispatch.Senders
@@ -7,7 +8,7 @@ import Proof.Card.Expected
 /-! # The dispatcher of a run with Swift
 
 In a run with Swift the serial engine calls `dispatch_swift_selected` for each event. A worker calls it only if its LP is a host with a
-sender or a receiver of Swift (`swifted`), and the common dispatcher otherwise. The theorems here are about a host, for both forms of its worker,
+sender or a receiver of Swift or Falcon (`swifted`), and the common dispatcher otherwise. The theorems here are about a host, for both forms of its worker,
 and for the four events that this dispatcher treats in its own way: an arrival, a start, a pacing timer and a timeout. All other
 calls go to the common dispatcher in both engines (`Handles.common`). -/
 
@@ -28,36 +29,39 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch core.result.Re
 
 The serial engine looks for the state of Swift at this host, finds none, and returns an error. -/
 
-/-- Host `n` has no sender and no receiver of Swift. Its table of receivers may be there and empty. -/
+/-- Host `n` has no sender and no receiver of Swift or Falcon. Its table of receivers may be there and empty. -/
 def Without (n : Node) (g : State) : Prop :=
-  ∀ s, (states g.hosts)[n.state_slot.val]? = some s → (HostArm.receiversOf s).swift = [] ∧ ∀ x ∈ s.generators.val, ∀ q, x.kind ≠ .Swift q
+  (∀ s, (states g.hosts)[n.state_slot.val]? = some s → (HostArm.receiversOf s).swift = [] ∧ ∀ x ∈ s.generators.val, ∀ q, x.kind ≠ .Swift q) ∧
+  NoFalcon n g
 
 theorem no_data {header} (whole : g.local_node = none) (inv : StoreInv payloadOf g.packets) (W : Without n g) :
     scalar.host.TransitionState.host_swift_data_arrival S g n parent p header children ≠ ok (.Ok (), y, c) := by
   intro run
   obtain ⟨s, rs, _, _, _, _, _, _, _, _, _, _, _, _, _, has, _, at', _, _, _, _, T, _⟩ := HostArm.swift_data_does whole inv run
-  have empty := (W s T.host).1
+  have empty := (W.1 s T.host).1
   simp only [HostArm.receiversOf, has, Option.map_some, Option.getD_some] at empty
   rw [empty] at at'; cases at'
 
 theorem no_drain (whole : g.local_node = none) (W : Without n g) : scalar.host.TransitionState.host_swift_drain_timer g n parent p children ≠ ok (.Ok (), y, c) := by
   intro run
   obtain ⟨s, rs, _, _, _, _, _, _, _, here, has, _, at', _⟩ := HostArm.drain_does whole run
-  have empty := (W s here).1
+  have empty := (W.1 s here).1
   simp only [HostArm.receiversOf, has, Option.map_some, Option.getD_some] at empty
   rw [empty] at at'; cases at'
 
 theorem no_sender {flow at' v back} (whole : g.local_node = none) (W : Without n g) (run : scalar.TransitionState.flow_source_mut g n flow = ok (.Ok (some (at', v)), back)) (q) :
     v.generator.kind ≠ .Swift q := by
   obtain ⟨s, i, w, L, rfl⟩ := HostArm.lent whole run
-  exact (W s L.state).2 _ (List.mem_of_getElem? L.generator) q
+  exact (W.1 s L.state).2 _ (List.mem_of_getElem? L.generator) q
 
 /-- The packet of a timer of Swift is the token of no other pair: the validator compares the kind of a token with the kind of its sender. -/
 def Typed (g : State) (p : event.PayloadId) : Prop :=
-  ∀ x, packets g p.val = some x → x.descriptor.kind = .SwiftPacingTimer → ∀ s ∈ states g.hosts, ∀ v ∈ s.generators.val, Start.tokenOf v = some p → ∃ q, v.kind = .Swift q
+  ∀ x, packets g p.val = some x → (x.descriptor.kind = .SwiftPacingTimer ∨ x.descriptor.kind = .FalconPacingTimer) →
+    ∀ s ∈ states g.hosts, ∀ v ∈ s.generators.val, Start.tokenOf v = some p →
+      (∃ q, v.kind = .Swift q) ∨ ∃ h, v.kind = .Falcon h
 
 theorem no_tick {flow} {e : Entry} (whole : g.local_node = none) (W : Without n g) (typed : Typed g parent.payload) (here : packets g parent.payload.val = some e)
-    (is : e.descriptor.kind = .SwiftPacingTimer) : scalar.host.pair.TransitionState.host_pair_tick g n parent flow children ≠ ok (.Ok (), y, c) := by
+    (is : e.descriptor.kind = .SwiftPacingTimer ∨ e.descriptor.kind = .FalconPacingTimer) : scalar.host.pair.TransitionState.host_pair_tick g n parent flow children ≠ ok (.Ok (), y, c) := by
   intro run
   unfold scalar.host.pair.TransitionState.host_pair_tick at run
   obtain ⟨r, made, run⟩ := bound run
@@ -79,16 +83,17 @@ theorem no_tick {flow} {e : Entry} (whole : g.local_node = none) (W : Without n 
   · obtain ⟨_, _, run⟩ := bound run; cases same run
   swap
   · cases same run
-  obtain ⟨⟨r, _, _, _⟩, tick, run⟩ := bound run
+  obtain ⟨⟨r, _, ⟨_, _⟩, _⟩, tick, run⟩ := bound run
   cases r with
   | Err => simp at run
   | Ok _ =>
   clear run
   obtain ⟨s, i, w, L, rfl⟩ := HostArm.lent whole lend
   have mem := List.mem_of_getElem? L.generator
-  suffices Start.tokenOf w = some parent.payload from
-    have ⟨q, kind⟩ := typed e here is s (List.mem_of_getElem? L.state) _ mem this
-    (W s L.state).2 _ mem q kind
+  suffices Start.tokenOf w = some parent.payload by
+    rcases typed e here is s (List.mem_of_getElem? L.state) _ mem this with ⟨q, kind⟩ | ⟨h, kind⟩
+    · exact (W.1 s L.state).2 _ mem q kind
+    · exact (W.2 s L.state).2 _ mem h kind
   unfold scalar.host.pair.tick at tick
   dsimp only [SourceTick.view] at tick
   unfold Start.tokenOf
@@ -161,7 +166,7 @@ theorem no_feedback {said header} (whole : g.local_node = none) (inv : StoreInv 
     · simp at get
     · rename_i eq; cases same get; exact List.mem_of_getElem? eq
   cases kind : w.kind <;> rw [kind] at run <;> try cases same run
-  exact (W s here).2 w mem _ kind
+  exact (W.1 s here).2 w mem _ kind
 
 /-! ## The calls of the two dispatchers -/
 
@@ -296,7 +301,7 @@ theorem Handles.reads {F h} (inv : StoreInv payloadOf x.packets) (host : n.kind 
 
 variable {F : Bool}
 
-/-- What the four kinds of arrivals below share: both tables have the packet, with the same header, and no path choice is open. -/
+/-- What the arrivals below share: both tables have the packet, with the same header, and no path choice is open. -/
 structure Arrived (S : Bool) (n : Node) (g l : State) (parent : event.Event) (e f : Entry) : Prop where
   twin : Twin n (arrival parent.payload) (g, l) g l
   store : StoreInv payloadOf g.packets
@@ -334,6 +339,24 @@ theorem Arrived.says {said header} (H : Arrived S n g l parent e f) (is : Into.S
   | false => exact absurd one (no_feedback H.whole H.store (idle rfl))
   | true => exact (swift_feedback_agree H.twin H.on H.host H.bare.1 H.bare.2.1 H.bare.2.2 _ _ one (Into.swift_feedback enters H.host H.due H.lstore H.local' is local'.driven) _ _ rfl rfl).symm
 
+/-- Data of Falcon: the receiver takes it and sends an acknowledgment. -/
+theorem Arrived.falconData {header} (H : Arrived S n g l parent e f) (is : f.descriptor.kind = .FalconData header) (idle : F = false → Without n g)
+    (serial : Handles true S D g n .HostRemoteArrival parent g' c) (local' : Handles F S D' l n .HostRemoteArrival parent l' c') : c = c' ∧ Twin n (arrival parent.payload) (g, l) g' l' := by
+  have one := Into.falcon_data enters H.host H.due H.store H.serial (H.alike ▸ is) serial.driven
+  rw [H.alike] at one
+  cases F with
+  | false => exact absurd one (no_falcon_data H.whole H.store (idle rfl).2)
+  | true => exact (falcon_data_agree H.twin H.on H.host H.bare.1 H.bare.2.1 H.bare.2.2 _ _ one (Into.falcon_data enters H.host H.due H.lstore H.local' is local'.driven) _ _ rfl rfl).symm
+
+/-- An acknowledgment of Falcon: the sender takes it. -/
+theorem Arrived.falconReply {said header} (H : Arrived S n g l parent e f) (is : Into.FalconSays f.descriptor.kind said header) (idle : F = false → Without n g)
+    (serial : Handles true S D g n .HostRemoteArrival parent g' c) (local' : Handles F S D' l n .HostRemoteArrival parent l' c') : c = c' ∧ Twin n (arrival parent.payload) (g, l) g' l' := by
+  have one := Into.falcon_feedback enters H.host H.due H.store H.serial (H.alike ▸ is) serial.driven
+  rw [H.alike] at one
+  cases F with
+  | false => exact absurd one (no_falcon_reply H.host H.whole H.store (idle rfl).2)
+  | true => exact (falcon_reply_agree H.twin H.on H.host H.bare.1 H.bare.2.1 H.bare.2.2 _ _ one (Into.falcon_feedback enters H.host H.due H.lstore H.local' is local'.driven) _ _ rfl rfl).symm
+
 /-- **A packet arrives at a host in a run with Swift.** `F` is what the worker passes. `idle`: a host whose worker has no store for Swift has no
     sender and no receiver of it. -/
 theorem swift_arrival_same (P : Part n g l) (host : n.kind = .Host) (due : parent.kind = .RemoteArrival) (on : S = g.spray.isSome) (plain : Plain g l parent.payload)
@@ -355,10 +378,14 @@ theorem swift_arrival_same (P : Part n g l) (host : n.kind = .Host) (due : paren
     | exact H.says (said := .Ack) (by rw [kind]; exact rfl) idle serial local'
     | exact H.says (said := .Nack) (by rw [kind]; exact rfl) idle serial local'
     | exact H.says (said := .ResourceNack) (by rw [kind]; exact rfl) idle serial local'
+    | exact H.falconData kind idle serial local'
+    | exact H.falconReply (said := .Ack) (by rw [kind]; exact rfl) idle serial local'
+    | exact H.falconReply (said := .Nack) (by rw [kind]; exact rfl) idle serial local'
+    | exact H.falconReply (said := .ExtendedAck) (by rw [kind]; exact rfl) idle serial local'
 
-/-- The packet of a timer of Swift. It stays with its host. -/
+/-- The packet of a timer of Swift or Falcon. It stays with its host. -/
 def timed : image.PacketKind → Bool
-  | .SwiftPacingTimer | .SwiftDrainTimer => true
+  | .SwiftPacingTimer | .SwiftDrainTimer | .FalconPacingTimer | .FalconAckTimer => true
   | _ => false
 
 theorem unclocked_iff {k : image.PacketKind} : Unclocked k ↔ timed k = false := by cases k <;> simp [Unclocked, timed]
@@ -389,18 +416,28 @@ theorem swift_pacing_same (P : Part n g l) (host : n.kind = .Host) (due : parent
   · have one := Into.swift_pacing enters host due P.store hereG (alike ▸ is) serial.driven
     rw [alike] at one
     cases F with
-    | false => exact absurd one (no_tick P.whole (idle rfl) (typed rfl) hereG (alike ▸ is))
+    | false => exact absurd one (no_tick P.whole (idle rfl) (typed rfl) hereG (.inl (alike ▸ is)))
     | true => exact (pair_tick_agree T host _ _ one (Into.swift_pacing enters host due P.lstore here is local'.driven) _ _ rfl rfl).symm
   · have one := Into.swift_drain enters host due P.store hereG (alike ▸ is) serial.driven
     rw [alike] at one
     cases F with
     | false => exact absurd one (no_drain P.whole (idle rfl))
     | true => exact (drain_timer_agree T _ _ one (Into.swift_drain enters host due P.lstore here is local'.driven) _ _ rfl rfl).symm
+  · have one := Into.falcon_pacing enters host due P.store hereG (alike ▸ is) serial.driven
+    rw [alike] at one
+    cases F with
+    | false => exact absurd one (no_tick P.whole (idle rfl) (typed rfl) hereG (.inr (alike ▸ is)))
+    | true => exact (pair_tick_agree T host _ _ one (Into.falcon_pacing enters host due P.lstore here is local'.driven) _ _ rfl rfl).symm
+  · have one := Into.falcon_ack_due enters host due P.store hereG (alike ▸ is) serial.driven
+    rw [alike] at one
+    cases F with
+    | false => exact absurd one (no_falcon_ack P.whole (idle rfl).2)
+    | true => exact (falcon_ack_agree T host _ _ one (Into.falcon_ack_due enters host due P.lstore here is local'.driven) _ _ rfl rfl).symm
 
 /-- **A retransmission timer expires at a host in a run with Swift.** `known`: the worker has the token of a queue pair, also of Swift, if the serial
     engine has it. -/
 theorem swift_timeout_same (P : Part n g l) (host : n.kind = .Host) (due : parent.kind = .RetransmissionTimeout) (idle : F = false → Without n g) (which : Chosen n g)
-    (known : Tokened parent.payload g l) (known' : ∀ x, packets g parent.payload.val = some x → x.descriptor.kind = .SwiftPacingTimer → packets l parent.payload.val ≠ none)
+    (known : Tokened parent.payload g l) (known' : ∀ x, packets g parent.payload.val = some x → (x.descriptor.kind = .SwiftPacingTimer ∨ x.descriptor.kind = .FalconPacingTimer) → packets l parent.payload.val ≠ none)
     (serial : Handles true S D g n .HostRetransmissionTimeout parent g' c) (local' : Handles F S D' l n .HostRetransmissionTimeout parent l' c') :
     c = c' ∧ Twin n nothing (g, l) g' l' := by
   have T := P.twin nothing fun _ h => h.elim
@@ -413,15 +450,30 @@ theorem swift_timeout_same (P : Part n g l) (host : n.kind = .Host) (due : paren
     rw [swifts, swifts, C.kind (f := swift) fun _ _ => rfl]
   by_cases token : ∃ x, packets g parent.payload.val = some x ∧ x.descriptor.kind = .SwiftPacingTimer
   · obtain ⟨x, hereG, is⟩ := token
-    obtain ⟨y, here⟩ := Option.ne_none_iff_exists'.mp (known' x hereG is)
+    obtain ⟨y, here⟩ := Option.ne_none_iff_exists'.mp (known' x hereG (.inl is))
     obtain ⟨_, h, C⟩ := same' y here
     cases hereG.symm.trans h
     have one := Into.swift_timeout enters host due P.store hereG is serial.driven
     cases F with
     | false => exact absurd one (no_timeout P.whole (idle rfl))
     | true => exact (swift_timeout_agree T (fun x h _ cut => by cases h.symm.trans hereG; rw [is] at cut; cases cut) _ _ one (Into.swift_timeout enters host due P.lstore here ((kinds C).mpr is) local'.driven) _ _ rfl rfl).symm
-  · have one := Handles.common (h := .HostRetransmissionTimeout) (.timeout due P.store fun x h is => token ⟨x, h, is⟩) nofun serial
-    have two := Handles.common (h := .HostRetransmissionTimeout) (.timeout due P.lstore fun y h is => have ⟨x, h', C⟩ := same' y h; token ⟨x, h', (kinds C).mp is⟩) nofun local'
+  let falcon : image.PacketKind → Bool := fun | .FalconPacingTimer => true | _ => false
+  have falcons : ∀ {k}, k = .FalconPacingTimer ↔ falcon k = true := fun {k} => by cases k <;> simp [falcon]
+  have kindsF : ∀ {s x y}, Copy s x y → (y.descriptor.kind = .FalconPacingTimer ↔ x.descriptor.kind = .FalconPacingTimer) := fun C => by
+    rw [falcons, falcons, C.kind (f := falcon) fun _ _ => rfl]
+  by_cases tokenF : ∃ x, packets g parent.payload.val = some x ∧ x.descriptor.kind = .FalconPacingTimer
+  · obtain ⟨x, hereG, is⟩ := tokenF
+    obtain ⟨y, here⟩ := Option.ne_none_iff_exists'.mp (known' x hereG (.inr is))
+    obtain ⟨_, h, C⟩ := same' y here
+    cases hereG.symm.trans h
+    have one := Into.falcon_timeout enters host due P.store hereG is serial.driven
+    cases F with
+    | false => exact absurd one (no_falcon_timeout P.whole (idle rfl).2)
+    | true => exact (falcon_timeout_agree T (fun x h _ cut => by cases h.symm.trans hereG; rw [is] at cut; cases cut) _ _ one (Into.falcon_timeout enters host due P.lstore here ((kindsF C).mpr is) local'.driven) _ _ rfl rfl).symm
+  · have one := Handles.common (h := .HostRetransmissionTimeout) (.timeout due P.store fun x h => ⟨fun is => token ⟨x, h, is⟩, fun is => tokenF ⟨x, h, is⟩⟩) nofun serial
+    have two := Handles.common (h := .HostRetransmissionTimeout) (.timeout due P.lstore fun y h =>
+      have ⟨x, h', C⟩ := same' y h
+      ⟨fun is => token ⟨x, h', (kinds C).mp is⟩, fun is => tokenF ⟨x, h', (kindsF C).mp is⟩⟩) nofun local'
     exact host_timeout_same P host which known (timeout_run one) (timeout_run two)
 
 theorem Handles.starts (host : n.kind = .Host) (due : parent.kind = .TxReady) (run : Handles true S D x n .HostTxReady parent y c) : Started S x n parent y c :=
@@ -432,7 +484,7 @@ theorem Handles.starts (host : n.kind = .Host) (due : parent.kind = .TxReady) (r
     common dispatcher, then `plain` says that the packet is not one of Swift. -/
 theorem swift_ready_same (P : Part n g l) (host : n.kind = .Host) (due : parent.kind = .TxReady) (once : (waiting l).Nodup) (roots : Roots g.image n l.hosts) (ready : Ready n nothing (g, l))
     (dry : ∀ p, SwitchArm.saved g.packets p = 0#u32) (steered : S = true → DispatchProof.Completion.Steered g)
-    (plain : F = false → ∀ s p, (HostArm.states g'.hosts)[(home n).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → dated x.descriptor.kind = false)
+    (plain : F = false → ∀ s p, (HostArm.states g'.hosts)[(home n).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → departureStamp x.descriptor.kind = false)
     (flags : SameFlag n g l g')
     (serial : Handles true S D g n .HostTxReady parent g' c) (local' : Handles F S D' l n .HostTxReady parent l' c') :
     c = c' ∧ ∃ z, Handing n parent (alloc.vec.Vec.new _) c z g' ∧ Twin n (.sends l') (g, l) z l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧ ∃ x y, packets z q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor := by
@@ -466,7 +518,7 @@ theorem swift_pacing_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart 
 /-- **A timeout at another host keeps the part of `n`** in a run with Swift. -/
 theorem swift_timeout_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart m n) (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (host : m.kind = .Host) (single : ∀ p, SwitchArm.saved g.packets p ≠ 0#u32 → sent (packets g p) = 1) (due : parent.kind = .RetransmissionTimeout) (idle : F = false → Without m g) (which : Chosen m g) (known : Tokened parent.payload g k)
-    (known' : ∀ x, packets g parent.payload.val = some x → x.descriptor.kind = .SwiftPacingTimer → packets k parent.payload.val ≠ none)
+    (known' : ∀ x, packets g parent.payload.val = some x → (x.descriptor.kind = .SwiftPacingTimer ∨ x.descriptor.kind = .FalconPacingTimer) → packets k parent.payload.val ≠ none)
     (serial : Handles true S D g m .HostRetransmissionTimeout parent g' c) (local' : Handles F S D' k m .HostRetransmissionTimeout parent k' c') : Part n g' l :=
   (swift_timeout_same Q host due idle which known known' serial local').2.keeps P apart share (fun _ h => h.elim) (fun _ h => h.elim) single
 
@@ -475,7 +527,7 @@ theorem swift_timeout_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart
 theorem swift_ready_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart m n) (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (alone : ∀ q, Serving k' q → packets l q = none) (host : m.kind = .Host) (due : parent.kind = .TxReady) (once : (waiting k).Nodup) (roots : Roots g.image m k.hosts) (ready : Ready m nothing (g, k))
     (dry : ∀ p, SwitchArm.saved g.packets p = 0#u32) (steered : S = true → DispatchProof.Completion.Steered g)
-    (plain : F = false → ∀ s p, (HostArm.states g'.hosts)[(home m).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → dated x.descriptor.kind = false)
+    (plain : F = false → ∀ s p, (HostArm.states g'.hosts)[(home m).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → departureStamp x.descriptor.kind = false)
     (flags : SameFlag m g k g')
     (serial : Handles true S D g m .HostTxReady parent g' c) (local' : Handles F S D' k m .HostTxReady parent k' c') : ∃ z, Handing m parent (alloc.vec.Vec.new _) c z g' ∧ Part n z l := by
   obtain ⟨-, z, over, T, -⟩ := swift_ready_same Q host due once roots ready dry steered plain flags serial local'

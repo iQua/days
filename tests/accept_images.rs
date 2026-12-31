@@ -43,6 +43,7 @@ fn lean(value: &impl std::fmt::Debug) -> String {
                 out += "rendezvous := some ";
             }
             "local" => out += "«local»",
+            "open" => out += "«open»",
             ":" => out += " :=",
             "(" => {
                 open.push(")");
@@ -163,6 +164,19 @@ fn selective(h: &HostState) -> String {
     }
 }
 
+fn swift(h: &HostState) -> String {
+    let Some(receivers) = &h.swift_receivers else {
+        return "#none".into();
+    };
+    let Some(ends) = &receivers.falcon else {
+        return lean(&h.swift_receivers);
+    };
+    let row =
+        fields!(ends; senders = table(&ends.senders), receivers = table(&ends.receivers), live);
+    let state = fields!(receivers; receivers, falcon = format!("some {row}"));
+    format!("some {state}")
+}
+
 fn host(h: &HostState) -> String {
     let pfc = h
         .pfc
@@ -170,7 +184,7 @@ fn host(h: &HostState) -> String {
         .map_or("none".into(), |p| format!("some {}", link_extra(p)));
     fields!(h; egress_link, queue, in_service, tx_ready_pending, generators, stages,
         tcp_receivers = receivers(&h.tcp_receivers),
-        roce_receivers, roce_selective = selective(h), swift_receivers, pfc = pfc, next_origin_seq,
+        roce_receivers, roce_selective = selective(h), swift_receivers = swift(h), pfc = pfc, next_origin_seq,
         next_payload_seq, sourced_packets, departed_packets, received_packets)
 }
 
@@ -304,6 +318,64 @@ fn selective_images_keep_the_controller_only_on_its_own_flow() {
         }
     }
     assert_eq!((controllers, counts), (1, 1));
+}
+
+#[test]
+fn falcon_hears_an_ack_and_an_extended_ack_across_a_loss() {
+    let image = compile_config("tests/accept/Falcon.toml").unwrap();
+    validate(&image, Backend::Scalar).unwrap();
+    let result = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    let mut ack = None;
+    let mut loss = None;
+    let mut gap = None;
+    let mut extended = None;
+    let mut repaired = None;
+    let mut done = None;
+    for packet in result
+        .observed_packets
+        .iter()
+        .filter(|p| p.flow == FlowId(1))
+    {
+        for a in result.arrivals.iter().filter(|a| a.payload == packet.id) {
+            match (&packet.kind, a.disposition) {
+                (PacketKind::FalconData(h), ArrivalDisposition::Dropped) => {
+                    loss = Some((h.psn, a.time_ns));
+                }
+                (PacketKind::FalconData(h), ArrivalDisposition::Delivered) if h.psn == 2 => {
+                    gap = Some(a.time_ns);
+                }
+                (PacketKind::FalconData(h), ArrivalDisposition::Delivered) if h.psn == 1 => {
+                    repaired = Some(a.time_ns);
+                }
+                (PacketKind::FalconAck(h), ArrivalDisposition::Feedback)
+                    if h.acknowledgment == 1 =>
+                {
+                    ack = Some(a.time_ns);
+                }
+                (PacketKind::FalconAck(h), ArrivalDisposition::Feedback)
+                    if h.acknowledgment == 3 =>
+                {
+                    done = Some(a.time_ns);
+                }
+                (PacketKind::FalconExtendedAck(h), ArrivalDisposition::Feedback) => {
+                    extended = Some((h.acknowledgment, a.time_ns));
+                }
+                _ => {}
+            }
+        }
+    }
+    let heard = ack.expect("first ACK");
+    let (missing, dropped) = loss.expect("drop");
+    let out_of_order = gap.expect("packet beyond the gap");
+    let (base, second) = extended.expect("extended ACK");
+    let delivered = repaired.expect("repair");
+    let confirmed = done.expect("final ACK");
+    assert_eq!((missing, base), (1, 1));
+    assert!(heard < dropped && dropped < out_of_order && out_of_order < second);
+    assert!(second < delivered && delivered < confirmed);
+    println!(
+        "Falcon ACK {heard}, PSN {missing} dropped {dropped}, gap {out_of_order}, EACK {second}, repair {delivered}, ACK {confirmed} ns"
+    );
 }
 
 #[test]

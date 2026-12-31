@@ -1,5 +1,6 @@
 import Proof.Dispatch.SprayPaths
 import Proof.Dispatch.Start
+import Proof.Falcon.Ends
 
 /-! # What the callbacks of the validator read from the image
 
@@ -50,6 +51,12 @@ def carrier (im : Image) (f : image.FlowDescriptor) : validate.flows.Carrier :=
 /-- `is_notify_flow`: the flow has a lane of its own. -/
 def marked (im : Image) (f : image.FlowDescriptor) : Bool := (senderOf im f.id).any notifies
 
+/-- `falcon_receiver` follows the target descriptor to its host and reads the table by flow number. -/
+def falconReceiver (im : Image) (f : image.FlowDescriptor) : Option falcon.FalconReceiver := do
+  let d ← im.nodes.val[f.target.val]?
+  let s ← im.host_states.val[d.state_slot.val]?
+  FalconProof.receiverAt s.swift_receivers f.id
+
 /-- `owned` in `validate_packets_and_derive_delays`: the packet is the token of its queue pair or receiver. -/
 def ownToken (im : Image) (x : Packet × image.FlowDescriptor) : Bool :=
   let sender : Option image.FlowGeneratorKind := (senderOf im x.2.id).map (·.1.kind)
@@ -57,6 +64,8 @@ def ownToken (im : Image) (x : Packet × image.FlowDescriptor) : Bool :=
   | .RocePacingTimer => match sender with | some (.Roce r) => decide (r.pacing_timer_payload = x.1.id) | _ => false
   | .SwiftPacingTimer => match sender with | some (.Swift r) => decide (r.pacing_timer_payload = x.1.id) | _ => false
   | .HpccPacingTimer => match sender with | some (.Hpcc r) => decide (r.pacing_timer_payload = x.1.id) | _ => false
+  | .FalconPacingTimer => match sender with | some (.Falcon h) => decide (h.pacing_timer_payload = x.1.id) | _ => false
+  | .FalconAckTimer => (falconReceiver im x.2).any fun r => decide (r.ack_timer_payload = x.1.id)
   | .SwiftDrainTimer => (im.host_states.val.flatMap fun h => (HostArm.receiversOf h).swift).any fun r =>
       decide (r.flow = x.2.id) && decide (r.drain_timer_payload = x.1.id)
   | _ => false
@@ -75,11 +84,13 @@ def replyBytes (im : Image) (f : image.FlowDescriptor) : U64 :=
   let rows := (all.flatMap fun h => (HostArm.receiversOf h).roce.map fun r => (r.flow, r.ack_size_bytes)) ++
     (all.flatMap fun h => ((HostArm.recorded h.roce_selective).map (·.2)).getD []) ++
     all.flatMap fun h => (HostArm.receiversOf h).swift.map fun r => (r.flow, r.ack_size_bytes)
-  ((rows.find? fun r => decide (r.1 = f.id)).map (·.2)).getD 0#u64
+  ((rows.find? fun r => decide (r.1 = f.id)).map (·.2)).getD
+    (if (falconReceiver im f).isSome then 134#u64 else 0#u64)
 
-/-- `resident_data`: the image has data of the flow. -/
+/-- The last test passed to `packets::senders` includes an ACK still owed by a receiver. -/
 def hasData (im : Image) (flow : event.FlowId) : Bool :=
-  im.initial_packets.val.any fun q => decide (q.flow = flow) && HostArm.forward q.kind
+  (im.initial_packets.val.any fun q => decide (q.flow = flow) && HostArm.forward q.kind) ||
+    ((HostArm.flowOf im flow).bind (falconReceiver im)).any (·.ack_due_ns.isSome)
 
 theorem staged_generators (h : image.HostState) : (staged h).map (·.1) = h.generators.val := by
   simp [staged, List.mapIdx_eq_zipIdx_map, List.map_map, Function.comp_def]

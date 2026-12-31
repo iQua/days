@@ -91,7 +91,7 @@ theorem handed {left : Nat → Prop} : Handed compiled left given none' fun n =>
   tokens n _ _ h _ v _ p mem kind := by
     rw [packets_is, vec_val] at mem
     simp only [packets, List.mem_singleton] at mem
-    rw [mem] at kind; rcases kind with kind | kind | kind <;> cases kind
+    simp [RoundProof.Paces, mem] at kind
   hosts _ _ _ _ no := no.elim
   segments := by
     have plain : ∀ f, sacked compiled f = false := RoundProof.Opening.unsacked (by look [image.TcpReceivers.sack])

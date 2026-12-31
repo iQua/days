@@ -146,6 +146,6 @@ def history (run : Setting HeapT M A Y) (p : Pair) : History (r := run) Book whe
     refine ⟨fun is => ?_, old.receiver.later more, old.queue.later step more⟩
     rw [change.owner (by rw [← is]; exact Ne.symm ne)]
     exact (old.sender is).moves step
-  later change old := old.later change.rule.extendsHistory
+  later change _ old := old.later change.rule.extendsHistory
 
 end DispatchProof.OnSpec.Nscc

@@ -40,7 +40,7 @@ theorem notice {f : image.FlowDescriptor} {origin target : event.NodeId} (run : 
 
 /-- A pacing timer fires at the host that owns it. -/
 theorem ticks_at {f : image.FlowDescriptor} {q : image.PacketDescriptor} {target : event.NodeId} (run : validate.senders.ticks_at f q target = ok true) :
-    target = match q.kind with | .SwiftDrainTimer => f.target | _ => f.source := by
+    target = match q.kind with | .SwiftDrainTimer | .FalconAckTimer => f.target | _ => f.source := by
   unfold validate.senders.ticks_at validate.senders.tick_owner at run
   cases kind : q.kind <;> rw [kind] at run <;> exact node (by simpa using run)
 

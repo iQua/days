@@ -68,7 +68,7 @@ theorem Switched.passed (W : Switched H C n parent g children c z y) (none : chi
     (away : ∀ e ∈ c.val, e.kind = .RemoteArrival → Bears z e.payload → e.target ≠ n.id) :
     (y = z ∧ ((∀ e ∈ c.val, e.target ≠ n.id → ∀ x, packets z e.payload.val = some x → HostArm.SackTable.carries x.descriptor.kind = false) ∨ C = false ∨ Credited H n g)) ∨
     ∃ e ∈ c.val, ∃ t ∈ z.image.nodes.val, ∃ row z₁ x, e.target ≠ n.id ∧ t.id = e.target ∧ packets z e.payload.val = some x ∧ HostArm.SackTable.carries x.descriptor.kind = true ∧
-      scalar.sack.TransitionState.take_sack z n e.payload = ok (.Ok row, z₁) ∧ scalar.sack.TransitionState.put_sack z₁ t e.payload row = ok (.Ok (), y) ∧
+      scalar.sack.TransitionState.take_sack z n e.payload (HostArm.SackTable.bitmap x.descriptor.kind) = ok (.Ok row, z₁) ∧ scalar.sack.TransitionState.put_sack z₁ t e.payload row = ok (.Ok (), y) ∧
       ∀ e' ∈ c.val, e'.target ≠ n.id → e' ≠ e → ∀ x, packets z e'.payload.val = some x → HostArm.SackTable.carries x.descriptor.kind = false :=
   W.elim (fun W => (W.passed none whole home away).imp_left fun ⟨eq, plain⟩ => ⟨eq, .inl plain⟩) fun ⟨eq, off⟩ => .inl ⟨eq, .inr off⟩
 

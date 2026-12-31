@@ -27,9 +27,10 @@ structure Sprayable (im : Image) : Prop where
   woven : ∀ plan, im.spray = some plan → Woven im plan
   seated : ∀ plan, im.spray = some plan → Seated im plan
   lively : Lively im
-  /-- A flow with a PLB label has a Swift sender (`spray::validate_spray_image`). -/
+  /-- A flow with a PLB label has a Swift or Falcon sender (`spray::validate_spray_image`). -/
   labelled : ∀ plan, im.spray = some plan → ∀ h ∈ im.host_states.val, ∀ g ∈ h.generators.val, ∀ f,
-    plan.flows.val[(UScalar.cast .Usize g.flow).val]? = some f → ∀ row, f.plb = some row → ∃ sender, g.kind = .Swift sender
+    plan.flows.val[(UScalar.cast .Usize g.flow).val]? = some f → ∀ row, f.plb = some row →
+      (∃ sender, g.kind = .Swift sender) ∨ ∃ handle, g.kind = .Falcon handle
 
 theorem Sprayable.off {im : Image} (off : im.spray = none) : Sprayable im where
   woven plan is := by simp [off] at is
@@ -69,7 +70,7 @@ theorem Launch.offered {id : event.PayloadId} {way : spray.DecodedPath} (is : pa
       Bool.eq_iff_iff.mpr (by rw [decide_eq_true_iff]; exact original_data l.im e.descriptor)]
     exact each
 
-/-- **Beside a Go-back-N pair only Swift flows have a choice of paths**: such a pair stands only in an image whose sprayed rows carry a PLB label. -/
+/-- **Beside a Go-back-N pair only Swift and Falcon flows have a choice of paths**: such a pair stands only in an image whose sprayed rows carry a PLB label. -/
 theorem Sprayable.selecting {im : Image} (spraying : Sprayable im) : HostArm.Selecting im := by
   intro flow pair
   have row : ∀ {plan : spray.SprayImage}, im.spray = some plan → plan.config.mode = .Static ∧
@@ -82,8 +83,8 @@ theorem Sprayable.selecting {im : Image} (spraying : Sprayable im) : HostArm.Sel
     have plain : f.plb = none := by
       by_contra some'
       obtain ⟨label, has⟩ := Option.ne_none_iff_exists'.mp some'
-      obtain ⟨_, swift⟩ := spraying.labelled plan is h mh g mg f at' label has
-      rw [kind] at swift; cases swift
+      rcases spraying.labelled plan is h mh g mg f at' label has with ⟨_, pair⟩ | ⟨_, pair⟩ <;>
+        rw [kind] at pair <;> cases pair
     obtain ⟨_, _, flows⟩ := (spraying.woven plan is).flows
     obtain ⟨_, _, run⟩ := flows f (List.mem_of_getElem? at')
     exact static_idle ((SprayProof.validate_static_neighbor _ _ _ _ _ _ static plain).mp run)

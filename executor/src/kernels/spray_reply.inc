@@ -3,6 +3,9 @@ bool reply = pk != DATA_PACKET && pk != TCP_DATA_PACKET && pk != ROCE_DATA_PACKE
 #if DAYS_PLB
 reply = reply && pk != SWIFT_DATA_PACKET;
 #endif
+#if DAYS_FALCON
+reply = reply && pk != FALCON_DATA_PACKET;
+#endif
 #if DAYS_TRIM
 reply = reply && pk != ROCE_TRIMMED_PACKET;
 #endif

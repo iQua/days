@@ -140,7 +140,7 @@ theorem Passed.pins (k : Nat) :
         | some s =>
           simp only [here, Option.elim_some, List.mem_map, List.mem_filterMap] at token
           obtain ⟨q, ⟨g, mg, token⟩, rfl⟩ := token
-          obtain ⟨d, own, rfl, _, kind⟩ := p.tokens s (List.mem_of_getElem? here) g mg q token
+          obtain ⟨d, own, rfl, _, kind, _⟩ := p.tokens s (List.mem_of_getElem? here) g mg q token
           exact (p.spare_iff start whole (Senders.token_imported own kind)).mpr (p.token_loose own kind)
       · obtain ⟨d, mem, rfl⟩ := List.mem_map.mp loose
         obtain ⟨own, is⟩ := List.mem_filter.mp mem

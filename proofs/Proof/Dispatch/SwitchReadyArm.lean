@@ -151,7 +151,7 @@ theorem Took.same (T : Took sentBits HPCC SPRAY TRIM policy x y node parent befo
   rcases (T.entry p).resolve_left old with ⟨same, _⟩ | ⟨_, e, _, was, now'⟩
   · exact ⟨e', same ▸ now, .refl _⟩
   · obtain rfl := Option.some.inj (now.symm.trans now')
-    exact ⟨e, was, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+    exact ⟨e, was, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
 
 theorem Took.lengths (T : Took sentBits HPCC SPRAY TRIM policy x y node parent before out slot R N) :
     saved y.packets = saved x.packets := by
@@ -1117,14 +1117,16 @@ theorem ready_handles {A Y : Type} {d : Driver A Rust Y} {net : RustTime.image.S
         obtain rfl := Option.some.inj is
         obtain ⟨n', declared', aim, reply, mine, theirs⟩ := sacked on ack
         have aimed : (descriptor n').id = target.val := congrArg UScalar.val aim
-        change (fix.carried payload.val target.val).2 = R.rest.options payload.val
-        rw [mine, ← aimed]
-        exact (congrArg Prod.snd (arrives' n' declared' aimed)).trans theirs
+        change HostArm.SackTable.Delivered (fix.carried payload.val target.val) (R.rest.options payload.val)
+        rw [← aimed]
+        refine ⟨reply, mine, ?_⟩
+        exact (congrArg (fun r : SideRecords => r.read (HostArm.SackTable.tagged reply))
+          (arrives' n' declared' aimed)).trans theirs
       obtain ⟨n', declared', aim, theirs⟩ := (handed on).2 int hops dep
       have aimed : (descriptor n').id = target.val := congrArg UScalar.val aim
       change (fix.carried payload.val target.val).1 = some hops
       rw [← aimed]
-      exact (congrArg Prod.fst (arrives' n' declared' aimed)).trans theirs
+      exact (congrArg SideRecords.hops (arrives' n' declared' aimed)).trans theirs
     -- The control packet, if there is one.
     have control : ∀ f d, frame = some (f, d) → Added policy x shown n a R f.event.payload.val ∧
         packets shown f.event.payload.val = some ⟨d, some a.key.time_ns.val, ⟨0, false⟩⟩ ∧

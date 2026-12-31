@@ -2,6 +2,7 @@ import Proof.Dispatch.OnSpec
 import Proof.Dispatch.OnSpec.StageRun
 import Proof.Dispatch.OnSpec.SwiftReceiver
 import Proof.Dispatch.OnSpec.SwiftService
+import Proof.Dispatch.OnSpec.FalconEvent
 
 /-! # Each step of a run with Swift and the specification of its protocol
 
@@ -20,6 +21,11 @@ variable {HeapT M A Y : Type}
 
 /-- **The step of a run with Swift is the step of its specification.** -/
 inductive SwiftOnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
+  /-- One of the Falcon handlers with the actual event, table writes and children.
+      The pair history theorem identifies its endpoint steps. -/
+  | falcon {id slot a mark input res} (event : FalconOnly r input.privateState.rest a)
+      (step : FalconCall r id slot a mark seq input res) :
+      SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
   /-- The step of a host is one of a run without Swift, and its event is none that only a run with Swift has. -/
   | common {id slot a mark input res} (foreign : Foreign r a) (row : OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩) :
       SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -56,7 +62,7 @@ variable {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : L
   {req : Option scalar.SupersededTimer} {id slot : Nat} {h : model.TransitionHandler}
 
 /-- **Each call at a host.** -/
-theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult Rows .host} (one : OneSender r.net) (joined : Joined r.net)
+theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult Rows .host} (one : OneSender r.net) (pairs : FalconSources r.net) (joined : Joined r.net)
     (all : Controlled r.net) (staffed : Staffed r.net) (hpcc : r.HPCC = false) (now : OccursAt r.net slot input.privateState.rest)
     (old : HostStands r.net input.privateState.rest) (heeds : Heeds r a input.privateState.rest)
     (good : Healthy r.net ⟨id, .host, slot⟩ input)
@@ -64,6 +70,7 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
     (branch : handler h = (NodeKind.host, EventProof.kind a.kind)) (call : swiftBodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ := by
   cases swift_call hpcc branch call with
+  | falcon step => exact .falcon (step.event pairs one now) step
   | common call foreign =>
     exact .common foreign (host_step one joined all staffed now old heeds good.2 (fun on => absurd (hpcc.symm.trans on) (by simp)) data branch call)
   | wakes call =>
@@ -79,7 +86,7 @@ theorem swift_host_step {input : RoleState Rows .host} {res : TransitionResult R
 
 /-- **Every step of a run with Swift is the step of its specification.** `stands` is what the run keeps at its hosts (`stands_in`). -/
 theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode}
-    {c : Containers HeapT M A} {d : Driver A Rust Y} (p : Start.Passed im via) (checked : Start.Bound im) (checks : Checked im)
+    {c : Containers HeapT M A} {d : Driver A Rust Y} (p : Start.Passed im via) (pairs : FalconSources im) (checked : Start.Bound im) (checks : Checked im)
     (listed : HostArm.Listed r.image r.values.identity) (own : r.net = im) (hpcc : r.HPCC = false)
     (fits : r.fits = Edges.Fits r.net) {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y}
     {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts im mode x)
@@ -102,7 +109,7 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
   | host =>
     obtain ⟨old, heeds⟩ := stands mem
     subst eq
-    exact swift_host_step p.single checks.stages.joined checked.controlled checks.stages.staffed hpcc (occurs sync member) old heeds good
+    exact swift_host_step p.single pairs checks.stages.joined checked.controlled checks.stages.staffed hpcc (occurs sync member) old heeds good
       (fun kind _ _ came => (brought_sized listed fits sync pending kind came).1) branch called
   | switch =>
     subst eq
@@ -122,7 +129,7 @@ theorem swift_run_on_spec [Ord M] (p : SwiftApproved SPRAY im) (checks : Checked
     (run : let r := (Start.first false SPRAY TRIM c d sides im x log).setting
       Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, Numbered (SwiftOnSpec (Start.first false SPRAY TRIM c d sides im x log).setting) f :=
-  swift_steps_on_spec (r := (Start.first false SPRAY TRIM c d sides im x log).setting) p.toPassed p.bound checks runImage_listed rfl rfl rfl start run
+  swift_steps_on_spec (r := (Start.first false SPRAY TRIM c d sides im x log).setting) p.toPassed p.sources p.bound checks runImage_listed rfl rfl rfl start run
     (swift_stands p checks.toHostsStart start init o run)
 
 end

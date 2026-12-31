@@ -353,8 +353,8 @@ fn keep<H, M>(share: &mut Share<H, M>, packet: PacketDescriptor) {
     share.pinned.insert(packet.id);
 }
 
-/// Every RoCE/Swift queue pair's pacing token (on its source LP) and Swift drain token (on its
-/// target LP).
+/// Every RoCE/Swift/Falcon queue pair's pacing token (on its source LP), and the drain token of
+/// Swift and the ACK token of Falcon (on its target LP).
 fn queue_pair_tokens(input: &SimulationImage) -> BTreeMap<PayloadId, usize> {
     let mut tokens = BTreeMap::new();
     let mut slot = 0;
@@ -369,7 +369,39 @@ fn queue_pair_tokens(input: &SimulationImage) -> BTreeMap<PayloadId, usize> {
         }
         slot += 1;
     }
+    if input.has_falcon() {
+        ack_tokens(input, &mut tokens);
+    }
     tokens
+}
+
+fn ack_tokens(input: &SimulationImage, tokens: &mut BTreeMap<PayloadId, usize>) {
+    let mut i = 0;
+    while i < input.flows.len() {
+        let slot = input.flows[i].target.0 as usize;
+        if let Some(token) = ack_token(input, slot, input.flows[i].id) {
+            tokens.insert(token, slot);
+        }
+        i += 1;
+    }
+}
+
+#[allow(clippy::manual_map)]
+fn ack_token(input: &SimulationImage, slot: usize, flow: crate::FlowId) -> Option<PayloadId> {
+    if slot >= input.nodes.len() || input.nodes[slot].kind != NodeKind::Host {
+        return None;
+    }
+    let state = input.nodes[slot].state_slot as usize;
+    if state >= input.host_states.len() {
+        return None;
+    }
+    match input.host_states[state].falcon() {
+        Some(ends) => match ends.receivers.get(&flow) {
+            Some(receiver) => Some(receiver.ack_timer_payload),
+            None => None,
+        },
+        None => None,
+    }
 }
 
 fn pacing_tokens(
@@ -383,6 +415,7 @@ fn pacing_tokens(
             FlowGeneratorKind::Roce(roce) => Some(roce.pacing_timer_payload),
             FlowGeneratorKind::Hpcc(hpcc) => Some(hpcc.pacing_timer_payload),
             FlowGeneratorKind::Swift(swift) => Some(swift.pacing_timer_payload),
+            FlowGeneratorKind::Falcon(falcon) => Some(falcon.pacing_timer_payload),
             _ => None,
         };
         if let Some(token) = token {

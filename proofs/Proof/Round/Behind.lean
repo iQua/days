@@ -97,7 +97,7 @@ theorem _root_.LocalProof.Relinked.high {c c' : Option image.SwitchLinkControl} 
 
 /-- **The state with other tables of SACK blocks** has the same queues, transmissions, packets and results. -/
 theorem _root_.LocalProof.Rowed.alike (R : Rowed g k) : Alike g k := by
-  have host (n : Node) : (∃ (s : image.HostState) (t : image.TcpReceivers), (HostArm.states g.hosts)[(home n).val]? = some s ∧ (HostArm.states k.hosts)[(home n).val]? = some { s with tcp_receivers := t }) ∨
+  have host (n : Node) : (∃ (s : image.HostState) (t : ReplyRows), (HostArm.states g.hosts)[(home n).val]? = some s ∧ (HostArm.states k.hosts)[(home n).val]? = some (reblock s t)) ∨
       (HostArm.states g.hosts)[(home n).val]? = none ∧ (HostArm.states k.hosts)[(home n).val]? = none := by
     cases there : (HostArm.states k.hosts)[(home n).val]? with
     | none => exact .inr ⟨List.getElem?_eq_none (R.many ▸ List.getElem?_eq_none_iff.mp there), rfl⟩
@@ -417,33 +417,18 @@ theorem _root_.LocalProof.Rowed.rested {l l' : State} (R : Rowed l l') (es : Lis
   · rw [swifted_tables, swifted_tables]
     exact congrArg (·.2.2.isSome) R.laid
 
-theorem _root_.LocalProof.Rowed.took {l l₁ : State} {q : event.PayloadId} {row : image.SackReply} (run : scalar.sack.TransitionState.take_sack l n q = ok (.Ok row, l₁)) : Rowed l l₁ := by
-  unfold scalar.sack.TransitionState.take_sack at run
-  obtain ⟨⟨r, back⟩, live, run⟩ := bound run
-  cases r with
-  | Err e => cases same run
-  | Ok t =>
-  obtain ⟨⟨v, t'⟩, _, run⟩ := bound run
-  opens at run
-  obtain ⟨r, found, run⟩ := bound run
-  cases same run
-  cases v <;> cases same found
+theorem _root_.LocalProof.Rowed.took {bit} {l l₁ : State} {q : event.PayloadId} {row : image.SackReply} (run : scalar.sack.TransitionState.take_sack l n q bit = ok (.Ok row, l₁)) : Rowed l l₁ := by
+  obtain ⟨_, _, u, live, _, rfl⟩ := take_parts run
   exact .live live _
 
 theorem _root_.LocalProof.Rowed.put {l l₁ : State} {q : event.PayloadId} {row : image.SackReply} (run : scalar.sack.TransitionState.put_sack l n q row = ok (.Ok (), l₁)) : Rowed l l₁ := by
-  unfold scalar.sack.TransitionState.put_sack at run
-  obtain ⟨⟨r, back⟩, live, run⟩ := bound run
-  cases r with
-  | Err e => cases same run
-  | Ok t =>
-  obtain ⟨⟨v, t'⟩, _, run⟩ := bound run
-  cases v <;> cases same run
+  obtain ⟨_, _, u, live, _, rfl⟩ := put_parts run
   exact .live live _
 
 /-- **The owner of `n` writes the row of a message into its table.** Then the row is no longer on its way. -/
-theorem Reported.puts {g₁ l l₁ : State} {q : event.PayloadId} {row : image.SackReply} (T : Reported HPCC V g₁ recs k) (O : Owing R g g₁) (due : R.at n q.val = some row) (P : Part n k l)
+theorem Reported.puts {g₁ l l₁ : State} {q : event.PayloadId} {row : image.SackReply} (T : Reported HPCC V g₁ recs k) (O : Owing R g g₁) (due : R.table n (HostArm.SackTable.tagged row) q.val = some row) (P : Part n k l)
     (put : scalar.sack.TransitionState.put_sack l n q row = ok (.Ok (), l₁)) :
-    ∃ g₂ k', Owing (R.set n q.val none) g g₂ ∧ Reported HPCC V g₂ recs k' ∧ Part n k' l₁ ∧ ∀ j l', Apart n j → Part j k l' → Part j k' l' := by
+    ∃ g₂ k', Owing (R.drop n q.val row) g g₂ ∧ Reported HPCC V g₂ recs k' ∧ Part n k' l₁ ∧ ∀ j l', Apart n j → Part j k l' → Part j k' l' := by
   cases HPCC with
   | false =>
     obtain ⟨rfl, bare⟩ := T

@@ -20,6 +20,14 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {mark : Bool} 
 def Refused (r : Setting HeapT M A Y) (id slot : Nat) (a : Raw) (mark : Bool) (input : RoleState Rows .host) (res : TransitionResult Rows .host) : Prop :=
   ¬Numbered (SwiftOnSpec r) ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
 
+private theorem falcon_foreign {p : image.PacketDescriptor} {k : HostArm.Kept}
+    (on : a.kind = .RemoteArrival) (came : Brings r.values.content a p) (tag : falconPacket p.kind = false) :
+    ¬FalconOnly r k a := by
+  rintro (⟨_, q, from', kind⟩ | ⟨kind, _⟩ | ⟨kind, _⟩)
+  · rw [from'.once came, tag] at kind; cases kind
+  · cases on.symm.trans kind
+  · cases on.symm.trans kind
+
 /-- **A sender ignores its retransmission timer.** The timer of the Swift sender `g` is due, and the host does not change. -/
 theorem due_timer_ignored (on : a.kind = .RetransmissionTimeout) (paired : Paired r.image r.values.loaded a) {g : image.FlowGeneratorState}
     {q : image.SwiftGenerator} (flow : g.flow.val = tokenFlow r.image a)
@@ -27,7 +35,7 @@ theorem due_timer_ignored (on : a.kind = .RetransmissionTimeout) (paired : Paire
     (own : q.pacing_timer_payload = a.payload) (due : SwiftSpec.liveTimeout (senderOf g q) a.key.time_ns.val = true)
     (ignored : res.nextState = input) : Refused r id slot a mark input res := by
   rintro ⟨seq, number, row⟩
-  rcases row.rows with ⟨_, row⟩ | ⟨kind, _⟩ | ⟨kind, _⟩ | ⟨kind, _⟩ | ⟨_, unpaired⟩
+  rcases row.rows (by simp [FalconOnly, on, paired]) with ⟨_, row⟩ | ⟨kind, _⟩ | ⟨kind, _⟩ | ⟨kind, _⟩ | ⟨_, unpaired⟩
   · exact due_timeout_not_ignored on paired.1 flow sole (.swift swift due own) ignored ⟨seq, number, row⟩
   · cases on.symm.trans kind
   · cases on.symm.trans kind
@@ -39,7 +47,7 @@ theorem data_ignored (on : a.kind = .RemoteArrival) {packet : image.PacketDescri
     (brought : Brings r.values.content a packet) (data : packet.kind = .SwiftData header) (ignored : res.nextState = input) :
     Refused r id slot a mark input res := by
   rintro ⟨seq, _, row⟩
-  rcases row.rows with ⟨free, _⟩ | ⟨kind, _⟩ | ⟨_, row⟩ | ⟨kind, _⟩ | ⟨kind, _⟩
+  rcases row.rows (falcon_foreign on brought (by rw [data]; rfl)) with ⟨free, _⟩ | ⟨kind, _⟩ | ⟨_, row⟩ | ⟨kind, _⟩ | ⟨kind, _⟩
   · obtain ⟨p, came, foreign⟩ := free.data on
     rw [came.once brought, data] at foreign; exact foreign
   · cases on.symm.trans kind
@@ -58,7 +66,7 @@ theorem data_ignored (on : a.kind = .RemoteArrival) {packet : image.PacketDescri
 private theorem Stamps.keeps {now : U64} {d d' : image.PacketDescriptor} (stamps : Stamps now d d') {header : image.SwiftDataHeader}
     (data : d'.kind = .SwiftData header) : ∃ h, d.kind = .SwiftData h ∧ d'.flow = d.flow ∧ d'.size_bytes = d.size_bytes ∧
       header.psn = h.psn ∧ header.retransmission = h.retransmission := by
-  obtain ⟨_, flow, size, _, stampedData, answers, others⟩ := stamps
+  obtain ⟨_, flow, size, _, stampedData, answers, falcon, others⟩ := stamps
   by_cases isData : ∃ h, d.kind = .SwiftData h
   · obtain ⟨h, is⟩ := isData
     obtain ⟨h', is', spec⟩ := stampedData h is
@@ -78,7 +86,14 @@ private theorem Stamps.keeps {now : U64} {d d' : image.PacketDescriptor} (stamps
     · obtain ⟨said, h, is⟩ := isAnswer
       obtain ⟨_, is', _⟩ := answers said h is
       rw [data] at is'; cases said <;> exact is'.elim
-    · exact absurd ⟨header, (others (fun h is => isData ⟨h, is⟩) fun said h is => isAnswer ⟨said, h, is⟩) ▸ data⟩ isData
+    · by_cases isFalcon : ∃ said h, Into.FalconSays d.kind said h
+      · obtain ⟨said, h, is⟩ := isFalcon
+        rw [falcon said h is] at data
+        cases k : d.kind <;> rw [k] at is data <;> cases said <;> first
+          | exact is.elim
+          | simp only [departedAt] at data; split at data <;> cases data
+      · exact absurd ⟨header, (others (fun h is => isData ⟨h, is⟩) (fun said h is => isAnswer ⟨said, h, is⟩)
+          (fun said h is => isFalcon ⟨said, h, is⟩)) ▸ data⟩ isData
 
 /-- **A turn that sends another packet.** The card takes the Swift sender `g`, and a packet goes into service that is not the next one of the
     specification (`SwiftSpec.send`): it has another flow, size or sequence number, or another mark for a packet that is sent again. -/
@@ -92,7 +107,7 @@ theorem turn_with_another_packet (on : a.kind = .TxReady) {i : Nat}
       ¬(packet.flow = g.flow ∧ packet.size_bytes.val = e.bytes ∧ header.psn.val = e.psn ∧ header.retransmission = e.retransmission)) :
     Refused r id slot a mark input res := by
   rintro ⟨seq, _, row⟩
-  rcases row.rows with ⟨free, _⟩ | ⟨_, row | row | row⟩ | ⟨kind, _⟩ | ⟨kind, _⟩ | ⟨kind, _⟩
+  rcases row.rows (by simp [FalconOnly, on]) with ⟨free, _⟩ | ⟨_, row | row | row⟩ | ⟨kind, _⟩ | ⟨kind, _⟩ | ⟨kind, _⟩
   · exact free.wakes on
   · obtain ⟨write, stamping, place, class', link, g', count, token, o, port, hop, target, turn, _⟩ := row
     have same' := turn.taken.symm.trans taken
@@ -103,7 +118,7 @@ theorem turn_with_another_packet (on : a.kind = .TxReady) {i : Nat}
     obtain ⟨_, rfl⟩ := serving
     have built := turn.frame
     cases built with
-    | goBackN kind | selective kind | nscc kind | hpcc kind => cases swift.symm.trans kind
+    | goBackN kind | selective kind | nscc kind | hpcc kind | falcon kind => cases swift.symm.trans kind
     | @swift _ _ _ made kind _ step =>
       cases swift.symm.trans kind
       have sent := step.step
@@ -136,7 +151,7 @@ theorem data_unstamped (on : a.kind = .TxReady)
     Refused r id slot a mark input res := by
   rintro ⟨seq, _, row⟩
   have wrong : ¬Timestamped a res := by
-    rintro ⟨_, d, d', serving', _, _, _, _, stampedData, answers, others⟩
+    rintro ⟨_, d, d', serving', _, _, _, _, stampedData, answers, falcon, others⟩
     obtain rfl : packet = d' := by
       have := serving.symm.trans serving'
       simp only [List.cons.injEq, Option.some.injEq, Prod.mk.injEq, and_true] at this
@@ -155,9 +170,16 @@ theorem data_unstamped (on : a.kind = .TxReady)
       · obtain ⟨said, h, is⟩ := isAnswer
         obtain ⟨_, is', _⟩ := answers said h is
         rw [data] at is'; cases said <;> exact is'
-      · have eq := others (fun h is => isData ⟨h, is⟩) fun said h is => isAnswer ⟨said, h, is⟩
-        exact isData ⟨header, by rw [← eq]; exact data⟩
-  rcases row.rows with ⟨free, _⟩ | ⟨_, row | row | row⟩ | ⟨kind, _⟩ | ⟨kind, _⟩ | ⟨kind, _⟩
+      · by_cases isFalcon : ∃ said h, Into.FalconSays d.kind said h
+        · obtain ⟨said, h, is⟩ := isFalcon
+          rw [falcon said h is] at data
+          cases k : d.kind <;> rw [k] at is data <;> cases said <;> first
+            | exact is.elim
+            | simp only [departedAt] at data; split at data <;> cases data
+        · have eq := others (fun h is => isData ⟨h, is⟩) (fun said h is => isAnswer ⟨said, h, is⟩)
+            (fun said h is => isFalcon ⟨said, h, is⟩)
+          exact isData ⟨header, by rw [← eq]; exact data⟩
+  rcases row.rows (by simp [FalconOnly, on]) with ⟨free, _⟩ | ⟨_, row | row | row⟩ | ⟨kind, _⟩ | ⟨kind, _⟩ | ⟨kind, _⟩
   · exact free.wakes on
   · exact wrong row.timestamped
   · exact wrong row.timestamped
@@ -178,7 +200,7 @@ theorem ack_only_counted (on : a.kind = .RemoteArrival) {packet : image.PacketDe
     (after : res.nextState.privateState.rest.state.generators.val[i]? = some g') (kept : g'.kind = .Swift q ∧ senderOf g' q = senderOf g q) :
     Refused r id slot a mark input res := by
   rintro ⟨seq, _, row⟩
-  rcases row.rows with ⟨free, _⟩ | ⟨kind, _⟩ | ⟨_, row | row⟩ | ⟨kind, _⟩ | ⟨kind, _⟩
+  rcases row.rows (falcon_foreign on brought (by rw [ack]; rfl)) with ⟨free, _⟩ | ⟨kind, _⟩ | ⟨_, row | row⟩ | ⟨kind, _⟩ | ⟨kind, _⟩
   · obtain ⟨p, came, foreign⟩ := free.data on
     rw [came.once brought, ack] at foreign; exact foreign
   · cases on.symm.trans kind

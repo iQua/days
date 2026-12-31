@@ -51,7 +51,8 @@ def cancelledTimer (parent : Event) (request : Option ArmedTimer)
     pending.find? fun candidate => decide (timer.carries parent.target candidate)
 
 /-- Queue owners pop the processed event, retire a superseded timeout, then insert
-children. The lookup can use the original queue because feedback is never a timeout
+children. The lookup can use the original queue because only a reply, frame start or
+departure tick can retire a different event
 (`drive` in `executor/src/scalar.rs`, `drain_lp_inner` in `executor/src/safe_horizon.rs`,
 `run_process` in `executor/src/cpu/rounds.rs`). -/
 def eraseDispatched (parent : Event) (cancelled : Option Event)

@@ -31,9 +31,6 @@ private theorem Accepted.hosted (a : Accepted HPCC SPRAY SWIFT TRIM im last) :
   cases kind : n.kind <;> simp [kind, EventProof.role] at own ⊢
   simpa using own
 
-/-- A flow has one sender. -/
-theorem Accepted.single (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Edges.Single im := HostArm.OneSender.single fun hi hj hp hq same => a.lone hi hj hp hq same
-
 /-- **The flow of a sender is in the table.** -/
 theorem Accepted.sent (a : Accepted HPCC SPRAY SWIFT TRIM im last) {s : image.HostState} (ms : s ∈ im.host_states.val) {g : image.FlowGeneratorState}
     (mg : g ∈ s.generators.val) : ∃ f, HostArm.flowOf im g.flow = some f ∧ f ∈ im.flows.val ∧ f.id = g.flow := by
@@ -85,6 +82,12 @@ theorem Accepted.cut_arrives (a : Accepted HPCC SPRAY SWIFT TRIM im last) {e : e
   Trims.arrives (a.trimmed.choose_spec.arrives e me kind q mq id f mf flow n mn origin) cut
 
 /-! ## SACK -/
+
+/-- The Falcon table has the order needed by the merge of arriving replies. -/
+theorem Accepted.bitmap_order (a : Accepted HPCC SPRAY SWIFT TRIM im last) :
+    ∀ s ∈ im.host_states.val, (HostArm.bitmapsOf s.swift_receivers).entries.Pairwise (·.1.val < ·.1.val) := by
+  obtain ⟨_, _, _, _, _, _, checked⟩ := a.sacked.options
+  exact Options.bitmap_order checked a.hosted
 
 /-- **Each live option belongs to a SACK acknowledgment of the image.** -/
 theorem Accepted.known (a : Accepted HPCC SPRAY SWIFT TRIM im last) :

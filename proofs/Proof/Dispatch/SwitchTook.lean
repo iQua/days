@@ -66,7 +66,7 @@ def switchPort (HPCC TRIM : Bool) (carried : Carried) (via : Paths) (policy : Po
     | .host => other.hands .host
     | .switch => fun kept seen i v => handsOver HPCC carried kept seen i v ∧
         (TRIM = true → ∀ p, seen[i]?.join = some p → SackTable.carries p.2.kind = true →
-          (carried v.payload.val v.target.val).2 = kept.options v.payload.val) ∧
+          HostArm.SackTable.Delivered (carried v.payload.val v.target.val) (kept.options v.payload.val)) ∧
         policy.owes kept seen i v.parent
   ahead k := match k with
     | .host => other.ahead .host
@@ -139,7 +139,7 @@ inductive Took (sentBits : SentBits) (HPCC SPRAY TRIM : Bool) (policy : Policy) 
           ∃ n ∈ x.image.nodes.val, n.id = target ∧ (HostArm.held y (descriptor n) payload.val).1 = some hops)
       (sacked : TRIM = true → SackTable.carries e.descriptor.kind = true →
         ∃ n ∈ x.image.nodes.val, n.id = target ∧ ∃ r, R.rest.options payload.val = some r ∧
-          (HostArm.held y (descriptor n) payload.val).2 = some r)
+          (HostArm.held y (descriptor n) payload.val).read (HostArm.SackTable.tagged r) = some r)
       (settled : policy.owes R.rest (seenIn x R.queue) i parent)
       (wrote : Wrote (if (leavesBy R.rest (seenIn x R.queue) i).isSome then
         [.noted (remarkedAt e.descriptor (marksLeaving policy R.rest (seenIn x R.queue) i parent))] else []) x y)
@@ -579,9 +579,9 @@ theorem started_took {HPCC SPRAY TRIM : Bool} {policy : Policy} {x x1 x2 x3 x4 x
     rw [show intOf (erase q).pfc = (intOf q.pfc).map bared from intOf_unrecorded _, quiet] at has
     cases has
   · obtain ⟨n, mem, aim, holds⟩ := D.handed int hops (by rw [← gauge, on]; exact dep)
-    exact ⟨n, mem, aim, (congrArg Prod.fst (helds _ _)).trans (by rw [← F.named]; exact holds)⟩
+    exact ⟨n, mem, aim, (congrArg SideRecords.hops (helds _ _)).trans (by rw [← F.named]; exact holds)⟩
   · obtain ⟨n, mem, aim, r, was, now⟩ := sacked on (by rw [kindW]; exact carry)
-    refine ⟨n, mem, aim, r, ?_, (congrArg Prod.snd (helds _ _)).trans (by rw [← F.named]; exact now)⟩
+    refine ⟨n, mem, aim, r, ?_, (congrArg (·.read (HostArm.SackTable.tagged r)) (helds _ _)).trans (by rw [← F.named]; exact now)⟩
     rw [optionsR]
     exact (ite_eq_left (List.mem_of_getElem? waits)).trans (by rw [← F.options, ← F.named]; exact was)
   · rw [← dressed]

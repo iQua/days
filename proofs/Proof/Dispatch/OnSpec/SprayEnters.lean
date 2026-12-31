@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec.SprayCalls
+import Proof.Dispatch.OnSpec.SprayDispatch
 
 /-! # A data packet that enters at its source gets its choice in this call
 

@@ -518,6 +518,20 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                         });
                     }
                 }
+                FlowGeneratorKind::Falcon(_) => {
+                    let fresh = |sender: &crate::falcon::FalconSender| {
+                        *sender == crate::falcon::new_sender(sender.control, sender.config)
+                    };
+                    let ends = host.falcon();
+                    if !ends
+                        .and_then(|ends| ends.senders.get(&generator.flow))
+                        .is_some_and(fresh)
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "Falcon sender state is not pristine",
+                        });
+                    }
+                }
                 FlowGeneratorKind::Hpcc(hpcc_gen) => {
                     if hpcc_gen.next_psn != 0
                         || hpcc_gen.snd_una != 0
@@ -581,6 +595,13 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
             }) {
                 return Err(CertificateCaptureError::ResumedImageUnsupported {
                     reason: "Swift receiver state is non-zero",
+                });
+            }
+        }
+        if let Some(ends) = host.falcon() {
+            if ends.receivers.values().any(|rx| rx.t2_ns != 0) {
+                return Err(CertificateCaptureError::ResumedImageUnsupported {
+                    reason: "Falcon receiver state is non-zero",
                 });
             }
         }
@@ -1325,6 +1346,12 @@ const fn packet_kind_name(kind: PacketKind) -> &'static str {
         PacketKind::RoceTrimmed(_) => "roce_trimmed",
         PacketKind::RoceNsccAck(_) => "roce_nscc_ack",
         PacketKind::TcpSackAck(_) => "tcp_sack_ack",
+        PacketKind::FalconData(_) => "falcon_data",
+        PacketKind::FalconAck(_) => "falcon_ack",
+        PacketKind::FalconExtendedAck(_) => "falcon_eack",
+        PacketKind::FalconNack(_) => "falcon_nack",
+        PacketKind::FalconPacingTimer => "falcon_pacing_timer",
+        PacketKind::FalconAckTimer => "falcon_ack_timer",
     }
 }
 

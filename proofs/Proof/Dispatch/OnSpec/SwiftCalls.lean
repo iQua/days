@@ -1,7 +1,7 @@
 import Proof.Dispatch.OnSpec.SwiftSound
 import Proof.Dispatch.OnSpec.TcpReceiver
 import Proof.Dispatch.OnSpec.Untold
-import Proof.Dispatch.SwiftOpen
+import Proof.Dispatch.OnSpec.FalconCall
 
 /-! # The calls at a host in a run with Swift
 
@@ -43,6 +43,7 @@ inductive SwiftCall (r : Setting HeapT M A Y) (h : model.TransitionHandler) (id 
       (follows : Follows input a mark seq plan res timer)
   | drain {flow b} (kind : a.kind = .PacingTimer) (unpaired : ¬Paired r.image r.values.loaded a) (named : flow.val = tokenFlow r.image a)
       (does : DrainTicks flow input.privateState.rest a b) (follows : Follows input a mark seq (tickPlan input a none b none) res)
+  | falcon (step : FalconCall r id slot a mark seq input res)
   /-- A retransmission timer whose packet is no token of a queue pair. -/
   | alarm {plan} (kind : a.kind = .RetransmissionTimeout) (unpaired : ¬Paired r.image r.values.loaded a)
       (does : TcpTimeout.Timeouts input a plan) (follows : Follows input a mark seq plan res)
@@ -81,16 +82,23 @@ theorem swift_call (hpcc : r.HPCC = false) (branch : handler h = (NodeKind.host,
       change hostReplies r.HPCC _ _ _ _ _ _ _
       rw [hpcc]; exact does
     cases kind : packet.kind <;> rw [kind] at does <;> first
+      | exact .falcon (.packet remote does follows)
       | exact .data remote does follows
       | exact .feedback remote does follows
       | exact foreign (by rw [kind]; trivial) does
   | HostRetransmissionTimeout =>
     have kind : a.kind = .RetransmissionTimeout := kind_injective kind.symm
+    rcases call with ⟨timed, call⟩ | ⟨_, call⟩
+    · exact .falcon (.alarm (.inr kind) timed call)
     rcases call with ⟨paired, call⟩ | ⟨no, p, q, busy, marks, from', to', plan, call⟩
     · exact .common (.inl ⟨paired.1, call⟩) ⟨by simp [kind], by simp [kind], by simp [kind], fun _ => paired⟩
     · exact .alarm kind no call.does (queued_follows call)
   | HostPacingTimer =>
     have kind : a.kind = .PacingTimer := kind_injective kind.symm
+    rcases call with ⟨timed, call⟩ | ⟨_, call⟩
+    · rcases call with ⟨sender, call⟩ | ⟨off, p, q, busy, marks, from', to', plan, call⟩
+      · exact .falcon (.alarm (.inl kind) sender call)
+      · exact .falcon (.ack kind (Or.resolve_left timed off) call.does (queued_follows call))
     rcases call with ⟨paired, call⟩ | ⟨no, p, q, busy, marks, from', to', plan, call⟩
     · exact .common (.inl ⟨paired.1, call⟩) ⟨by simp [kind], by simp [kind], fun _ _ => paired, by simp [kind]⟩
     have follows := queued_follows call
@@ -172,13 +180,15 @@ theorem timeout_unheard {plan : Plan HostArm.Kept} (does : TcpTimeout.Timeouts i
 /-- **Each call keeps the Swift receivers of its host valid.** -/
 theorem swift_rings (call : SwiftCall r h id slot a mark input seq rows req res) {net : image.SimulationImage}
     (old : Rings net input.privateState.rest) : Rings net res.nextState.privateState.rest := by
-  have keep : ∀ {k : HostArm.Kept}, k.state.swift_receivers = input.privateState.rest.state.swift_receivers → Rings net k := by
+  have keep : ∀ {k : HostArm.Kept}, k.state.swift_receivers.map (·.receivers) = input.privateState.rest.state.swift_receivers.map (·.receivers) → Rings net k := by
     intro k same
     unfold Rings receiversOf at old ⊢
-    rw [same]; exact old
+    have eq := congrArg (fun rows => (rows.map fun t => t.val).getD []) same
+    simp only [Option.map_map, Function.comp_def] at eq
+    rw [eq]; exact old
   have one : ∀ {k : HostArm.Kept} {rs : image.SwiftHostReceivers} {position : Usize} {r r' : image.SwiftReceiverState},
       input.privateState.rest.state.swift_receivers = some rs → rs.receivers.val[position.val]? = some r →
-      (Ringed net r → Ringed net r') → k.state.swift_receivers = some { receivers := rs.receivers.set position r' } → Rings net k := by
+      (Ringed net r → Ringed net r') → k.state.swift_receivers = some { rs with receivers := rs.receivers.set position r' } → Rings net k := by
     intro k rs position r r' has here step wrote
     have all : ∀ r ∈ rs.receivers.val, Ringed net r := by
       intro r mem; exact old r (by simpa [receiversOf, has] using mem)
@@ -188,6 +198,7 @@ theorem swift_rings (call : SwiftCall r h id slot a mark input seq rows req res)
     · exact all r1 mem
     · exact step (all r (List.mem_of_getElem? here))
   cases call with
+  | falcon step => exact keep step.untold.2.2
   | common call _ => exact keep (common_swift call)
   | wakes call => exact keep (wakes_unheard call).2.2
   | data _ does follows =>
@@ -208,6 +219,7 @@ theorem swift_listens (now : OccursAt r.net slot input.privateState.rest) (told 
     (call : SwiftCall r h id slot a mark input seq rows req res)
     (old : Listens r.net input.privateState.rest.state.tcp_receivers) : Listens r.net res.nextState.privateState.rest.state.tcp_receivers := by
   cases call with
+  | falcon step => exact old.congr step.untold.1
   | common call _ => exact host_listens now told call old
   | wakes call => exact old.congr (wakes_unheard call).1
   | data _ does follows =>

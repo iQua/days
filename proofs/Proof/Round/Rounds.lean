@@ -126,7 +126,8 @@ theorem Whole.pending (W : Whole m left pin o g es [] x) (settled : Settled left
     way. After the rounds, they are its last state. In a run with HPCC the tables of telemetry records are in order there (`Clear`). -/
 theorem Shipped.multicore (E : Shipped r t SWIFT) (clear : Clear r.HPCC a) (full : ∀ t ∈ r.d.cut, r.image.stopTimeNs < t) (pinned : Pinned r pin)
     {delay : Option U64} {stop : U128} (least : delay.map (·.val) = minimumChannelDelay r.image) (ends : stop.val = r.image.stopTimeNs + 1)
-    (rounds : Rounds r.c.marks r.HPCC r.SPRAY r.net.nodes.val pin delay stop x w) (P : Point r last final a before log) (W : Whole r.c.marks (Left r) pin o a before.pending [] x)
+    (rounds : Rounds r.c.marks r.HPCC r.SPRAY r.net.nodes.val pin delay stop x w) (P : Point r last final a before log)
+    (prior : Prior r (Start.ranBodies SWIFT r) before) (W : Whole r.c.marks (Left r) pin o a before.pending [] x)
     (form : ∀ n ∈ a.image.nodes.val, Formed SWIFT n (x n).state)
     (pairs : SWIFT = true → SwiftPairs r := by nofun) : ∃ after, Point r last final final after [] ∧ Whole r.c.marks (Left r) pin o final after.pending [] w := by
   induction rounds generalizing a before log with
@@ -158,7 +159,7 @@ theorem Shipped.multicore (E : Shipped r t SWIFT) (clear : Clear r.HPCC a) (full
       | none => simp only [Option.map_none, frontierPlusLookahead]; omega
       | some d => simp only [Option.map_some, frontierPlusLookahead]; change _ ≤ min _ _; omega
     have stops : horizon.val ≤ r.image.stopTimeNs + 1 := by rw [is]; simp only [HorizonProof.horizonFrom]; cases delay <;> simp only <;> omega
-    obtain ⟨_, _, steps, a', after, _, serial, course, P'⟩ := E.course P (horizon := horizon.val) (fun t cut => stops.trans (full t cut)) bound
+    obtain ⟨_, _, steps, a', after, _, serial, course, P', prior'⟩ := E.course P prior (horizon := horizon.val) (fun t cut => stops.trans (full t cut)) bound
     obtain ⟨⟨_, _, _, _, _, start'⟩, _, sync', _⟩ := id P'
     have image' := (still_of sync').image
     have apart := E.apart sync
@@ -175,6 +176,6 @@ theorem Shipped.multicore (E : Shipped r t SWIFT) (clear : Clear r.HPCC a) (full
         intro no
         simp [HostArm.sprays, E.unplanned sync' on] at no
     obtain ⟨W'', form'', clear'⟩ := merged.whole B' W' (E.settled sync' start'.machine) (congrArg (·.nodes.val) image') (E.apart sync') (fun on => E.unplanned sync' (E.single on).2.1) steers form'
-    exact ih clear' P' W'' form''
+    exact ih clear' P' prior' W'' form''
 
 end RoundProof

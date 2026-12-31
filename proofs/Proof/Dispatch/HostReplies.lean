@@ -247,10 +247,14 @@ theorem position_total {T : Type} {inst : scalar.OfFlow T} (reads : ∀ t, ∃ f
   · exact ⟨none, by simp only [more, ite_false], by simp⟩
 
 /-- **Every packet has a kind**, except the token of a timer. -/
-theorem Kind.every (HPCC : Bool) (p : RustTime.image.PacketDescriptor) (s : RustTime.image.HostState) :
+theorem Kind.every (HPCC : Bool) (p : RustTime.image.PacketDescriptor) (s : RustTime.image.HostState)
+    (common : falconPacket p.kind = false ∨ kindOf p.kind = .rocePacingTimer) :
     (∃ i : Kind, i.takes HPCC p s) ∨ kindOf p.kind = .rocePacingTimer := by
   cases kind : p.kind with
-  | RocePacingTimer | SwiftPacingTimer | SwiftDrainTimer | HpccPacingTimer => exact .inr rfl
+  | RocePacingTimer | SwiftPacingTimer | SwiftDrainTimer | HpccPacingTimer | FalconPacingTimer | FalconAckTimer => exact .inr rfl
+  | FalconData _ | FalconAck _ | FalconExtendedAck _ | FalconNack _ =>
+    rw [kind] at common
+    rcases common with no | no <;> cases no
   | StageNotify =>
     exact .inl ⟨.notice, kind⟩
   | RoceData header =>
@@ -350,6 +354,10 @@ theorem arrivals {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {
     (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (each : ∀ i : Kind, HandlesCase buf image body marks .HostRemoteArrival (i.case HPCC))
+    (common : ∀ {x s n a old y out} {e : StoreSpec.Entry RustTime.image.PacketDescriptor}, reached x s →
+      handler .HostRemoteArrival = ((descriptor n).kind, kind a.kind) →
+      d.ops.dispatch_into x n .HostRemoteArrival a old = ok (.Ok (), y, out) → packets x a.payload.val = some e →
+      falconPacket e.descriptor.kind = false ∨ kindOf e.descriptor.kind = .rocePacingTimer)
     (tokens : ∀ {x s} {p : Nat} {e}, reached x s → packets x p = some e → kindOf e.descriptor.kind = .rocePacingTimer →
       course p = []) :
     HandlesAt buf image body marks .HostRemoteArrival := by
@@ -373,7 +381,7 @@ theorem arrivals {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {
       have gone : (hosts sentBits x)[n.state_slot.val]? = none := by rw [hosts, List.getElem?_mapIdx, here]; rfl
       exact absurd ((List.getElem?_map ..).trans (congrArg (Option.map _) gone)) some'
   have there := sync.valid.2.2.2.2.2.2.2.2.2
-  rcases Kind.every HPCC e.descriptor s with ⟨i, takes⟩ | token
+  rcases Kind.every HPCC e.descriptor s (common there role ran stored) with ⟨i, takes⟩ | token
   · exact each i rfl (Kind.case_of stored host takes) sync wf live mem owner role call read ran
   · have on := (sync.valid.2.2.2.2.2.1.flying _ live.1 (.inl (congrArg EventProof.kind (arrives role)))).1
     rw [show course (project marks a).payload = [] from tokens there stored token] at on

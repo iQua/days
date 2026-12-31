@@ -105,7 +105,7 @@ theorem retired_paths {SPRAY : Bool} {x y : Rust} {payload : event.PayloadId}
 
 /-- The HPCC record and the SACK blocks that a port holds for packet `p`. -/
 def sides (control : Option image.SwitchLinkControl) (p : Nat) : SideRecords :=
-  (recordIn (recordsOf control) p, replyIn (optionsOf control) p)
+  .port (recordIn (recordsOf control) p) (replyIn (optionsOf control) p)
 
 /-- `drop_arrival` after it removed the SACK blocks of an acknowledgment. -/
 def dropRest (HPCC SPRAY : Bool) (x : Rust) (slot zero : Usize) (packet : image.PacketDescriptor) :
@@ -235,9 +235,7 @@ theorem drop_emptied {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packe
       StoreSpec.drop (packets x) packet.id.val false = .ok (packets y) ∧ KeepsPaths x y ∧
       (∀ p, packets y p ≠ none → saved y.packets p = saved x.packets p) := by
   unfold scalar.switch.TransitionState.drop_arrival at run
-  obtain ⟨⟨kind, acks⟩, copied, run⟩ := bound run
-  obtain rfl : kind = packet.kind := by
-    cases k : packet.kind <;> rw [k] at copied <;> cases same copied <;> rfl
+  obtain ⟨acks, _, run⟩ := bound run
   cases acks with
   | false => exact rest_emptied inv read lone first run
   | true =>
@@ -285,7 +283,7 @@ theorem drop_emptied {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packe
       have change := HostArm.SackTable.removed remove
       refine next (some (.Sack { port with live := live })) (by rw [ctl]; rfl) (fun p ne => ?_) run
       rw [ctl]
-      exact congrArg (Prod.mk _) (change.other p ne)
+      exact SideRecords.ext rfl (change.other p ne) (change.other p ne)
     | _ => exact next q.pfc rfl (fun _ _ => rfl) run
 
 /-- The paths after a drop, seen from the state before the call. `z` is the state when the
@@ -366,7 +364,7 @@ theorem records_drop {p : Nat} (lone : s.queues.val = [q]) (absent : p ∉ (wait
     split
     · rename_i mem; exact eq k fun is => absent (is ▸ mem)
     · rfl
-  refine ⟨(stays fun k ne => congrArg Prod.fst (others k ne)).trans ?_, (stays fun k ne => congrArg Prod.snd (others k ne)).trans ?_⟩ <;>
+  refine ⟨(stays fun k ne => congrArg SideRecords.hops (others k ne)).trans ?_, (stays fun k ne => congrArg SideRecords.sack (others k ne)).trans ?_⟩ <;>
     simp only [row, lone, List.head?_cons, Option.map_some, Option.bind_some, Option.getD_some] <;> rfl
 
 /-- A drop changes one record at most, the packet's own at this LP. -/
@@ -379,7 +377,7 @@ theorem held_drop {x y : Rust} {p : Nat} {node : NodeDescriptor} (kind : node.ki
   refine or_iff_not_imp_right.mpr fun away => ?_
   refine HostArm.held_switch read states hosts (fun is there => ?_) (fun is there => ?_) <;>
     simp only [lone, lone', List.head?_cons, Option.bind_some]
-  · exact congrArg Prod.fst (others k fun eq => away ⟨⟨is.trans kind.symm, there.trans at'.symm⟩, eq⟩)
-  · exact congrArg Prod.snd (others k fun eq => away ⟨⟨is.trans kind.symm, there.trans at'.symm⟩, eq⟩)
+  · exact congrArg SideRecords.hops (others k fun eq => away ⟨⟨is.trans kind.symm, there.trans at'.symm⟩, eq⟩)
+  · exact congrArg SideRecords.sack (others k fun eq => away ⟨⟨is.trans kind.symm, there.trans at'.symm⟩, eq⟩)
 
 end DispatchProof.SwitchArrive

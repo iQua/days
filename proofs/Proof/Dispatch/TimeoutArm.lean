@@ -1,3 +1,4 @@
+import Proof.Dispatch.Scope
 import Proof.Dispatch.HostArm
 import Proof.Dispatch.HpccTimeout
 import Proof.Dispatch.SelectiveTimeout
@@ -26,6 +27,63 @@ attribute [local simp] core.result.Result.Insts.CoreOpsTry.branch
 def PairTimer (h : model.TransitionHandler) (k : event.EventKind) : Prop :=
   h = .HostPacingTimer ∧ k = .PacingTimer ∨ h = .HostRetransmissionTimeout ∧ k = .RetransmissionTimeout
 
+/-- **A timer arm on the states reached by the run.** The handler supplies a row change and a local step. -/
+theorem ring_handles {h : model.TransitionHandler} {timer : event.EventKind} (timed : PairTimer h timer) {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
+    {rule : Step (Role Kept)} {scope : MachineState (family (Role Kept)) → Prop}
+    {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
+    {fix : Fixed Facts SideRecords (Option spray.DecodedPath)}
+    {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
+    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
+    (distinct : ∀ p, (course p).Nodup)
+    (does : ∀ {x y s node a old out}, scope s → reached x s →
+      IsLeastEligible (FelSpec.Eligible image.stopTimeNs d.cut) (project fix.marks a) s.pending →
+      a.kind = timer → Real (hostStorage sentBits) x → descriptor node ∈ image.nodes → (descriptor node).kind = .host →
+      (∀ m ∈ image.nodes, ∀ r, ((hostStorage sentBits).rows x m.kind)[m.stateSlot]? = some r →
+        s.localState m = decode (R := Role Kept) ((hostStorage sentBits).table x) r) →
+      node.id = a.target → d.ops.dispatch_into x node h a old = ok (.Ok (), y, out) →
+      ∃ blank, blank.val = [] ∧ (image.packetIdentity a.payload.val).kind = .rocePacingTimer ∧
+        ∃ R N ops token seq, Rung sentBits x y node.state_slot.val a R N ops token seq blank out ∧
+          rule .host (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R) a N.rest ops token ∧
+          Renewed R.rest N.rest ∧
+          ∀ p ∈ token.toList, p ∈ R.queue ∨ (image.packetIdentity p).kind = .rocePacingTimer)
+    (run : InRun d image (reads SPRAY net fits payloads) course fix h
+      (Alarms image rule) reached)
+    (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
+    (held : buf.held = (hostStorage sentBits).timers)
+    (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
+    HandlesFrom buf image (Alarms image rule) fix.marks h scope := by
+  intro x shown before n arm a old children slot prior this _ sync wf live mem owner role call read ran
+  subst this
+  have there := sync.valid.2.2.2.2.2.2.2.2.2
+  have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) there
+    ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
+  have point := run.cuts there ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
+  have quiet : ∀ e : Raw, e.kind = .PacingTimer ∨ e.kind = .RetransmissionTimeout ∨ e.kind = .TxReady → fix.marks e = false := by
+    rintro e (kind | kind | kind) <;> exact run.quiet e (by simp [kind]) (by simp [kind]) (by simp [kind])
+  have own : n.id = a.target := UScalar.eq_of_val_eq owner
+  have shape : handler arm = (.host, kind timer) := by rcases timed with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
+  rw [shape] at role
+  have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
+  have kindA : a.kind = timer := by
+    have := (Prod.mk.inj role).2
+    rcases timed with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases k : a.kind <;> simp [k, kind] at this ⊢
+  obtain ⟨blank, empty, carries, R, N, ops, token, seq, E, step, again, names⟩ := does prior there live kindA sync.valid.2.2.1 mem kindN
+    (fun m mem _ at' => input (sync.arena m mem) at') own ran
+  have slotted : slot.val = n.state_slot.val := by
+    simp only [scalar.state_slot, lift, bind_ok] at call
+    have eq := core.result.Result.Ok.inj (same call)
+    subst eq; simp
+  have place : (descriptor n).stateSlot = n.state_slot.val := rfl
+  generalize descriptor n = m at *
+  obtain ⟨id, k, slot'⟩ := m
+  simp only at kindN place owner
+  subst kindN place
+  rw [slotted] at read
+  have here := input read E.old
+  exact E.shown owned ids distinct quiet buf held rest' sync wf live mem owner (by rw [kindA]; exact shape)
+    (by rcases timed with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> simp [kindA])
+    carries here empty (here ▸ step) again (run.still there) point.map point.state (by rw [here]; exact names) stays
+
 /-- **The arm of a timer**, from the handler's row theorem. -/
 theorem timer_arm {h : model.TransitionHandler} {timer : event.EventKind} (timed : PairTimer h timer) {image : SimulationImage (family (Role Kept))} {A Y : Type} {d : Driver A Rust Y}
     {flowOf : Raw → Nat} {qp : Qp}
@@ -51,39 +109,11 @@ theorem timer_arm {h : model.TransitionHandler} {timer : event.EventKind} (timed
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     Arm buf image (Alarms image (Renews flowOf qp)) fix.marks h := by
-  refine ⟨Alarms.protocol ids oracle, ?_⟩
-  intro x shown before n arm a old children slot this sync wf live mem owner role call read ran
-  subst this
-  have there := sync.valid.2.2.2.2.2.2.2.2.2
-  have stays := fun {seq rows req r} => run.next (seq := seq) (rows := rows) (req := req) (r := r) there
-    ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
-  have point := run.cuts there ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩
-  have quiet : ∀ e : Raw, e.kind = .PacingTimer ∨ e.kind = .RetransmissionTimeout ∨ e.kind = .TxReady → fix.marks e = false := by
-    rintro e (kind | kind | kind) <;> exact run.quiet e (by simp [kind]) (by simp [kind]) (by simp [kind])
-  have own : n.id = a.target := UScalar.eq_of_val_eq owner
-  have shape : handler arm = (.host, kind timer) := by rcases timed with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
-  rw [shape] at role
-  have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
-  have kindA : a.kind = timer := by
-    have := (Prod.mk.inj role).2
-    rcases timed with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases k : a.kind <;> simp [k, kind] at this ⊢
-  obtain ⟨blank, empty, carries, R, N, ops, token, seq, E, step⟩ := does there live kindA sync.valid.2.2.1 kindN own ran
-  have slotted : slot.val = n.state_slot.val := by
-    simp only [scalar.state_slot, lift, bind_ok] at call
-    have eq := core.result.Result.Ok.inj (same call)
-    subst eq; simp
-  have place : (descriptor n).stateSlot = n.state_slot.val := rfl
-  generalize descriptor n = m at *
-  obtain ⟨id, k, slot'⟩ := m
-  simp only at kindN place owner
-  subst kindN place
-  rw [slotted] at read
-  have here := input read E.old
+  refine ⟨Alarms.protocol ids oracle, HandlesFrom.everywhere (ring_handles (scope := fun _ => True) timed owned ids distinct ?_ run buf held rest')⟩
+  intro x y s node a old out _ there live kind real _ host _ own ran
+  obtain ⟨blank, empty, carries, R, N, ops, token, seq, E, step⟩ := does there live kind real host own ran
   have again := renewed (run.still there) E.old step
-  have names := Renews.wakes step tokens (run.still there) E.old again
-  exact E.shown owned ids distinct quiet buf held rest' sync wf live mem owner (by rw [kindA]; exact shape)
-    (by rcases timed with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> simp [kindA])
-    carries here empty (here ▸ step) again (run.still there) point.map point.state (by rw [here]; exact names) stays
+  exact ⟨blank, empty, carries, R, N, ops, token, seq, E, step, again, Renews.wakes step tokens (run.still there) E.old again⟩
 
 /-! ## The four transports together -/
 
@@ -186,7 +216,7 @@ theorem Spares.advanced {sel : Option roce_selective.HostSelectiveRoceState} {g 
 
 /-- **The card of the host stays in order**: the pair at `position` took its step, and `reseat` set its place. -/
 theorem Placed.carded {kept after : Kept} {flow : event.FlowId} {position : Usize} {g : image.FlowGeneratorState} {a : Raw}
-    {new : Renewal} (placed : Placed kept flow position g a new after)
+    {new : Renewal} {ends : Option image.SwiftHostReceivers} (placed : Placed kept flow position g a new after ends)
     (here : kept.state.generators.val[position.val]? = some g) (own : g.flow = flow) (same : new.generator.flow = g.flow) :
     Carded kept after := by
   obtain ⟨class', waited, pfc, prio, was, run, rfl⟩ := placed
@@ -200,14 +230,15 @@ theorem Placed.carded {kept after : Kept} {flow : event.FlowId} {position : Usiz
 
 /-- **A timer keeps what the run says of the senders**, if the step of the pair spares its record. -/
 theorem renewed_step {flow : event.FlowId} {position : Usize} {g : image.FlowGeneratorState} {a : Raw} {new : Renewal}
-    {kept after : Kept} (placed : Placed kept flow position g a new after)
+    {kept after : Kept} {ends : Option image.SwiftHostReceivers} (placed : Placed kept flow position g a new after ends)
     (here : kept.state.generators.val[position.val]? = some g) (own : g.flow = flow)
     (spares : Spares kept.state.roce_selective g new)
-    (pair : ∀ t, g.kind ≠ .Tcp t) : Renewed kept after := by
+    (pair : ∀ t, g.kind ≠ .Tcp t)
+    (receivers : receiversOf { kept.state with swift_receivers := ends } = receiversOf kept.state := by rfl) : Renewed kept after := by
   obtain ⟨fixed, records, others, mine, rests⟩ := spares
   have card := placed.carded here own (congrArg Prod.fst fixed)
   obtain ⟨class', waited, pfc, prio, was, run, rfl⟩ := placed
-  refine .sends (fun j g0 there idle => ?_) (fun all g0 mem => ?_) ?_ records rfl rfl
+  refine .sends (fun j g0 there idle => ?_) (fun all g0 mem => ?_) ?_ records rfl receivers
     (fun j g0 g1 there now ⟨t, kind⟩ => ?_) card
     (fun old => by simpa only [alloc.vec.Vec.set_val_eq] using Boarded.write old here fixed fun t kind => absurd kind (pair t))
   · by_cases same' : position.val = j

@@ -119,12 +119,14 @@ theorem rest_after {indices : List stage_index.HostStageSlot} {ledger ledger' : 
       SwitchArm.shown (s.queue.contents.map (·.val)) (recordsOf s.pfc))
     (options : SwitchArm.visible (s'.queue.contents.map (·.val)) (optionsOf s'.tcp_receivers) =
       SwitchArm.visible (s.queue.contents.map (·.val)) (optionsOf s.tcp_receivers))
+    (bitmaps : SwitchArm.visible (s'.queue.contents.map (·.val)) (bitmapsOf s'.swift_receivers) =
+      SwitchArm.visible (s.queue.contents.map (·.val)) (bitmapsOf s.swift_receivers))
     (flows : ∀ id, (s'.generators.val.any fun g => decide (g.flow = id)) =
       s.generators.val.any fun g => decide (g.flow = id)) :
     (row sentBits indices ledger' net slot s').rest =
       { (row sentBits indices ledger net slot s).rest with
         state := erase s', segments := (TcpLedger.slice (sends s) ledger').entries } := by
-  simp only [row, queue, options, flows]
+  simp only [row, queue, options, bitmaps, flows]
   rfl
 
 /-- **The congestion control of each TCP sender is the one of its flow.** The validator checks
@@ -269,22 +271,27 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
       exact absurd (older o waits (eq ▸ home)) (Nat.not_lt.mpr (eq ▸ low'))
     rw [show s'.queue.contents.map (·.val) = _ from congrArg Prod.fst lined]
     exact line_perm (by simp)
-  have unmarked : ∀ r ∈ ps, recordIn (recordsOf s.pfc) r.id.val = none ∧ replyIn (optionsOf s.tcp_receivers) r.id.val = none := by
+  have unmarked : ∀ r ∈ ps, recordIn (recordsOf s.pfc) r.id.val = none ∧ replyIn (optionsOf s.tcp_receivers) r.id.val = none ∧
+      replyIn (bitmapsOf s.swift_receivers) r.id.val = none := by
     intro r is
-    have none' : HostArm.held x (descriptor n) r.id.val = (none, none) :=
+    have none' : HostArm.held x (descriptor n) r.id.val = SideRecords.empty :=
       run.blank there _ (new_id mem hostKind sync hostX ((minted r is).1.trans owner.symm) (minted r is).2.1) _ mem
     unfold HostArm.held at none'
     rw [show (descriptor n).kind = .host from hostKind] at none'
     dsimp only at none'
     rw [show (states x.hosts)[(descriptor n).stateSlot]? = some s from hostX] at none'
-    exact Prod.mk.inj none'
+    simpa only [SideRecords.empty, SideRecords.mk.injEq, Option.bind_some] using none'
+  have sharedRows : s'.swift_receivers = s.swift_receivers := by rw [shape]
+  have bitmaps : SwitchArm.visible (s'.queue.contents.map (·.val)) (bitmapsOf s'.swift_receivers) =
+      SwitchArm.visible (s.queue.contents.map (·.val)) (bitmapsOf s.swift_receivers) := by
+    rw [sharedRows]; exact shown_joined (replyIn (bitmapsOf s.swift_receivers)) perm fun r is => (unmarked r is).2.2
   have records : SwitchArm.shown (s'.queue.contents.map (·.val)) (recordsOf s'.pfc) =
       SwitchArm.shown (s.queue.contents.map (·.val)) (recordsOf s.pfc) := by
     rw [pfc]; exact shown_joined (recordIn (recordsOf s.pfc)) perm fun r is => (unmarked r is).1
   have tables : s'.tcp_receivers = s.tcp_receivers := by rw [shape]
   have options : SwitchArm.visible (s'.queue.contents.map (·.val)) (optionsOf s'.tcp_receivers) =
       SwitchArm.visible (s.queue.contents.map (·.val)) (optionsOf s.tcp_receivers) := by
-    rw [tables]; exact shown_joined (replyIn (optionsOf s.tcp_receivers)) perm fun r is => (unmarked r is).2
+    rw [tables]; exact shown_joined (replyIn (optionsOf s.tcp_receivers)) perm fun r is => (unmarked r is).2.1
   have writes : s'.generators.val = s.generators.val.set position.val g2 := by rw [O.sender]; simp
   have sel : s'.roce_selective = s.roce_selective := by rw [shape]
   have flow3 : g2.flow = g.flow := flow2.trans kept
@@ -337,7 +344,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
   obtain ⟨c, ms, q, last, S⟩ := stages_started supplied own host1 index1 (stage_releases act)
   have T := S.ends host1 index1
   have rests := rest_after (sentBits := sentBits) (indices := indices y1.hosts) (ledger := x.tcp_sent_segments)
-    (ledger' := y1.tcp_sent_segments) (net := x.image) (slot := n.state_slot.val) (s := s) (s' := s') records options
+    (ledger' := y1.tcp_sent_segments) (net := x.image) (slot := n.state_slot.val) (s := s) (s' := s') records options bitmaps
     (flows_of C.generator O.sender flow3)
   have single := OneSender.single begin'.lone
   have distinct0 := given.distinct still inside
@@ -440,7 +447,8 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
     O.writes (fun o is => ?_) ?_ ?_ O.timers
     (fun news {_ _ _ _} _ => feedback_starts once armed hostKind owner call (flow := g.flow.val) feedback (by rw [flowOf, mine])
       (host_state mem hostKind sync hostX) does (own ▸ T.begins) T.recovery T.timers (by rw [T.port]; exact news) (T.sole distinct1)
-      (fun entry inside => flow3 ▸ T.begun distinct1 own2 kind2 over entry inside) ?_ (fun seq => ?_) fun some' => now.trans (by rw [(over some').2]; rfl))
+      (fun entry inside => flow3 ▸ T.begun distinct1 own2 kind2 over entry inside) ?_ (fun seq => HostExchange.ordinary
+        (begin'.ordinary.here still inside sender (by simp [fixedOf, kind0, Transport.isFalcon])) ?_) fun some' => now.trans (by rw [(over some').2]; rfl))
     minted (fun p is => sized _ (Segments.fits still single hostX logs p is)) (by simp) (by simp) (fun m _ p => .inl ?_) ?_
     (ends := some .Feedback) (logged := ⟨e, stored, O.books⟩) (now := issues_due)
     (names := fun o inside wake => .inl (show _ ∈ (TcpBurst.portOf (sends s') y1 s').queue.1 by rw [line]; exact O.step.names o inside wake)) (trimmed := untrimmed stored whole (by simp)) (silenced := by simp)
@@ -466,7 +474,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
   · rw [now, armed_row]
     refine Eq.mpr (congrArg (Swap _ _ · _ _ _) ((armed_lookup distinct0 C.generator).trans before')) ?_
     exact acked_swap takes times
-  · exact held_host hostX O.moved.hosts O.moved.others.2.2.1 (fun _ _ => by rw [pfc]) fun _ _ => by rw [tables]
+  · exact held_host hostX O.moved.hosts O.moved.others.2.2.1 (fun _ _ => by rw [pfc]) (fun _ _ => by rw [tables]) fun _ _ => by rw [sharedRows]
   · intro R N l
     have rest : N.rest.after i' c = first.rest.after i c := by
       rw [show N.rest = _ from rests]; rfl

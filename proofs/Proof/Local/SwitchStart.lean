@@ -20,7 +20,7 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State}
   walk
 
 @[agree] theorem target_agree {S : Bool} {p p' : Packet} {e} (T : Twin n A o g l) (h : Near p p')
-    (ready : Ready n A o) (read : Read n A o p'.id.val) (asked : Asked n A o l.spray p') : Agree Eq
+    (ready : Ready n A o) (read : Read n A o p'.id.val) (asked : Asked n A o g.spray l.spray p') : Agree Eq
     (scalar.TransitionState.packet_remote_target_for_mode S g p e) (scalar.TransitionState.packet_remote_target_for_mode S l p' e) := by
   obtain ⟨_, rfl, _⟩ := h
   unfold scalar.TransitionState.packet_remote_target_for_mode scalar.TransitionState.packet_remote_target_for scalar.TransitionState.next_lp
@@ -28,7 +28,7 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State}
   cases S <;> walk
 
 @[agree] theorem step_agree {S : Bool} {p p' : Packet} {e} (T : Twin n A o g l) (h : Near p p')
-    (ready : Ready n A o) (read : Read n A o p'.id.val) (asked : Asked n A o l.spray p') :
+    (ready : Ready n A o) (read : Read n A o p'.id.val) (asked : Asked n A o g.spray l.spray p') :
     Agree (Both Eq) (scalar.TransitionState.packet_step S g p e) (scalar.TransitionState.packet_step S l p' e) := by
   obtain ⟨_, rfl, _⟩ := h
   unfold scalar.TransitionState.packet_step
@@ -38,7 +38,7 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State}
   Agree.ret T.sprays.both.symm
 
 @[agree] theorem incoming_agree {p p' : Packet} {at'} (T : Twin n A o g l) (h : Near p p')
-    (ready : Ready n A o) (read : Read n A o p'.id.val) (asked : Asked n A o l.spray p') :
+    (ready : Ready n A o) (read : Read n A o p'.id.val) (asked : Asked n A o g.spray l.spray p') :
     Agree (Both Eq) (scalar.TransitionState.packet_incoming_link g p at') (scalar.TransitionState.packet_incoming_link l p' at') := by
   obtain ⟨_, rfl, _⟩ := h
   unfold scalar.TransitionState.packet_incoming_link
@@ -67,7 +67,7 @@ theorem Twin.dry (T : Twin n A o g l) (dry : Dry o) (own : ∀ p, ¬A p) (p : Na
 /-- Both engines start one more transmission of a packet that does not wait at a host. At a switch the call puts it into service. -/
 theorem begins_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps')
     (out : p.val ∉ waiting l) (out' : p.val ∈ queued l → A.busy p.val) (own : ∀ p, ¬A p) (dry : Dry o) :
-    Agree (Step fun a b x y => (Near a b ∧ b.id = p ∧ Asked n A o l.spray b ∧ Came l p b) ∧ Twin n A o { g with packets := x } { l with packets := y })
+    Agree (Step fun a b x y => (Near a b ∧ b.id = p ∧ Asked n A o g.spray l.spray b ∧ Came l p b) ∧ Twin n A o { g with packets := x } { l with packets := y })
       (scalar.residency.start shippedStore ps at' p) (scalar.residency.start shippedStore ps' at' p) := by
   subst h h'
   rintro ⟨_, ps⟩ ⟨_, ps'⟩ one two _ _ rfl rfl
@@ -83,8 +83,8 @@ theorem begins_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packet
   refine ⟨⟨C.near (whole _), UScalar.eq_of_val_eq (T.asked hereL).1, (T.asked hereL).2, b, hereL, rfl⟩, T.restore' inv inv' (fun q H M => ?_) (fun q => (congrFun lengths' q).trans (T.bare q)) (fun q z h => ?_) (fun q mem idle => ?_) (fun q h => ?_) fun q h => ?_⟩
   rotate_left
   · rw [y] at h; split at h
-    · subst q; cases h; exact .inl ⟨b, hereL, rfl⟩
-    · exact .inl ⟨z, h, rfl⟩
+    · subst q; cases h; exact .inl ⟨b, hereL, rfl, rfl⟩
+    · exact .inl ⟨z, h, rfl, rfl⟩
   · rw [y]
     by_cases h : q = p.val
     · subst h; exact .inl (out' mem)
@@ -113,14 +113,14 @@ theorem begins_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packet
 /-- At a switch no packet waits at a host. The packet still stands in the queue. -/
 @[agree] theorem begin_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packets} (T : Twin n A o g l) (h : g.packets = ps) (h' : l.packets = ps')
     (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) :
-    Agree (Step fun a b x y => (Near a b ∧ b.id = p ∧ Asked n A o l.spray b ∧ Came l p b) ∧ Twin n (A.serves p.val) o { g with packets := x } { l with packets := y })
+    Agree (Step fun a b x y => (Near a b ∧ b.id = p ∧ Asked n A o g.spray l.spray b ∧ Came l p b) ∧ Twin n (A.serves p.val) o { g with packets := x } { l with packets := y })
       (scalar.residency.start shippedStore ps at' p) (scalar.residency.start shippedStore ps' at' p) :=
   begins_agree T.into h h' (T.quiet kind _) (fun _ => .inl rfl) own dry
 
 /-- The packet has left the queue before. -/
 @[agree] theorem transmission_agree {at' : event.NodeId} {p : event.PayloadId} (T : Twin n A o g l)
     (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (out : p.val ∉ queued l) :
-    Agree (Step fun a b x y => (Near a b ∧ b.id = p ∧ Asked n A o y.spray b ∧ Came l p b) ∧ Twin n A o x y ∧ y.spray = l.spray)
+    Agree (Step fun a b x y => (Near a b ∧ b.id = p ∧ Asked n A o x.spray y.spray b ∧ Came l p b) ∧ Twin n A o x y ∧ y.spray = l.spray)
       (scalar.TransitionState.start_transmission g at' p) (scalar.TransitionState.start_transmission l at' p) := by
   have := @begins_agree n A o g l at' p _ _ T rfl rfl (T.quiet kind _) (fun mem => absurd mem out) own dry
   unfold scalar.TransitionState.start_transmission

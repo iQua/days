@@ -51,9 +51,9 @@ theorem next_round {p : event.PayloadId} (O : Owing R g k) (I : Lies R n g.hosts
 
 theorem build_frame {parent : event.Event} {place kind : Usize} {rows : scalar.host.RoceRows} {children : alloc.vec.Vec event.Event} (O : Owing R g k)
     (I : Lies R n g.hosts) :
-    Follow (Steps fun a b x y => a = b ∧ ∃ hs k' r, x = ({ g with hosts := hs }, r) ∧ y = (k', r) ∧ Owing R { g with hosts := hs } k' ∧ (R.at n a.id.val = none → Lies R n hs))
+    Follow (Steps fun a b x y => a = b ∧ ∃ hs timers k' r, x = ({ g with hosts := hs, superseded_timers := timers }, r) ∧ y = (k', r) ∧ Owing R { g with hosts := hs, superseded_timers := timers } k' ∧ (R.at n a.id.val = none → Lies R n hs))
       (scalar.host.pair.TransitionState.build_frame g n parent place kind rows children) (scalar.host.pair.TransitionState.build_frame k n parent place kind rows children) := by
-  unfold scalar.host.pair.TransitionState.build_frame
+  unfold scalar.host.pair.TransitionState.build_frame scalar.host.TransitionState.supersede
   walk <;> (
     have G := ‹HostLoan _ _ _ _ _ _ _›
     have new := ‹R.at _ _ = none›

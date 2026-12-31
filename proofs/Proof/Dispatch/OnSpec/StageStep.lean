@@ -34,6 +34,9 @@ def Eligible (t : Tables) (p : Nat) : Prop :=
   ∃ g s, t.senders[p]? = some g ∧ t.stages[p]? = some (some s) ∧ g.next_emission.status = .Blocked ∧ s.activated = false ∧
     StageSpec.ready (StageProof.required s.dependencies) (StageProof.current s.dependencies) = true
 
+def startingFalcon (g : image.FlowGeneratorState) (h : image.FalconHandle) (now : U64) : image.FlowGeneratorState :=
+  { g with next_emission := ⟨.Scheduled, now, h.pacing_timer_payload⟩, kind := .Falcon { h with pacer_armed := true } }
+
 /-- **The start of one sender `g`**, whose stage is `s`, at time `now`. `next` and `port` are the counter of the host for
     packets and its sending side, before the start. -/
 inductive Launches (net : image.SimulationImage) (node : event.NodeId) (now : U64) (sel : Option roce_selective.HostSelectiveRoceState)
@@ -52,6 +55,10 @@ inductive Launches (net : image.SimulationImage) (node : event.NodeId) (now : U6
       (tick : startTick g node now = ok (some ⟨node, .PacingTimer, token, now⟩, g')) :
       Launches net node now sel g s next port
         { sender := g', next := next, child := some (none, ⟨node, .PacingTimer, token, now⟩) } port
+  /-- Falcon arms its own pacing token immediately. The endpoint is unchanged. -/
+  | falcon {h} (kind : g.kind = .Falcon h) :
+      Launches net node now sel g s next port
+        { sender := startingFalcon g h now, next := next, child := some (none, ⟨node, .PacingTimer, h.pacing_timer_payload, now⟩) } port
   /-- A TCP sender sends its first window and arms its timer (`BatchResult`, `install`). The segments join the queue, and an
       idle transmitter wakes. The host counts the segments (`sourced`), and its ledger of sent segments has them too (`record_attempts`). -/
   | window {q u : TcpProof.Host.Sender} {nodes next' emitted : U64} {timer : Option image.TcpTimerState} {ps : TcpProof.Host.Packets}
@@ -77,6 +84,7 @@ inductive Launches (net : image.SimulationImage) (node : event.NodeId) (now : U6
       (queue : port'.queue = line now port.queue step.plan.packets.val) (busy : port'.busy = port.busy)
       (wakes : ready.map (·.val) = TcpTimeout.wakes port.busy port.wake port'.queue.1) (wake : port'.wake = (port.wake || ready.isSome))
       (keeps : port'.sent = port.sent)
+      (flight : q.highest_ack.val + q.bytes_in_flight.val = q.next_sequence.val)
       (spec : Boarded [g] port.boards → q.active_timer = none →
         ∃ rows o kept, rows.gen = g ∧ rows.tcp = q ∧
           Sack.StepInputs ⟨node, nodes, g.flow, now⟩ (TcpTimeout.lone g next port.sourced port.boards) 0#usize .Start rows none ∧
@@ -107,6 +115,7 @@ theorem Launches.stands {net : image.SimulationImage} {node : event.NodeId} {now
       | Constant c => exact fun pair => by rcases pair with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is'
       | _ => rw [kind] at is; simp [StageProof.classify] at is
     | pair _ stands => exact fun _ => stands
+    | falcon => exact fun pair => by rcases pair with ⟨_, k⟩ | ⟨_, k⟩ | ⟨_, k⟩ <;> cases k
     | window => exact fun pair => absurd pair (Sourced.tcp (g := g) rfl).other
     | sack _ _ began => exact fun pair => absurd pair (Sourced.tcp (g := g) began.kind').other
   refine ⟨fun there pair d => ?_, fun there pair d => ?_, fun there kind free => ?_⟩
@@ -233,10 +242,16 @@ theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImag
       | none => cases run
       | some child =>
         cases Option.some.inj run
+        by_cases has : ∃ h, g.kind = .Falcon h
+        · obtain ⟨h, kind⟩ := has
+          simp [startTick, scalar.stage.start_roce, kind] at start
+          obtain ⟨rfl, rfl⟩ := start
+          exact .falcon kind
         have pair : QueuePair g := by
           unfold startTick scalar.stage.start_roce at start
           unfold QueuePair
           cases kind : g.kind <;> simp [kind] at start ⊢
+          exact (has ⟨_, kind⟩).elim
         obtain ⟨starts, stands, flow, _, owned, is⟩ := (fresh pair).starts start (by simp)
         cases Option.some.inj is
         exact .pair starts stands flow owned start
@@ -251,7 +266,7 @@ theorem _root_.DispatchProof.HostArm.Starts.launches {net : image.SimulationImag
       obtain ⟨t, mid, u, zs, began⟩ := TcpBurst.first_begun (counted _ kind) steps
       obtain rfl := image.FlowGeneratorKind.Tcp.inj (kind.symm.trans began.kind)
       rw [made, ← packets, ← armed]
-      refine .sack on count began (by rw [packets]; exact B.queue) B.busy B.wakes B.wake keeps fun boards quiet => ?_
+      refine .sack on count began (by rw [packets]; exact B.queue) B.busy B.wakes B.wake keeps T.flight fun boards quiet => ?_
       have alone : TcpTimeout.Boards (TcpTimeout.lone g b.next b.port.sourced b.port.boards) :=
         TcpTimeout.Boards.boarded.mpr (by simpa [TcpTimeout.lone] using boards)
       have idle : Sack.deadline q = none := by rw [Sack.deadline, quiet]; rfl

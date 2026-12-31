@@ -36,7 +36,7 @@ theorem labelled : Labelled compiled := by
   rw [slot] at at'
   obtain rfl : entry = f := Option.some.inj at'
   obtain rfl : row = r := Option.some.inj has
-  exact ⟨sender, rfl, labelled_row⟩
+  exact .inl ⟨sender, rfl, labelled_row⟩
 answered_premise
 table_premises 12#u64
 path_premises

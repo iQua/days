@@ -202,15 +202,20 @@ theorem sack_ack_arrival {image : SimulationImage (family (Role Kept))} {HPCC SP
       exact absurd (older o waits (eq ▸ home)) (Nat.not_lt.mpr (eq ▸ low'))
     rw [show h'.queue.contents.map (·.val) = _ from congrArg Prod.fst lined]
     exact line_perm (by simp)
-  have unmarked : ∀ r ∈ step.plan.packets.val, recordIn (recordsOf s0.pfc) r.id.val = none ∧ replyIn (optionsOf s0.tcp_receivers) r.id.val = none := by
+  have unmarked : ∀ r ∈ step.plan.packets.val, recordIn (recordsOf s0.pfc) r.id.val = none ∧ replyIn (optionsOf s0.tcp_receivers) r.id.val = none ∧
+      replyIn (bitmapsOf s0.swift_receivers) r.id.val = none := by
     intro r is
-    have none' : HostArm.held x (descriptor n) r.id.val = (none, none) :=
+    have none' : HostArm.held x (descriptor n) r.id.val = SideRecords.empty :=
       run.blank there _ (new_id mem hostKind sync hostX ((minted r is).1.trans owner.symm) (minted r is).2.1) _ mem
     unfold HostArm.held at none'
     rw [show (descriptor n).kind = .host from hostKind] at none'
     dsimp only at none'
     rw [show (states x.hosts)[(descriptor n).stateSlot]? = some s0 from hostX] at none'
-    exact Prod.mk.inj none'
+    simpa only [SideRecords.empty, SideRecords.mk.injEq, Option.bind_some] using none'
+  have sharedRows : h'.swift_receivers = s0.swift_receivers := by rw [shape]
+  have bitmaps : SwitchArm.visible (h'.queue.contents.map (·.val)) (bitmapsOf h'.swift_receivers) =
+      SwitchArm.visible (s0.queue.contents.map (·.val)) (bitmapsOf s0.swift_receivers) := by
+    rw [sharedRows]; exact shown_joined (replyIn (bitmapsOf s0.swift_receivers)) perm fun r is => (unmarked r is).2.2
   have live' : ∀ q, q ≠ a.payload.val → replyIn (optionsOf h'.tcp_receivers) q = replyIn (optionsOf s0.tcp_receivers) q := by
     intro q other
     rw [tables, pre.mode, tableIs]
@@ -222,7 +227,7 @@ theorem sack_ack_arrival {image : SimulationImage (family (Role Kept))} {HPCC SP
   have options : SwitchArm.visible (h'.queue.contents.map (·.val)) (optionsOf h'.tcp_receivers) =
       SwitchArm.visible (s0.queue.contents.map (·.val)) (optionsOf s0.tcp_receivers) := by
     refine (shown_joined (replyIn (optionsOf h'.tcp_receivers)) perm fun r is => ?_).trans ?_
-    · rw [live' _ (differs _ (each r is).2.2.2.2.1 (each r is).2.2.2.2.2.1)]; exact (unmarked r is).2
+    · rw [live' _ (differs _ (each r is).2.2.2.2.1 (each r is).2.2.2.2.2.1)]; exact (unmarked r is).2.1
     · funext p
       unfold SwitchArm.visible
       by_cases waits : p ∈ s0.queue.contents.map (·.val)
@@ -243,7 +248,7 @@ theorem sack_ack_arrival {image : SimulationImage (family (Role Kept))} {HPCC SP
   obtain ⟨c, ms, q, last, S⟩ := stages_started supplied own host1 index1 (stage_releases act)
   have E := S.ends host1 index1
   have rests := rest_after (sentBits := sentBits) (indices := indices y1.hosts) (ledger := x.tcp_sent_segments)
-    (ledger' := y1.tcp_sent_segments) (net := x.image) (slot := n.state_slot.val) (s := s0) (s' := h') records options
+    (ledger' := y1.tcp_sent_segments) (net := x.image) (slot := n.state_slot.val) (s := s0) (s' := h') records options bitmaps
     (flows_of generator gens flowO)
   have single := OneSender.single begin'.lone
   have distinct0 := given.distinct still inside
@@ -382,7 +387,8 @@ theorem sack_ack_arrival {image : SimulationImage (family (Role Kept))} {HPCC SP
     issue (fun o is => ?_) ?_ ?_ ?_
     (fun news {_ _ _ _} _ => feedback_starts once armed hostKind owner call (flow := rows.gen.flow.val) feedback (by rw [flowOf, mine])
       (host_state mem hostKind sync hostX) does (own ▸ E.begins) E.recovery E.timers (by rw [E.port]; exact news) (E.sole distinct1)
-      (fun entry inside => flowO ▸ E.begun distinct1 own2 kindO over entry inside) ?_ (fun seq => ?_) fun some' => now.trans (by rw [(over some').2]; rfl))
+      (fun entry inside => flowO ▸ E.begun distinct1 own2 kindO over entry inside) ?_ (fun seq => HostExchange.ordinary
+        (begin'.ordinary.here still inside sender (by simp [fixedOf, kind0, Transport.isFalcon])) ?_) fun some' => now.trans (by rw [(over some').2]; rfl))
     minted (fun p is => sized _ ?_) (by simp) (by simp) (fun m declared p => ?_) ?_
     (ends := some .Feedback) (logged := ⟨e, stored, .trans (es := [.arrived e.descriptor a.key .Feedback]) C.books (L.books.frame rfl rfl)⟩) (now := issues_due)
     (names := fun o inside wake => .inl (show _ ∈ (TcpBurst.portOf (sends h') y1 h').queue.1 by rw [line]; exact TcpTimeout.names_queue woken o inside wake))
@@ -427,7 +433,7 @@ theorem sack_ack_arrival {image : SimulationImage (family (Role Kept))} {HPCC SP
   · by_cases here : m.kind = .host ∧ m.stateSlot = n.state_slot.val ∧ a.payload.val = p
     · exact .inr ⟨private_slot owned declared mem (here.1.trans hostKind.symm) here.2.1,
         .inr ⟨.inl (by change kind a.kind = _; rw [call]; rfl), here.2.2⟩⟩
-    · exact .inl (held_host hostX moved.hosts moved.others.2.2.1 (fun _ _ => by rw [pfc]) fun kind' slot => live' p fun eq => here ⟨kind', slot, eq.symm⟩)
+    · exact .inl (held_host hostX moved.hosts moved.others.2.2.1 (fun _ _ => by rw [pfc]) (fun kind' slot => live' p fun eq => here ⟨kind', slot, eq.symm⟩) fun _ _ => by rw [sharedRows])
   · intro R N l
     have rest : N.rest.after i' c = first.rest.after i c := by
       rw [show N.rest = _ from rests]; rfl

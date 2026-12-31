@@ -188,10 +188,12 @@ mutate timers-taken executor/src/scalar.rs Into.take \
 # The serial dispatcher transfers a crossing ACK's option immediately.
 mutate sack-no-handoff executor/src/scalar/sack.rs SackTable.forwarded \
   '            if let Ok(next) = target {
-                let row = self.take_sack(node, id)?;' \
+                let bitmap = matches!(packet.kind, PacketKind::FalconExtendedAck(_));
+                let row = self.take_sack(node, packet.id, bitmap)?;' \
   '            if let Ok(next) = target {
                 if *next != node.id { return Ok(()); }
-                let row = self.take_sack(node, id)?;' 'Unknown identifier `r`'
+                let bitmap = matches!(packet.kind, PacketKind::FalconExtendedAck(_));
+                let row = self.take_sack(node, packet.id, bitmap)?;' ''
 # A constant source injects the packet that arrives.
 mutate spray-arrival executor/src/scalar/host.rs Arrival.constant_stored \
   '        let next = self.constant_departure(node, parent, packet, position, children)?;
@@ -313,8 +315,8 @@ mutate switch-ready-record executor/src/scalar/switch.rs SwitchLeave.arm_served 
         if TRIM_OR_DEPARTURE' ''
 # The SACK blocks of an acknowledgment go to the next LP with the packet.
 mutate sack-forward executor/src/scalar/switch.rs SwitchLeave.arm_served \
-  'if TRIM_OR_DEPARTURE && matches!(packet.kind, PacketKind::TcpSackAck(_)) {' \
-  'if TRIM_OR_DEPARTURE && matches!(packet.kind, PacketKind::TcpAck(_)) {' 'Application type mismatch'
+  'if TRIM_OR_DEPARTURE && sack::carries_option(packet.kind) {' \
+  'if TRIM_OR_DEPARTURE && matches!(packet.kind, PacketKind::TcpAck(_)) {' ''
 # A port that trims marks only data at departure.
 mutate departure-control executor/src/scalar/switch.rs SwitchLeave.arm_served \
   'if queue.trim_state().is_none() || packet.kind.is_data() {' \
@@ -807,3 +809,41 @@ mutate first-step executor/src/validate/placement.rs StartSpray.Offered \
   '    let mut step = 1;
     while step < path.len() {
         if leaves(' ''
+# A saved deadline may move forward only as far as the next pending time.
+# FalconDeadline.checked message: to be recorded
+mutate falcon-late-deadline executor/src/validate/falcon.rs FalconDeadline.checked \
+  '&& (due_ns == timer_ns || timer_ns <= first_ns)' \
+  '&& (due_ns == timer_ns || first_ns <= timer_ns)' ''
+# A pending reply still needs a reverse path when there are no more sends.
+# PacketWalks.sent_of message: to be recorded
+mutate falcon-finished-reply executor/src/validate/packets.rs PacketWalks.sent_of \
+  'let live = live || caused || data(flow.id);' \
+  'let live = live || caused;' ''
+# An extended ACK owns its bitmap under the new packet number.
+# FalconAnswerCall.falcon_answer_call message: to be recorded
+mutate falcon-wrong-reply-id executor/src/scalar/host/falcon.rs FalconAnswerCall.falcon_answer_call \
+  'self.put_sack(node, answer.packet.id, row)?;' \
+  'self.put_sack(node, parent.payload, row)?;' ''
+# Pass the PLB event the actual number of packets acknowledged.
+# FalconReplyCall.falcon_reply_call message: to be recorded
+mutate falcon-plb-count executor/src/scalar/host/falcon.rs FalconReplyCall.falcon_reply_call \
+  'packets_acked: event.packets_acked,' \
+  'packets_acked: 0,' ''
+# The driver must retire the superseded timeout at the time the sender returned.
+# FalconReplyCall.falcon_reply_call message: to be recorded
+mutate falcon-old-timeout executor/src/scalar/host/falcon.rs FalconReplyCall.falcon_reply_call \
+  'self.supersede(node.id, out.token, out.superseded_ns);' \
+  'self.supersede(node.id, out.token, None);' ''
+# Complete the pair with the last packet's byte count.
+# FalconReplyCall.falcon_reply_call message: to be recorded
+mutate falcon-completion executor/src/scalar/host/falcon.rs FalconReplyCall.falcon_reply_call \
+  '            out.last_bytes,
+            &mut causes,' \
+  '            out.total_bytes,
+            &mut causes,' ''
+# The timeout handler accounts for a stale event when it pops it.
+# FalconExpiry.falcon_expiry_rung message: to be recorded
+mutate falcon-stale-timeout executor/src/scalar/host/falcon.rs FalconExpiry.falcon_expiry_rung \
+  '            self.retire_stale_timeout(parent);
+            return Ok(());' \
+  '            return Ok(());' ''

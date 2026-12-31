@@ -1,4 +1,4 @@
-import Proof.Local.RowsSource
+import Proof.Local.RowsFalconEnds
 
 /-! # Card requests, pacing and the retransmission timer search -/
 
@@ -10,18 +10,18 @@ variable {R : Owed} {g k : State}
 
 section choice
 variable {A B : Type} {G : core.ops.function.Fn A event.PayloadId (core.result.Result Packet scalar.ExecutionError)} {H : core.ops.function.Fn B (event.FlowId × image.PacketKind) (core.result.Result Usize scalar.ExecutionError)}
-  {F : Rows} {p : A} {c : B} {node : event.NodeId} {s : image.HostState}
+  {F D : Rows} {p : A} {c : B} {node : event.NodeId} {s : image.HostState}
 
 
 @[agree] theorem sends :
     Follow (Tries Eq) (scalar.card.sends G H node s p c)
-      (scalar.card.sends G H node { s with tcp_receivers := lessReceivers F s.tcp_receivers } p c) := by
+      (scalar.card.sends G H node { s with tcp_receivers := lessReceivers F s.tcp_receivers, swift_receivers := lessEnds D s.swift_receivers } p c) := by
   exact fun a run ⟨v, is⟩ => ⟨a, run, v, v, is, is, rfl⟩
 
-@[agree] theorem ask (held : Holding F (HostArm.optionsOf s.tcp_receivers)) :
-    Follow (Steps fun a b x y => a = b ∧ y = { x with tcp_receivers := lessReceivers F x.tcp_receivers } ∧
-      Holding F (HostArm.optionsOf x.tcp_receivers)) (scalar.card.ask G H node s p c)
-      (scalar.card.ask G H node { s with tcp_receivers := lessReceivers F s.tcp_receivers } p c) := by
+@[agree] theorem ask (held : Holding F (HostArm.optionsOf s.tcp_receivers)) (bits : Holding D (HostArm.bitmapsOf s.swift_receivers)) :
+    Follow (Steps fun a b x y => a = b ∧ y = { x with tcp_receivers := lessReceivers F x.tcp_receivers, swift_receivers := lessEnds D x.swift_receivers } ∧
+      Holding F (HostArm.optionsOf x.tcp_receivers) ∧ Holding D (HostArm.bitmapsOf x.swift_receivers)) (scalar.card.ask G H node s p c)
+      (scalar.card.ask G H node { s with tcp_receivers := lessReceivers F s.tcp_receivers, swift_receivers := lessEnds D s.swift_receivers } p c) := by
   unfold scalar.card.ask
   walk
 
@@ -58,9 +58,9 @@ end choice
   rw [scalar.sack.expired_loop]
   walk
 
-@[agree] theorem expired {F : Rows} {s : image.HostState} {parent} :
+@[agree] theorem expired {F D : Rows} {s : image.HostState} {parent} :
     Follow (Calls Eq) (scalar.sack.expired s parent)
-      (scalar.sack.expired { s with tcp_receivers := lessReceivers F s.tcp_receivers } parent) := by
+      (scalar.sack.expired { s with tcp_receivers := lessReceivers F s.tcp_receivers, swift_receivers := lessEnds D s.swift_receivers } parent) := by
   cases s with
   | mk _ _ _ _ _ _ t _ _ _ _ _ _ _ _ _ =>
     cases t <;> simp only [scalar.sack.expired, lessReceivers, image.TcpReceivers.sack, bind_ok,

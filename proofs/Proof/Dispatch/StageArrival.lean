@@ -276,7 +276,7 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
   refine landing (SPRAY := SPRAY) (sentBits := sentBits) owned ids distinct listed starts
     (fun p inside => sized _ (fitting p inside)) run filled buf held rest' sync wf live mem owner rfl role ran
     (req := none) (timer := none) T.landed drawn empty T.writes rfl rings brought ?_ ?_ ?_ trivial (by simp [T.timers]) (fun same' _ => data_effect silent same')
-    minted (echoes := false) (by simp) (by simp) (.inl ⟨rfl, optionsOf_rescored _ _⟩) ?_ (ends := none) (logged := ⟨e, here, T.books⟩)
+    minted (echoes := false) (by simp) (by simp) (.inl ⟨rfl, optionsOf_rescored _ _, rfl⟩) ?_ (ends := none) (logged := ⟨e, here, T.books⟩)
     (now := T.begins.due) (adds := T.notes.adds)
     (names := fun o inside wake => .inl (by
       have := T.follows.woken (by simp [TcpBurst.portOf]) T.begins o inside wake
@@ -291,8 +291,8 @@ theorem launching {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} 
     exact other (lone.still still host T.host atP atQ flow).1
   · exact T.keeps.renewed (sentBits := sentBits) (port := (boardOf x s i noCauses).port) T.slot mark rfl rfl T.follows.recovery (by simp only [receiversOf, Board.host, tcpRows_rescored]) (ids := T.issued) (agreed := T.agreed)
   · exact T.notes.segments still lone.single T.host
-  · intro R N l records options
-    have rests : N.rest = R.rest.after i c := after_starts mark T.keeps.fixed T.port (records rfl) (options (optionsOf_rescored _ _))
+  · intro R N l records options bitmaps
+    have rests : N.rest = R.rest.after i c := after_starts mark T.keeps.fixed T.port (records rfl) (options (optionsOf_rescored _ _)) (bitmaps rfl)
     have line : l = c.port.queue := by
       have start : l = HostArm.line a.key.time_ns (portIn (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R)).queue
           (ms.flatMap Begun.burst) := rfl

@@ -27,7 +27,7 @@ variable {x : Rust} {mode : scalar.ObservationMode}
 noncomputable def host (x : Rust) (slot : Nat) (s : image.HostState) : RoleState Rows .host :=
   { privateState := { wake := false, departed := 0, cursor := 0, waiting := [], serving := []
                       rest := { state := HostArm.erase s, index := (HostArm.indices x.hosts)[slot]?, segments := [], net := compiled,
-                                records := fun _ => none, options := fun _ => none } }
+                                records := fun _ => none, options := fun _ => none, bitmaps := fun _ => none } }
     serviceQueue := [], committedService := [] }
 
 /-- The compiled image has one Swift receiver, with an empty ring of two slots. -/
@@ -52,7 +52,8 @@ theorem begins (start : Start.Starts compiled mode x) {id slot : Nat} (one : slo
   refine ⟨_, copy, List.getElem?_eq_getElem inside, ⟨x, _, approved.toPassed.still start, List.getElem?_eq_getElem inside, rfl, rfl, rfl⟩, ?_⟩
   refine OnSpec.Healthy.start approved.bound initial_rings (List.mem_of_getElem? at') ?_ ?_ <;>
     (simp only [host, HostArm.erase]; rw [copy.1])
-  exact OnSpec.receiverSide_withoutOptions _
+  · exact HostArm.swiftRows_withoutBitmaps _
+  · exact OnSpec.receiverSide_withoutOptions _
 
 /-- The Swift receiver of the image. -/
 def receiver : image.SwiftReceiverState := ((hosts[1].swift_receivers).get (by simp [hosts])).receivers.val[0]'(by simp [hosts, slice_val'])

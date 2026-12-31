@@ -81,6 +81,7 @@ theorem actions : SenderSteps run p m u h a input res where
     have seats := c.now.attended
     rw [← c.now.occurs.image] at seats
     have awake := c.stands.senders.awake turn.sender (taken_waits seats turn.taken turn.sender)
+      (fun _ kind => (Sourced.falcon (g := g) kind).other (c.loc.unique turn.sender own).2.2)
     refine c.acts turn.sender own awake fun _ old home at' on =>
       old.frame c.step (c := asking input.privateState.rest.net count a.target a g.flow cls false)
         rfl (by rw [c.now.occurs.image]; rfl) rfl home turn.state.1 at' on turn.frame left ?_

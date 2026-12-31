@@ -32,7 +32,7 @@ def receiverSide : image.TcpReceivers → image.TcpReceivers
 
 /-- The three tables of receivers do not change. -/
 def Untold (s s' : image.HostState) : Prop :=
-  receiverSide s'.tcp_receivers = receiverSide s.tcp_receivers ∧ s'.roce_receivers = s.roce_receivers ∧ s'.swift_receivers = s.swift_receivers
+  receiverSide s'.tcp_receivers = receiverSide s.tcp_receivers ∧ s'.roce_receivers = s.roce_receivers ∧ s'.swift_receivers.map (·.receivers) = s.swift_receivers.map (·.receivers)
 
 theorem Untold.tcp {s s' : image.HostState} (same : Untold s s') :
     tcpRows s'.tcp_receivers = tcpRows s.tcp_receivers := by
@@ -78,8 +78,8 @@ theorem wakes_unheard {image : SimulationImage Rows} {write} {paths} {h : model.
     Untold input.privateState.rest.state res.nextState.privateState.rest.state := by
   rcases call with ⟨_, _, _, _, _, _, _, _, _, _, _, _, call⟩ | ⟨_, p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩
   · rw [call.result]
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := call.does
-    exact ⟨rfl, rfl, rfl⟩
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, sends, _, rfl⟩ := call.does
+    exact ⟨rfl, rfl, sends.swift⟩
   · split at pick
     · obtain ⟨_, rfl⟩ := pick; exact ⟨rfl, rfl, rfl⟩
     · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick; exact ⟨rfl, rfl, rfl⟩
@@ -164,7 +164,7 @@ theorem host_untold {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq 
 theorem common_swift {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq : U64} {rows : List Recorded}
     {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host}
     (call : bodies r h h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    res.nextState.privateState.rest.state.swift_receivers = input.privateState.rest.state.swift_receivers := by
+    res.nextState.privateState.rest.state.swift_receivers.map (·.receivers) = input.privateState.rest.state.swift_receivers.map (·.receivers) := by
   rcases host_untold call with same' | ⟨_, kind, plan, timer, rfl | rfl | rfl, does, eq⟩
   · exact same'.2.2
   · obtain ⟨_, _, _, _, _, _, _, takes, starts, rfl⟩ := does

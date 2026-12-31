@@ -20,14 +20,37 @@ variable {HeapT M A Y : Type} [Ord M]
 variable {HPCC SPRAY SWIFT TRIM : Bool} {c : Containers HeapT M A} {d : Driver A Start.State Y} {sides : Sides} {im : Image} {x : Start.State}
   {log : List (Visit HeapT M Start.State)} {mode : scalar.ObservationMode} {last' : Notes}
 
+omit [Ord M] in
+/-- An initial Falcon packet or sender identifies a receiver at the target.
+    The receiver's table makes the worker use the Swift dispatcher. -/
+theorem falcon_targets (a : Accepted HPCC SPRAY SWIFT TRIM im last') : FalconTargets im := by
+  intro id active
+  have pair : ∃ f rx, HostArm.flowOf im id = some f ∧ falconReceiver im f = some rx := by
+    rcases active with ⟨s, ms, g, mg, rfl, tag⟩ | ⟨q, mq, rfl, tag⟩
+    · obtain ⟨i, at'⟩ := List.getElem?_of_mem mg
+      cases kind : g.kind <;> simp [HostArm.fixedOf, kind, HostArm.Transport.isFalcon] at tag
+      obtain ⟨f, _, rx, look, _, read, _⟩ := a.falcons.pairs s ms i g at' _ kind
+      exact ⟨f, rx, look, read⟩
+    · obtain ⟨f, _, rx, look, _, read, _⟩ := a.falcons.packets q mq tag
+      exact ⟨f, rx, look, read⟩
+  obtain ⟨f, rx, look, read⟩ := pair
+  obtain ⟨mf, id⟩ := Wiring.flow_known look
+  obtain ⟨d, s, at', slot, found⟩ := FalconEnds.read read
+  refine ⟨f, by simpa [slice_val] using mf, id, d, List.mem_of_getElem? at',
+    UScalar.eq_of_val_eq (a.dense _ _ at'), s, slot, ?_⟩
+  exact List.ne_nil_of_mem (OnSpec.Falcon.receiver_mem found)
+
+omit [Ord M] in
 /-- An accepted image has what a run with Swift needs. -/
 theorem swift_pairs (a : Accepted HPCC SPRAY SWIFT TRIM im last') (start : Start.Starts im mode x) : SwiftPairs (Start.first HPCC SPRAY TRIM c d sides im x log).setting :=
-  ⟨a.swift_ends, fun _ mem _ sender _ is _ => a.swift_typed start mem sender is⟩
+  ⟨a.swift_ends, falcon_targets a, a.falcon_boot, fun _ mem _ sender _ is _ held k =>
+    k.elim (fun swift => .inl (a.swift_typed start mem sender is held swift))
+      (fun falcon => .inr (a.falcon_typed start mem sender is held falcon))⟩
 
 /-- **Each table of SACK blocks in the image lists its replies in ascending order of the packet.** In Rust the table is a `BTreeMap`, which has no other order. Here
     it is a list, so a theorem about a run has to say it. -/
 def SackOrdered (im : Image) : Prop :=
-  (∀ h ∈ im.host_states.val, (LocalProof.hostRows h).entries.Pairwise (·.1.val < ·.1.val)) ∧
+  (∀ h ∈ im.host_states.val, (LocalProof.hostRows h false).entries.Pairwise (·.1.val < ·.1.val)) ∧
     ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, (LocalProof.portRows q).entries.Pairwise (·.1.val < ·.1.val)
 
 omit [Ord M] in
@@ -38,7 +61,11 @@ theorem accepted_clear (a : Accepted HPCC SPRAY SWIFT TRIM im last') (start : St
     exact ⟨xs[i]'(h.length_eq ▸ inside), List.getElem_mem _, List.forall₂_iff_get.mp h |>.2 i _ _⟩
   refine ⟨.start ⟨fun i s here => ?_, fun i s q here first => ?_⟩ start.whole, fun on => ⟨_, accepted_ahead a start⟩⟩
   · obtain ⟨h, inside, copy, _⟩ := match' start.hosts here
-    rw [copy]; exact ordered.1 h inside
+    rw [copy]
+    intro bitmap
+    cases bitmap with
+    | false => exact ordered.1 h inside
+    | true => exact a.bitmap_order h inside
   · obtain ⟨w, inside, _, queues⟩ := match' start.switches here
     obtain ⟨u, inside', copy, _⟩ := match' queues first
     have same' : LocalProof.portRows q = LocalProof.portRows u := by
@@ -82,6 +109,6 @@ theorem accepted_multicore (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordere
     rw [init.1, show c.marks = _ from E.machine.marks]
     exact congrArg canonicalizeEvents (List.map_congr_left fun e mem => congrArg (EventProof.wire e) (start.bits mem)).symm
   rw [← same] at rounds
-  exact E.multicore (accepted_clear a start ordered) full pinned (least.trans least_delay.symm) ends rounds P W form fun _ => swift_pairs a start
+  exact E.multicore (accepted_clear a start ordered) full pinned (least.trans least_delay.symm) ends rounds P (E.initial_prior P init) W form fun _ => swift_pairs a start
 
 end RoundProof

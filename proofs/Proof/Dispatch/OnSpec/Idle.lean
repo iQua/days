@@ -6,7 +6,7 @@ import Proof.Dispatch.Production
 import Proof.Dispatch.ReceiverLaws
 import Proof.Dispatch.SelectiveLaws
 import Proof.Dispatch.SwiftData
-import Proof.Dispatch.SwiftOpen
+import Proof.Dispatch.SwiftBodies
 import Proof.Dispatch.TcpArrival
 
 /-! # A port that is idle has nobody to serve
@@ -33,10 +33,14 @@ variable {net : image.SimulationImage} {sel sel' sel'' : Option roce_selective.H
 
 /-! ## The senders in the eyes of the card -/
 
+/-- Queue pairs and the separate Falcon handle can wait at the card. -/
+def CardPair (g : image.FlowGeneratorState) : Prop :=
+  QueuePair g ∨ ∃ h, g.kind = .Falcon h
+
 /-- Only a queue pair waits at the card. -/
-theorem waits_pair (waits : scalar.card.waits g = ok true) : QueuePair g := by
+theorem waits_pair (waits : scalar.card.waits g = ok true) : CardPair g := by
   unfold scalar.card.waits at waits
-  unfold QueuePair
+  unfold CardPair QueuePair
   cases kind : g.kind <;> rw [kind] at waits <;> simp at waits ⊢
 
 /-- **No sender has come to the card, and none that waits there has another next packet.** -/
@@ -65,19 +69,8 @@ theorem set {p : Nat} (at' : gens[p]? = some g)
   · exact ⟨h, there, waits, fun _ => rfl⟩
 
 /-- A step of a sender that is no queue pair. -/
-theorem other {p : Nat} (at' : gens[p]? = some g) (none' : ¬QueuePair g') : NoneNew sel sel gens (gens.set p g') :=
+theorem other {p : Nat} (at' : gens[p]? = some g) (none' : ¬CardPair g') : NoneNew sel sel gens (gens.set p g') :=
   set at' fun waits => absurd (waits_pair waits) none'
-
-/-- The steps of senders that are no queue pairs. -/
-theorem path (path : Path Sourced gens gens') : NoneNew sel sel gens gens' := by
-  refine ⟨(List.Forall₂.length_eq path).symm, fun p h there waits => ?_⟩
-  obtain ⟨inside, rfl⟩ := List.getElem?_eq_some_iff.mp there
-  have sizes : gens.length = gens'.length := List.Forall₂.length_eq path
-  have steps := (List.forall₂_iff_get.mp path).2 p (sizes ▸ inside) inside
-  simp only [List.get_eq_getElem] at steps
-  rcases Relation.ReflTransGen.cases_tail steps with eq | ⟨_, _, last⟩
-  · exact ⟨gens'[p], by rw [eq]; exact List.getElem?_eq_getElem _, waits, fun _ => rfl⟩
-  · exact absurd (waits_pair waits) last.other
 
 /-- Credit counts depend on the sender's recovery row, independently of its controller. -/
 theorem rows (same : ∀ f, recordFor sel' f = recordFor sel f) : NoneNew sel sel' gens gens := by
@@ -343,8 +336,7 @@ theorem started_other {flow : event.FlowId} {stage : Option image.CollectiveStag
       obtain ⟨_, _, run⟩ := Option.bind_eq_some_iff.mp run
       split at run <;> cases run
       unfold scalar.stage.opening at opens
-      unfold QueuePair at pair
-      rcases pair with ⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩ <;> · change g.kind = _ at is; rw [is] at opens; cases same opens
+      rcases pair with (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) | ⟨_, is⟩ <;> · change g.kind = _ at is; rw [is] at opens; cases same opens
     · obtain ⟨⟨child, g1⟩, start, run⟩ := Option.bind_eq_some_iff.mp run
       have start := ran_some start
       split at run
@@ -360,7 +352,7 @@ theorem started_other {flow : event.FlowId} {stage : Option image.CollectiveStag
       cases sends.plans with
       | plain _ _ prepares => exact tcp_prepared prepares
       | sack _ _ steps => exact sack_started steps
-    rcases waits_pair waits with ⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩ <;> cases is.symm.trans is'
+    rcases waits_pair waits with (⟨_, is'⟩ | ⟨_, is'⟩ | ⟨_, is'⟩) | ⟨_, is'⟩ <;> cases is.symm.trans is'
 
 theorem _root_.DispatchProof.HostArm.Opens.rouses {m : Begun} (one : Opens net node now b c m) : PortStarts b [m] c := by
   have agreement := one.recovery
@@ -568,8 +560,8 @@ theorem issues_token {t : Option image.TcpTimerState} {p : event.PayloadId} (is 
     ∃ o ∈ TcpSend.issues a t ready, o.kind = .TxReady :=
   ⟨⟨a.target, .TxReady, p, a.key.time_ns⟩, by rw [is]; simp [TcpSend.issues], rfl⟩
 
-theorem not_tcp {t} (kind : g.kind = .Tcp t) : ¬QueuePair g := by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is
-theorem not_constant {t} (kind : g.kind = .Constant t) : ¬QueuePair g := by rintro (⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) <;> cases kind.symm.trans is
+theorem not_tcp {t} (kind : g.kind = .Tcp t) : ¬CardPair g := by rintro ((⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) | ⟨_, is⟩) <;> cases kind.symm.trans is
+theorem not_constant {t} (kind : g.kind = .Constant t) : ¬CardPair g := by rintro ((⟨_, is⟩ | ⟨_, is⟩ | ⟨_, is⟩) | ⟨_, is⟩) <;> cases kind.symm.trans is
 
 /-- **A packet at its source.** -/
 theorem injects_attends {brings : Raw → Seen} {marks : Mark} (even : input.privateState.waiting.length = input.serviceQueue.length)
@@ -625,7 +617,7 @@ theorem stage_attends {slot : Nat} (now : OccursAt net slot input.privateState.r
     {b : Born} {mark : Option stage_index.HostStageSlot} (does : StageTicks message flow input.privateState.rest (portIn input) a b mark) :
     Attends a input (tickPlan input a none b mark) := by
   obtain ⟨i, position, g, g', signal, way, stages, index, causes, op, c, ms, has, first, at', ends, run, leaves, starts, rfl, rfl⟩ := does
-  have constant : ¬QueuePair g' := by
+  have constant : ¬CardPair g' := by
     cases message with
     | true =>
       unfold StageEnds scalar.stage.notify at ends
@@ -686,10 +678,9 @@ theorem paces_attends {image : SimulationImage Rows} {timed : Nat → Option Con
   | message _ _ _ does => exact stage_attends now staffed does
 
 /-- **Feedback at a queue pair.** -/
-theorem pairs_attend {hears : Hears} (does : pairReplies content carried hears .host input a plan timer) : Attends a input plan := by
-  obtain ⟨packet, position, i, g, out, after, token, c, ms, first, _, _, _, _, _, placed, asked, rfl, follows, rfl, _⟩ := does
-  obtain ⟨_, _, _, _, _, _, rfl⟩ := placed
-  refine .starts (.asks rfl asked (fun p is => token_sent p is) rfl rfl) (b := boardAfter input _ i) ?_ rfl rfl
+private theorem follows_attend {node : event.NodeId} {now : U64} {b c : Board} {ms : List Begun}
+    {ended : Option (U64 × U64 × U64)} {packet : image.PacketDescriptor}
+    (follows : PairFollows net node now ended packet b ms c) : PortStarts b ms c := by
   unfold PairFollows at follows
   split at follows
   · obtain ⟨rfl, rfl⟩ := follows; exact .refl
@@ -700,6 +691,12 @@ theorem pairs_attend {hears : Hears} (does : pairReplies content carried hears .
     · subst ends; exact all
     · obtain ⟨_, _, _, _, _, _, rfl⟩ := ends
       exact ⟨all.busy, all.even, all.quiet, all.awake, all.rings, all.alike⟩
+
+theorem pairs_attend {hears : Hears} (does : pairReplies content carried hears .host input a plan timer) : Attends a input plan := by
+  obtain ⟨packet, position, i, g, out, after, token, c, ms, first, _, _, _, _, _, placed, asked, rfl, follows, rfl, _⟩ := does
+  obtain ⟨_, _, _, _, _, _, rfl⟩ := placed
+  refine .starts (.asks rfl asked (fun p is => token_sent p is) rfl rfl) (b := boardAfter input _ i) ?_ rfl rfl
+  exact follows_attend follows
 
 /-- **A class that is open after a pause frame which does not release it was open before.** -/
 theorem still_open {old : SwitchArm.Paused} {header : image.PfcHeader} {change : scalar.pfc.Change} {sets : SwitchArm.Paused}
@@ -837,7 +834,8 @@ theorem replies_attend {HPCC : Bool} {slot : Nat} (now : OccursAt net slot input
     | rests hears _ =>
       refine .calm (fun off => (asleep (token := none) off).1) (fun on => by simpa [HostArm.advances] using on) rfl rfl rfl rfl ?_
       change NoneNew _ _ _ (input.privateState.rest.state.generators.set _ _).val
-      exact .path (Path.at hears.sender (.tcp (tcp_heard hears.step).choose_spec))
+      rw [alloc.vec.Vec.set_val_eq]
+      exact .other hears.sender (not_tcp (tcp_heard hears.step).choose_spec)
     | sends hears _ _ _ prepares _ wakes =>
       refine .advances wakes rfl ?_
       change NoneNew _ _ _ ((input.privateState.rest.state.generators.set _ _).set _ _).val
@@ -892,9 +890,49 @@ theorem replies_attend {HPCC : Bool} {slot : Nat} (now : OccursAt net slot input
                                        join := ⟨false, [], [], [], input.serviceQueue⟩, ops := [] }
     exact Attends.starts (first := first) (b := boardAfter input first i) (.calm id id rfl rfl rfl rfl .refl) all.rouses.board rfl rfl
 
+/-- An immediate or delayed ACK wakes an idle port. Without an ACK
+    nothing joins the queue and the wake bit is unchanged. -/
+private theorem ack_attends {next sourced next' sourced' nodes flow label reply wake o token due}
+    (issue : IssuesAck a.target nodes flow (HostArm.occupied input) input.privateState.wake next sourced label reply next' sourced' wake o)
+    (bit : plan.wake = wake) (ops : plan.ops = ackOps a o token due)
+    (net' : plan.rest.net = input.privateState.rest.net) (link : plan.rest.state.pfc = input.privateState.rest.state.pfc)
+    (quiet : o = none → plan.join.queue = input.serviceQueue ∧ plan.waiting = input.privateState.waiting)
+    (alike : NoneNew input.privateState.rest.state.roce_selective plan.rest.state.roce_selective
+      input.privateState.rest.state.generators.val plan.rest.state.generators.val) : Attends a input plan := by
+  cases o with
+  | none =>
+    have unchanged := bit.trans (issue.fields.1 rfl).2
+    exact .calm (unchanged.symm.trans ·) (unchanged.symm.trans ·) net' link (quiet rfl).1 (quiet rfl).2 alike
+  | some ack =>
+    obtain ⟨fields, ready⟩ := issue.fields.2 ack rfl
+    refine .claims (fun idle _ => ?_) fun on => ?_
+    · rw [bit, ready, fields.port]
+      simp [FalconProof.wakes, HostArm.occupied, idle]
+    · refine (Bool.or_eq_true_iff.mp ((bit.trans ready).symm.trans on)).imp_right fun sent => ?_
+      rw [ops, ackOps]
+      exact ⟨⟨a.target, .TxReady, ack.packet.id, a.key.time_ns⟩,
+        List.mem_append_left _ (by simp [ackWake, HostArm.wakes, sent]), rfl⟩
+
+theorem falcon_arrivals_attend {label nodes spray}
+    (does : falconAnswers content carried label nodes spray .host input a plan timer) : Attends a input plan := by
+  rcases does with data | reply
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, o, i, _, _, _, _, _, _, _, _, _,
+      issue, _, rfl, ⟨_, _, _, _, all⟩, rfl, _⟩ := data
+    refine .starts ?_ all.rouses.board rfl rfl
+    exact ack_attends issue rfl rfl rfl rfl (by rintro rfl; exact ⟨rfl, rfl⟩) .refl
+  · obtain ⟨_, _, i, _, _, _, _, _, _, _, _, _, _, _, _, _, placed, asked, rfl, follows, rfl, _⟩ := reply
+    obtain ⟨_, _, _, _, _, _, rfl⟩ := placed
+    exact .starts (.asks rfl asked (fun p is => token_sent p is) rfl rfl)
+      (b := boardAfter input _ i) (follows_attend follows) rfl rfl
+
+theorem falcon_ack_attends {image : SimulationImage Rows}
+    (does : falconAck image .host input a plan) : Attends a input plan := by
+  obtain ⟨_, _, _, _, ⟨_, _, _, _, _, _, _, o, _, _, _, _, issue, rfl, rfl⟩, rfl⟩ := does
+  exact ack_attends issue issue.wake.symm rfl rfl rfl (by rintro rfl; exact ⟨rfl, rfl⟩) .refl
+
 /-- **A packet from a link**, in a run with Swift. -/
-theorem swift_replies_attend {slot : Nat} (now : OccursAt net slot input.privateState.rest) (gates : Gates input.privateState.rest.state.pfc) (remote : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
-    (does : swiftReplies content carried .host input a plan timer) : Attends a input plan := by
+theorem swift_replies_attend {slot : Nat} {label nodes spray} (now : OccursAt net slot input.privateState.rest) (gates : Gates input.privateState.rest.state.pfc) (remote : a.kind = .RemoteArrival) (phase : a.key.phase.val = 0)
+    (does : swiftReplies content carried (falconAnswers content carried label nodes spray) .host input a plan timer) : Attends a input plan := by
   obtain ⟨packet, _, does⟩ := does
   have data : swiftDataReplies content .host input a plan timer → Attends a input plan := fun does => by
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, busy, run, rfl, _⟩ := does
@@ -903,7 +941,7 @@ theorem swift_replies_attend {slot : Nat} (now : OccursAt net slot input.private
     · rfl
     · exact .refl
   have rest : hostReplies false content carried .host input a plan timer → Attends a input plan := replies_attend now gates remote phase
-  cases kind : packet.kind <;> rw [kind] at does <;> first | exact data does | exact pairs_attend does | exact rest does
+  cases kind : packet.kind <;> rw [kind] at does <;> first | exact data does | exact pairs_attend does | exact rest does | exact falcon_arrivals_attend does
 
 /-- **A pacing timer that is not one of a queue pair**, in a run with Swift. -/
 theorem swift_paces_attends {image : SimulationImage Rows} {timed : Nat → Option Content} {slot : Nat} (now : OccursAt net slot input.privateState.rest)
@@ -967,22 +1005,38 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {id slot : Nat} {h : mod
   {rows : List Recorded} {req : Option scalar.SupersededTimer}
 
 /-- **The timer of a queue pair** asks the card at its end. -/
-theorem alarms_attend {qp : Qp} {flowOf : Raw → Nat}
-    (call : Alarm.Alarms r.image (Renews flowOf qp) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) : CallAttends a input res := by
+private theorem ring_attends {step : Alarm.Step (Role HostArm.Kept)}
+    (outcome : ∀ rest ops token, step .host input a rest ops token →
+      rest = input.privateState.rest ∨ token = tokenAt input rest)
+    (call : Alarm.Alarms r.image step h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) : CallAttends a input res := by
   obtain ⟨_, _, kinds, _, _, _, _, _, _, rest, ops, token, _, _, does, _, _, _, _, rfl⟩ := call
   have kind : a.kind ≠ .TxReady := by rcases kinds with is | is <;> rw [is] <;> simp
   refine ⟨fun idle off seats even before => ?_, fun on => ?_⟩
   · obtain ⟨was, none'⟩ : input.privateState.wake = false ∧ token = none := by
       simpa only [Alarm.rung, Bool.or_eq_false_iff, Option.isSome_eq_false_iff, Option.isNone_iff_eq_none] using off
-    obtain ⟨_, _, _, _, out, _, _, _, _, _, how⟩ := does
-    cases out with
-    | none => obtain ⟨rfl, rfl, rfl⟩ := how; exact before idle was
-    | some new =>
-      obtain ⟨rfl, _, asked⟩ := how
-      exact no_token (input := input) idle was even (asked.symm.trans none') rfl .refl seats
+    rcases outcome _ _ _ does with same | asked
+    · subst rest; exact before idle was
+    · exact no_token (input := input) idle was even (asked.symm.trans none') rfl .refl seats
   · refine (Bool.or_eq_true_iff.mp on).imp (⟨·, kind⟩) fun some' => ?_
     obtain ⟨p, rfl⟩ := Option.isSome_iff_exists.mp some'
     exact ⟨_, List.mem_append_right _ (List.mem_singleton.mpr rfl), rfl, rfl⟩
+
+theorem alarms_attend {qp : Qp} {flowOf : Raw → Nat}
+    (call : Alarm.Alarms r.image (Renews flowOf qp) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) : CallAttends a input res := by
+  refine ring_attends ?_ call
+  rintro rest ops token ⟨_, _, _, _, out, _, _, _, _, _, how⟩
+  cases out with
+  | none => exact .inl how.1
+  | some _ => exact .inr how.2.2
+
+theorem falcon_rings_attend
+    (call : FalconRings r.image h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    CallAttends a input res := by
+  refine ring_attends (step := falconRings (HostArm.tokenFlow r.image)) ?_ call
+  rintro rest ops token ⟨_, _, _, _, _, out, _, _, _, _, _, _, _, how⟩
+  cases out with
+  | none => exact .inl how.1
+  | some _ => exact .inr how.2.2.1
 
 /-- **A wake-up of the transmitter.** A sender has its turn, or a packet of the queue leaves, or the card takes nobody. -/
 theorem wakes_attend {net : image.SimulationImage} {write} (writes : HeaderWrites write) (now : OccursAt net slot input.privateState.rest)
@@ -1058,7 +1112,8 @@ theorem swift_attends (now : OccursAt r.net slot input.privateState.rest) (staff
   cases h with
   | HostTxReady => exact wakes_attend stamped_writes now old call
   | HostRetransmissionTimeout =>
-    rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
+    rcases call with ⟨_, call⟩ | ⟨_, (⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩)⟩
+    · exact falcon_rings_attend call
     · exact alarms_attend call
     · have does := queued_follows call
       exact (expiry_attends call.does).call does call.ready (does.sends ▸ ready_home call.joins call.wires)
@@ -1067,7 +1122,11 @@ theorem swift_attends (now : OccursAt r.net slot input.privateState.rest) (staff
     have does := answered_follows call
     exact (swift_replies_attend now old.gates call.remote (heeds.phase' call.remote) call.does).call does (by rw [call.remote]; simp) (does.sends ▸ ready_home call.joins call.wires)
   | HostPacingTimer =>
-    rcases call with ⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩
+    rcases call with ⟨_, (⟨_, call⟩ | ⟨_, _, _, _, _, _, _, _, call⟩)⟩ |
+      ⟨_, (⟨_, call⟩ | ⟨_, p, q, busy, marks, _, _, plan, call⟩)⟩
+    · exact falcon_rings_attend call
+    · have does := queued_follows call
+      exact (falcon_ack_attends call.does).call does call.ready (does.sends ▸ ready_home call.joins call.wires)
     · exact alarms_attend call
     · have does := queued_follows call
       exact (swift_paces_attends now staffed call.does).call does call.ready (does.sends ▸ ready_home call.joins call.wires)
@@ -1366,7 +1425,7 @@ theorem swift_idle (p : SwiftApproved SPRAY im) (first : HostsStart im) (start :
         ∃ b ∈ s.pending, b.kind = .txReady ∧ b.target = id := by
   have inner := p.toScreened.decoding start o
   have machine := Start.Passed.machine (l := (Start.first false SPRAY TRIM c d sides im x log)) (p.toScreened.passed start o) start inner Start.first_whole
-  refine idle_port (r := (Start.first false SPRAY TRIM c d sides im x log).setting) (swift_walks _) machine.ids run (fun mem now even call => ?_) served k
+  refine idle_port (r := (Start.first false SPRAY TRIM c d sides im x log).setting) (swift_walks _ p.sources) machine.ids run (fun mem now even call => ?_) served k
   obtain ⟨stands, heeds⟩ := swift_stands p first start init o run mem
   exact swift_attends now first.stages.staffed heeds stands even call
 

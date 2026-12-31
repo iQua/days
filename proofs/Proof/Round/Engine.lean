@@ -151,7 +151,7 @@ theorem threads_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last') (ordered 
   obtain ⟨⟨_, _, _, _, _, rep⟩, _, sync, _⟩ := id P
   have S := E.settled sync rep.machine
   refine ⟨y, reads, ?_⟩
-  refine E.threads (accepted_clear a start ordered) full pinned (least.trans least_delay.symm) ends P W form pushes hears leads fits
+  refine E.threads (accepted_clear a start ordered) full pinned (least.trans least_delay.symm) ends P (E.initial_prior P init) W form pushes hears leads fits
     (fun w => dealt_placed pushes S.order (by rw [same]; simpa [canonicalizeEvents] using insertEvents_perm_append (im.initial_events.val.map (project c.marks)) []) once reads futures owner w) ?_ runs leading delivered fun _ => swift_pairs a start
   rw [List.map_flatMap] at order
   exact order.symm

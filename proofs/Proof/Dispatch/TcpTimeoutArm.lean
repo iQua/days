@@ -108,7 +108,8 @@ theorem ready_of {net : RustTime.image.SimulationImage} {x : Rust} {node : RustT
     (table : tableOf x.hosts = some t) (hostAt : t.states.val[node.state_slot.val]? = some h)
     (declared : node.id.val < x.image.nodes.val.length)
     (unused : ∀ id, id % x.image.nodes.val.length = node.id.val → h.next_payload_seq.val ≤ id / x.image.nodes.val.length →
-      recordIn (HostArm.recordsOf h.pfc) id = none ∧ replyIn (HostArm.optionsOf h.tcp_receivers) id = none) : Ready x node a t h := by
+      recordIn (HostArm.recordsOf h.pfc) id = none ∧ replyIn (HostArm.optionsOf h.tcp_receivers) id = none ∧
+      replyIn (HostArm.bitmapsOf h.swift_receivers) id = none) : Ready x node a t h := by
   have eq : HostArm.states x.hosts = t.states.val := table_states table
   have here : (HostArm.states x.hosts)[node.state_slot.val]? = some h := eq ▸ hostAt
   refine ⟨fun g mem s kind => ((TcpCounts.counted_tcp kind).mp (at_host still.counted here g mem)).1.valid, declared,
@@ -207,7 +208,8 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
   have sorted : TcpLedger.Ordered x.tcp_sent_segments.entries := still.sent.order
   have rowHere : (hosts sentBits x)[n.state_slot.val]? = _ := rowAt
   have unused : ∀ id, id % x.image.nodes.val.length = n.id.val → h.next_payload_seq.val ≤ id / x.image.nodes.val.length →
-      recordIn (HostArm.recordsOf h.pfc) id = none ∧ replyIn (HostArm.optionsOf h.tcp_receivers) id = none := by
+      recordIn (HostArm.recordsOf h.pfc) id = none ∧ replyIn (HostArm.optionsOf h.tcp_receivers) id = none ∧
+      replyIn (HostArm.bitmapsOf h.swift_receivers) id = none := by
     intro p home low
     rw [lengths] at home low
     have fresh : ¬Below image (reads (H := Kept) SPRAY net fits payloads).counter before p := by
@@ -215,11 +217,11 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
       have := below _ mem ((owner.trans (congrArg (·.val) own).symm).trans home.symm)
       rw [here] at this
       exact absurd this (Nat.not_lt.mpr low)
-    have none' : HostArm.held x _ p = (none, none) := run.blank there p fresh _ mem
+    have none' : HostArm.held x _ p = SideRecords.empty := run.blank there p fresh _ mem
     unfold HostArm.held at none'
     dsimp only at none'
     rw [stateAt] at none'
-    exact ⟨congrArg Prod.fst none', congrArg Prod.snd none'⟩
+    exact ⟨congrArg SideRecords.hops none', congrArg SideRecords.sack none', congrArg SideRecords.bitmap none'⟩
   obtain ⟨h2, ps, plan, M⟩ := moved (sentBits := sentBits) real.whole table real.store hostAt own
     (ready_of one still table hostAt
       (by rw [lengths, congrArg (·.val) own, ← owner]; exact small _ mem) unused) (still.counted.row rowHere) sorted older ran
@@ -245,7 +247,10 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
   refine Seats.shown (plan := plan) seats ?apart (filled there) owned ids distinct run.quiet told buf held rest' sync wf live
     mem owner (by rw [shape, kindA]; rfl) ?event (by simp [kindA]) (by simp [kindA]) (by simp [kindA]) ?stays ?arrives ?order
     grows (by rw [news]; exact M.distinct) ?counted (by rw [M.join]) ?brought ?own ?again ?starts ?heads ?home ?onward (run.booked there) (run.carried there)
-    empty batch wires (by rw [here]; exact M.does.seen rfl rfl rfl rfl rfl) M.wake M.rest M.waiting timers still drawn.adds (fun p now => (drawn.noted p now).imp_right fun inside => ?noted) M.renewed M.flag M.form (.logs still one.single stateAt M.logs) ?shows ?fit ?laters
+    empty batch wires (by rw [here]; exact M.does.seen rfl rfl rfl rfl rfl) M.wake M.rest M.waiting timers still
+    (drawn.preserves M.store fun p mem => by
+      obtain ⟨q, is, rfl⟩ := List.mem_map.mp mem
+      exact .inl (M.absent q is)) (fun p now => (drawn.noted p now).imp_right fun inside => ?noted) M.renewed M.flag M.form (.logs still one.single stateAt M.logs) ?shows ?fit ?laters
     ?queued ?records M.does.due_now ?holds ?logs stays cuts (fun o inside wake => .inl (M.does.names o inside wake)) run.mode
     ⟨ps, M.books, ?books, drawn.drives M.distinct (fun q is => .inr (M.data q is).2.1) nofun⟩
   case holds =>
@@ -352,7 +357,7 @@ theorem tcp_timeouts {image : SimulationImage (family (Role Kept))} {SPRAY : Boo
     intro m _ p
     left
     exact held_host (slot := n.state_slot.val) (t := h) (t' := h2) stateAt M.states switches (fun _ _ => by rw [M.port.2.2.1])
-      fun _ _ => by rw [M.port.2.2.2]
+      (fun _ _ => by rw [M.port.2.2.2.1]) (fun _ _ => by rw [M.port.2.2.2.2])
 
 /-- What the scheduling results need of this arm. -/
 theorem tcp_timeouts_lawful {image : SimulationImage (family (Role Kept))} {choice : Choice (family (Role Kept))}

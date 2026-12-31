@@ -57,7 +57,7 @@ def nsccWrite (on : Bool) (now : U64) (d : image.PacketDescriptor) : image.Packe
 
 theorem nscc_alike (on : Bool) (now : U64) (d : image.PacketDescriptor) : Alike (nsccWrite on now d) d := by
   obtain ⟨id, flow, size, bit, kind⟩ := d
-  refine ⟨rfl, rfl, rfl, ?_, ?_, ?_, ?_, ?_⟩ <;> cases kind <;> try rfl
+  refine ⟨rfl, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> cases kind <;> try rfl
   all_goals simp only [nsccWrite, nsccKind]; split <;> first | rfl | (split <;> rfl)
 
 theorem nscc_untouched {on : Bool} {now : U64} {d : image.PacketDescriptor}

@@ -130,7 +130,7 @@ theorem Questioned.asked {stop : U64} {selective : Option roce_selective.HostSel
       fits_of (stop := stop) (waits_of (.inr (.inr ⟨x, kind, rfl⟩))) (fun off => nomatch off.symm.trans timed.free) fun _ => ?_⟩
     obtain ⟨need, is, card⟩ := timed.card
     exact ⟨need, (show swift.need x = RustSwift.swift.need x by with_unfolding_all rfl).trans is, card⟩
-  | Constant _ => trivial
+  | Constant _ | Falcon _ => trivial
 
 /-- **`senders::carries` accepted each packet that is no timer token**, with the transport of the sender of its flow. -/
 def Typed (im : Image) : Prop :=
@@ -228,8 +228,14 @@ theorem sender_once (lone : Start.Lone im) {s t : image.HostState} (ms : s ∈ i
   cases Option.some.inj (one.symm.trans two)
   exact ⟨rfl, Option.some.inj (at'.symm.trans there)⟩
 
+/-- Every Falcon packet in the cut has a Falcon sender. The endpoint lookups and
+the count of the receiver table supply this fact. -/
+def FalconSenders (im : Image) : Prop :=
+  ∀ q ∈ im.initial_packets.val, SwitchArm.falconPacket q.kind = true →
+    ∃ s ∈ im.host_states.val, ∃ g ∈ s.generators.val, g.flow = q.flow ∧ ∃ h, g.kind = .Falcon h
+
 /-- **The data of a TCP flow is TCP segments.** A cut packet counts as a header, not as data. -/
-theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) (lone : Lone im) : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data →
+theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) (falcons : FalconSenders im) (lone : Lone im) : ∀ q ∈ im.initial_packets.val, kindOf q.kind = .data →
     ∀ s ∈ im.host_states.val, ∀ g ∈ s.generators.val, g.flow = q.flow → (∃ t, g.kind = .Tcp t) → ∃ d, q.kind = .TcpData d := by
   rintro q mq data s ms g mg flow ⟨t, tcp⟩
   have check := fit q mq s ms g mg flow
@@ -247,6 +253,10 @@ theorem Typed.segments (c : Typed im) (fit : Fit im) (swifts : Swifts im) (lone 
     rw [tcp] at run
     cases same run
   case HpccData => obtain ⟨_, other, _⟩ := check; cases tcp.symm.trans other
+  case FalconData =>
+    obtain ⟨s', ms', g', mg', flow', _, kind⟩ := falcons q mq (by rw [is]; rfl)
+    obtain ⟨_, rfl⟩ := sender_once lone ms ms' mg mg' (flow.trans flow'.symm)
+    cases tcp.symm.trans kind
 
 /-- The engine finds the flow of each sender. -/
 theorem sourced_of {im : Image} (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length) (sends : Sends im) :

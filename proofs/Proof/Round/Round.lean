@@ -244,12 +244,13 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
     rw [two, show (untimed l₂).image = _ from net, A.image, HostArm.sprays, hosted _ pinned switch] at no
     simp at no
   have here : packets l₂ p = some z := four p z here
-  have := T.steered.ready (fun q y at' _ => (Decided.part before (by simp [show packets (x j).state q = _ from at'])).mp (form.routed switch q y at')) p z here (.inl switch)
+  have := T.steered.routed (fun q y at' _ => (Decided.part before (by simp [show packets (x j).state q = _ from at'])).mp (form.routed switch q y at')) p z here (.inl switch)
   rw [two, three]
   change Decided l₂.image l₂.spray p _
+  rw [net]
   intro sprayed
   rw [T.sprays.same p, ite_eq_right (by simp [here])]
-  exact this (by rw [← T.still.1, ← T.net]; exact sprayed)
+  exact this sprayed
 
 /-- **A round.** At its start no message on the way is before the horizon. The serial engine takes its steps before the horizon, and the
     worker of each LP handles the events of this LP before the horizon. Then all workers together are the serial engine again, but for

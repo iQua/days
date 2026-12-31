@@ -29,7 +29,8 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {id slot : Nat} {a : Raw
   {res : TransitionResult Rows .host}
 
 /-- **The rows of a host, by the kind of the event.** -/
-theorem SwiftOnSpec.rows (row : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩) :
+theorem SwiftOnSpec.rows (row : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩)
+    (other : ¬FalconOnly r input.privateState.rest a) :
     Foreign r a ∧ OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ ∨
       a.kind = .TxReady ∧ (SwiftTurns r a seq input res ∨ SwiftSends r a seq input res ∨ Rests r a mark seq input res) ∨
       a.kind = .RemoteArrival ∧ (SwiftSegment r.net r.values.content a mark seq input res ∨
@@ -38,6 +39,7 @@ theorem SwiftOnSpec.rows (row : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire
       a.kind = .RetransmissionTimeout ∧ ¬Paired r.image r.values.loaded a := by
   generalize is : wire a mark = e at row
   cases row <;> (obtain ⟨rfl, rfl⟩ := wire_same is)
+  case falcon event _ => exact (other event).elim
   case common free row => exact .inl ⟨free, row⟩
   case turns on row => exact .inr (.inl ⟨on, .inl row⟩)
   case sends on row => exact .inr (.inl ⟨on, .inr (.inl row)⟩)
@@ -48,14 +50,11 @@ theorem SwiftOnSpec.rows (row : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire
   case tcpTimeout on unpaired row => exact .inr (.inr (.inr (.inr ⟨on, unpaired⟩)))
   case unwaited on unpaired _ _ => exact .inr (.inr (.inr (.inr ⟨on, unpaired⟩)))
 
-/-- The flow `n` has a Swift sender at this host. -/
-def SwiftSender (k : HostArm.Kept) (n : Nat) : Prop := ∃ g ∈ k.state.generators.val, g.flow.val = n ∧ ∃ q, g.kind = .Swift q
-
 /-- **The only row of a pacing timer of a Swift sender is its tick.** The host has no Swift receiver of the same flow. -/
 theorem SwiftOnSpec.ticked (sided : OneSided r.net) (now : OccursAt r.net slot input.privateState.rest) (kind : a.kind = .PacingTimer)
     (ticks : HostArm.Ticks r.image a) (swift : SwiftSender input.privateState.rest (tokenFlow r.image a))
     (row : SwiftOnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩) : PairTick r.image r.net a seq input res := by
-  rcases row.rows with ⟨_, row⟩ | ⟨on, _⟩ | ⟨on, _⟩ | ⟨_, _, row⟩ | ⟨on, _⟩
+  rcases row.rows (by simp [FalconOnly, kind, swift]) with ⟨_, row⟩ | ⟨on, _⟩ | ⟨on, _⟩ | ⟨_, _, row⟩ | ⟨on, _⟩
   · exact (pacing_rows kind row).resolve_right fun other => other.1 ticks
   · cases kind.symm.trans on
   · cases kind.symm.trans on
@@ -63,8 +62,8 @@ theorem SwiftOnSpec.ticked (sided : OneSided r.net) (now : OccursAt r.net slot i
     obtain ⟨g, mem, flow, _⟩ := swift
     obtain ⟨x, s, still, host, state, _⟩ := now
     rw [state] at has mem
-    have has : s.swift_receivers = some rs := has
     refine absurd (UScalar.eq_of_val_eq (flow.trans own.symm)) (sided.here still host (r := r₁) ?_ mem)
+    rw [← receivers_erased]
     simp only [receiversOf, has, Option.map_some, Option.getD_some]; exact List.mem_of_getElem? there
   · cases kind.symm.trans on
 

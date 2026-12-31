@@ -16,8 +16,18 @@ variable {bits : SentBits} {x y : Rust} {node : image.NodeDescriptor} {p : event
   {v : image.SackReply} {old next : ReplyTable} {before after : Option image.SackReply}
 
 def carries : image.PacketKind → Bool
-  | .TcpSackAck _ => true
+  | .TcpSackAck _ | .FalconExtendedAck _ => true
   | _ => false
+
+def bitmap : image.PacketKind → Bool
+  | .FalconExtendedAck _ => true
+  | _ => false
+
+def tagged (v : image.SackReply) : Bool := decide (v.acknowledged_bytes = 0#u64)
+
+/-- At the receiving LP the row selects its table by its tag. -/
+def Delivered (r : SideRecords) (value : Option image.SackReply) : Prop :=
+  ∃ v, value = some v ∧ r.read (tagged v) = some v
 
 theorem carries_eq (k : image.PacketKind) : scalar.sack.carries_option k = ok (carries k) := by
   cases k <;> rfl
@@ -65,23 +75,24 @@ theorem removed (run : alloc.collections.btree.map.BTreeMap.remove
   by_cases h : e.1.val = q <;> simp [h, away]
 
 /-- A change to a hidden option alters no row, including the HPCC table. -/
-structure Wrote (bits : SentBits) (x y : Rust) (n : NodeDescriptor) (p : Nat)
+structure Wrote (bits : SentBits) (x y : Rust) (n : NodeDescriptor) (p : Nat) (bit : Bool)
     (before after : Option image.SackReply) : Prop where
   fields : ∃ hs ss, y = { x with hosts := hs, switch_states := ss } ∧ tabled hs = tabled x.hosts
   rows : hosts bits y = hosts bits x
   switches : (hostStorage bits).rows y .switch = (hostStorage bits).rows x .switch
   single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
-  was : (held x n p).2 = before
-  now : held y n p = ((held x n p).1, after)
+  was : (held x n p).read bit = before
+  now : (held y n p).read bit = after
+  telemetry : (held y n p).1 = (held x n p).1
   others : ∀ m q, held y m q = held x m q ∨ q = p ∧ m.kind = n.kind ∧ m.stateSlot = n.stateSlot
 
-theorem live {back : core.result.Result ReplyTable scalar.ExecutionError → Rust}
+theorem live {bit : Bool} {back : core.result.Result ReplyTable scalar.ExecutionError → Rust}
     (whole : x.local_node = none)
     (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
     (away : Absent bits x (descriptor node) p.val)
-    (run : scalar.sack.TransitionState.live_sack x node = ok (.Ok old, back))
+    (run : scalar.sack.TransitionState.live_sack x node bit = ok (.Ok old, back))
     (change : Change old next p.val before after) :
-    Wrote bits x (back (.Ok next)) (descriptor node) p.val before after := by
+    Wrote bits x (back (.Ok next)) (descriptor node) p.val bit before after := by
   unfold scalar.sack.TransitionState.live_sack at run
   obtain ⟨r, place, run⟩ := bound run
   simp only [scalar.TransitionState.local_state_slot, whole, scalar.state_slot, lift, bind_ok] at place
@@ -97,35 +108,69 @@ theorem live {back : core.result.Result ReplyTable scalar.ExecutionError → Rus
     | some pair =>
     obtain ⟨h, i⟩ := pair
     have E := entered enter
-    obtain ⟨⟨o, putT⟩, loan, run⟩ := bound run
-    cases o with
-    | none => obtain ⟨_, _, run⟩ := bound run; cases same run
-    | some table =>
-    cases same run
-    change image.TcpReceivers.sack_mut h.tcp_receivers = _ at loan
-    cases port : h.tcp_receivers <;> rw [port] at loan <;> cases same loan
     have here := E.state
     rw [slotted] at here
     have gone : p.val ∉ h.queue.contents.map (·.val) := away _ (by
       have atRow := row_at (sentBits := bits) E.state
       rw [slotted] at atRow; exact atRow)
-    let h' := { h with tcp_receivers := .WithSack { table with live := next } }
-    have write := E.stored h' i
-    rw [slotted] at write
-    refine ⟨⟨_, _, rfl, E.formed _ _⟩, ?_, rfl, single, ?_, ?_, ?_⟩
-    · change (states (put (some (h', i)))).mapIdx
-        (row bits (indices (put (some (h', i)))) x.tcp_sent_segments x.image) = _
-      have keep : indices (put (some (h', i))) = indices x.hosts := congrArg Prod.fst (E.kept h')
-      rw [write, keep]
-      refine set_same here ?_
-      simp only [row, erase, h', port, optionsOf, withoutOptions, change.visible_eq gone]
-    · simpa only [held, descriptor, role, here, Option.bind_some, port, optionsOf] using change.was
-    · simp only [held, descriptor, role, write, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1,
-        here, Option.bind_some, h', port, optionsOf, change.now]
-    · refine fun m q => or_iff_not_imp_right.mpr fun ne => ?_
-      refine held_host here write rfl (fun _ _ => rfl) (fun kind at' => ?_)
-      simp only [h', port, optionsOf]
-      exact change.other q fun same => ne ⟨same, kind, at'⟩
+    cases bit with
+    | true =>
+      simp only [ite_true] at run
+      obtain ⟨⟨o, putT⟩, loan, run⟩ := bound run
+      cases o with
+      | none => obtain ⟨_, _, run⟩ := bound run; cases same run
+      | some table =>
+      cases same run
+      change image.HostState.falcon_mut h = _ at loan
+      unfold image.HostState.falcon_mut at loan
+      rcases port : h.swift_receivers with _ | ⟨rows, _ | ends⟩ <;> rw [port] at loan <;> cases same loan
+      let h' := { h with swift_receivers := some ⟨rows, some { table with live := next }⟩ }
+      have write := E.stored h' i
+      rw [slotted] at write
+      refine ⟨⟨_, _, rfl, E.formed _ _⟩, ?_, rfl, single, ?_, ?_, ?_, ?_⟩
+      · change (states (put (some (h', i)))).mapIdx
+          (row bits (indices (put (some (h', i)))) x.tcp_sent_segments x.image) = _
+        have keep : indices (put (some (h', i))) = indices x.hosts := congrArg Prod.fst (E.kept h')
+        rw [write, keep]
+        refine set_same here ?_
+        simp only [row, erase, h', port, bitmapsOf, withoutBitmaps, change.visible_eq gone]
+      · simpa only [held, descriptor, role, here, Option.bind_some, port, bitmapsOf, SideRecords.read, ite_true] using change.was
+      · simp only [held, descriptor, role, write, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1,
+          Option.bind_some, h', bitmapsOf, change.now, SideRecords.read, ite_true]
+      · simp only [held, descriptor, role, write, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1,
+          here, Option.bind_some, h']
+      · refine fun m q => or_iff_not_imp_right.mpr fun ne => ?_
+        refine held_host here write rfl (fun _ _ => rfl) (fun _ _ => rfl) (fun kind at' => ?_)
+        simp only [h', port, bitmapsOf]
+        exact change.other q fun same => ne ⟨same, kind, at'⟩
+    | false =>
+      simp only [Bool.false_eq_true, ite_false] at run
+      obtain ⟨⟨o, putT⟩, loan, run⟩ := bound run
+      cases o with
+      | none => obtain ⟨_, _, run⟩ := bound run; cases same run
+      | some table =>
+      cases same run
+      change image.TcpReceivers.sack_mut h.tcp_receivers = _ at loan
+      cases port : h.tcp_receivers <;> rw [port] at loan <;> cases same loan
+      let h' := { h with tcp_receivers := .WithSack { table with live := next } }
+      have write := E.stored h' i
+      rw [slotted] at write
+      refine ⟨⟨_, _, rfl, E.formed _ _⟩, ?_, rfl, single, ?_, ?_, ?_, ?_⟩
+      · change (states (put (some (h', i)))).mapIdx
+          (row bits (indices (put (some (h', i)))) x.tcp_sent_segments x.image) = _
+        have keep : indices (put (some (h', i))) = indices x.hosts := congrArg Prod.fst (E.kept h')
+        rw [write, keep]
+        refine set_same here ?_
+        simp only [row, erase, h', port, optionsOf, withoutOptions, change.visible_eq gone]
+      · simpa only [held, descriptor, role, here, Option.bind_some, port, optionsOf, SideRecords.read, Bool.false_eq_true, ite_false] using change.was
+      · simp only [held, descriptor, role, write, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1,
+          Option.bind_some, h', optionsOf, change.now, SideRecords.read, Bool.false_eq_true, ite_false]
+      · simp only [held, descriptor, role, write, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1,
+          here, Option.bind_some, h']
+      · refine fun m q => or_iff_not_imp_right.mpr fun ne => ?_
+        refine held_host here write rfl (fun _ _ => rfl) (fun kind at' => ?_)
+        simp only [h', port, optionsOf]
+        exact change.other q fun same => ne ⟨same, kind, at'⟩
   | Switch =>
     dsimp only at run
     obtain ⟨⟨s, put⟩, enter, run⟩ := bound run
@@ -152,7 +197,7 @@ theorem live {back : core.result.Result ReplyTable scalar.ExecutionError → Rus
     have queue : waitingPackets q' = waitingPackets q := by simp [waitingPackets, q', port, high]
     have stored := wrote { s with queues := putQ q' }
     rw [slotted] at stored
-    refine ⟨⟨_, _, rfl, rfl⟩, rfl, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨⟨_, _, rfl, rfl⟩, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · change List.mapIdx (SwitchArm.row bits x.switch_queue_bytes x.switch_pfc_orders x.image) _ = _
       rw [stored]
       refine set_same here ?_
@@ -167,12 +212,16 @@ theorem live {back : core.result.Result ReplyTable scalar.ExecutionError → Rus
       · exact single t was
       · simp [write]
     · simpa only [held, descriptor, role, here, Option.bind_some, lone, List.head?_cons, port,
-        SwitchArm.optionsOf] using change.was
+        SwitchArm.optionsOf, SideRecords.read_port] using change.was
     · simp only [held, descriptor, role]
       rw [stored]
       simp only [List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1,
-        here, Option.bind_some, write, lone, List.head?_cons, q', port, SwitchArm.optionsOf,
-        SwitchArm.recordsOf, change.now]
+        Option.bind_some, write, List.head?_cons, q', SwitchArm.optionsOf,
+        SwitchArm.recordsOf, change.now, SideRecords.read_port]
+    · simp only [held, descriptor, role, SideRecords.port]
+      rw [stored]
+      simp only [List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1,
+        here, Option.bind_some, write, lone, List.head?_cons, q', port, SwitchArm.recordsOf]
     · refine fun m r => or_iff_not_imp_right.mpr fun ne => ?_
       refine held_switch here stored rfl (fun _ _ => ?_) (fun kind at' => ?_)
       · simp only [write, lone, List.head?_cons, Option.bind_some, q', port, SwitchArm.recordsOf]
@@ -183,8 +232,8 @@ theorem put (whole : x.local_node = none)
     (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
     (away : Absent bits x (descriptor node) p.val)
     (run : scalar.sack.TransitionState.put_sack x node p v = ok (.Ok (), y)) :
-    Wrote bits x y (descriptor node) p.val none (some v) := by
-  unfold scalar.sack.TransitionState.put_sack at run
+    Wrote bits x y (descriptor node) p.val (tagged v) none (some v) := by
+  simp only [scalar.sack.TransitionState.put_sack, image.SackReply.is_bitmap, bind_ok] at run
   obtain ⟨⟨r, back⟩, read, run⟩ := bound run
   cases r with
   | Err _ => cases same run
@@ -196,11 +245,11 @@ theorem put (whole : x.local_node = none)
     cases same run
     exact live whole single away read (inserted insert)
 
-theorem take (whole : x.local_node = none)
+theorem take {bit : Bool} (whole : x.local_node = none)
     (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
     (away : Absent bits x (descriptor node) p.val)
-    (run : scalar.sack.TransitionState.take_sack x node p = ok (.Ok v, y)) :
-    Wrote bits x y (descriptor node) p.val (some v) none := by
+    (run : scalar.sack.TransitionState.take_sack x node p bit = ok (.Ok v, y)) :
+    Wrote bits x y (descriptor node) p.val bit (some v) none := by
   unfold scalar.sack.TransitionState.take_sack at run
   obtain ⟨⟨r, back⟩, read, run⟩ := bound run
   cases r with
@@ -217,16 +266,20 @@ theorem take (whole : x.local_node = none)
 
 /-- The whole-image dispatcher transfers the exact reply to the LP
 selected by the packet route. A local dispatcher sends it separately. -/
-theorem forwarded {t : event.NodeId} (whole : x.local_node = none)
+theorem forwarded {packet : image.PacketDescriptor} {t : event.NodeId} (whole : x.local_node = none)
     (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
-    (gone : Absent bits x (descriptor node) p.val)
-    (away : ∀ n ∈ x.image.nodes.val, n.id = t → Absent bits x (descriptor n) p.val)
-    (run : scalar.sack.TransitionState.forward_sack x node (.Ok t) p = ok (.Ok (), y)) :
+    (gone : Absent bits x (descriptor node) packet.id.val)
+    (away : ∀ n ∈ x.image.nodes.val, n.id = t → Absent bits x (descriptor n) packet.id.val)
+    (run : scalar.sack.TransitionState.forward_sack x node (.Ok t) packet = ok (.Ok (), y)) :
     ∃ n ∈ x.image.nodes.val, n.id = t ∧ ∃ z v,
-      Wrote bits x z (descriptor node) p.val (some v) none ∧
-      Wrote bits z y (descriptor n) p.val none (some v) := by
+      Wrote bits x z (descriptor node) packet.id.val (bitmap packet.kind) (some v) none ∧
+      Wrote bits z y (descriptor n) packet.id.val (tagged v) none (some v) := by
   unfold scalar.sack.TransitionState.forward_sack at run
   simp only [whole, core.option.Option.is_none] at run
+  obtain ⟨bit, read, run⟩ := bound run
+  have eq : bit = bitmap packet.kind := by
+    cases k : packet.kind <;> rw [k] at read <;> exact (same read).symm
+  subst bit
   obtain ⟨⟨r, z⟩, remove, run⟩ := bound run
   cases r with
   | Err _ => simp [core.result.Result.Insts.CoreOpsTry.branch,

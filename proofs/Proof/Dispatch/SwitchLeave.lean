@@ -242,12 +242,7 @@ local macro "finishes " h:ident p:term : tactic =>
     | Err e => stopped $h
     | Ok _ =>
     kept $h
-    obtain ⟨⟨pk, sack⟩, sort, $h:ident⟩ := bound $h
-    have sorts : pk = image.PacketDescriptor.kind $p ∧ sack = HostArm.SackTable.carries (image.PacketDescriptor.kind $p) := by
-      clear $h note
-      generalize image.PacketDescriptor.kind $p = k at sort ⊢
-      cases k <;> cases same sort <;> exact ⟨rfl, rfl⟩
-    simp only [uncurry, sorts.1, sorts.2] at $h:ident
+    simp only [HostArm.SackTable.carries_eq, bind_ok] at $h:ident
     cases yes : HostArm.SackTable.carries (image.PacketDescriptor.kind $p) with
     | true =>
       simp only [yes, ite_true] at $h:ident

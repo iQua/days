@@ -56,4 +56,35 @@ theorem Crossing.served (step : Crossing r s f t) (child : e ∈ f.result.childr
   rw [stored] at packet
   exact ⟨y, congrArg Prod.snd (Option.some.inj (List.cons.inj packet).1).symm⟩
 
+/-- A source arrival of a flow owned by a generator can only be at the
+    host of that generator. The course begins at the source in the image. -/
+theorem Crossing.source_host {run : Setting H M A Y} {m u : MachineState Rows} {id slot : Nat}
+    {a : Raw} {mark : Bool} {input : RoleState Rows .host} {res : TransitionResult Rows .host}
+    {source : NodeDescriptor} {s₀ : image.HostState} {g₀ : image.FlowGeneratorState} {place : Nat}
+    {t : DispatchProof.Tables run.d run.image} {time d}
+    (step : Crossing run m ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ u)
+    (machine : Machine run) (listed : Listed run.image run.values.identity) (mapped : Mapped run t)
+    (member : source ∈ run.image.nodes) (host : source.kind = .host)
+    (first : run.net.host_states.val[source.stateSlot]? = some s₀) (at₀ : s₀.generators.val[place]? = some g₀)
+    (arrival' : a.kind = .PacketArrival) (brought : run.brings a = some (time, d)) (named : d.flow = g₀.flow) :
+    (⟨id, .host, slot⟩ : NodeDescriptor) = source := by
+  obtain ⟨x, sync⟩ := step.source
+  have live : wire a mark ∈ m.pending := step.live
+  have during : run.During x m := sync.valid.2.2.2.2.2.2.2.2.2
+  have arrival : (wire a mark).kind = .packetArrival := by change kind a.kind = _; rw [arrival']; rfl
+  obtain ⟨_, e, there, stored, is⟩ := content_stored during live (.inr arrival)
+  unfold Setting.brings at brought
+  rw [there] at brought
+  have flow : d.flow = e.descriptor.flow := by cases brought; rw [is]
+  obtain ⟨data, head⟩ := (during.begins _ live).source arrival
+  obtain ⟨fd, inside, eq, src⟩ := mapped.placed _ member host s₀ first g₀ (List.mem_of_getElem? at₀)
+  have known := known_of during stored
+  have kind : ((factsOf e.descriptor).original run.net).kind = .data := by
+    have is := congrArg PacketIdentity.kind (listed.packet known)
+    exact is.symm.trans data
+  have path := mapped.head listed known kind inside
+    ((eq.trans (named.symm.trans flow)).trans (Facts.original_flow run.net (factsOf e.descriptor)).symm)
+  have target : source.id = id := src.symm.trans ((Option.some.inj (head.symm.trans path)).symm.trans step.owner)
+  exact List.inj_on_of_nodup_map machine.ids step.member member target.symm
+
 end DispatchProof.OnSpec

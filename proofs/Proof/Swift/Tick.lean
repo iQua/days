@@ -30,11 +30,13 @@ structure Ticks (context : scalar.host.pair.Context) (g : FlowGeneratorState) (q
   moved : Moved g q g' q'
   arrivals : g'.feedback.arrivals = g.feedback.arrivals
 
-/-- **`host::pair::tick` is `SwiftSpec.onTick`** for a Swift sender, and the sender stands. -/
-theorem tick_spec {context : scalar.host.pair.Context} {selective selective' : Option roce_selective.HostSelectiveRoceState}
-    {rows rows' : scalar.host.RoceRows} {tick : Option U64} (stands : Stands g q)
-    (run : scalar.host.pair.tick context g selective rows = ok (.Ok tick, g', selective', rows')) :
-    selective' = selective ∧ ∃ q', Stands g' q' ∧ Ticks context g q tick g' q' ∧
+/-- **`host::pair::tick` is `SwiftSpec.onTick`** for a Swift sender, and the sender stands. The step sets no timeout and replaces none.
+The ends of the other transports stay as they were. -/
+theorem tick_spec {context : scalar.host.pair.Context} {ends ends' : Option roce_selective.HostSelectiveRoceState × Option SwiftHostReceivers}
+    {rows rows' : scalar.host.RoceRows} {timers : scalar.qp.Timers} (stands : Stands g q)
+    (run : scalar.host.pair.tick context g ends rows = ok (.Ok timers, g', ends', rows')) :
+    ends' = ends ∧ timers.superseded_ns = none ∧ timers.timer_ns = none ∧
+      ∃ q', Stands g' q' ∧ Ticks context g q timers.tick_ns g' q' ∧
       Traced context rows (scalar.swift.sender_row context.parent.key context.node context.flow .Tick q q' none) rows' := by
   unfold scalar.host.pair.tick scalar.card.release at run
   rw [stands.kind] at run
@@ -54,9 +56,9 @@ theorem tick_spec {context : scalar.host.pair.Context} {selective selective' : O
   · rename_i full
     obtain ⟨row, made, run⟩ := ran run
     cases CardProof.same run
-    exact ⟨rfl, q₂, stands', does, by rw [Traced, ite_eq_left full]; exact ⟨row, made, rfl⟩⟩
+    exact ⟨rfl, rfl, rfl, q₂, stands', does, by rw [Traced, ite_eq_left full]; exact ⟨row, made, rfl⟩⟩
   · rename_i off
     cases CardProof.same run
-    exact ⟨rfl, q₂, stands', does, by rw [Traced, ite_eq_right off]⟩
+    exact ⟨rfl, rfl, rfl, q₂, stands', does, by rw [Traced, ite_eq_right off]⟩
 
 end SwiftProof

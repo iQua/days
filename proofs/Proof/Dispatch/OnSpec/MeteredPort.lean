@@ -68,7 +68,8 @@ def RecordedTakes (via : Paths) (content : Nat → Nat → Option Content) (carr
   (SwitchTakes content a mark input res ∨ MeteredTakes via content a mark input res ∨ CreditTakes via content a mark input res ∨
     Commanded content a input res ∨ Refunded content a input res) ∧
   (a.payload.val ∈ res.nextState.serviceQueue →
-    (res.nextState.privateState.rest.records a.payload.val, res.nextState.privateState.rest.options a.payload.val) = carried a.payload.val a.target.val)
+    (res.nextState.privateState.rest.records a.payload.val, res.nextState.privateState.rest.options a.payload.val) =
+      ((carried a.payload.val a.target.val).1, (carried a.payload.val a.target.val).2))
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : List Recorded}
   {req : Option scalar.SupersededTimer} {id slot : Nat} {input : RoleState Rows .switch} {res : TransitionResult Rows .switch}

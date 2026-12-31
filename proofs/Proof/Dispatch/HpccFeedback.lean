@@ -226,6 +226,7 @@ theorem hpcc_spared {net : image.SimulationImage} {packet : image.PacketDescript
         exact congrArg _ fixed
       over := fun idle => S.done ((tally.counts.all idle).trans grows)
       pair := fun t tcp => by rw [kind] at tcp; cases tcp
+      ordinary := by simp [fixedOf, kind, Transport.isFalcon]
       token := by unfold fixedOf; rw [kind]; exact congrArg some token.symm
       records := rfl
       kept := fun _ _ => rfl

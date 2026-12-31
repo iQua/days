@@ -235,7 +235,8 @@ structure Ready (x : Rust) (node : image.NodeDescriptor) (a : event.Event) (t : 
     ∀ g' ∈ h'.generators.val, g'.flow ≠ g.flow
   /-- An id that was never given out has no HPCC record and no SACK blocks. -/
   unused : ∀ id, id % x.image.nodes.val.length = node.id.val → h.next_payload_seq.val ≤ id / x.image.nodes.val.length →
-    SwitchArm.recordIn (HostArm.recordsOf h.pfc) id = none ∧ SwitchArm.replyIn (HostArm.optionsOf h.tcp_receivers) id = none
+    SwitchArm.recordIn (HostArm.recordsOf h.pfc) id = none ∧ SwitchArm.replyIn (HostArm.optionsOf h.tcp_receivers) id = none ∧
+    SwitchArm.replyIn (HostArm.bitmapsOf h.swift_receivers) id = none
 
 /-- A sender whose timer is due has data in flight, by what the run says of it. -/
 theorem flying_of {sel : Option roce_selective.HostSelectiveRoceState} {a : event.Event} {g : image.FlowGeneratorState}
@@ -296,7 +297,7 @@ structure Moved (SPRAY : Bool) (sentBits : Model.SentBits) (x y : Rust) (node : 
   books : Completion.Wrote (ps.map .sourced) x y
   tables : y.switch_queue_bytes = x.switch_queue_bytes ∧ y.switch_pfc_orders = x.switch_pfc_orders
   port : h2.in_service = h.in_service ∧ h2.departed_packets = h.departed_packets ∧ h2.pfc = h.pfc ∧
-    HostArm.optionsOf h2.tcp_receivers = HostArm.optionsOf h.tcp_receivers
+    HostArm.optionsOf h2.tcp_receivers = HostArm.optionsOf h.tcp_receivers ∧ h2.swift_receivers = h.swift_receivers
   store : Inv y.packets
   distinct : (ps.map (·.id.val)).Nodup
   absent : ∀ p ∈ ps, entries x p.id.val = none
@@ -358,7 +359,7 @@ structure Planned (sentBits : Model.SentBits) (x w : Rust) (node : image.NodeDes
   /-- The plan does not write the port of the host. -/
   frame : h'.queue = h.queue ∧ h'.in_service = h.in_service ∧ h'.tx_ready_pending = h.tx_ready_pending ∧
     h'.next_origin_seq = h.next_origin_seq ∧ h'.pfc = h.pfc ∧ h'.departed_packets = h.departed_packets ∧
-    HostArm.optionsOf h'.tcp_receivers = HostArm.optionsOf h.tcp_receivers
+    HostArm.optionsOf h'.tcp_receivers = HostArm.optionsOf h.tcp_receivers ∧ h'.swift_receivers = h.swift_receivers
   numbered : p.id.val % x.image.nodes.val.length = node.id.val ∧ h.next_payload_seq.val ≤ p.id.val / x.image.nodes.val.length ∧
     p.id.val / x.image.nodes.val.length < h'.next_payload_seq.val
   data : p.ecn_marked = false ∧ kindOf p.kind = .data ∧ sends h p.flow = true
@@ -370,6 +371,8 @@ structure Planned (sentBits : Model.SentBits) (x w : Rust) (node : image.NodeDes
       SwitchArm.shown (h.queue.contents.map (·.val)) (HostArm.recordsOf h.pfc) →
     SwitchArm.visible (q.contents.map (·.val)) (HostArm.optionsOf h'.tcp_receivers) =
       SwitchArm.visible (h.queue.contents.map (·.val)) (HostArm.optionsOf h.tcp_receivers) →
+    SwitchArm.visible (q.contents.map (·.val)) (HostArm.bitmapsOf h'.swift_receivers) =
+      SwitchArm.visible (h.queue.contents.map (·.val)) (HostArm.bitmapsOf h.swift_receivers) →
     restOf sentBits x w.tcp_sent_segments t node.state_slot.val { h' with queue := q, tx_ready_pending := pending, next_origin_seq := seq } = after
   renewed : ∀ q pending seq, HostArm.Renewed (restOf sentBits x x.tcp_sent_segments t node.state_slot.val h)
     (restOf sentBits x w.tcp_sent_segments t node.state_slot.val { h' with queue := q, tx_ready_pending := pending, next_origin_seq := seq })
@@ -391,7 +394,7 @@ theorem Planned.moved {SPRAY : Bool} {sentBits : Model.SentBits} {x w y : Rust} 
       p.val / x.image.nodes.val.length < h.next_payload_seq.val)
     (run : scalar.host.TransitionState.install_tcp_attempts SPRAY w node a plan blank = ok (.Ok (), y, out)) :
     ∃ h2 p plan, Moved SPRAY sentBits x y node a t h h2 [p] plan blank out := by
-  obtain ⟨⟨states, transitions, sent, eqW, set⟩, ⟨queue, busy, woken, cursor, link, gone, live⟩, named, data, others, rest, renewed, logs, adds, does⟩ := P
+  obtain ⟨⟨states, transitions, sent, eqW, set⟩, ⟨queue, busy, woken, cursor, link, gone, live, ends⟩, named, data, others, rest, renewed, logs, adds, does⟩ := P
   have fits := (List.getElem?_eq_some_iff.mp hostAt).1
   subst eqW
   let mid : Rust := { x with
@@ -425,8 +428,12 @@ theorem Planned.moved {SPRAY : Bool} {sentBits : Model.SentBits} {x w y : Rust} 
   have options : SwitchArm.visible (q.contents.map (·.val)) (HostArm.optionsOf h'.tcp_receivers) =
       SwitchArm.visible (h.queue.contents.map (·.val)) (HostArm.optionsOf h.tcp_receivers) := by
     rw [live]
-    exact shown_more perm (R.unused _ named.1 named.2.1).2
-  have rest := rest q pending seq records options
+    exact shown_more perm (R.unused _ named.1 named.2.1).2.1
+  have bitmaps : SwitchArm.visible (q.contents.map (·.val)) (HostArm.bitmapsOf h'.swift_receivers) =
+      SwitchArm.visible (h.queue.contents.map (·.val)) (HostArm.bitmapsOf h.swift_receivers) := by
+    rw [ends]
+    exact shown_more perm (R.unused _ named.1 named.2.1).2.2
+  have rest := rest q pending seq records options bitmaps
   have renewed := renewed q pending seq
   -- The place of the new packet, from what the waiting packets show.
   have away : ∀ o ∈ h.queue.contents, o.val ≠ p.id.val := by
@@ -468,7 +475,7 @@ theorem Planned.moved {SPRAY : Bool} {sentBits : Model.SentBits} {x w y : Rust} 
     cases h.in_service <;> cases h.tx_ready_pending <;> simp [List.head?_map]
   refine ⟨h2, p, _,
     { hosts := ?_, states := by rw [hostsY, states_retable, table_states table]; exact tableY, same := sameY, injects := injects, books := books.frame rfl rfl, tables := tablesY
-      port := ⟨busy, gone, link, live⟩, store := inv', distinct := by simp
+      port := ⟨busy, gone, link, live, ends⟩, store := inv', distinct := by simp
       absent := by simpa using absent
       enters := by rw [after]; simp [StoreSpec.Map.put]
       kept := fun o away => by rw [after]; simp only [List.map_cons, List.map_nil, List.mem_singleton] at away; simp [StoreSpec.Map.put, away]
@@ -543,7 +550,7 @@ theorem Due.planned {sentBits : Model.SentBits} {x w : Rust} {node : image.NodeD
   have tables : h'.tcp_receivers = h.tcp_receivers := by rw [eq]
   have replies : h'.roce_receivers = h.roce_receivers ∧ h'.swift_receivers = h.swift_receivers := by rw [eq]; exact ⟨rfl, rfl⟩
   refine ⟨h', p, _, one,
-    { state := P.state, frame := by rw [eq]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, numbered := named, data := ?_
+    { state := P.state, frame := by rw [eq]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, numbered := named, data := ?_
       others := fun j h0 other ne => TcpLedger.row_kept aside (R.sole g member j h0 other ne) _ _ _
       rest := fun q pending seq records options => P.rest (sentBits := sentBits) (y := x) (p := p) D.sender ⟨q, pending, seq, rfl⟩ records options
       renewed := fun q pending seq => ?_, logs := ?_, adds := by rw [← one]; exact adds
@@ -668,9 +675,9 @@ theorem SackDue.planned {sentBits : Model.SentBits} {x w : Rust} {node : image.N
       · exact ⟨_, List.mem_iff_getElem?.mpr ⟨j, by rw [List.getElem?_set_ne here]; exact List.getElem?_eq_getElem inside⟩, is⟩
   refine ⟨h', p, { restOf sentBits x x.tcp_sent_segments t node.state_slot.val h with state := HostArm.erase h' }, L.one,
     { state := ⟨states, x.tcp_transitions, x.tcp_sent_segments, by rw [eqW], set⟩
-      frame := by rw [eq, rows]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      frame := by rw [eq, rows]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       numbered := ?_, data := ?_, others := fun j h0 _ _ => by rw [ledgerW]
-      rest := fun q pending seq records options => ?_, renewed := fun q pending seq => ?_, logs := ?_
+      rest := fun q pending seq records options bitmaps => ?_, renewed := fun q pending seq => ?_, logs := ?_
       adds := by rw [ledgerW]; exact .refl _ _
       does := fun ready wakes => .repairs (ready := ready)
         ⟨expired_erase D.found, index, found, count, owner ▸ L.erased, L.one⟩ wakes }⟩
@@ -685,10 +692,12 @@ theorem SackDue.planned {sentBits : Model.SentBits} {x w : Rust} {node : image.N
     unfold restOf HostArm.row
     dsimp only
     rw [show SwitchArm.shown (q.contents.map (·.val)) (HostArm.recordsOf h'.pfc) = _ from records,
-      show SwitchArm.visible (q.contents.map (·.val)) (HostArm.optionsOf h'.tcp_receivers) = _ from options]
+      show SwitchArm.visible (q.contents.map (·.val)) (HostArm.optionsOf h'.tcp_receivers) = _ from options,
+      show SwitchArm.visible (q.contents.map (·.val)) (HostArm.bitmapsOf h'.swift_receivers) = _ from bitmaps]
     exact congrArg (fun f => (⟨HostArm.erase h', t.indices.val[node.state_slot.val]?, x.tcp_sent_segments.entries.filter fun e => f e.1, x.image,
       SwitchArm.shown (h.queue.contents.map (·.val)) (HostArm.recordsOf h.pfc),
-      SwitchArm.visible (h.queue.contents.map (·.val)) (HostArm.optionsOf h.tcp_receivers)⟩ : Kept)) flows
+      SwitchArm.visible (h.queue.contents.map (·.val)) (HostArm.optionsOf h.tcp_receivers),
+      SwitchArm.visible (h.queue.contents.map (·.val)) (HostArm.bitmapsOf h.swift_receivers)⟩ : Kept)) flows
   · rw [ledgerW]
     refine .sends (fun i g0 at' idle => ?_) (fun _ k inside => ?_) ?_ ?_ rfl ?_
       (fun i g0 g1 at' now ⟨t, kind⟩ => ?_)
@@ -785,7 +794,7 @@ theorem moved {sentBits : Model.SentBits} {SPRAY : Bool} {x y : Rust} {node : im
       rw [none g (List.mem_of_getElem? at'')] at fire; cases fire
     | none =>
     refine ⟨h, [], _,
-      { hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl⟩, injects := by rw [drawing_nil]; exact ⟨rfl, rfl⟩, books := .refl _, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl, rfl⟩
+      { hosts := ?_, states := ?_, same := ⟨rfl, rfl, rfl, rfl⟩, injects := by rw [drawing_nil]; exact ⟨rfl, rfl⟩, books := .refl _, tables := ⟨rfl, rfl⟩, port := ⟨rfl, rfl, rfl, rfl, rfl⟩
         store := inv, distinct := by simp, absent := by simp, enters := by simp, kept := fun _ _ => rfl
         lengths := rfl, data := by simp, numbered := by simp, grows := Nat.le_refl _, join := rfl, order := by simp
         does := .stale (expired_erase plain) ran, renewed := .sends (fun _ g at' idle => ⟨g, at', rfl, idle⟩) id rfl rfl rfl rfl .same (.still rfl rfl fun _ round => round) id, flag := rfl, form := rfl, logs := fun _ => .inl ⟨rfl, rfl⟩, adds := .refl _ _, wake := rfl, rest := rfl, waiting := rfl

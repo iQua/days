@@ -34,7 +34,8 @@ structure HeaderWrite (write : Packet → Packet) (p : Nat) (e : Entry) (x y : S
 theorem Twin.write_header {write : Packet → Packet} {e f} (T : Twin n A o g l)
     (near : ∀ {a b}, Near a b → Near (write a) (write b))
     (uncuts : ∀ {s d}, uncut s (write d) = write (uncut s d))
-    (steers : ∀ {net d}, HostArm.sprays net (write d) = HostArm.sprays net d)
+    (steers : ∀ {net d}, HostArm.sprays net (write d) = HostArm.sprays net d ∧
+      SwitchArm.ordinaryReply net (write d) = SwitchArm.ordinaryReply net d)
     (st : A.stamped p.val) (own : ¬A p.val) (hereG : packets g p.val = some e) (hereL : packets l p.val = some f)
     (alike : e.descriptor = f.descriptor)
     (S : HeaderWrite write p.val e g x) (S' : HeaderWrite write p.val f l y) (books : Books A o x y) :
@@ -70,7 +71,7 @@ theorem Twin.write_header {write : Packet → Packet} {e f} (T : Twin n A o g l)
     · simp only [h, ite_false]; exact ⟨H, M⟩
   · rw [y'] at h; dsimp only at h; split at h
     · subst q; cases h; exact .inl ⟨f, hereL, steers⟩
-    · exact .inl ⟨z, h, rfl⟩
+    · exact .inl ⟨z, h, rfl, rfl⟩
   · obtain ⟨y, h, zero⟩ := idle
     rw [y']; refine .inr ?_
     by_cases e : q = p.val

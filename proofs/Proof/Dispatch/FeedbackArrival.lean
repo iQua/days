@@ -354,10 +354,11 @@ theorem Taken.alone {x y : Rust} {slot : Nat} {packet : image.PacketDescriptor} 
     (records : recordsOf s'.pfc = recordsOf s.pfc)
     (options : optionsOf s'.tcp_receivers = optionsOf s.tcp_receivers) (grows : s.next_payload_seq.val ≤ s'.next_payload_seq.val)
     (port : s'.queue = s.queue ∧ s'.in_service = s.in_service ∧ s'.tx_ready_pending = s.tx_ready_pending ∧
-      s'.departed_packets = s.departed_packets ∧ s'.next_origin_seq = s.next_origin_seq) :
+      s'.departed_packets = s.departed_packets ∧ s'.next_origin_seq = s.next_origin_seq)
+    (bitmaps : bitmapsOf s'.swift_receivers = bitmapsOf s.swift_receivers := by rfl) :
     Alone sentBits x y slot a s s' [] mark :=
   ⟨Q.host, Q.hosts, Q.indices, Q.switches, Q.whole.trans whole, Q.net, Q.ledger, Q.flag, Q.store, named ▸ Q.ends, Q.paths,
-    Q.lengths, records, fun _ _ => by rw [options], grows, congrArg _ port.1, port.2.1, port.2.2.2.1, fun tcp net => ⟨(row sentBits (reindexed x.hosts slot mark) tcp net slot s').rest, by
+    Q.lengths, records, fun _ _ => by rw [options], fun _ _ => by rw [bitmaps], grows, congrArg _ port.1, port.2.1, port.2.2.2.1, fun tcp net => ⟨(row sentBits (reindexed x.hosts slot mark) tcp net slot s').rest, by
       obtain ⟨queue, busy, wake, departed, cursor⟩ := port
       simp only [row, queue, busy, wake, departed, cursor, List.length_nil, Nat.add_zero]⟩⟩
 
@@ -380,6 +381,8 @@ theorem plain_feedback
     (once : ∀ {k input a plan plan' timer timer'}, replies k input a plan timer → replies k input a plan' timer' →
       plan = plan' ∧ timer = timer')
     (listed : Listed image fix.identity) (armed : image.armedTimers = armedTimers)
+    (ordinary : ∀ {p : RustTime.image.PacketDescriptor} {sel row},
+      Tallied HPCC sel row p.kind → (Given net (factsOf p) ∨ fits (factsOf p)) → OrdinaryTimer image p.flow.val)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
@@ -412,6 +415,11 @@ theorem plain_feedback
     run.known there _ _ (identity_whole stored fun is => absurd (is.symm.trans back) (by decide))
   have back : (image.packetIdentity a.payload.val).kind = .feedback := by
     rw [listed.packet identity]; exact back
+  have plainTimer : OrdinaryTimer image (image.packetIdentity a.payload.val).flow := by
+    rw [listed.packet identity]
+    exact ordinary (p := e.descriptor) plain (run.fits there _ _ (identity_whole stored fun is => by
+      have eq := is.symm.trans plain.feedback.1
+      cases eq))
   rcases does with ⟨position, g, first, generator, more, rfl, rfl⟩ | ⟨first, more, rfl, rfl⟩
   · have named' : (image.packetIdentity a.payload.val).flow = g.flow.val := by
       rw [listed.packet identity, found_flow (run.still there) host index first generator]; rfl
@@ -427,7 +435,7 @@ theorem plain_feedback
       (Q.alone real.whole named rfl rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
       (renewed_one generator rfl rfl rfl id id rfl (fun _ _ => .alike rfl rfl) (carded_one generator rfl rfl)
         (fun old => by rw [alloc.vec.Vec.set_val_eq]; exact Boarded.write old generator rfl fun _ _ => .inl rfl)) trivial (by rw [Q.timers]; simp)
-      (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val) back named'
+      (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call (flow := g.flow.val) back named' (named' ▸ plainTimer)
         (host_state mem (Prod.mk.inj role).1.symm sync host) does others fun seq => ?_) ?_
       (ends := some .Feedback) (logged := ⟨e, stored, wrote⟩)
       (untrimmed stored (by rw [plain.feedback.1]; decide) nofun)
@@ -445,7 +453,7 @@ theorem plain_feedback
       owned ids distinct listed run given buf held rest' sync wf live mem owner rfl role ran'
       (Q.alone real.whole named rfl rfl (Nat.le_refl _) ⟨rfl, rfl, rfl, rfl, rfl⟩) empty (.nil ..) rfl (by simp)
       (Reception.renewed (net := x.image) (.same rfl rfl rfl)) trivial (by rw [Q.timers]; simp)
-      (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call back rfl (host_state mem (Prod.mk.inj role).1.symm sync host) does rfl
+      (fun _ => feedback_effect once armed (Prod.mk.inj role).1.symm owner call back rfl plainTimer (host_state mem (Prod.mk.inj role).1.symm sync host) does rfl
         fun seq => .keep) ?_ (ends := some .Delivered) (logged := ⟨e, stored, wrote⟩)
       (untrimmed stored (by rw [plain.feedback.1]; decide) nofun)
     intro R
