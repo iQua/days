@@ -100,7 +100,7 @@ switch node NodeId(3) queue 0 PFC priority 0 has 14573 bytes of headroom, below 
 
 ### How large the queue must be
 
-The thresholds hold for each link that feeds a port, but all packets share the queue of the port. If 15 links feed it, up to 15 times `buffer_capacity` can wait there. The queue still has its own limit, `capacity` in packets or `ecn_capacity_bytes` with [ECN](/docs/network/ecn), and drops what goes beyond it, even with PFC. Bytes of one link that go beyond `buffer_capacity` are dropped as well. So make this limit at least the number of links that feed a port times `buffer_capacity`. In the example, one link feeds the port, and 100 packets of 1,000 bytes are more than 54,574 bytes.
+The thresholds hold for each link that feeds a port, but all packets share the queue of the port. If 15 links feed it, up to 15 times `buffer_capacity` can wait there. The queue still has its own limit, `capacity` in packets or `ecn_capacity_bytes` with [ECN](/docs/network/ecn), and drops what goes beyond it, even with PFC. So make this limit at least the number of links that feed a port times `buffer_capacity`. In the example, one link feeds the port, and 100 packets of 1,000 bytes are more than 54,574 bytes. A packet is also dropped if the bytes of its link would go beyond `buffer_capacity`. The headroom is there to prevent this.
 
 ### Host links
 

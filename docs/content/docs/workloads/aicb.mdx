@@ -56,7 +56,7 @@ The step has 128 messages between servers, and the last one arrives after 128,92
 - **`SimAI.conf`**, the file with SimAI's settings for switches, links and congestion control. A copy is in `tests/fixtures/aicb/`.
 - **The network**, a [rail fabric](/docs/network/rail-fabrics). `gpus` must be the number of GPUs in the trace.
 
-A trace is refused if its GPUs cannot be divided in this way. `TP` must be at least 2, and either divide the number of GPUs in a server or be a multiple of it. `TP` × `PP` must divide the number of all GPUs; with `fidelity = "simai"`, `PP` counts as 1. `EP` must divide the number of `TP` groups. In each ring, every server must have equally many GPUs.
+A trace is refused if its numbers do not fit together. `TP` must be at least 2, and either divide the number of GPUs in a server or be a multiple of it. `TP` × `PP` must divide the number of all GPUs; with `fidelity = "simai"`, `PP` counts as 1. `EP` must divide the number of `TP` groups. In each ring, every server must have equally many GPUs.
 
 The checksums make sure that a result belongs to exactly these files. If one does not agree, Days stops and prints both. `shasum -a 256 FILE` computes them.
 

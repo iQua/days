@@ -99,7 +99,7 @@ The data queue needs a limit. Without [ECN](/docs/network/ecn), this is `capacit
 - **The high queue always goes first.** Ultra Ethernet leaves open how the queues share the link.
 - **Fixed limits.** Ultra Ethernet also recommends limits that follow the free memory of the switch.
 - **The kind of a packet decides, and not a number in its header.** Real switches read a code point.
-- **No checksum.** A receiver in Days answers a header with a NACK whenever the packet lies in its window, and never uses its data. In Ultra Ethernet, it can accept a packet that was shorter than the limit and is intact.
+- **No checksum.** A receiver in Days never accepts a header as a packet. It answers with a NACK, or not at all if the packet lies outside its reorder window. In Ultra Ethernet, it can accept a packet that was shorter than the limit and is intact.
 
 ## Source, proof and code
 

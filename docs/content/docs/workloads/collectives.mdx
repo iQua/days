@@ -77,7 +77,7 @@ These keys belong to `[[collective]]` and hold for every operation:
 | --- | --- | --- | --- |
 | `collective_type` | required | The operation and its algorithm | Any other name |
 | `flow_count` | required | Number of hosts that take part | Less than 2 for a ring or tree all-reduce; other than 2 for `"SendRecv"` |
-| `sources` | all hosts | The hosts, in the order of their ranks | Repeated hosts; an empty list; a length other than `flow_count` |
+| `sources` | all hosts; required for `"SendRecv"` | The hosts, in the order of their ranks | Repeated hosts; an empty list; a length other than `flow_count` |
 | `sinks` | the next one in `sources` | Only for rings: the receiver of each host | Anything but the next one in `sources` |
 | `flow_type` | required | `"TCP"` or `"RoCE"` | `"PacketDistribution"` |
 | `priority` | 0 | Class for [priority flow control](/docs/network/pfc) | More than 7 |
@@ -94,6 +94,8 @@ The keys of `[collective.traffic]` are [those of a flow](/docs/transport/flows#h
 | All-gather | The whole vector, which every host has at the end |
 | All-to-all | What one host has for all hosts, itself included |
 | Broadcast, send and receive | The whole message |
+
+`size` must be at least `flow_count`, and large enough that every message has at least one byte. Neither holds for an [all-to-all with random experts](/docs/workloads/algorithms#all-to-all).
 
 All transports work except [Swift](/docs/transport/swift). `routing` and `graph` are refused, because the hosts already say who sends to whom, and the topology determines the paths.
 

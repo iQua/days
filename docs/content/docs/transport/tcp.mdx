@@ -69,7 +69,7 @@ The receiver acknowledges every packet with the number of the first byte that is
 
 Until then, the window has these sizes. The threshold is at least two packets. The third repetition sets the window to the threshold and three packets, because three packets have left the network, and each further repetition adds one. An acknowledgment that closes a gap takes away the bytes that it acknowledges and adds one packet.
 
-If fewer than three packets follow the lost one, there is no third repetition. This is the case at the end of a flow. The sender then waits for its **timeout** and begins again with a window of one packet. The timeout follows from the measured round-trip time, but is at least one second. It doubles with each timeout in a row, up to 60 seconds. In a datacenter, this is a thousand times longer than everything else. If a flow takes a second longer than you expect, this is the reason.
+If fewer than three packets follow the lost one, there is no third repetition. This is the case at the end of a flow. The sender then waits for its **timeout** and begins again with a window of one packet. The timeout follows from the measured round-trip time, but is at least one second. In a datacenter, this is a thousand times longer than everything else. If a flow takes a second longer than you expect, this is the reason. With each further timeout in a row, the time doubles, up to 60 seconds.
 
 ### Selective acknowledgments
 
