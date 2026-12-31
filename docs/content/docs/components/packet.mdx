@@ -1,27 +1,88 @@
 ---
 title: Packets & Events
-description: Days packet descriptors, event records, and canonical event order.
+description: What Days stores for a packet and for an event, all kinds of packets, and the order of events.
 ---
+
+A simulation in Days is a sequence of events, and most of them concern a packet. This page shows what a packet and an event contain, lists every kind of packet, and gives the exact order of the events.
 
 ## Packet and event records
 
-Days separates immutable packet data from scheduling:
+Days keeps the packet apart from the events that move it. An event does not contain the packet, only its number. It happens at a [logical process](/docs/architecture/overview), here just called a process: a host or an egress port of a switch.
 
-- `PacketDescriptor` stores `PayloadId`, `FlowId`, size, one congestion-experienced bit, and a typed `PacketKind`.
-- `Event` stores the target LP, event kind, payload ID, and canonical `EventKey`.
-- `FlowDescriptor` stores priority and forward/reverse routes, so priority is not repeated in each packet record.
+| Record | Contents |
+| --- | --- |
+| Packet (`PacketDescriptor`) | Its number (`PayloadId`), its flow (`FlowId`), its size in bytes, one bit for an ECN mark, and its kind (`PacketKind`) with the header of this kind |
+| Event (`Event`) | The process at which it happens, its kind, the number of the packet, and its key (`EventKey`) |
+| Flow (`FlowDescriptor`) | Source, target, priority, and the routes in both directions. A packet has the number of its flow, so none of this is repeated in it |
 
-`PacketKind` is closed over data, feedback, TCP data, TCP ACK, PFC, RoCE data, RoCE ACK, RoCE NACK, the ACK and NACK of [selective recovery](/docs/configuration/flows#selective-recovery), the data, ACK and NACK of [Swift](/docs/configuration/flows#swift) and [HPCC](/docs/configuration/flows#hpcc), the data, ACK, extended ACK and NACK of [Falcon](/docs/configuration/flows#falcon), the [credit](/docs/configuration/l2#link-credits) return, the stage notify, and host-local timer tokens for RoCE, Swift, HPCC, Falcon and TCP BBR that are never enqueued or transmitted. The DCQCN controller has no timer token: its timers are applied at the flow's next transition. Data is `Ect0` until `ecn_marked` becomes true; feedback and control packets are `NotEct`.
+Packets and events are fixed in size and contain no pointer. All four engines can therefore store and exchange the same records, and the numbers in them stay valid in a checkpoint.
+
+| Kind of event | What happens |
+| --- | --- |
+| `PacketArrival` | A generator makes a packet available at its host |
+| `RemoteArrival` | A packet reaches the next process |
+| `TxComplete` | The transmission of a packet ends |
+| `RetransmissionTimeout` | A retransmission timer of a sender fires |
+| `PacingTimer` | A pacing timer or another timer of a host fires |
+| `TxReady` | A link is free, and the next packet is selected |
+
+## All kinds of packets
+
+| Kind | Use |
+| --- | --- |
+| **Data** | |
+| `Data` | Flows that send at given times, without a transport protocol |
+| `TcpData` | TCP |
+| `RoceData` | RoCE, except with Swift, HPCC or Falcon |
+| `SwiftData` | [Swift](/docs/configuration/flows#swift) |
+| `HpccData` | [HPCC](/docs/configuration/flows#hpcc) |
+| `FalconData` | [Falcon](/docs/configuration/flows#falcon) |
+| `RoceTrimmed` | The rest of a RoCE packet that a switch [trimmed](/docs/configuration/switches#packet-trimming); it continues on the route of the data |
+| **Answers of a receiver** | |
+| `Feedback` | Answer to `Data` |
+| `TcpAck`, `TcpSackAck` | ACK of TCP, without and with the blocks of selective acknowledgment |
+| `RoceAck`, `RoceNack` | ACK and NACK of RoCE with Go-back-N |
+| `RoceSelectiveAck`, `RoceSelectiveNack` | ACK and NACK of [selective recovery](/docs/configuration/flows#selective-recovery) |
+| `RoceNsccAck` | ACK of selective recovery that also carries the signals of [NSCC](/docs/configuration/flows#nscc) |
+| `SwiftAck`, `SwiftNack`, `SwiftResourceNack` | ACK of Swift, NACK of a missing packet, and NACK of a receiver without free buffers |
+| `HpccAck`, `HpccNack` | ACK and NACK of HPCC, with the queue lengths that the data collected |
+| `FalconAck`, `FalconExtendedAck`, `FalconNack` | ACK of Falcon, ACK with a bitmap, and NACK of a packet that found no place in the receive buffer |
+| **Between two neighbours on a link** | |
+| `Pfc` | Pauses or resumes a priority; see [PFC](/docs/components/l2) |
+| `CreditReturn` | Gives [link credits](/docs/configuration/l2#link-credits) back to the sender |
+| **Not on a link** | |
+| `StageNotify` | Tells a GPU in the same server that a message of a collective has arrived; see [NVLink is delay-only](/docs/configuration/topology#nvlink-is-delay-only) |
+| `RocePacingTimer`, `SwiftPacingTimer`, `HpccPacingTimer`, `FalconPacingTimer`, `TcpPacingTimer` | Timers of a sender; that of TCP is for BBR |
+| `SwiftDrainTimer`, `FalconAckTimer` | Timers of a receiver: Swift frees a place in its receive buffer, and Falcon sends one ACK for several packets |
+
+A timer is stored as a packet of zero bytes that never enters a queue and never leaves its host. DCQCN has no such timer. Its timers take effect at the next event of the flow.
+
+**ECN.** Data can be marked (`Ect0`) and has the bit `ecn_marked` when it was (`Ce`). A trimmed packet keeps an earlier mark and gets no new one. All other packets cannot be marked (`NotEct`). On an ACK of DCTCP, the same bit is the echo of the mark for the sender.
 
 ## Time and order
 
-`EventKey` orders events lexicographically by:
+Every event has a key, `EventKey`. Days compares the keys part by part, in this order:
 
-1. `time_ns`
-2. equal-time phase
-3. origin node
-4. origin sequence
+1. `time_ns`, the time in nanoseconds
+2. the phase, for events at the same time
+3. the origin node, the process that created the event
+4. the origin sequence, a number that each process counts up
 
-Arrivals use phase 0. Transmission completions and transport timers use phase 1. Service selection uses phase 2. Link service computes `ceil(8 * bytes * 10^9 / rate_bps)` in integer arithmetic, then adds propagation delay with checked `u64` arithmetic.
+| Phase | Events |
+| --- | --- |
+| 0 | Arrivals, from a generator or over a link |
+| 1 | Ends of transmissions and timers of the transport |
+| 2 | Selections of the next packet |
 
-Payload IDs come from the origin LP's monotone local sequence and the stable node count. They do not depend on pointer identity or backend allocation order.
+No two events have the same key, so their order never depends on the engine or on the number of threads.
+
+**Times.** A packet occupies a link for `ceil(8 * bytes * 10^9 / rate_bps)` nanoseconds. It arrives after the propagation delay of the link has passed too. Both are calculated in integers. A time that does not fit in `u64` is an error, not a wrong result.
+
+**Stable numbers.** The number of a packet is `local sequence × number of processes + number of the process` that created it. It is unique in the whole network and depends neither on an address in memory nor on the order in which an engine reserves space. The numbers of processes, links and flows are fixed when the scenario is compiled. The same packet therefore has the same number in every engine.
+
+## Where this is in the code
+
+| Part | File |
+| --- | --- |
+| Packets and their kinds, flows | `executor/src/image.rs` |
+| Events, keys and phases, numbers of packets | `executor/src/event.rs` |

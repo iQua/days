@@ -215,11 +215,77 @@ def visualization(E):
     bend(E, ((x, h + 3), (x, turn), (y, turn), (y, ys[1] - 3)))
 
 
+def partitions(E, w, height):
+    """The backgrounds of two partitions, w wide, at the left and the right."""
+    for i, x in enumerate((0, WIDTH - w)):
+        tile(E, x, 0, w, height, "plain")
+        text(E, x + w / 2, 24, f"Partition {i}")
+
+
+def partition_cut(E):
+    w, edge, inner = 330, 16, 14
+    port = (w - 2 * edge - 3 * inner) / 2, 56
+    spine = 46
+    leaf = spine + port[1] + 2 * inner + 60
+    host = leaf + 36 + port[1] + inner + 38
+    partitions(E, w, host + 46 + edge)
+
+    # The spine switch lies on the cut. Coloured boxes are processes.
+    tile(E, edge, spine, WIDTH - 2 * edge, port[1] + 2 * inner, "empty")
+    text(E, WIDTH / 2, spine + inner + port[1] / 2, "Switch S")
+    centre = []
+    for i, x in enumerate((edge, WIDTH - w + edge)):
+        tile(E, x, leaf, w - 2 * edge, 36 + port[1] + inner, "empty")
+        ports = [x + inner + k * (port[0] + inner) for k in (0, 1)]
+        centre.append([left + port[0] / 2 for left in ports])
+        text(E, centre[i][0], leaf + 19, f"Switch L{i}")
+        tile(E, ports[i], spine + inner, *port, "switch", f"Port to L{i}")
+        labels = (f"Port to\nhost {2 * i + 1}", "Port to S")
+        for left, label in zip(ports, labels[:: 1 - 2 * i], strict=True):
+            tile(E, left, leaf + 36, *port, "switch", label)
+        tile(E, x, host, w - 2 * edge, 46, "host", f"Host {2 * i + 1}")
+
+    # The way of a packet from host 1 to host 3.
+    up, down = centre[0][1], centre[1][1] + 24
+    low, turn = spine + inner + port[1] + 3, leaf - 30
+    arrow(E, up, host - 3, up, leaf + 36 + port[1] + 3)
+    bend(E, ((up, leaf + 33), (up, turn), (down - 48, turn), (down - 48, low)))
+    arrow(E, down, low, down, leaf + 33)
+    arrow(E, down, leaf + 36 + port[1] + 3, down, host - 3)
+
+
+def partition_exchange(E):
+    w, edge, h, gap = 240, 14, 60, 38
+    ys = [46 + i * (h + gap) for i in range(4)]
+    partitions(E, w, ys[-1] + h + edge)
+    steps = (
+        "Round r:\nhandles its events",
+        "Sends a message,\nreceives one",
+        "Computes the\nnext horizon",
+        "Round r + 1:\nhandles its events",
+    )
+    for x in (0, WIDTH - w):
+        for i, (y, label) in enumerate(zip(ys, steps, strict=True)):
+            tile(E, x + edge, y, w - 2 * edge, h, "empty", label)
+            if i:
+                arrow(E, x + w / 2, y - gap + 3, x + w / 2, y - 3)
+
+    middle = [y + h / 2 for y in ys]
+    text(E, WIDTH / 2, middle[2], "the same horizon")
+    left, right = w - edge + 4, WIDTH - w + edge - 4
+    arrow(E, left, middle[1] - 10, right, middle[1] - 10)
+    arrow(E, right, middle[1] + 10, left, middle[1] + 10)
+    text(E, WIDTH / 2, middle[1] - 38, "earliest time,\nevents for 1")
+    text(E, WIDTH / 2, middle[1] + 38, "earliest time,\nevents for 0")
+
+
 FIGURES = {
     "architecture": architecture,
     "proofs": proofs,
     "leanguard": leanguard,
     "visualization": visualization,
+    "partition-cut": partition_cut,
+    "partition-exchange": partition_exchange,
 }
 SVG = HERE.parent / "public/figures"
 
