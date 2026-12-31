@@ -1,5 +1,67 @@
 ---
 title: Other programs
-description: Small programs for memory plans, for measurements and for port statistics.
+description: days-viz with all its options, and the small programs that report the memory and measure the speed of the GPU engines.
 ---
 
+The repository builds these programs besides `days`, `leanguard-run` and `leanguard-testgen`:
+
+| Program | Use | Build |
+| --- | --- | --- |
+| `days-viz` | Records a run for the 3D view, or sends it there | `cargo build --release --features viz --bin days-viz` |
+| `device-sizing-report` | Shows how much memory a GPU engine would plan | `cargo build --release --bin device-sizing-report` |
+| `sustained-benchmark` | Measures the speed of a GPU engine | `cargo build --release --features cuda --bin sustained-benchmark`, or `metal` |
+| `days-legacy` | Runs [Legacy Days](/docs/legacy) | `cargo build --release -p days-legacy` |
+
+## days-viz
+
+```text
+days-viz record [OPTIONS] <CONFIG>
+days-viz serve [OPTIONS] --port <PORT> <FILE>
+```
+
+`record` runs a scenario and saves a [recording](/docs/reference/recordings). `serve` sends a recording to the viewer. With `--live`, it takes a scenario in place of a recording and sends the run while it is computed. [Record a run](/docs/watch/record) has examples.
+
+| Option | Meaning | `record` | `serve` |
+| --- | --- | --- | --- |
+| `--out FILE` | Where to save the recording | required without `--live` | only with `--live` |
+| `--backend` | The engine: `serial`, `multicore` or `metal` | yes | only with `--live` |
+| `--workers N` | Threads of the multicore engine, by default 1 | yes | only with `--live` |
+| `--exclusive-horizon-ns T` | Stop before the simulated time `T` | yes | only with `--live` |
+| `--focus-flow N` | Make groups of similar links, but keep the path of this flow | yes | only with `--live` |
+| `--live` | Take the data while the run is computed | yes | yes |
+| `--exact` | With `--live`: every round instead of samples | yes | yes |
+| `--tap-headroom-bytes N` | With `--live`: memory for the recording, by default 0, which is too little | yes | yes |
+| `--tap-pages N` | With `--live`: size of the buffer, in pages of 64 entries, by default 4 | yes | yes |
+| `--trace FILE` | With `--live` and `--out`: also save attempts that were given up | yes | no |
+| `--port N` | The port for the viewer | no | required |
+| `--pace N` | Rounds per second. By default, the replay takes as long as the simulated time | no | only without `--live` |
+
+With `record`, `--backend` has no default without `--live`. With `--live`, the default is `multicore`, and `serial` is not possible.
+
+`days-viz` prints its messages to standard error. If standard output and standard error are the same file or pipe, it prints no message at all, because standard output can contain a recording.
+
+## device-sizing-report
+
+```bash
+target/release/device-sizing-report configs/ci/executor_smoke.toml
+```
+
+It compiles the scenario and calculates the memory for a whole run on a GPU. It needs no GPU and simulates nothing. The path is relative to the root of the repository. One line for each part of the memory is printed, and at the end the sum:
+
+```text
+record=device_sizing_total plane_count=29 total_device_bytes=31544 total_device_mib=0.030083 total_device_gib=0.000029378 fixture=configs/ci/executor_smoke.toml
+```
+
+| Line | Content |
+| --- | --- |
+| `device_sizing_protocol` | What the report assumes |
+| `device_sizing_plane` | One of the 29 parts, with its name and size |
+| `device_sizing_backend` | The sum for Metal and the one for CUDA |
+| `device_sizing_arena` | The space for events, by kind |
+| `device_sizing_total` | The sum of all parts |
+
+The numbers are for a first attempt without limits. `days` begins with [limits](/docs/run/gpu-memory), so it often plans less. For CUDA, `days --engine cuda --plan-only` shows the plan that is really used.
+
+## sustained-benchmark
+
+This program is for people who work on the GPU engines. It runs one scenario many times on a GPU, compares the results with the serial engine, and prints how long each run took. Its options and its output can change at any time. To measure the speed of Days for your own work, use `days`, as described in [How we measured](/docs/speed/method).

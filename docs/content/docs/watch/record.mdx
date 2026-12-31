@@ -87,7 +87,7 @@ target/release/days-viz serve --live configs/viz/abilene.toml \
 Serving ws://127.0.0.1:8080
 ```
 
-Open `http://127.0.0.1:8079/?demo=recorder` in Chrome. The run starts when the page connects, so reload the page to see it again. A short run such as this one is over before the first picture appears, and you can then move through its samples. `serve --live` has the options of `record --live`. With `--out`, it also saves the run.
+Open `http://127.0.0.1:8079/?demo=recorder` in Chrome. The run starts when the page connects, so reload the page to see it again. A short run such as this one is over before the first picture appears, and you can then move through its samples. `serve --live` has the options of `record --live`, except `--trace`. With `--out`, it also saves the run.
 
 The simulation never waits for the viewer. If the viewer is too slow, the next sample covers a longer time, and with `--exact` some rounds are missing. The sums are correct again afterwards.
 
