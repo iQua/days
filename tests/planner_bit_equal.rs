@@ -174,7 +174,10 @@ fn device_planners_are_bit_equal_to_legacy_planning_across_fixture_families() {
             "static-priority",
             compile_variant(
                 "static-priority",
-                &[("discipline = \"FIFO\"", "discipline = \"SP\"")],
+                &[
+                    ("discipline = \"FIFO\"", "discipline = \"SP\""),
+                    ("weights = [1]", "priorities = [1]"),
+                ],
             ),
         ),
         (
@@ -583,6 +586,7 @@ fn planners_account_for_reply_paths_and_selective_joins() {
         "tests/fixtures/tree-selective-8.toml",
         "tests/falcon/alltoall.toml",
         "tests/falcon/plb.toml",
+        "configs/adaptive_fattree.toml",
     ] {
         let image = compile_fixture(file);
         for streams in [false, true] {
@@ -672,7 +676,7 @@ fn unsupported_device_families_are_rejected_before_planning() {
             cuda_config(true, true),
             ObservationMode::Summary,
         )
-        .is_err_and(|error| error.to_string().contains("exceeds backend Cuda limit")),
+        .is_err_and(|error| error.to_string().contains("exceeds backend CUDA limit")),
         "CUDA must reject an oversized queue before planning"
     );
 

@@ -348,8 +348,8 @@ theorem gathers : Gathers c := by
           cases there : packets g p with
           | none => cases picks.symm.trans (L.lack p there)
           | some x => obtain ⟨n, mem, y, has, _⟩ := L.holder firsts there; exact ⟨n, mem, y, has⟩
-        have same := (L.whole.part n mem).sprays.same p
-        rw [here, picks] at same
+        have same := (L.whole.part n mem).sprays.current (by simp [here]) (L.current n mem p)
+        rw [picks] at same
         obtain ⟨y, is, has⟩ := Option.bind_eq_some_iff.mp same
         exact ⟨y, mine mem is, has⟩
       · rintro ⟨y, mem, has⟩
@@ -357,11 +357,11 @@ theorem gathers : Gathers c := by
         obtain ⟨lp, inside, mem⟩ := List.mem_flatMap.mp mem
         have is := Option.mem_toList.mp mem
         rw [← (L.lps lp inside).1] at is
-        have same := (L.whole.part _ (L.node inside)).sprays.same p
-        rw [show picked (z lp.node).state.spray p = some e by rw [is]; exact has] at same
-        split at same
-        · cases same
-        · rw [on] at same; exact same.symm
+        have hit : picked (z lp.node).state.spray p = some e := by rw [is]; exact has
+        have same : picked (z lp.node).state.spray p = picked g.spray p :=
+          Classical.byContradiction fun ne => L.current _ (L.node inside) p ⟨by simp [hit], ne⟩
+        rw [on, hit] at same
+        exact same.symm
       · have flows := (L.whole.part n mem).sprays.flows f own
         rw [on] at flows
         cases is : (z n).state.spray with

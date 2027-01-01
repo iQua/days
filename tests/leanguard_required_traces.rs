@@ -8,7 +8,35 @@ use predicates::str::contains;
 
 fn runner(dir: &Path) -> assert_cmd::Command {
     let config = dir.join("case.toml");
-    fs::write(&config, "threading = \"single\"\nlog_path = \".\"\n").unwrap();
+    // Check-only reads the scenario's stop time, so the scenario must compile.
+    let scenario = r#"
+threading = "single"
+log_path = "."
+seed = 1
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 0.001
+
+[switch]
+port_rate = 1000000000
+capacity = 8
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 1000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "TCPReno"
+"#;
+    fs::write(&config, scenario).unwrap();
     let mut cmd = cargo_bin_cmd!("leanguard-run");
     cmd.current_dir(dir).arg("--config").arg(config);
     cmd

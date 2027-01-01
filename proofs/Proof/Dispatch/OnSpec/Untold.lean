@@ -1,4 +1,4 @@
-import Proof.Dispatch.OnSpec.State
+import Proof.Dispatch.OnSpec.Service
 import Proof.Dispatch.OnSpec.Stageless
 import Proof.Dispatch.HostReplies
 import Proof.Dispatch.Open
@@ -101,12 +101,15 @@ theorem wakes_unheard {image : SimulationImage Rows} {write} {paths} {h : model.
     {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer} {res : TransitionResult Rows .host}
     (call : Wakes image write paths (writing write r.port) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Untold input.privateState.rest.state res.nextState.privateState.rest.state := by
-  rcases call with ⟨_, _, _, _, _, _, _, _, _, _, _, _, call⟩ | ⟨_, p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩
+  rcases call with ⟨_, _, _, _, _, _, _, _, _, _, _, _, call⟩ | ⟨_, service⟩
   · rw [call.result]
     obtain ⟨_, _, _, _, _, _, _, _, _, _, sends, _, rfl⟩ := call.does
     exact ⟨rfl, rfl, sends.swift⟩
-  · split at pick
-    · obtain ⟨_, rfl⟩ := pick; exact ⟨rfl, rfl, rfl⟩
+  · have one := serves_host service
+    obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := (Serves.one one).mp service
+    change p.layout = none at one
+    split at pick
+    · obtain ⟨_, rfl⟩ := pick; simp only [idleFrame, Private.spend, one]; exact ⟨rfl, rfl, rfl⟩
     · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick; exact ⟨rfl, rfl, rfl⟩
 
 /-- **Only data writes a receiver**: a TCP segment, or a packet of RoCE or HPCC. -/
@@ -119,7 +122,9 @@ theorem host_untold {h : model.TransitionHandler} {id : Nat} {mark : Bool} {seq 
         kind.replies r.HPCC r.values.content r.values.carried .host input a plan timer ∧ res.nextState.privateState.rest = plan.rest := by
   have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       Untold input.privateState.rest.state res.nextState.privateState.rest.state := by
-    rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩; exact ⟨rfl, rfl, rfl⟩
+    intro done
+    rw [(ends_host done).rest]
+    exact ⟨rfl, rfl, rfl⟩
   cases h with
   | HostTxReady => exact .inl (wakes_unheard (r := r) (write := fun _ d => d) (by rw [writing_none]; exact call))
   | SwitchTxReady => exact .inl (wakes_unheard (r := r) (write := fun _ d => d) (by rw [writing_none]; exact call))

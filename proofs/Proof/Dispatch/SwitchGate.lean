@@ -37,10 +37,12 @@ def joined (net : image.SimulationImage) (q : image.SwitchQueueState) (waiting :
   | _ => some (waiting.length, q)
 
 /-- The specification's decision on the arriving packet. -/
-def decides (kept : Kept) (q : image.SwitchQueueState) (bytes : U64) (waiting : Nat) (packet : image.PacketDescriptor)
+def decidesAt (port : Nat) (kept : Kept) (q : image.SwitchQueueState) (bytes : U64) (waiting : Nat) (packet : image.PacketDescriptor)
     (a : Raw) : Option QueueSpec.Action :=
   (QueueRole.policyOf q.drop_mark q.queue_capacity_packets).decide waiting bytes.val (QueueRole.onEntry q.drop_mark packet)
-    (QueueSpec.variate kept.net.seed.val a.target.val 0 a.payload.val)
+    (QueueSpec.variate kept.net.seed.val a.target.val port a.payload.val)
+
+abbrev decides := decidesAt 0
 
 /-- **The packet as it joins a port**: whole, or the header of `size` bytes that a cut leaves. -/
 def reshaped (net : image.SimulationImage) (link : Option event.LinkId) (packet : image.PacketDescriptor) (cut : Option U64) :
@@ -52,7 +54,7 @@ def reshaped (net : image.SimulationImage) (link : Option event.LinkId) (packet 
 
 /-- **What an arrival does at a port without link control.** `content` is the packet with its
     source time, `idle` says that nothing is in service. The high FIFO stands before the data queue. -/
-def arrival (kept : Kept) (wake idle : Bool) (waiting : List Seen) (content : Option Content) (a : Raw)
+def arrivalAt (port : Nat) (kept : Kept) (wake idle : Bool) (waiting : List Seen) (content : Option Content) (a : Raw)
     (seq : U64) : Option (Landing Kept) :=
   match kept.queues, kept.bytes, content with
   | [q], some v, some (time, packet) =>
@@ -60,7 +62,7 @@ def arrival (kept : Kept) (wake idle : Bool) (waiting : List Seen) (content : Op
     | some bytes, some arrived =>
       let wakes := q.egress_link.isSome && idle && !wake
       let line := behind kept waiting
-      match gate kept.net q (decides kept q bytes line.length packet a) packet with
+      match gate kept.net q (decidesAt port kept q bytes line.length packet a) packet with
       | none => none
       | some (.high port cut) =>
         some { rest := { kept with queues := [{ q with pfc := withPort q.pfc port }], arrived := arrived }
@@ -82,6 +84,10 @@ def arrival (kept : Kept) (wake idle : Bool) (waiting : List Seen) (content : Op
             mark := false, rows := [] }
     | _, _ => none
   | _, _, _ => none
+
+abbrev arrival := arrivalAt 0
+
+theorem arrivalAt_one : arrivalAt 0 = arrival := rfl
 
 /-- Facts about a port that no arm changes: the validator accepted the ECN policy, in a
     run without HPCC no port has telemetry, and a port that trims does not run WFQ. -/
@@ -346,9 +352,9 @@ theorem drop_other {D : Type} {m t : StoreSpec.Map (StoreSpec.Entry D)} {p q : N
     split <;> simp [StoreSpec.Map.erase, StoreSpec.Map.put, other]
 
 /-- The switch marks only data, and only where its policy marks on arrival. -/
-theorem marks_data {kept : Kept} {q : image.SwitchQueueState} {bytes : U64} {n : Nat} {packet : image.PacketDescriptor}
-    {a : Raw} (h : decides kept q bytes n packet a = some .mark) : kindOf packet.kind = .data ∧ atDeparture q.drop_mark = none := by
-  unfold decides at h
+theorem marks_at {port : Nat} {kept : Kept} {q : image.SwitchQueueState} {bytes : U64} {n : Nat} {packet : image.PacketDescriptor}
+    {a : Raw} (h : decidesAt port kept q bytes n packet a = some .mark) : kindOf packet.kind = .data ∧ (tuningOf q).arrives = true := by
+  unfold decidesAt at h
   cases policy : q.drop_mark with
   | TailDrop =>
     simp only [policy, QueueRole.policyOf, QueueSpec.Policy.decide, QueueSpec.tailDrop] at h
@@ -359,7 +365,7 @@ theorem marks_data {kept : Kept} {q : image.SwitchQueueState} {bytes : U64} {n :
     repeat' split at h
     all_goals simp_all
   | EcnRamp p =>
-    refine ⟨?_, rfl⟩
+    refine ⟨?_, by simp [tuningOf, policy]⟩
     simp only [policy, QueueRole.policyOf, QueueSpec.Policy.decide, QueueSpec.Ramp.decide, QueueRole.onEntry, QueueRole.markPoint,
       QueueRole.packetOf] at h
     rcases ite_eq_iff.mp (Option.some.inj h) with ⟨_, no⟩ | ⟨_, h⟩
@@ -367,6 +373,12 @@ theorem marks_data {kept : Kept} {q : image.SwitchQueueState} {bytes : U64} {n :
     rcases ite_eq_iff.mp h with ⟨capable, _⟩ | ⟨_, no⟩
     · rcases (QueueProof.capable_iff packet.kind).mp capable.1 with k | ⟨_, k⟩ | ⟨_, k⟩ | ⟨_, k⟩ | ⟨_, k⟩ | ⟨_, k⟩ <;> rw [k] <;> rfl
     · cases no
+
+theorem marks_data {kept : Kept} {q : image.SwitchQueueState} {bytes : U64} {n : Nat} {packet : image.PacketDescriptor}
+    {a : Raw} (h : decides kept q bytes n packet a = some .mark) : kindOf packet.kind = .data ∧ atDeparture q.drop_mark = none := by
+  obtain ⟨data, yes⟩ := marks_at h
+  refine ⟨data, ?_⟩
+  cases policy : q.drop_mark <;> simp [tuningOf, policy, atDeparture] at yes ⊢
 
 theorem named_left {x : Rust} {queue busy : List Nat} (named : Named x (queue ++ busy)) : Named x queue := by
   unfold Named seenIn at named ⊢
@@ -564,14 +576,16 @@ theorem insert_behind {T : Type} (v : T) (i : Nat) (ys : List T) : ∀ xs : List
     rw [List.length_cons, Nat.add_right_comm, List.cons_append, List.insertIdx_succ_cons, insert_behind v i ys xs]; rfl
 
 /-- The specification decides on the count of the data queue. -/
-theorem decides_shipped {x : Rust} {sentBits : SentBits} {slot : Nat} {s : image.SwitchState} {q : image.SwitchQueueState}
-    (queues : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).rest.queues = [erase q]) {b count : U64}
-    {packet : image.PacketDescriptor} {a : Raw} (size : count.val = q.queue.contents.length) :
-    decides (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).rest (erase q) b
-        (behind (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).rest
-          (seenIn x ((waitingPackets q).map (·.val)))).length packet a =
-      QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed a 0#u64 := by
-  rw [behind_seen queues, seenIn_length, List.length_map, ← size]; rfl
+theorem decides_shipped {x : Rust} {kept : Kept} {q : image.SwitchQueueState}
+    (queues : kept.queues = [erase q]) (net : kept.net = x.image) {b count : U64}
+    {packet : image.PacketDescriptor} {a : Raw} (index : Usize) (size : count.val = q.queue.contents.length) :
+    decidesAt index.val kept (erase q) b
+        (behind kept (seenIn x ((waitingPackets q).map (·.val)))).length packet a =
+      QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed a (UScalar.cast .U64 index) := by
+  rw [behind_seen queues, seenIn_length, List.length_map, ← size]
+  unfold decidesAt QueueRole.decision
+  rw [net, slot_back]
+  rfl
 
 /-- `Bare` and `Steady` only look at the policies of the queue. -/
 theorem bare_after {HPCC : Bool} {kept kept' : Kept} {q q' : image.SwitchQueueState} (one : kept.queues = [erase q])

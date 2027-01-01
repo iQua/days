@@ -46,6 +46,7 @@ fn checkpoint_from(original: &SimulationImage, cut: &RunResult) -> SimulationIma
             fabric: orig.fabric.clone(),
             flows: state.flows.clone(),
             packet_choices: state.packet_choices.clone(),
+            switches: state.switches.clone(),
         })
     });
     SimulationImage {

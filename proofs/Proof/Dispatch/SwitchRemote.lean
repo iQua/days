@@ -1,3 +1,5 @@
+import Proof.Dispatch.ArrivalOne
+import Proof.Dispatch.ArrivalStep
 import Proof.Dispatch.SwitchCreditArrival
 import Proof.Dispatch.SwitchFirm
 import Proof.Dispatch.SwitchPaused
@@ -9,7 +11,7 @@ import Proof.Dispatch.Wired
 
 A pause frame, a resume frame and a credit return change the link control of the port that
 they name. Every other packet joins the queue of the port or is dropped. `landings` says so,
-and `remote_arm` proves that the shipped function does it. -/
+and `remote_took` proves that the shipped function does it. -/
 
 namespace DispatchProof.SwitchArrive
 
@@ -176,7 +178,7 @@ theorem queueing_travels {kind : RustTime.image.PacketKind} (pfc : ∀ h, kind �
 
 /-- **The effect of the shipped function** at each switch port. -/
 theorem remote_took (controls : Controls image x.image course fits) (classes : Classed x.image)
-    (real : Real (hostStorage fix.sent) x) (empty : before.val = []) (owner : node.id = a.target)
+    (real : Real (hostStorage fix.sent) x) (ordinary : Routing.adaptive x.image = false) (empty : before.val = []) (owner : node.id = a.target)
     (member : (⟨a.target.val, .switch, node.state_slot.val⟩ : NodeDescriptor) ∈ image.nodes)
     (F : Facing SPRAY x.image (Ported HPCC TRIM image x.image) fix x a node.state_slot.val R e)
     (home : Homed x.image a.target R.rest) (suited : Suited image TRIM a.target.val R.rest)
@@ -209,74 +211,37 @@ theorem remote_took (controls : Controls image x.image course fits) (classes : C
           (queueing (pathsOf fix.chosen) R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e'.sourceTime, e'.descriptor)) a seq).map
             (·.bring a.payload.val (fix.carried a.payload.val a.target.val)) := by
       intro seq
-      simp only [landings, F.sent, Option.map_some]
+      simp only [landings, switch_decode (switch_layout real ordinary F.old), F.sent, Option.map_some]
       cases is : e'.descriptor.kind <;>
         first | exact absurd is (pfc _) | exact absurd is (credit _) | (rw [← idle]; rfl)
     unfold queueing at shows
     cases onC : onCredit R.rest with
     | true =>
-      obtain ⟨N, l, seq, T, does⟩ := credited_touched (course := course) (fits := fits) real owner F
+      obtain ⟨N, l, seq, T, does⟩ := credited_touched (course := course) (fits := fits) real ordinary owner F
         (ported_funded F.good onC) suited goes run
       exact ⟨N, l, seq, T.to (funded_ported (F.good.1.credited onC).1 T.good), by rw [shows, onC]; exact does⟩
     | false =>
     cases onP : SwitchReady.paused R.rest with
     | true =>
-      obtain ⟨N, l, seq, T, does⟩ := metered_touched controls classes real empty owner member F
+      obtain ⟨N, l, seq, T, does⟩ := metered_touched controls classes real ordinary empty owner member F
         (ported_metered F.good onP) home suited goes run
       exact ⟨N, l, seq, T.to (metered_ported T.good T.lines.controls), by rw [shows, onC, onP]; exact does⟩
     | false =>
       obtain ⟨bare, steady⟩ := ported_bare F.good onC onP
-      obtain ⟨N, l, seq, T, does⟩ := bare_touched (image := image) (course := course) (fits := fits) real empty owner F
+      obtain ⟨N, l, seq, T, does⟩ := bare_one (image := image) (course := course) (fits := fits) real ordinary empty owner F
         bare steady suited goes run
       exact ⟨N, l, seq, T.to (bare_ported T.good), by rw [shows, onC, onP]; exact does⟩
   cases is : e'.descriptor.kind with
   | Pfc header =>
     rw [is] at run
-    obtain ⟨N, l, seq, T, does⟩ := paused_took (image := image) (course := course) (fits := fits) ported_paused real F is run
+    obtain ⟨N, l, seq, T, does⟩ := paused_took (image := image) (course := course) (fits := fits) ported_paused real ordinary F is run
     exact ⟨N, l, seq, T, by simp only [landings, F.sent, Option.map_some, is]; exact does⟩
   | CreditReturn header =>
     rw [is] at run
-    obtain ⟨N, l, seq, T, does⟩ := repaid_took (image := image) (course := course) (fits := fits) ported_repaid real owner F is run
+    obtain ⟨N, l, seq, T, does⟩ := repaid_took (image := image) (course := course) (fits := fits) ported_repaid real ordinary owner F is run
     exact ⟨N, l, seq, T, by simp only [landings, F.sent, Option.map_some, is]; exact does⟩
   | _ =>
     rw [is] at run joins
     exact joins (fun _ no => by cases no) (fun _ no => by cases no) run
-
-/-! ## The arm -/
-
-/-- **The arm `switch_remote_arrival` in every run**: FIFO,
-    static priority, WFQ, DRR and WRR, each without link control, with PFC and with credits,
-    and every packet kind that visits a switch. `rooted` says of the image that the
-    link out of a port with link control starts at its LP. -/
-theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (family (Role H)) .host → Nat}
-    {reached : Reached H}
-    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
-    (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival HPCC SPRAY TRIM))
-    (listed : Listed image fix.identity) (controls : Controls image net course fits) (classes : Classed net)
-    (roads : ∀ m ∈ image.nodes, m.kind = .switch → ∀ p, m.id ∈ course p →
-      (image.packetIdentity p).kind ≠ .stageNotify ∧ (image.packetIdentity p).kind ≠ .rocePacingTimer)
-    (rooted : Rooted image net) (tuned : Tuned image net TRIM) (attempts : Edges.Attempts net fits)
-    (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchRemoteArrival
-      (Lands image (landings (pathsOf fix.chosen) fix.content fix.carried)) reached)
-    (filled : ∀ {x s}, reached x s → ∀ k, ((hostStorage fix.sent).rows x k).length = (image.stateArena k).length)
-    (buf : TimerBuffer d (view (hostStorage fix.sent) image
-      (Inv fix.sent image (HostArm.hosts fix.sent) (Ported HPCC TRIM image net) course payloads reached)))
-    (held : buf.held = (hostStorage fix.sent).timers)
-    (rest' : buf.rest = Rest (hostStorage fix.sent) image
-      (Inv fix.sent image (HostArm.hosts fix.sent) (Ported HPCC TRIM image net) course payloads reached)) :
-    Arm buf image (Lands image (landings (pathsOf fix.chosen) fix.content fix.carried)) fix.marks .SwitchRemoteArrival := by
-  refine ⟨Lands.protocol ids oracle, lands_handles owned ids distinct routes ?_ filled listed attempts run buf held rest'⟩
-  · rintro x y node a before out R e empty real ⟨s, there⟩ same owner member visits F ran
-    have road := roads _ member rfl _ visits
-    -- A cut packet is data, so a packet without a lane shows its own kind.
-    have shows : kindOf e.descriptor.kind ≠ .roceTrimmed → (image.packetIdentity a.payload.val).kind = kindOf e.descriptor.kind := by
-      intro whole
-      rw [listed.packet F.known, Facts.intact whole]; rfl
-    have home := rooted.homed (run.still there) member F.old
-    have suited := suited_of tuned (run.still there) member rfl F.old
-    subst same
-    exact remote_took controls classes real empty owner member F home suited
-      (fun is => road.1 (by rw [shows (by rw [is]; decide), is])) (fun is => road.2 (by rw [shows (by rw [is]; decide), is])) ran
 
 end DispatchProof.SwitchArrive

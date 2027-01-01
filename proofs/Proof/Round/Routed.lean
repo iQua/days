@@ -6,7 +6,7 @@ import Proof.Dispatch.SprayPaths
 In a run with spraying some flows may have a static route: queue pairs with go-back-N beside flows with a PLB label. The handlers of go-back-N end a packet
 without its choice, so a packet of such a pair may have none. `Routed` says this of a state of the serial run: a packet with a choice belongs to a flow
 that has more than one path. It holds at the start, because the validator lists a choice only for a packet that needs one, and each call keeps it
-(`routed_kept`): a call draws a choice for a packet that it injects, if its flow has paths, or copies a choice to the reply from the event or from the Falcon receiver. -/
+on ordinary plans. Adaptive replies start at zero. The validator excludes Go-back-N in that case (`CoversPairs`). -/
 
 namespace RoundProof
 
@@ -21,6 +21,17 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x y : scalar.Transition
 /-- **A packet with a choice belongs to a flow with more than one path.** -/
 def Routed (r : Setting HeapT M A Y) (x : scalar.TransitionState) : Prop :=
   ∀ p : U64, drawnFor x p ≠ none → ∀ flow : event.FlowId, (r.image.packetIdentity p.val).flow = flow.val → ¬Unsteered r.net flow
+
+/-- For each ordinary policy the full `Routed` invariant holds. A plan
+    that resets replies instead has no Go-back-N pair anywhere. -/
+def CoversPairs (r : Setting HeapT M A Y) (x : scalar.TransitionState) : Prop :=
+  Routed r x ∨ Routing.adaptive r.net = true ∧ ∀ flow, ¬GoBackN r.net flow
+
+theorem CoversPairs.ordinary (h : CoversPairs r x) (off : Routing.adaptive r.net = false) :
+    Routed r x := h.resolve_right fun yes => Bool.noConfusion (off.symm.trans yes.1)
+
+theorem CoversPairs.pair (h : CoversPairs r x) {flow} (pair : GoBackN r.net flow) :
+    Routed r x := h.resolve_right fun yes => yes.2 flow pair
 
 /-- The entry of a flow with a static route has no paths. -/
 theorem unsteered_entry {flow : event.FlowId} (choosing : Choosing x) (net : x.image.spray.isSome = true) (un : Unsteered x.image flow) (f : spray.SprayFlowState)
@@ -113,7 +124,14 @@ private theorem label_routed {flow} (woven : ∀ plan, net.spray = some plan →
 theorem routed_kept (listed : HostArm.Listed r.image r.values.identity) (still : HostArm.Still r.net x) (still' : HostArm.Still r.net y)
     (known : ∀ p t, r.facts.identity x p = some t → r.values.identity p = some t)
     (woven : ∀ plan, r.net.spray = some plan → Woven r.net plan) {e : Event} {seen : List PacketDescriptor} (observed : ∀ d ∈ seen, ObservationAt r.image e d)
-    (drew : SwitchArm.Drew x y e seen) (routed : Routed r x) : Routed r y := by
+    (drew : SwitchArm.Drew x y e seen) (before : CoversPairs r x) : CoversPairs r y := by
+  cases active : Routing.adaptive r.net with
+  | true =>
+    obtain ⟨plan, has, mode⟩ := Routing.adaptive_iff.mp active
+    exact .inr ⟨active, fun _ pair => by cases mode.symm.trans ((woven plan has).neighbour pair).1⟩
+  | false =>
+  have routed := before.ordinary active
+  left
   intro p now flow named un
   have on : x.spray.isSome = true := by
     rw [still.sprays, ← still'.sprays]
@@ -126,7 +144,8 @@ theorem routed_kept (listed : HostArm.Listed r.image r.values.identity) (still :
     · exact routed p had flow named un
     · have flows : flow.val = s.descriptor.flow.val := by rw [← named, ← id, observed_flow (observed q inside), replyEq]; exact congrArg UScalar.val same'
       rcases had with old | saved
-      · refine routed own old flow ?_ un
+      · have chosen := old.resolve_right fun yes => Bool.noConfusion (active.symm.trans (still.image ▸ yes))
+        refine routed own chosen flow ?_ un
         rw [eq, listed.packet (known e.payload ((SwitchArm.factsOf s.descriptor).original r.net) (by change (packets x e.payload).map _ = _; rw [← eq, here]; rfl)),
           SwitchArm.Facts.original_flow, flows]
         rfl

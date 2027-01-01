@@ -5,8 +5,9 @@ import Proof.Stage.OrderSpec
 
 The Chakra parent relation, ASTRA-sim feeder and workload issue rule and
 MPI 4.1 §6.1 are cited with revisions in `Proof.Stage.Spec`. The Days rules
-are in `docs/content/docs/configuration/collectives.mdx` (“When a stage
-starts”, “RoCE stages” and “Traces”), the host table contract in
+are in `docs/content/docs/workloads/collectives.mdx` (“Stages”),
+`workloads/order.mdx` (“What waits for what”) and `reference/transitions.mdx`
+(“collective.csv”), the host table contract in
 `executor/src/image.rs` and the per-event order of
 `LeanGuard.Days.CollectiveEventLog`.
 

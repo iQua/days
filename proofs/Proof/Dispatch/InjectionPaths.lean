@@ -141,7 +141,7 @@ def Decodable (plan : spray.SprayImage) (seed : U64) (f : spray.SprayFlowState) 
 theorem Charted.leads {plan : spray.SprayImage} (drawn : Charted plan) {f : spray.SprayFlowState} (mem : f ∈ plan.flows.val)
     (routed : usesPaths f = true) (seed : U64) {value m : U32} (count : ways plan f = ok m)
     (plain : f.plb = none) (active : plan.config.mode ≠ .Static)
-    (low : plan.config.mode = .Random ∨ plan.config.mode = .Permute → value.val < m.val) : Decodable plan seed f value := by
+    (low : plan.config.mode = .Random ∨ plan.config.mode = .Permute ∨ plan.config.mode = .Adaptive → value.val < m.val) : Decodable plan seed f value := by
   obtain ⟨ep, wired⟩ := drawn.wired
   obtain ⟨srcIn, dstIn⟩ := drawn.slots f mem routed
   have some' := drawn.some_way mem routed count
@@ -168,9 +168,10 @@ theorem Charted.leads {plan : spray.SprayImage} (drawn : Charted plan) {f : spra
     cases mode : plan.config.mode with
     | Static => exact False.elim (active mode)
     | Random => exact ⟨_, ite_eq_left (value' ▸ low (.inl mode))⟩
-    | Permute => exact ⟨_, ite_eq_left (value' ▸ low (.inr mode))⟩
+    | Permute => exact ⟨_, ite_eq_left (value' ▸ low (.inr (.inl mode)))⟩
     | Ecmp => exact ecmpRank_some (value' ▸ some') _ _ _
     | Feedback => exact ecmpRank_some (value' ▸ some') _ _ _
+    | Adaptive => exact ⟨_, ite_eq_left (value' ▸ low (.inr (.inr mode)))⟩
   obtain ⟨k, named⟩ := named
   rw [named] at spec
   obtain ⟨rank, rfl, eq⟩ := Option.map_eq_some_iff.mp spec
@@ -212,5 +213,24 @@ theorem Charted.labelled {plan : spray.SprayImage} (drawn : Charted plan) {f : s
   cases reply with
   | false => exact labelled_route drawn seed f.flow_key _ _ value hs hd
   | true => exact labelled_route drawn seed row.feedback_key _ _ value hd hs
+
+/-- The initial rank of an adaptive packet decodes in both directions. -/
+theorem Charted.zero {plan : spray.SprayImage} (drawn : Charted plan) {f : spray.SprayFlowState}
+    (mem : f ∈ plan.flows.val) (routed : usesPaths f = true) (seed : U64)
+    (mode : plan.config.mode = .Adaptive) : Decodable plan seed f 0#u32 := by
+  cases row : f.plb with
+  | some label => exact drawn.labelled mem routed seed _ row
+  | none =>
+    obtain ⟨ep, wired⟩ := drawn.wired
+    obtain ⟨a, b⟩ := drawn.slots f mem routed
+    have src : (UScalar.cast .Usize f.src_slot).val < plan.fabric.host_switch.val.length := by rw [u32_to_usize_val]; exact a
+    have dst : (UScalar.cast .Usize f.dst_slot).val < plan.fabric.host_switch.val.length := by rw [u32_to_usize_val]; exact b
+    obtain ⟨m, count, _⟩ := candidate_count_refines plan.fabric.kind plan.fabric.param_a plan.fabric.param_b
+      (plan.fabric.host_switch.val[(UScalar.cast .Usize f.src_slot).val])
+      (plan.fabric.host_switch.val[(UScalar.cast .Usize f.dst_slot).val]) wired.params_match
+    have counted : ways plan f = ok m := by
+      unfold ways
+      rw [StoreProof.vindex _ _ src, bind_ok, StoreProof.vindex _ _ dst, bind_ok, count]
+    exact drawn.leads mem routed seed counted row (by simp [mode]) (fun _ => drawn.some_way mem routed counted)
 
 end DispatchProof.Completion

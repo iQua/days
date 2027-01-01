@@ -148,7 +148,9 @@ theorem waits {n : NodeDescriptor} (declared : n ∈ l.setting.image.nodes) {k :
   obtain ⟨R, _, here⟩ := here
   have once := sound.copies n declared
   rw [← here] at queued once ⊢
-  have off : k ∉ R.busy.toList := fun busy => (List.nodup_append.mp once).2.2 k queued k busy rfl
+  have off : k ∉ PortRow.marked R.ports := by
+    intro marked
+    exact (List.nodup_append.mp once).2.2 k queued k ((R.committed_eq.symm ▸ PortRow.marks_committed _ marked) : k ∈ R.committed) rfl
   obtain ⟨e, stored, is⟩ := Option.bind_eq_some_iff.mp (show (SwitchArm.packets final k).bind _ = some u from now)
   split at is
   · cases is
@@ -176,9 +178,9 @@ theorem live {k : Nat} {e : StoreSpec.Entry Packet} (stored : SwitchArm.packets 
     obtain ⟨real, _, _, _, _, _, _, during⟩ := E.keeps
     have sends := real.leaves k e stored over
     rw [← real.counted k e stored] at sends
-    obtain ⟨kind, R, mem, busy⟩ : ∃ kind, ∃ R ∈ (hostStorage l.setting.values.sent).rows final kind, R.busy = some k := by
+    obtain ⟨kind, R, mem, busy⟩ : ∃ kind, ∃ R ∈ (hostStorage l.setting.values.sent).rows final kind, k ∈ R.committed := by
       rcases Nat.add_pos_iff_pos_or_pos.mp sends with some' | some' <;>
-        (obtain ⟨R, mem, is⟩ := List.countP_pos_iff.mp some'; exact ⟨_, R, mem, by simpa using is⟩)
+        (obtain ⟨R, mem, is⟩ := List.mem_flatMap.mp (List.count_pos_iff.mp some'); exact ⟨_, R, mem, is⟩)
     obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp mem
     have low := (List.getElem?_eq_some_iff.mp at').1
     have size : ((hostStorage l.setting.values.sent).rows final kind).length = (l.setting.image.stateArena kind).length := by
@@ -189,7 +191,7 @@ theorem live {k : Nat} {e : StoreSpec.Entry Packet} (stored : SwitchArm.packets 
     obtain ⟨n, declared, rfl, rfl, _⟩ := ((p.owned start whole).2 kind i).mp (size ▸ low)
     have here := E.agree n declared
     simp only [arena, List.getElem?_map, at', Option.map_some, Option.some.injEq] at here
-    obtain ⟨u, now, _⟩ := E.serves start declared (k := k) (by rw [← here]; simp [decode, busy])
+    obtain ⟨u, now, _⟩ := E.serves start declared (k := k) (by rw [← here]; exact busy)
     simp [content, stored, over] at now
 
 omit [Ord M] in

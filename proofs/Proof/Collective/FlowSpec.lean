@@ -16,14 +16,15 @@ file states what those numbers, tables and groups are.
   (`astra-sim/chakra` `0e3cd40c569f0a4cacb6d961bb56be53407abd2f`,
   `src/feeder_v3/dependancy_solver.cpp` lines 66–76 and 141–149,
   `std::unordered_set<NodeId> parents`), so a parent named twice counts once.
-* **Days' semantics.** `docs/content/docs/configuration/collectives.mdx`: "`[[collective]]`
-  fields" (flow identity comes from the collective stage key; `stream`, which the image records
-  when it is not 0), "Release and completion" (a join counts each stage once), "Seeded
-  all-to-all" (the image names each seeded all-to-all's matrix) and "Traces" (a stage's
-  `local_predecessors` and `inbound_predecessors` are flow identities);
-  `docs/content/docs/configuration/topology.mdx`, "NVLink is delay-only" (a ring collective
-  whose ranks all share one server lowers to one delay stage per rank, which starts at its
-  release by the groups its `after` lists).
+* **Days' semantics.** `docs/content/docs/workloads/order.mdx`, "Keys" (`stream`);
+  `docs/content/docs/reference/transitions.mdx`, "collective.csv" (a stage's
+  `local_predecessors` and `inbound_predecessors`, and `seeded_matrix`);
+  `docs/content/docs/network/rail-fabrics.mdx`, "Within a server" (a message within a server
+  only takes time). Further rules of Days: flow identity comes from the collective stage key;
+  the image records `stream` when it is not 0, and names each seeded all-to-all's matrix; a
+  join counts each stage once; the predecessors are flow identities; a ring collective whose
+  ranks all share one server lowers to one delay stage per rank, which starts at its release
+  by the groups its `after` lists.
 
 ## Differences from the standard
 

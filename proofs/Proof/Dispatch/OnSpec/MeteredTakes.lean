@@ -39,7 +39,7 @@ theorem brings_record (port : OnSpec.Port a.key.time_ns.val input)
   change (match (r.values.content a.payload.val a.target.val).map fun c => c.2.kind with
     | some (RustTime.image.PacketKind.Pfc _) => pauses r.values.content .switch _ a seq
     | some (RustTime.image.PacketKind.CreditReturn _) => repays r.values.content .switch _ a seq
-    | _ => (queueing _ p.rest p.wake busy.toList.isEmpty p.waiting (r.values.content a.payload.val a.target.val) a seq).map
+    | _ => (queueing _ p.rest p.wake busy.isEmpty p.waiting (r.values.content a.payload.val a.target.val) a seq).map
           (·.bring a.payload.val (r.values.carried a.payload.val a.target.val))) = some l at does
   split at does
   · -- A pause frame joins no queue.
@@ -103,7 +103,7 @@ theorem Monitored.metered {net : image.SimulationImage} (on : r.HPCC = true) (po
       refine ⟨old'.1, fun q' p' one' which => ?_⟩
       obtain ⟨q0, one0, rfl⟩ := metering_queue one'
       exact old'.2 q0 p' one0 ((pfcOf_int _ _).symm.trans which)
-  rcases at_switch rfl call with call | call | call
+  rcases at_switch_one port.layout call with call | call | call
   · exact serve call
   · rcases switch_ends port call with ⟨q, _, _, _, _, one, _, _, eq, _⟩ | ⟨_, same⟩
     · refine old.same (by rw [eq]) fun q' one' => ⟨q, one, fun p' is => ⟨p', ?_, fun good => good⟩⟩
@@ -127,7 +127,7 @@ theorem metered_step (on : r.HPCC = true) (port : OnSpec.Port a.key.time_ns.val 
   have complete {h : model.TransitionHandler}
       (call : Completes r.image (ports HostArm.finishing) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :=
     (switch_ends port call).imp_left (And.intro (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind))
-  rcases at_switch rfl call with call | call | call
+  rcases at_switch_one port.layout call with call | call | call
   · exact (serve call).imp_right fun rests => .inr (.inr rests)
   · exact .inr (.inr (complete call))
   · have remote : a.kind = .RemoteArrival := by obtain ⟨_, _, _, _, _, call⟩ := call; exact call.remote
@@ -168,11 +168,15 @@ theorem monitored_metered {im : image.SimulationImage} {via : Wiring.Choices} {m
   · intro f mem old
     obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called, _⟩ := run.loop.called f mem
     obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem
+    have output := layouts run f mem
     obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
-    simp only at member parent called pending eq
+    simp only at member parent called pending eq output
     subst parent eq
     cases role with
     | host => trivial
-    | switch => exact Monitored.metered on (port sync member pending) (phased sync pending) p.routed.classed called old
+    | switch =>
+      by_cases one : (s.localState ⟨id, .switch, slot⟩).privateState.layout = none
+      · exact Monitored.metered on (port sync member pending one) (phased sync pending) p.routed.classed called old
+      · exact Monitored.many (layout_of sync _ member) output one
 
 end DispatchProof.OnSpec

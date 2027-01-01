@@ -6,7 +6,7 @@ import Proof.Swift.Spec
 
 A Swift sender counts, round by round, how many of its acknowledged packets saw a long delay. After enough congested rounds in
 a row it draws a new flow label. The switches hash the label when they choose among equal-cost links, so from then on its
-packets take another path. This file is written from the sources below. No Rust of Days exists for it yet.
+packets take another path. This file is written from the sources below.
 
 ## Normative source
 

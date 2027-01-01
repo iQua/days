@@ -19,8 +19,8 @@ semantics”, with the same gate on host links under
 an eligible packet, independently of the scheduler's choice.
 
 This is one refusal condition. General admission separately rules out
-pending TxReady events at a checkpoint, as described in
-`docs/content/docs/internals/index.mdx`, “Checkpoints and admission”.
+pending TxReady events at a checkpoint
+(`docs/content/docs/develop/validator.mdx`, “Saved states”, says why saved states are checked).
 -/
 
 namespace PfcControl.Ready

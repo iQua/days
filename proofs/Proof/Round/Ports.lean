@@ -80,7 +80,6 @@ theorem compatible_at (declared : descriptor n ∈ r.image.nodes) (switch : n.ki
     ∀ u ∈ s.queues.val, Compatible u.pfc := by
   have at' := sync.arena _ declared
   have lined := sync.valid.2.2.2.2.2.2.2.2.1.1 _ declared
-  obtain ⟨u, one⟩ := List.length_eq_one_iff.mp (sync.valid.2.2.1.single s (List.mem_of_getElem? here))
   obtain ⟨id, k, slot⟩ := n
   have home' : (home ⟨id, k, slot⟩).val = slot.val := StoreProof.cast_u32 slot
   cases switch
@@ -90,11 +89,12 @@ theorem compatible_at (declared : descriptor n ∈ r.image.nodes) (switch : n.ki
   rw [List.getElem?_mapIdx, ← home', here] at row
   cases row
   rw [← eq] at lined
-  have := lined.controls (SwitchArm.erase u) (show s.queues.val.map SwitchArm.erase = _ by rw [one]; rfl)
-  rw [one]
-  intro v mem
-  cases List.mem_singleton.mp mem
-  exact (SwitchArm.compatible_unrecorded _).mp this
+  intro u mem
+  obtain ⟨i, found⟩ := List.mem_iff_getElem?.mp mem
+  simp only [descriptor, role, SwitchArm.LinedAt] at lined
+  have lines := SwitchArm.EachPort.decode_iff.mp lined i _ (SwitchArm.port_read found)
+  exact (SwitchArm.compatible_unrecorded _).mp
+    (lines.controls (SwitchArm.erase u) (SwitchArm.atPort_read found).1)
 
 variable (E : Shipped r t SWIFT)
 include E
@@ -136,17 +136,29 @@ theorem Shipped.small {p : Nat} {x : StoreSpec.Entry image.PacketDescriptor} (he
 end
 
 /-- A switch with a port for credits has no table: it has only this port. -/
-theorem lacks_credited (sync : Synced r.image r.shape g m) (R : Rowed g k) (switch : n.kind = .Switch) {H : Bool} (C : Credited H n k) : Lacks n k := by
+theorem lacks_credited (E : Shipped r t SWIFT) (sync : Synced r.image r.shape g m) (R : Rowed g k) (switch : n.kind = .Switch) {H : Bool} (C : Credited H n k) : Lacks n k := by
   obtain ⟨i, s, u, c, slot, here, inside, credit⟩ := C
   have whole : k.local_node = none := by rw [R.rest]; exact sync.valid.2.2.1.whole
   have place : i = home n := by
     simp only [scalar.TransitionState.local_state_slot, whole, scalar.state_slot, lift, bind_ok] at slot
     cases Completion.same slot; rfl
   subst place
+  have ordinary : Routing.adaptive r.net = false := by
+    by_contra on
+    obtain ⟨j, named⟩ := List.getElem?_of_mem inside
+    obtain ⟨s₀, u₀, there, first, _, linked⟩ := R.port here named
+    have free := (SwitchArm.unmonitored E.shared.switchReady.uncontrolled (Bool.eq_true_of_not_eq_false on)
+      (still_of sync) (List.mem_of_getElem? there) (List.mem_of_getElem? first)).2
+    rcases linked with eq | ⟨p, t, _, eq⟩
+    · rw [eq, SwitchArrive.credit_none H free] at credit
+      cases Completion.same credit
+    · rw [eq] at credit
+      unfold image.SwitchLinkControl.credit_in at credit
+      cases Completion.same credit
   refine ⟨switch, fun s' here' v inside' port is => ?_⟩
   cases here.symm.trans here'
   obtain ⟨s₀, there, _, size, _⟩ := R.ports _ _ here
-  obtain ⟨w, one⟩ := List.length_eq_one_iff.mp (size.trans (sync.valid.2.2.1.single s₀ (List.mem_of_getElem? there)))
+  obtain ⟨w, one⟩ := List.length_eq_one_iff.mp (size.trans (sync.valid.2.2.1.one (by rw [(still_of sync).image]; exact ordinary) s₀ (List.mem_of_getElem? there)))
   rw [one] at inside inside'
   cases List.mem_singleton.mp inside; cases List.mem_singleton.mp inside'
   rw [is] at credit
@@ -193,7 +205,9 @@ theorem Shipped.away (due : s.parent.kind = .TxReady) {c : Raw} (mem : c ∈ s.c
     cases h : x.descriptor.kind <;> rw [h] at carries <;> first | rfl | cases carries
   obtain ⟨_, now, _, sends⟩ := (E.started T).ready due
   have busy : c.payload.val ∈ f.result.nextState.committedService := by
-    rw [now, ← sends]
+    apply now.mem_iff.mpr
+    rw [← sends]
+    apply List.mem_append_left
     exact List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨inside, decide_eq_true ⟨congrArg kind kind', lane⟩⟩, rfl⟩
   have course := T.after.valid.2.2.2.2.2.1
   have copy : c.payload.val ∈ ((commit r.image before b f).localState f.node).wireCopies := by

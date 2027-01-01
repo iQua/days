@@ -141,7 +141,7 @@ impl Backend {
                 // Only join Scalar windows after checking the entire result.
                 let scalar = run_scalar_rounds(image, cut).map_err(|e| e.to_string())?;
                 if scalar.result != run.result || scalar.rounds.len() as u64 != run.rounds {
-                    return Err("Metal and round Scalar differ in Summary or round count".into());
+                    return Err("Metal and serial rounds differ in Summary or round count".into());
                 }
                 let attempt = u32::try_from(run.capacity_retry_trace.len())
                     .map_err(|_| "attempt overflow")?;

@@ -1,0 +1,46 @@
+# Two scheduling classes and ECN: the load is that of both classes together.
+seed = 11
+duration = 1.0
+
+[topology]
+category = "FatTree"
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 2
+[routing]
+policy = "Adaptive"
+
+[link]
+propagation_ns = 500
+
+[switch]
+port_rate = 8000000000
+capacity = 0
+discipline = "DRR"
+weights = [2000, 1000]
+drop = "TailDrop"
+ecn_capacity_bytes = 12000
+ecn = { kmin_bytes = 3000, kmax_bytes = 3000, pmax = 1 }
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 1]]
+[flow.traffic]
+initial_delay = 0.0
+size = 12000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "DCTCP"
+
+[[flow]]
+flow_type = "TCP"
+priority = 1
+graph = [[8, 15]]
+[flow.traffic]
+initial_delay = 0.0
+size = 12000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[flow.traffic.tcp]
+cc_algorithm = "DCTCP"

@@ -58,7 +58,7 @@ theorem Reception.sized_answer_fits {image : SimulationImage (family (Role Kept)
       rows.1.2.1 ▸ List.mem_map_of_mem mem
     obtain ⟨r0, mem0, eq⟩ := List.mem_map.mp row
     rw [← own, ← (Prod.mk.inj eq).1]
-    exact separate.receiver still others' mem0
+    exact separate.answered still others' mem0
 
 /-- The same for an answer of the size that its receiver fixes. -/
 theorem Reception.answer_fits {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}

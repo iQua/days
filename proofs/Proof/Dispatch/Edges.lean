@@ -1,4 +1,5 @@
 import Proof.Dispatch.Original
+import Proof.Dispatch.PortInventory
 import Proof.Dispatch.AttemptSize
 import Proof.Sack.Spec
 import Proof.Dispatch.Sizes
@@ -868,7 +869,7 @@ def Answerable (net : image.SimulationImage) (g : image.FlowGeneratorState) : Pr
     of such a sender, data of the image, or data still owed an ACK. A reply with an edge is one of Go-back-N or
     HPCC, and its flow has no selective records. An NSCC ACK has a selective receiver. A stage message is for a stage of a
     collective. No handler makes a timer token. -/
-def Fits (net : image.SimulationImage) (t : SwitchArm.Facts) : Prop :=
+def FitsBy (net : image.SimulationImage) (cumulative : event.FlowId → Prop) (t : SwitchArm.Facts) : Prop :=
   (∀ n, t.edge = some n → Edged net t.flow n) ∧ (t.dated = true → Swifted net t.flow) ∧
   let sends (P : image.FlowGeneratorState → Prop) := ∃ s ∈ net.host_states.val, ∃ g ∈ s.generators.val,
     g.flow = t.flow ∧ ¬Idle g ∧ P g
@@ -879,10 +880,24 @@ def Fits (net : image.SimulationImage) (t : SwitchArm.Facts) : Prop :=
       g.flow = t.flow ∧ Answerable net g ∧ (fixedOf g).2.isFalcon = t.falcon) ∨
       ∃ q ∈ net.initial_packets.val, q.flow = t.flow ∧ forward q.kind = true ∧ falconPacket q.kind = t.falcon) ∧
       (∃ s ∈ net.host_states.val, ∃ base : U64, (t.flow, base) ∈ replies (receiversOf s) s.roce_selective ∧ ReplySize base t.size) ∧
-      (∀ n, t.edge = some n → Cumulative net t.flow) ∧ (t.nscc = true → SelectiveReply net t.flow)
+      (∀ n, t.edge = some n → cumulative t.flow) ∧ (t.nscc = true → SelectiveReply net t.flow)
   | .stageNotify => Noticed net t.flow
   | .rocePacingTimer | .roceTrimmed => False
   | .pfc _ => True
+
+/-- A cumulative reply comes from a Go-back-N or HPCC receiver. Keeping
+    its row matters in an adaptive image because these replies would
+    take the fixed reverse route. -/
+def Answered (net : image.SimulationImage) (flow : event.FlowId) : Prop :=
+  Cumulative net flow ∧ (Routing.adaptive net = true →
+    ∃ s ∈ net.host_states.val, ∃ r ∈ (receiversOf s).roce, r.flow = flow)
+
+def Fits (net : image.SimulationImage) : SwitchArm.Facts → Prop := FitsBy net (Answered net)
+
+theorem Fits.ordinary {net : image.SimulationImage} (off : Routing.adaptive net = false) :
+    Fits net = FitsBy net (Cumulative net) := by
+  have eq : Answered net = Cumulative net := by funext flow; simp [Answered, off]
+  rw [Fits, eq]
 
 /-- A shortened copy is never a new attempt. -/
 theorem Fits.original {net : image.SimulationImage} {t : SwitchArm.Facts} (fits : Fits net t) :
@@ -1084,17 +1099,17 @@ theorem attempts {net : image.SimulationImage} (single : Single net)
 
 /-- A receiver may add option bytes to its base reply. The lower bound
 also applies to a reply caused by an imported header. -/
-theorem fits_forward_reply {net : image.SimulationImage} {x : Completion.Rust} (still : Still net x)
+theorem fits_forward_reply {net : image.SimulationImage} {cumulative : event.FlowId → Prop} {x : Completion.Rust} (still : Still net x)
     {slot : Nat} {o : Others} (host : (others x)[slot]? = some o)
     {data : SwitchArm.Facts} {made : image.PacketDescriptor} {base : U64}
-    (cause : SwitchArm.Given net data ∨ Fits net data)
+    (cause : SwitchArm.Given net data ∨ FitsBy net cumulative data)
     (kind : data.kind = .data) (reply : kindOf made.kind = .feedback) (flow : made.flow = data.flow)
     (swift : SwitchArm.dated made.kind = true → data.dated = true)
     (tag : falconPacket made.kind = data.falcon)
     (size : (made.flow, base) ∈ replies o.receivers o.selective) (enough : ReplySize base made.size_bytes)
     (ack : nsccAck true made.kind = true → selectiveRow o.selective made.flow base)
     (ends : ∀ n, edgeOf made = some n → Edged net made.flow n)
-    (plain : ∀ n, edgeOf made = some n → Cumulative net made.flow) : Fits net (factsOf made) := by
+    (plain : ∀ n, edgeOf made = some n → cumulative made.flow) : FitsBy net cumulative (factsOf made) := by
   refine ⟨ends, fun is => ?_, ?_⟩
   · change Swifted net made.flow
     rcases cause with ⟨⟨q, mem, rfl⟩, _⟩ | fits
@@ -1122,16 +1137,16 @@ theorem fits_forward_reply {net : image.SimulationImage} {x : Completion.Rust} (
     exact .inl ⟨h, inH, g, inG, own.trans flow.symm, .inl busy, sender.trans tag.symm⟩
 
 /-- **A reply fits**, if the data that it answers fits or is a packet of the image. -/
-theorem fits_reply {net : image.SimulationImage} {x : Completion.Rust} (still : Still net x) {slot : Nat} {o : Others}
+theorem fits_reply {net : image.SimulationImage} {cumulative : event.FlowId → Prop} {x : Completion.Rust} (still : Still net x) {slot : Nat} {o : Others}
     (host : (others x)[slot]? = some o) {data made : image.PacketDescriptor}
-    (cause : SwitchArm.Given net (factsOf data) ∨ Fits net (factsOf data))
+    (cause : SwitchArm.Given net (factsOf data) ∨ FitsBy net cumulative (factsOf data))
     (kind : kindOf data.kind = .data) (reply : kindOf made.kind = .feedback) (flow : made.flow = data.flow)
     (swift : SwitchArm.dated made.kind = true → SwitchArm.dated data.kind = true)
     (tag : falconPacket made.kind = falconPacket data.kind)
     (size : (made.flow, made.size_bytes) ∈ replies o.receivers o.selective)
     (ack : nsccAck true made.kind = true → selectiveRow o.selective made.flow made.size_bytes)
     (ends : ∀ n, edgeOf made = some n → Edged net made.flow n)
-    (plain : ∀ n, edgeOf made = some n → Cumulative net made.flow) : Fits net (factsOf made) :=
+    (plain : ∀ n, edgeOf made = some n → cumulative made.flow) : FitsBy net cumulative (factsOf made) :=
   fits_forward_reply still host cause kind reply flow swift tag size (.base _) ack ends plain
 
 /-! ## Feedback with a cumulative acknowledgment -/
@@ -1143,15 +1158,24 @@ structure Separate (net : image.SimulationImage) : Prop where
   apart : ∀ s ∈ net.host_states.val, ∀ row ∈ (receiversOf s).roce.map fun r => (r.flow, r.ack_size_bytes), Cumulative net row.1
 
 /-- The flow of a Go-back-N or HPCC receiver has no selective records. For `fits_reply`. -/
-theorem Separate.receiver {net : image.SimulationImage} (separate : Separate net) {x : Completion.Rust} (still : Still net x)
+theorem Separate.answered {net : image.SimulationImage} (separate : Separate net) {x : Completion.Rust} (still : Still net x)
     {slot : Nat} {o : Others} (host : (others x)[slot]? = some o) {r : image.RoceReceiverState} (mem : r ∈ o.receivers.roce) :
-    Cumulative net r.flow := by
+    Answered net r.flow := by
   have same := congrArg (·[slot]?) still.replies
   simp only [List.getElem?_map, host, Option.map_some] at same
   obtain ⟨s, at', eq⟩ := Option.map_eq_some_iff.mp same.symm
   unfold Receivers.fixed at eq
   simp only [Prod.mk.injEq, List.cons.injEq, and_true] at eq
-  exact separate.apart s (List.mem_of_getElem? at') (r.flow, r.ack_size_bytes) (eq.1.2.1 ▸ List.mem_map_of_mem mem)
+  have row : (r.flow, r.ack_size_bytes) ∈ (receiversOf s).roce.map fun v => (v.flow, v.ack_size_bytes) :=
+    eq.1.2.1 ▸ List.mem_map_of_mem mem
+  refine ⟨separate.apart s (List.mem_of_getElem? at') _ row, fun _ => ?_⟩
+  obtain ⟨v, mv, pair⟩ := List.mem_map.mp row
+  exact ⟨s, List.mem_of_getElem? at', v, mv, (Prod.mk.inj pair).1⟩
+
+theorem Separate.receiver {net : image.SimulationImage} (separate : Separate net) {x : Completion.Rust} (still : Still net x)
+    {slot : Nat} {o : Others} (host : (others x)[slot]? = some o) {r : image.RoceReceiverState} (mem : r ∈ o.receivers.roce) :
+    Cumulative net r.flow :=
+  (separate.answered still host mem).1
 
 /-- **Feedback with an edge is of a flow without selective records**, for a packet of the image and
     for a new one. -/
@@ -1165,7 +1189,7 @@ theorem cumulative_feedback {net : image.SimulationImage} (separate : Separate n
     exact separate.sent q mem kind n ends
   · have := fits.2.2
     simp only [kind] at this
-    exact this.2.2.1 n ends
+    exact (this.2.2.1 n ends).1
 
 /-- **Feedback with an edge reaches no selective pair**, in any reached state. -/
 theorem Cumulative.unrecorded {net : image.SimulationImage} {flow : event.FlowId} (plain : Cumulative net flow)

@@ -287,7 +287,7 @@ theorem refunded (port : OnSpec.Port a.key.time_ns.val input)
     (call : Lands r.image (landings (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried) h
       (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Refunded r.values.content a input res := by
-  obtain ⟨⟨q0, one⟩, _, _, _, words⟩ := port
+  obtain ⟨⟨q0, one⟩, _, _, _, words, single⟩ := port
   obtain ⟨p, q, busy, marks, l, call⟩ := call
   have does := call.does
   rw [call.result]
@@ -296,7 +296,7 @@ theorem refunded (port : OnSpec.Port a.key.time_ns.val input)
   change (match (r.values.content a.payload.val a.target.val).map fun c => c.2.kind with
     | some (RustTime.image.PacketKind.Pfc _) => pauses r.values.content .switch _ a seq
     | some (RustTime.image.PacketKind.CreditReturn _) => repays r.values.content .switch _ a seq
-    | _ => (queueing _ p.rest p.wake busy.toList.isEmpty p.waiting (r.values.content a.payload.val a.target.val) a seq).map
+    | _ => (queueing _ p.rest p.wake busy.isEmpty p.waiting (r.values.content a.payload.val a.target.val) a seq).map
           (·.bring a.payload.val (r.values.carried a.payload.val a.target.val))) = some l at does
   simp only [came, Option.map_some, kind, repays, one] at does
   obtain ⟨c', paid, rfl⟩ := Option.map_eq_some_iff.mp does
@@ -309,9 +309,12 @@ theorem refunded (port : OnSpec.Port a.key.time_ns.val input)
   obtain ⟨e, has, paid⟩ := Option.bind_eq_some_iff.mp paid
   obtain ⟨e', refund, rfl⟩ := Option.map_eq_some_iff.mp paid
   obtain ⟨grants, spec⟩ := repaid_spec refund
-  refine ⟨q0, c, e, e', time, packet, header, _, seq, one, which, has, came, kind, egress, grants, spec, rfl, ?_, rfl, rfl, rfl, rfl, rfl⟩
-  change List.map _ ((Option.toList _).map _) = _
-  rw [List.map_map]; rfl
+  refine ⟨q0, c, e, e', time, packet, header, _, seq, one, which, has, came, kind, egress, grants, spec, rfl, ?_, ?_, rfl, rfl, rfl, rfl⟩
+  · change List.map _ ((Option.toList _).map _) = _
+    rw [List.map_map]; rfl
+  · change p.layout = none at single
+    simp only [landed, Landing.firstWake, single, Option.isNone_none, Bool.true_or, ite_true]
+    rfl
 
 /-- What a packet pays and returns at a credited port. -/
 theorem credits_spec {via : Paths} {kept : Kept} {waiting : List Seen} {i : Nat} {q : image.SwitchQueueState}
@@ -388,11 +391,12 @@ theorem credit_sends (port : OnSpec.Port a.key.time_ns.val input) (plain : Funde
       SwitchRests a input ∧ res.nextState.privateState.rest = input.privateState.rest := by
   obtain ⟨credit, telemetry⟩ := plain
   obtain ⟨q0, one⟩ := port.single
-  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := call
+  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := (Serves.one port.layout).mp call
+  have single : p.layout = none := port.layout
   split at pick
   · rename_i none'
     obtain ⟨_, rfl⟩ := pick
-    exact .inr ⟨.wake ready fun q id after one choice => picks_chosen one choice none', rfl⟩
+    exact .inr ⟨.wake ready fun q id after one choice => picks_chosen one choice none', by simp [idleFrame, Private.spend, single, spent]⟩
   rename_i i picks
   obtain ⟨s, d, arr, next, leaves, _, _, rfl⟩ := pick
   have one : p.rest.queues = [q0] := one
@@ -410,7 +414,7 @@ theorem credit_sends (port : OnSpec.Port a.key.time_ns.val input) (plain : Funde
     rw [switched, (Policy.by_yes credit).2.2]
     simp only [SwitchReady.credited, run, Option.bind_some]
   refine .inl ⟨q0, c, c', after, i, s.payload.val, time, packet, incoming, plan, seq, (servicePair s d arr next).map Recorded.wire,
-    one, which, chosen, leaves.at', here, paid, over, released, ?_, ?_, rfl, rfl, ?_⟩
+    one, which, chosen, leaves.at', here, paid, over, released, ?_, ?_, by simp only [serveFrame, Private.engage, single], rfl, ?_⟩
   · change List.map _ ((Option.map _ ((switched _).sends p.rest p.waiting i a seq)).toList ++ _) = _
     rw [sends, List.map_append]
     congr 1

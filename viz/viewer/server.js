@@ -6,19 +6,13 @@ import { extname, join, dirname } from 'node:path'
 import { WebSocketServer } from 'ws'
 import { generate, recordStream } from './test/generate.js'
 
-// Merged tree first. During independent lane development, the reviewed
-// asset package and evidence live in adjacent worktrees, never in viewer/.
 const relative = path => fileURLToPath(new URL(path, import.meta.url))
 const local = relative('../assets/out/manifest.json')
 export const manifest = process.env.DAYS_VIZ_ASSETS
   ? join(process.env.DAYS_VIZ_ASSETS, 'manifest.json')
-  : existsSync(local)
-    ? local
-    : relative('../../../viz-orch/viz/assets/out/manifest.json')
-const abilene =
-  process.env.DAYS_VIZ_ABILENE ||
-  relative('../../../../days-gpu/plans/briefs/viz/reports/real/abilene-scalar.dvz')
-export const recording = existsSync(abilene) ? abilene : null
+  : local
+const abilene = process.env.DAYS_VIZ_ABILENE
+export const recording = abilene && existsSync(abilene) ? abilene : null
 
 const types = {
   '.glb': 'model/gltf-binary',

@@ -26,8 +26,8 @@ buffer calculation depends on the implementation.
 
 ## Days sources and scope
 
-* `docs/content/docs/configuration/l2.mdx`, “Days PFC”, defines the eight
-  priorities, waiting bytes, thresholds and headroom inequality.
+* `docs/content/docs/network/pfc.mdx`, “Step by step” and “Keys”, defines the
+  eight priorities, waiting bytes, thresholds and headroom inequality.
 * days-gpu `evidence/P10c/pfc-design.md`, “Threshold and occupancy
   transitions” and “Headroom derivation”, defines the disabled state,
   hysteresis, link-wide frame bound across branches and checked 128-bit

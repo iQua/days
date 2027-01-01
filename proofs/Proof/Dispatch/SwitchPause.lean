@@ -452,7 +452,7 @@ theorem tuningOf_withPfc {q q' : image.SwitchQueueState} {p : image.PfcQueueStat
     (p' : image.PfcQueueState) (mark : q'.drop_mark = q.drop_mark := by rfl) (pfc : q'.pfc = withPfc q.pfc p' := by rfl) :
     tuningOf q' = tuningOf q := by
   unfold tuningOf
-  rw [mark, pfc]
+  rw [mark, pfc, pfcOf_with, which]
   revert which
   rcases q.pfc with _ | (_ | _ | _ | _ | _ | _ | _) <;> intro which <;> first | rfl | cases which
 
@@ -494,7 +494,7 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
         (openHeads via).owes R.rest (seenIn x R.queue) i parent)
       served := by
   intro R
-  have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, lone, waits_low low]
+  have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, Row.queue, portRow, lone, waits_low low]
   have queues : R.rest.queues = [erase q] := by simp [R, row, lone]
   have control : pfcOf (erase q).pfc = some p := (pfcOf_unrecorded q.pfc).trans which
   have seen : seenIn x R.queue = seenOf x q.queue.contents := by
@@ -543,7 +543,7 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
   | none =>
     cases same run
     have eligible : none = firstOpen _ _ _ := eligible
-    exact ⟨by rw [← eligible]; rfl, _, _, by rw [fresh], rfl, rfl, writeState _⟩
+    exact ⟨by rw [← eligible]; rfl, _, _, by rw [fresh, lone]; rfl, rfl, rfl, writeState _⟩
   | some hit =>
   obtain ⟨position, payload⟩ := hit
   have at' : q.queue.contents[position.val]? = some payload := placed _ rfl
@@ -650,7 +650,7 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
             records := (withPfc_int which _).2, gauge := (withPfc_int which _).1
             states := by
               refine ⟨_, ?_, ?_, by rw [writeState2, writeState, List.set_set]⟩
-              · rw [fresh2, putPfc']
+              · rw [fresh2, putPfc', lone]; rfl
               · rfl
             bytes := .inl ⟨low, v, b, b1.bytes, putByte b1.bytes, atBytes, by rw [zero] at atByte; exact atByte, less,
               by rw [writeByte, zero], writeBytes _⟩

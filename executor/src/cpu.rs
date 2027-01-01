@@ -1232,6 +1232,7 @@ fn sprayed_flows_of_one_switch_pair_keep_their_own_host_links() {
         fabric,
         flows: vec![flow(0, 2), flow(1, 3)],
         packet_choices: Vec::new(),
+        switches: Vec::new(),
     };
     let (mut pairs, mut loads) = (BTreeMap::new(), vec![0; 16]);
     charge_sprayed_flow(&image, &spray, 0, 5, &mut pairs, &mut loads);

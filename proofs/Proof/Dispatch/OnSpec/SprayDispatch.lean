@@ -89,11 +89,13 @@ theorem Moved.scalar.TransitionState.dispatch_swift_selected (x : RustTime.scala
     (self : RustTime.scalar.TransitionState) (node : image.NodeDescriptor) (handler : model.TransitionHandler) (parent : event.Event)
     (children : alloc.vec.Vec event.Event)
     (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
+    (away : handler = .SwitchRemoteArrival → AdaptiveProof.Without self)
     (weaker : SPRAY = true → (Echo self node parent.payload).Weaker asks) :
     Yields (RustTime.scalar.TransitionState.dispatch_swift_selected SPRAY TRIM_OR_DEPARTURE self node handler parent children)
       fun a => SprayMoves now asks x a.2.1 := by
   unfold RustTime.scalar.TransitionState.dispatch_swift_selected
   walk x now asks
+  all_goals try exact away
   all_goals
     try
       have probe := ‹stage_index.StageScanProbe.note_dispatch _ = _›
@@ -102,7 +104,7 @@ theorem Moved.scalar.TransitionState.dispatch_swift_selected (x : RustTime.scala
     have read := Moved.read ‹RustTime.scalar.TransitionState.packet _ _ = _› ‹_›
     first
       | exact (weaker ‹_›).copy _ _ ⟨_, read, .inl ⟨by rw [‹image.PacketDescriptor.kind _ = _›]; rfl,
-          ‹RustTime.scalar.TransitionState.spray_packet_choice _ _ = _›, ‹ReplyTo _ _›, ‹NextNumber _ _ _›⟩⟩
+          ‹RustTime.scalar.host.TransitionState.echoed_choice true _ _ = _›, ‹ReplyTo _ _›, ‹NextNumber _ _ _›⟩⟩
       | exact (weaker ‹_›).copy _ _ ⟨_, read, .inr ⟨‹_ → FalconCopy _ _ _ _ _ _› ‹_›, ‹_›⟩⟩
       | (rename_i rule
          exact (weaker ‹_›).copy _ _ ⟨_, read, .inr ⟨rule _ rfl ‹_›, ‹_›⟩⟩)
@@ -112,20 +114,21 @@ theorem Moved.scalar.TransitionState.dispatch_swift_selected (x : RustTime.scala
          refine (weaker ‹_›).label _ _ ⟨_, read, rfl, .inr ⟨_, _, rfl, ?_, made⟩⟩
          first | assumption | (rw [‹image.PacketDescriptor.kind _ = _›]; assumption))
 
-/-- **A call of the dispatcher changes the sprayer only by the five shipped functions**. Each injection and each note has the time
+/-- **Outside an adaptive switch arrival only the five shipped functions change the sprayer**. Each injection and each note has the time
     of the event. `Echo` says which reply gets which choice, which flow hears of congestion on which path, and which acknowledgment event
     reaches the PLB step of a labelled flow. -/
 theorem dispatch_moves {HPCC SPRAY SWIFT TRIM_OR_DEPARTURE : Bool} {x y : RustTime.scalar.TransitionState} {node : image.NodeDescriptor}
     {handler : model.TransitionHandler} {a : event.Event} {old children : alloc.vec.Vec event.Event} {r}
+    (away : handler = .SwitchRemoteArrival → AdaptiveProof.Without x)
     (run : (RustTime.scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM_OR_DEPARTURE).dispatch_into x node handler a old =
       ok (r, y, children)) : SprayMoves a.key.time_ns (Echo x node a.payload) x y := by
   have ends : Yields ((RustTime.scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM_OR_DEPARTURE).dispatch_into x node handler a old)
       fun a' => SprayMoves a.key.time_ns (Echo x node a.payload) x a'.2.1 := by
     change Yields (Std.bind _ _) _
     refine .skip fun _ => .branch ?_ ?_
-    · refine .bind _ (Moved.scalar.TransitionState.dispatch_swift_selected x _ (Echo x node a.payload) _ _ _ _ _ _ _ trivial .refl rfl fun _ => ⟨fun _ _ => id, fun _ _ => id, fun _ _ => id, id⟩) ?_
+    · refine .bind _ (Moved.scalar.TransitionState.dispatch_swift_selected x _ (Echo x node a.payload) _ _ _ _ _ _ _ trivial .refl rfl away fun _ => ⟨fun _ _ => id, fun _ _ => id, fun _ _ => id, id⟩) ?_
       rintro ⟨r, y, c⟩ h; exact .ret h
-    · refine .bind _ (Moved.scalar.TransitionState.dispatch_selected x _ _ _ _ _ _ _ _ _ _ _ trivial .refl rfl fun _ => ⟨fun _ _ => id, fun _ _ => id, fun _ _ => id, id⟩) ?_
+    · refine .bind _ (Moved.scalar.TransitionState.dispatch_selected x _ _ _ _ _ _ _ _ _ _ _ trivial .refl rfl away fun _ => ⟨fun _ _ => id, fun _ _ => id, fun _ _ => id, id⟩) ?_
       rintro ⟨r, y, c, _⟩ h; exact .ret h
   exact ends _ run
 

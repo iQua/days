@@ -1,8 +1,8 @@
 //! `days`: compile one scenario and run it on one engine.
 //!
-//! `--engine scalar` runs the global Scalar oracle, `--engine cpu` the round-structured CPU
-//! executor (`--workers 1` is its serial path), and `--engine metal` / `--engine cuda` the device
-//! executors. Every engine ends with a `record=days_result` line carrying the complete-state
+//! `--engine serial` runs the serial engine, the reference, `--engine multicore` the
+//! round-structured engine on CPU worker threads, and `--engine metal` / `--engine cuda` the
+//! device engines. `scalar` and `cpu` are accepted for the first two. Every engine ends with a `record=days_result` line carrying the complete-state
 //! fingerprint, so results from different engines compare directly: equal `result_bytes` and
 //! `result_fnv1a64` mean byte-identical complete state.
 //!
@@ -49,7 +49,9 @@ const DEFAULT_METAL_ROUND_THREADS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum Engine {
+    #[value(name = "serial", alias = "scalar")]
     Scalar,
+    #[value(name = "multicore", alias = "cpu")]
     Cpu,
     Metal,
     Cuda,
@@ -86,7 +88,7 @@ enum StaticPartition {
 struct Cli {
     /// Scenario TOML.
     config: PathBuf,
-    /// Engine to run: the Scalar oracle, the CPU executor, or a device executor.
+    /// Engine to run: serial (the reference), multicore (CPU worker threads), or a GPU.
     #[arg(long, value_enum)]
     engine: Engine,
     /// Suppress phases, progress and the human summary on stderr.
@@ -113,20 +115,24 @@ struct Cli {
     #[arg(long)]
     timings: bool,
 
-    /// CPU worker threads. Defaults to one per physical core up to the CPU quota. Use 1 for serial rounds.
-    #[arg(long, help_heading = "CPU engine")]
+    /// CPU worker threads. Defaults to one per physical core up to the CPU quota. Use 1 to run the rounds on one thread.
+    #[arg(long, help_heading = "Multicore engine")]
     workers: Option<usize>,
     /// Linux CPU pinning. Auto (default) pins at one worker per available physical core.
-    #[arg(long, value_name = "auto|always|never", help_heading = "CPU engine")]
+    #[arg(
+        long,
+        value_name = "auto|always|never",
+        help_heading = "Multicore engine"
+    )]
     pin_workers: Option<CpuPinning>,
-    /// CPU: spin iterations before a worker parks.
-    #[arg(long, help_heading = "CPU engine")]
+    /// Multicore: spin iterations before a worker parks.
+    #[arg(long, help_heading = "Multicore engine")]
     spin_before_park: Option<u32>,
-    /// CPU: static partition policy.
-    #[arg(long, value_enum, help_heading = "CPU engine")]
+    /// Multicore: static partition policy.
+    #[arg(long, value_enum, help_heading = "Multicore engine")]
     static_partition: Option<StaticPartition>,
-    /// CPU: number of repetitions, each printing one record pair.
-    #[arg(long, help_heading = "CPU engine")]
+    /// Multicore: number of repetitions, each printing one record pair.
+    #[arg(long, help_heading = "Multicore engine")]
     repetitions: Option<usize>,
 
     /// Device: capacity retry budget; zero selects strict single-shot execution. Default 16.
@@ -145,7 +151,7 @@ struct Cli {
     /// Device: override the plane-wide channel-stream starting cap.
     #[arg(long, help_heading = "Metal and CUDA engines")]
     channel_events_per_stream: Option<usize>,
-    /// Device: override the round/exchange launch width. Default 256.
+    /// Device: override the round/exchange launch width. Default 64 for CUDA and 256 for Metal.
     #[arg(long, help_heading = "Metal and CUDA engines")]
     round_threads_per_block: Option<usize>,
 
@@ -325,13 +331,13 @@ impl Cli {
             && matches!(&self.cuda_devices, Some(devices) if devices.len() > 1);
         if self.timings && self.engine != Engine::Cpu && !several_cuda_devices {
             return Err(
-                "--timings requires --engine cpu or --engine cuda with at least two devices in --cuda-devices"
+                "--timings requires --engine multicore or --engine cuda with at least two devices in --cuda-devices"
                     .to_owned(),
             );
         }
         match self.engine {
             Engine::Scalar => {
-                refuse(&self.cpu_options(), "CPU-engine")?;
+                refuse(&self.cpu_options(), "multicore-engine")?;
                 refuse(&self.device_options(), "device-engine")?;
                 refuse(&self.cuda_options(), "CUDA-engine")
             }
@@ -347,11 +353,11 @@ impl Cli {
                 }
             }
             Engine::Metal => {
-                refuse(&self.cpu_options(), "CPU-engine")?;
+                refuse(&self.cpu_options(), "multicore-engine")?;
                 refuse(&self.cuda_options(), "CUDA-engine")
             }
             Engine::Cuda => {
-                refuse(&self.cpu_options(), "CPU-engine")?;
+                refuse(&self.cpu_options(), "multicore-engine")?;
                 self.check_cuda_devices()
             }
         }
@@ -359,8 +365,8 @@ impl Cli {
 
     fn engine_name(&self) -> &'static str {
         match self.engine {
-            Engine::Scalar => "scalar",
-            Engine::Cpu => "cpu",
+            Engine::Scalar => "serial",
+            Engine::Cpu => "multicore",
             Engine::Metal => "metal",
             Engine::Cuda => "cuda",
         }
@@ -745,7 +751,7 @@ fn run(cli: &Cli) -> Result<(), String> {
         eprintln!("Reading {}", cli.config.display());
     }
     let lowering_started = Instant::now();
-    // Both host engines use Scalar validation. For Metal and CUDA, lowering also
+    // Both host engines use the serial engine's validation. For Metal and CUDA, lowering also
     // validates the image for the selected device so the executor can reuse it.
     let backend = match cli.engine {
         Engine::Metal => Backend::Metal,
@@ -754,7 +760,7 @@ fn run(cli: &Cli) -> Result<(), String> {
     };
     let (scenario, source) =
         compile_config_with_source(&cli.config, RouteWorkers::available(), backend)
-            .map_err(|error| format!("failed to lower {}: {error}", cli.config.display()))?;
+            .map_err(|error| format!("failed to compile {}: {error}", cli.config.display()))?;
     let lowering_ns = lowering_started.elapsed().as_nanos();
     let sha256 = cli
         .output
@@ -793,7 +799,7 @@ fn run(cli: &Cli) -> Result<(), String> {
     if !cli.quiet {
         match &cli.output {
             Some(dir) => eprintln!(
-                "Saved results in {} · https://days.sh/docs/reference/output-files",
+                "Saved results in {} · https://days.sh/docs/reference/output",
                 dir.display()
             ),
             None => eprintln!("add --output DIR to save the complete state and a summary"),
@@ -817,7 +823,7 @@ fn run_scalar_engine(
         cli.observation_mode(),
         running.sink(),
     )
-    .map_err(|error| format!("scalar run failed: {error:?}"))?;
+    .map_err(|error| format!("serial run failed: {error:?}"))?;
     let elapsed = timer.elapsed();
     let stop = running.finish(events);
     if cli.observe.is_some() {
@@ -826,7 +832,7 @@ fn run_scalar_engine(
 
     let summary = result.summary;
     output.record(format_args!(
-        "record=days_scalar config={} stop_time_ns={} next_pending_ns={:?} pending_events={} \
+        "record=days_serial config={} stop_time_ns={} next_pending_ns={:?} pending_events={} \
          certified_lookahead_ns={:?} events={} \
          sourced_packets={} sourced_bytes={} \
          received_packets={} received_bytes={} \
@@ -869,7 +875,7 @@ fn run_cpu_engine(
     if !cli.quiet {
         let workers = config.workers;
         let unit = if workers == 1 { "worker" } else { "workers" };
-        eprintln!("CPU · {workers} {unit} · static {static_partition} partition");
+        eprintln!("Multicore · {workers} {unit} · static {static_partition} partition");
     }
     for repetition in 0..cli.repetitions.unwrap_or(1) {
         let mut running = ui::running(cli, image, repetition);
@@ -881,7 +887,7 @@ fn run_cpu_engine(
             cli.observation_mode(),
             running.sink(),
         )
-        .map_err(|error| format!("CPU run failed: {error:?}"))?;
+        .map_err(|error| format!("multicore run failed: {error:?}"))?;
         let wall_ns = timer.elapsed().as_nanos();
         let stop = running.finish(run.totals.events);
         if cli.observe.is_some() {
@@ -934,7 +940,7 @@ fn print_cpu_record(
         String::new()
     };
     output.record(format_args!(
-        "record=days_cpu config={} repetition={repetition} mode=cpu workers={} pin_workers={} \
+        "record=days_multicore config={} repetition={repetition} mode=multicore workers={} pin_workers={} \
          static_partition={static_partition} \
          rounds={} events={} \
          mean_events_per_round={:.3} max_events_per_round={} \
@@ -1478,8 +1484,8 @@ mod tests {
 
     #[test]
     fn the_parallel_digest_is_an_option_and_saves_no_text() {
-        assert_eq!(parse(&["--engine", "scalar"]).digest, super::Digest::Text);
-        let parallel = ["--engine", "scalar", "--digest", "parallel"];
+        assert_eq!(parse(&["--engine", "serial"]).digest, super::Digest::Text);
+        let parallel = ["--engine", "serial", "--digest", "parallel"];
         assert_eq!(parse(&parallel).check_options(), Ok(()));
         let mut saving = parallel.to_vec();
         saving.extend(["--output", "o"]);
@@ -1521,15 +1527,21 @@ mod tests {
 
     #[test]
     fn cpu_options_map_onto_the_cpu_configuration() {
-        let stock = parse(&["--engine", "cpu", "--workers", "3"]);
+        let stock = parse(&["--engine", "multicore", "--workers", "3"]);
         assert_eq!(stock.check_options(), Ok(()));
         let config = stock.cpu_config();
         assert_eq!(config.workers, 3);
         assert_eq!(config.pin_workers, CpuPinning::Auto);
-        let pinned = parse(&["--engine", "cpu", "--workers", "3", "--pin-workers=always"]);
+        let pinned = parse(&[
+            "--engine",
+            "multicore",
+            "--workers",
+            "3",
+            "--pin-workers=always",
+        ]);
         assert_eq!(pinned.check_options(), Ok(()));
         assert_eq!(pinned.cpu_config().pin_workers, CpuPinning::Always);
-        let free = parse(&["--engine", "cpu", "--pin-workers", "never"]);
+        let free = parse(&["--engine", "multicore", "--pin-workers", "never"]);
         assert_eq!(free.cpu_config().pin_workers, CpuPinning::Never);
         assert_eq!(config.static_partition, StaticPartitionPolicy::RouteLoad);
         assert_eq!(config.spin_before_park, 4_096);
@@ -1537,7 +1549,7 @@ mod tests {
 
         let tuned = parse(&[
             "--engine",
-            "cpu",
+            "multicore",
             "--workers",
             "4",
             "--spin-before-park",
@@ -1573,7 +1585,7 @@ mod tests {
     #[test]
     fn timings_require_cpu_or_several_cuda_devices() {
         for args in [
-            &["--engine", "scalar"][..],
+            &["--engine", "serial"][..],
             &["--engine", "metal"],
             &["--engine", "cuda"],
             &["--engine", "cuda", "--cuda-device", "2"],
@@ -1588,12 +1600,19 @@ mod tests {
     #[test]
     fn the_cpu_engine_requires_at_least_one_worker() {
         assert!(
-            parse(&["--engine", "cpu", "--workers", "1", "--repetitions", "0"])
-                .check_options()
-                .is_err(),
+            parse(&[
+                "--engine",
+                "multicore",
+                "--workers",
+                "1",
+                "--repetitions",
+                "0"
+            ])
+            .check_options()
+            .is_err(),
             "zero repetitions would run nothing and exit successfully"
         );
-        let default = parse(&["--engine", "cpu"]);
+        let default = parse(&["--engine", "multicore"]);
         assert_eq!(default.check_options(), Ok(()));
         assert_eq!(
             default.cpu_config().workers,
@@ -1601,7 +1620,7 @@ mod tests {
         );
         assert_eq!(default.cpu_config().pin_workers, CpuPinning::Auto);
         assert!(
-            parse(&["--engine", "cpu", "--workers", "0"])
+            parse(&["--engine", "multicore", "--workers", "0"])
                 .check_options()
                 .is_err()
         );
@@ -1610,19 +1629,19 @@ mod tests {
     /// An option that does not apply to the selected engine is refused, never silently ignored.
     #[test]
     fn inapplicable_options_are_refused() {
-        let error = parse(&["--engine", "scalar", "--workers", "2"])
+        let error = parse(&["--engine", "serial", "--workers", "2"])
             .check_options()
             .unwrap_err();
         assert!(error.contains("--workers"), "{error}");
         assert!(
-            parse(&["--engine", "scalar", "--round-threads-per-block", "64"])
+            parse(&["--engine", "serial", "--round-threads-per-block", "64"])
                 .check_options()
                 .is_err()
         );
         assert!(
             parse(&[
                 "--engine",
-                "cpu",
+                "multicore",
                 "--workers",
                 "2",
                 "--max-capacity-retries",
@@ -1642,7 +1661,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            parse(&["--engine", "scalar", "--exclusive-horizon-ns", "5"]).check_options(),
+            parse(&["--engine", "serial", "--exclusive-horizon-ns", "5"]).check_options(),
             Ok(())
         );
         assert!(Cli::try_parse_from(["days", "f.toml", "--engine", "device"]).is_err());
@@ -1688,7 +1707,7 @@ mod tests {
                 format!("{} needs a run on one card", option[0])
             );
         }
-        for engine in ["scalar", "metal"] {
+        for engine in ["serial", "metal"] {
             for option in [&["--cuda-devices", "0,1"][..], &["--plan-only"]] {
                 let mut argv = vec!["--engine", engine];
                 argv.extend_from_slice(option);
@@ -1733,7 +1752,7 @@ mod tests {
         let metal = parse(&["--engine", "metal"]);
         assert!(protocol_record(&metal).ends_with(" round_threads_per_block=256 cuda_device=none"));
 
-        for engine in ["scalar", "metal"] {
+        for engine in ["serial", "metal"] {
             let error = parse(&["--engine", engine, "--cuda-device", "1"])
                 .check_options()
                 .unwrap_err();
@@ -1744,9 +1763,16 @@ mod tests {
                 )
             );
         }
-        let error = parse(&["--engine", "cpu", "--workers", "1", "--cuda-device", "0"])
-            .check_options()
-            .unwrap_err();
+        let error = parse(&[
+            "--engine",
+            "multicore",
+            "--workers",
+            "1",
+            "--cuda-device",
+            "0",
+        ])
+        .check_options()
+        .unwrap_err();
         assert!(
             error.starts_with("--cuda-device is a CUDA-engine option"),
             "{error}"

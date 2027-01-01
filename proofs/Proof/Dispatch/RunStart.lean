@@ -26,7 +26,9 @@ variable {HeapT M : Type} {SPRAY : Bool} {fits : SwitchArm.Facts → Prop} {im :
 /-- The values of the run from the image `im` that starts in `x` and has the log `log`. -/
 noncomputable abbrev valuesAt (SPRAY : Bool) (fits : SwitchArm.Facts → Prop) (im : Image) (x : State)
     (log : List (Visit HeapT M State)) : Values :=
-  valuesOf (reads SPRAY im fits payloads) (nodesOnly im) x im.initial_events.val log
+  let facts := reads SPRAY im fits payloads
+  let bits := (valuesOf facts (nodesOnly im) x im.initial_events.val log).sent
+  valuesOf facts (starting im x bits) x im.initial_events.val log
 
 /-- The model image of this run. -/
 noncomputable abbrev imageAt (sides : Sides) (SPRAY : Bool) (fits : SwitchArm.Facts → Prop) (im : Image) (x : State)
@@ -51,20 +53,12 @@ theorem Starts.busy (start : Starts im mode x) (one : OneQueue im)
       e.kind = .TxComplete ∧ e.target.val = d.id.val ∧ e.payload.val = p)
     (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length)
     (switches : Slots.Exact .Switch im.nodes.val im.switch_states.val.length) :
-    ∀ k, ∀ r ∈ imageRows (valuesAt SPRAY fits im x log).sent im (caches x) k, ∀ p, r.busy = some p →
-      r.sent = (imageTable im p).any Resident.marked := by
-  intro k r mem p serves
+    ∀ k, ∀ r ∈ imageRows (valuesAt SPRAY fits im x log).sent im (caches x) k,
+      PortRow.marked r.ports = r.committed.filter (fun p => (imageTable im p).any Resident.marked) := by
+  intro k r mem
   obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp mem
-  have bit : r.sent = (valuesAt SPRAY fits im x log).sent k i p := by
-    cases k with
-    | host =>
-      obtain ⟨h, _, rfl⟩ := DispatchProof.Start.indexed (f := HostArm.row _ (caches x).indices (caches x).ledger im) at'
-      change (h.in_service.map (·.val)).any _ = _
-      rw [show h.in_service.map (·.val) = some p from serves]; rfl
-    | switch =>
-      obtain ⟨s, _, rfl⟩ := DispatchProof.Start.indexed (f := row _ (caches x).bytes (caches x).orders im) at'
-      change (s.queues.val.head?.bind fun q => q.in_service.map (·.val)).any _ = _
-      rw [show (s.queues.val.head?.bind fun q => q.in_service.map (·.val)) = some p from serves]; rfl
+  rw [port_bits at']
+  refine List.filter_congr fun p serves => ?_
   -- An LP of the image has this slot.
   obtain ⟨n, found⟩ : ∃ n, (im.nodes.val.map descriptor).find? (fun m => m.kind = k ∧ m.stateSlot = i) = some n := by
     refine Option.isSome_iff_exists.mp (List.find?_isSome.mpr ?_)
@@ -80,12 +74,11 @@ theorem Starts.busy (start : Starts im mode x) (one : OneQueue im)
   obtain ⟨d, own, rfl⟩ := List.mem_map.mp (List.mem_of_find?_eq_some found)
   obtain ⟨rfl, rfl⟩ : role d.kind = k ∧ d.state_slot.val = i := by
     have := List.find?_some found; exact of_decide_eq_true this
-  have holds : (p, false) ∈ heldAt im d := by rw [row_at one at']; simp [serves]
+  have holds : (p, false) ∈ heldAt im d := by simp only [(row_at one at').mem_iff]; simp [serves]
   obtain ⟨e, me, kind, target, payload⟩ := served d own p holds
-  rw [bit]
   have self : (nodesOnly im).nodes.find? (fun m => m.kind = role d.kind ∧ m.stateSlot = d.state_slot.val) =
       some (descriptor d) := found
-  simp only [valuesAt, valuesOf, self, Option.getD_some]
+  simp only [valuesAt, valuesOf, starting, self, Option.getD_some]
   rw [pick_initial me ⟨kind, target, payload⟩]
   change (packets x p).any _ = _
   rw [start.table]
@@ -181,7 +174,7 @@ theorem runImage_named {values : Values} (h : Imports values.sent im (caches x) 
       {p : Nat} (holds : p ∈ s.wireCopies) : ∃ q ∈ im.initial_packets.val, q.id.val = p := by
     obtain ⟨d, own, rfl, r, at', rfl⟩ := h.toProjects.state declared here
     refine positions.known p (.inl ⟨d, own, ?_⟩)
-    rw [row_at one at']
+    simp only [(row_at one at').mem_iff]
     rcases List.mem_append.mp holds with waits | serves
     · exact ⟨true, by simpa [decode] using waits⟩
     · exact ⟨false, by simpa [decode] using serves⟩

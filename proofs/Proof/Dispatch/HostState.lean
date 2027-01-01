@@ -99,10 +99,10 @@ def payloads (st : RoleState (family (Role Kept)) .host) : Nat := st.privateStat
 /-- One host LP. -/
 def row (sentBits : SentBits) (indices : List stage_index.HostStageSlot) (ledger : Ledger) (net : image.SimulationImage)
     (slot : Nat) (s : image.HostState) : Row Kept where
-  queue := s.queue.contents.map (·.val)
-  busy := s.in_service.map (·.val)
-  sent := (s.in_service.map (·.val)).any (sentBits .host slot)
-  wake := s.tx_ready_pending
+  ports := [{ queue := s.queue.contents.map (·.val)
+              busy := s.in_service.map (·.val)
+              sent := (s.in_service.map (·.val)).any (sentBits .host slot)
+              wake := s.tx_ready_pending }]
   departed := s.departed_packets.val
   cursor := s.next_origin_seq.val
   rest := ⟨erase s, indices[slot]?,

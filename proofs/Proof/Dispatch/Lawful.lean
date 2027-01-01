@@ -34,8 +34,9 @@ theorem carried_none {image : SimulationImage S} {kind : EventKind} {children : 
     other event starts, drops or replaces a packet in service. -/
 structure Starts (image : SimulationImage S) (choice : Choice S) (n : NodeDescriptor) (a : Raw)
     (input : RoleState S n.kind) (r : TransitionResult S n.kind) : Prop where
-  ready : a.kind = .TxReady → input.committedService = [] ∧
-    r.nextState.committedService = (choice n a input).toList ∧
+  ready : a.kind = .TxReady → ((n.kind = .host → input.committedService = []) ∧
+    ∀ p ∈ (choice n a input).toList, p ∉ input.committedService) ∧
+    r.nextState.committedService.Perm ((choice n a input).toList ++ input.committedService) ∧
     carried image .txComplete r.children = (choice n a input).toList ∧
     carried image .remoteArrival r.children = (choice n a input).toList
   done : a.kind = .TxComplete → a.payload.val ∈ input.committedService ∧
@@ -43,6 +44,18 @@ structure Starts (image : SimulationImage S) (choice : Choice S) (n : NodeDescri
   other : a.kind ≠ .TxReady → a.kind ≠ .TxComplete → r.nextState.committedService = input.committedService
   /-- No other event sends a packet of the service lane over a link. -/
   quiet : a.kind ≠ .TxReady → carried image .remoteArrival r.children = []
+
+/-- With one idle port the chosen packet is the entire service. -/
+theorem Starts.one {image : SimulationImage S} {choice : Choice S} {n : NodeDescriptor} {a : Raw}
+    {input : RoleState S n.kind} {r : TransitionResult S n.kind} (step : Starts image choice n a input r)
+    (ready : a.kind = .TxReady) (free : input.committedService = []) :
+    r.nextState.committedService = (choice n a input).toList ∧
+    carried image .txComplete r.children = (choice n a input).toList ∧
+    carried image .remoteArrival r.children = (choice n a input).toList := by
+  obtain ⟨_, now, children⟩ := step.ready ready
+  rw [free, List.append_nil] at now
+  refine ⟨?_, children⟩
+  cases is : choice n a input <;> rw [is] at now <;> simpa using now
 
 /-- **What each body owes for F1 to F5.** -/
 structure Lawful (image : SimulationImage S) (choice : Choice S) (body : Body S) : Prop where
@@ -63,7 +76,7 @@ theorem Lawful.dispatched {image : SimulationImage S} {choice : Choice S}
 
 /-- The packet at the queue position that `port.pick` names. -/
 def Model.Port.choice (port : Port R) : Choice (family R) := fun n a input =>
-  (port.pick n.kind input.privateState.rest a input.serviceQueue input.privateState.waiting).bind
+  ((port.select input.privateState.layout a).pick n.kind input.privateState.rest a input.serviceQueue input.privateState.waiting).bind
     (input.serviceQueue[·]?)
 
 /-- A choice that agrees with the port at this LP's kind will do: hosts and
@@ -73,20 +86,30 @@ theorem Model.Serves.starts {image : SimulationImage (family R)} {port : Port R}
     {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer}
     {r : TransitionResult (family R) n.kind} (same : choice n = port.choice n)
     (call : Serves image port h n a mark input seq rows req r) : Starts image choice n a input r := by
-  obtain ⟨p, q, marks, _, _, kindA, _, _, _, rfl, _, _, _, call⟩ := call
-  refine ⟨fun _ => ⟨rfl, ?_⟩, fun done => absurd (kindA.symm.trans done) (by simp), fun other => absurd kindA other, fun other => absurd kindA other⟩
+  obtain ⟨p, q, marks, _, _, kindA, _, _, _, rfl, unique, _, _, call⟩ := call
+  refine ⟨fun _ => ?_, fun done => absurd (kindA.symm.trans done) (by simp), fun other => absurd kindA other, fun other => absurd kindA other⟩
+  have host : n.kind = .host → p.occupied = [] := by
+    intro k
+    have free := unique.2
+    unfold Private.free at free
+    split at free
+    · simp [Private.occupied, *]
+    · cases k.symm.trans free.1
   rw [same]
   split at call
   · rename_i none
     obtain ⟨_, rfl⟩ := call
     simp [Model.Port.choice, none, idleFrame, carried]
+    exact host
   · rename_i i some
     obtain ⟨s, d, arr, next, one, control, _, rfl⟩ := call
     have lane := one.routed.lane
     unfold serveFrame carried
     dsimp only
     rw [ahead_filter control (fun x => by simp [x.lane]), ahead_filter control (fun x => by simp [x.lane])]
-    simp [Model.Port.choice, some, one.at', servicePair, Service.done, Service.arrival, Recorded.wire, wire, kind, lane]
+    have free : s.payload.val ∉ p.occupied := List.disjoint_of_nodup_append unique.1 (List.mem_of_getElem? one.at')
+    simp [Model.Port.choice, some, one.at', free, Private.engage_perm, servicePair, Service.done, Service.arrival, Recorded.wire, wire, kind, lane]
+    exact host
 
 theorem Model.Serves.lawful {image : SimulationImage (family R)} {port : Port R} (machine : MachineState (family R)) :
     Lawful image port.choice (Serves image port) :=
@@ -97,8 +120,8 @@ theorem Model.Completes.starts {image : SimulationImage (family R)} {disc : Disc
     {seq : U64} {rows : List Recorded} {req : Option scalar.SupersededTimer}
     {r : TransitionResult (family R) n.kind} (call : Completes image disc h n a mark input seq rows req r) :
     Starts image choice n a input r := by
-  obtain ⟨p, q, marks, next, reserve, _, _, done, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ := call
-  exact ⟨fun ready => absurd (done.symm.trans ready) (by simp), fun _ => by simp [Egress.finishFrame], fun _ other => absurd done other,
+  obtain ⟨p, q, marks, next, reserve, _, _, done, _, _, _, rfl, _, holds, _, _, _, _, rfl⟩ := call
+  exact ⟨fun ready => absurd (done.symm.trans ready) (by simp), fun _ => ⟨holds.active, rfl⟩, fun _ other => absurd done other,
     fun _ => by cases reserve <;> simp [carried, Egress.finishFrame, Host.wake, Recorded.wire, wire, kind]⟩
 
 theorem Model.Completes.lawful {image : SimulationImage (family R)} {disc : Discipline R} {choice : Choice (family R)}

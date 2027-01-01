@@ -1,0 +1,192 @@
+seed = 1
+duration = 0.001
+edges = [[0,8],[8,16],[0,9],[9,18],[1,8],[8,17],[1,9],[9,19],[2,10],[10,16],[2,11],[11,18],[3,10],[10,17],[3,11],[11,19],[4,12],[12,16],[4,13],[13,18],[5,12],[12,17],[5,13],[13,19],[6,14],[14,16],[6,15],[15,18],[7,14],[14,17],[7,15],[15,19]]
+hosts = [0,1,6]
+[routing]
+policy = "Adaptive"
+[link]
+propagation_ns = 100
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+[[link.edge_attributes]]
+propagation_ns = 1
+rate_bps = 8000000000
+[[link.edge_attributes]]
+propagation_ns = 100
+rate_bps = 32000000000
+
+[switch]
+port_rate = 32000000000
+capacity = 1
+discipline = "FIFO"
+drop = "TailDrop"
+[switch.trim]
+size_bytes = 64
+trimmed_capacity_bytes = 256
+control_capacity_bytes = 256
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0,6]]
+[flow.traffic]
+initial_delay = 0.000000000
+size = 1200
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1200, high = 1200 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[1,6]]
+[flow.traffic]
+initial_delay = 0.000000000
+size = 1200
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1200, high = 1200 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0,6]]
+[flow.traffic]
+initial_delay = 0.000001476
+size = 100
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 100, high = 100 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[1,6]]
+[flow.traffic]
+initial_delay = 0.000001476
+size = 100
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 100, high = 100 }
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0,6]]
+[flow.traffic]
+initial_delay = 0.000001564
+size = 176
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 176, high = 176 }
+[flow.traffic.roce]
+congestion_control = "none"
+recovery = "selective"
+reorder_packets = 64
+retry_limit = 100
+retransmit_timeout_ns = 200000
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[1,6]]
+[flow.traffic]
+initial_delay = 0.000001595
+size = 140
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 140, high = 140 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0,6]]
+[flow.traffic]
+initial_delay = 0.000001647
+size = 132
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 132, high = 132 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0,6]]
+[flow.traffic]
+initial_delay = 0.000001749
+size = 100
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 100, high = 100 }

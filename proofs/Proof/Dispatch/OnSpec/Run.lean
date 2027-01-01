@@ -1,3 +1,4 @@
+import Proof.Dispatch.OnSpec.AdaptiveRun
 import Proof.Dispatch.OnSpec
 import Proof.Dispatch.OnSpec.StageRun
 import Proof.Dispatch.WholeRun
@@ -24,6 +25,7 @@ theorem run_on_spec [Ord M] (p : Approved HPCC SPRAY im) (checks : Checked im) {
       Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, Numbered (OnSpec (Start.first HPCC SPRAY TRIM c d sides im x log).setting) f :=
   steps_on_spec (r := (Start.first HPCC SPRAY TRIM c d sides im x log).setting) p.toPassed p.bound checks rfl p.flag runImage_listed rfl start run
+    (shipped_groups p.toScreened checks start o (fun call => call) run)
     (shipped_stands p checks.toHostsStart start init o run)
 
 end DispatchProof.OnSpec

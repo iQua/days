@@ -296,7 +296,7 @@ def Fresh (A : Owned) (o : State × State) (p : Nat) : Prop := A.first p ∨ ∀
   · rw [y] at h
     split at h
     · subst q; cases h; exact .inr ⟨gone, gone', fun at' => plain.resolve_left (by rw [at']; nofun)⟩
-    · exact .inl ⟨z, h, rfl, rfl⟩
+    · exact .inl ⟨z, h, rfl, rfl, id⟩
   · rw [x] at h; split at h <;> first | exact h | cases h
   · rw [y] at h; split at h <;> first | exact h | cases h
   · unfold New; rw [x, y, ite_eq_left rfl, ite_eq_left rfl]
@@ -339,7 +339,7 @@ theorem terminal_shed {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val
   · by_cases h : specOf storeView ps' q = none
     · exact saved_none (Option.map_eq_none_iff.mp h)
     · rw [lengths' q fun n => h (by unfold specOf; rw [n]; rfl)]; exact T.bare q
-  · rw [y, ite_eq_left rfl] at h; split at h <;> cases h; rfl
+  · rw [y, ite_eq_left rfl] at h; split at h <;> cases h; exact ⟨rfl, id⟩
   by_cases h : q = p.val
   · subst h
     have kept := lengths p.val
@@ -363,7 +363,7 @@ theorem terminal_bare {p : event.PayloadId} {s} (T : Twin n A o g l) (mine : A p
   subst now
   intro a b x y v w i j
   obtain ⟨S, e, f⟩ := terminal_shed T mine out out' a b x y v w i j
-  exact S.bare (e ▸ bare) (by rw [f, T.sprays.same, bare]; split <;> rfl)
+  exact S.bare (e ▸ bare) (by rw [f]; exact (T.sprays.same _).missing bare)
 
 theorem terminal_agree {S : Bool} {p : event.PayloadId} (T : Twin n A o g l) (mine : A p.val) (out : p.val ∉ waiting l) (out' : n.kind = .Host ∨ p.val ∉ queued l) (on : S = o.1.spray.isSome) :
     Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.mark_terminal_mode S g p) (scalar.TransitionState.mark_terminal_mode S l p) := by
@@ -421,8 +421,8 @@ theorem host_terminal_agree {S : Bool} {p : event.PayloadId} (T : Twin n A o g l
       rw [two] at h
       unfold SwitchReady.marking at h
       split at h
-      · obtain ⟨y, was, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl ⟨y, was, rfl, rfl⟩
-      · exact .inl ⟨z, h, rfl, rfl⟩) (calm := fun q _ idle => .inr (by
+      · obtain ⟨y, was, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl ⟨y, was, rfl, rfl, id⟩
+      · exact .inl ⟨z, h, rfl, rfl, id⟩) (calm := fun q _ idle => .inr (by
       obtain ⟨y, h, zero⟩ := idle
       rw [two]; unfold SwitchReady.marking
       split

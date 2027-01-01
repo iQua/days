@@ -121,11 +121,20 @@ in every mode and, in Full observation, the recorded packets, the departures and
   order, and `Ringed` fixes the length of the ring in each state of a run.
   If an event moves no counter of a stage, a stage that was ready before may start or wait (`Feeds`).
   The look-up table of the stages is free, and `Still.indexed` says that it agrees with the stages in each state of a run.
-- *Spraying*: `spraying_on_spec` ([SprayModes.lean](OnSpec/SprayModes.lean)) covers a whole run in all four modes, and with PLB. Each call changes
-  the sprayer by steps of the specification. Each choice on record is one that the image has, one that the specification drew for the packet, or
-  a copy for a reply of the choice of its data packet (`ChoiceOf`). A path that the engine decodes for a stored packet is the one of the choice on record. This
-  last part is about states that belong to the run (`Synced`), and `new` made the first state in each mode. Its parts: `spray_paths`
-  says that each path of a sprayed run is the path of the choice on record for its packet.
+- *Adaptive routing.* [AdaptiveWhole.lean](OnSpec/AdaptiveWhole.lean) gives the paths, the origins of ranks,
+  the individual choices and the effects of the calls in the same log. A switch arrival first runs
+  `adaptive_choice`. For a comparison, `Rule` relates the selected port and resulting memory to
+  `AdaptiveSpec.Switch.step` using the packet bytes waiting and in service before admission. The
+  port row of `SwitchStep` is available only if the switch does not have exactly one port.
+  `RoutedAt` identifies the extracted choice there. The queue policy, discipline, wire marks and
+  unchanged neighbours follow from the step row itself. The rank refinement for a packet already
+  in the image takes `AtCut`, while new packets have it by `AtCut.fresh`.
+- *Spraying.* `spraying_on_spec` ([SprayModes.lean](OnSpec/SprayModes.lean)) covers all modes, including PLB and Adaptive.
+  `ChoiceOf` records image entries, draws, labels, copies for replies, adaptive restarts and refinements at
+  switches. In a synchronized state the path decoded for a stored packet is the path of its current
+  choice. Outside Adaptive it also equals the path selected for the whole run. In Adaptive a later
+  switch may still choose the suffix. `spray_paths` locates the run's selected path in a state
+  of the log or the initial state, with the corresponding packet, choice and direction.
   A path number or an entropy value has one rank, for the original pair of hosts. Decoding uses that rank with the hosts in the packet's
   direction. A label of PLB has a rank for each direction, with the key of that direction (`Routes`, [SprayRoutes.lean](OnSpec/SprayRoutes.lean)). `chosen_active` excludes a choice found only in the departure log. `Copied.return_path`
   proves that the receiver's read and the reply writer's store give the answer its return path.
@@ -138,7 +147,7 @@ in every mode and, in Full observation, the recorded packets, the departures and
   A flow with PLB counts no ordinal. Each packet that it sends gets its label at that time (`PlbSpec.labelOf`), and an acknowledgment event of a Swift reply is one
   step of `PlbSpec.computePlb` (`SprayStep.follows`). The mode `static` sprays only such flows.
   `injections_selected` and `injected_paths` say the same of one call from the premise `DrawsAll`. If a packet that tells of congestion arrives and the host acts on it, the
-  call notes the congestion. If a receiver replies to a sprayed data packet, the reply has the choice of this packet after the call. The
+  call notes the congestion. A reply to sprayed data copies its choice in the ordinary modes and starts at rank zero in Adaptive. The
   replies of Go-back-N and HPCC get no choice: the validator refuses HPCC with spraying, and gives a Go-back-N flow beside sprayed flows a
   fixed path, so its data packets have no choice to copy. `Drew` says of each call that a reply gets a choice only if the packet of the event
   has one, and that this packet and the reply belong to the same flow. A choice goes away only when its packet
@@ -150,7 +159,9 @@ in every mode and, in Full observation, the recorded packets, the departures and
   `data_not_copied`, `undrawn_packet_refused`, `other_choice_refused`, `other_reply_refused`, `idle_entry_refused`, `ignored_note_refused`, `uncopied_reply_refused`,
   `extra_draw_refused`, `second_draw_refused`, `free_choice_refused` and `other_place_refused`. `other_choice_refused` and `other_reply_refused` speak of calls that send no data packet for the first time, and the last one does
   not speak of the mode `feedback`. Those that read the count of the draws (`data_not_copied`, `other_choice_refused`, `other_reply_refused`, `idle_entry_refused`,
-  `second_draw_refused` and `other_place_refused`) speak only of flows without PLB. `undrawn_packet_refused` speaks of every sprayed flow. The other three theorems refuse one step, a note, or a choice before the first call.
+  `second_draw_refused` and `other_place_refused`) speak only of flows without PLB. The first five also require
+  a mode other than Adaptive. In Adaptive, injection and replies start at zero without advancing the ordinal.
+  `undrawn_packet_refused` speaks of every sprayed flow. The other three theorems refuse one step, a note, or a choice before the first call.
 - *Not covered:* a driver that returns an error, whether it returns, the step from the final
   state to the `RunResult`, the rows of the schedulers, the ECN queues and the transports, and the
   CPU, Metal and CUDA backends.
@@ -174,7 +185,7 @@ we know. *Contract* is an assumption about a library container or the memory.
 | `paced`: WFQ clocks and tags | Validator, extracted (`wfq::classes`, `defined`, `tagged`, `count`, `follows`, `overtaken`) | A |
 | `apart`: HPCC without selective records | Validator, extracted (`hpcc::alone`) | A |
 | `spraying` except `Seated.back`, the spray plan, fabric, hosts and stored choices | Extracted validator checks (`switch_link`, `host_links`, `validate_flow_spray_state`, `seated`, `choice`) | B |
-| `Seated.back`, the rank-zero return route for each routed flow | Lowering in `build_spray_image`. The extracted `seated` checks the forward route only. The concrete images prove `ReturnRoute` by evaluation | B |
+| `Seated.back`, the rank-zero return route for each routed flow | The second call of `rank_zero` in the extracted `seated`, with the host slots exchanged (`SprayRows.back`) | B |
 | `finite`, the stop time is below the largest 64-bit time | The outer validator in `validate.rs`. A deadline stored at the largest time cannot fire during the run | A, B |
 | `alone`: no HPCC state in a sprayed image | Validator, extracted (`spray::plan`) | A |
 | `Walks`: the validator notes each hop that a packet of the image can take | Validator | A, B |
@@ -556,8 +567,9 @@ Neither has a port that trims or a flow with SACK, so they show only that these 
 
    - `Projects`: the model image has the Rust image's nodes, arena and
      cursors, read from the image's own tables.
-   - `OneQueue`: each switch LP has one queue. Lowered images do. Validation
-     admits a hand-built LP without a queue, which the theorem excludes.
+   - `OneQueue` uses [PortInventory.lean](PortInventory.lean). For Adaptive the LP
+     has one queue for each outgoing link, in link order. In other modes
+     `OneQueue.single` gives the former one-queue condition.
    - `Ticking`, `Lining` and `reached` for the prepared machine, and `good`
      for the switch queues. These are facts of the image.
    - `Sound`, `OnCourse` and `Issued` for the prepared machine.
@@ -721,15 +733,16 @@ Neither has a port that trims or a flow with SACK, so they show only that these 
    give the timer tokens of the queue pairs. `Launch.rooted` gives the link
    of each switch port from `Linking`.
 
-   **The start of a sprayed run.** The source draws the data packet's path at
-   injection. The receiver copies its choice when queuing an answer. The image
-   has the paths of packets already at an LP or on a link. `imagePath`
-   ([SprayPaths.lean](SprayPaths.lean)) is the path that the image stores, and
-   `Approved` states `Passed` for these paths. [StartSpray.lean](StartSpray.lean)
-   goes to the paths of the run: each is a path of the fabric between the two
-   hosts of its flow (`Launch.decoded`), and it is the stored path, or the packet
-   still has to arrive at its source (`Passed.along`). `Sprayable` has the
-   premises about the image:
+   **The start of a sprayed run.** Outside Adaptive the source chooses the data
+   packet's path at injection and the receiver copies the choice for a reply.
+   In Adaptive each starts at rank zero. `imagePath`
+   ([SprayPaths.lean](SprayPaths.lean)) decodes the choices in the image, and
+   `Approved` states `Passed` for those paths. [StartSpray.lean](StartSpray.lean)
+   relates them to the paths of the run. Each path connects the endpoints of
+   its flow (`Launch.decoded`). `Passed.along` preserves the incoming link of
+   an event and the outgoing link of a packet already held by a port, including
+   one in service. Outside Adaptive the entire stored path agrees. The fields of
+   `Sprayable` give the following checks.
    - `woven`: each entry of a link table of the fabric joins the two places that
      its index names (`Joined`), and the
      extracted `validate_flow_spray_state` accepted each flow. It got the flag "Go-back-N"
@@ -737,21 +750,23 @@ Neither has a port that trims or a flow with SACK, so they show only that these 
      text of `validate_spray_image` that sets the flag.
    - `seated`: the slots in the entry of a sprayed flow are those of its two hosts,
      and both fixed routes have rank zero. The return equality (`Seated.back`)
-     comes from lowering. It covers an id for which the run has no observed
+     comes from the same check as the forward equality. It covers an id for which the run has no observed
      choice and the path lookup falls back to `reverse_route`.
    - `lively`: each sprayed packet at an LP or on a link has a stored path, and each
      stored choice belongs to such a packet of a sprayed flow.
+   - `labelled` requires a Swift or Falcon sender for a PLB entry.
 
-   [SprayRows.lean](../Accept/SprayRows.lean) proves the three from the extracted
-   checks and the return equality (`Sprayed.sprayable`).
+   [Accepted.spraying](../Accept/Validated.lean) supplies the validator results to
+   [Sprayed.sprayable](../Accept/SprayRows.lean).
 
    `Walks` says of a sprayed flow that the validator noted the hops of all paths that
    the shipped `collect_pair_forward_hops` lists. The proof uses it on the ordered
    pair for data (`fans`) and on the reversed pair with the receiver's reply size
    (`answers`). These are the hops of every rank
-   (`collect_pair_forward_hops_covers_all_ranks`). `early` says the
-   same for a sprayed packet that has not left its source and so has no path yet:
-   `packets::packet` notes all paths of its flow (`Way::Any`).
+   (`collect_pair_forward_hops_covers_all_ranks`). The packet check uses
+   `settledPath`. For a packet with no settled path, `packets::packet` notes
+   every path of its flow (`Way::Any`). This includes adaptive packets already
+   in flight in a saved image, even when the image stores a rank.
    Without a spray plan `Sprayable` holds, and `fans` and `early` have no case
    (`Sprayable.off`). All predicates hold for the nine sprayed configurations of the
    probe and for 460 checkpoints of their runs. The validator refuses their changed
@@ -774,8 +789,9 @@ Neither has a port that trims or a flow with SACK, so they show only that these 
 
    **The run with Swift.** `first_swift_run` ([SwiftComplete.lean](SwiftComplete.lean)) is
    `first_run` for a driver with Swift on and HPCC off. The image may
-   have Swift together with every other transport except HPCC. A Swift flow with a PLB label has a path for each packet, and
-   its answer goes back over the same path.
+   have Swift together with every other transport except HPCC. For a Swift flow
+   with PLB, the reply copies the label. [Routes](OnSpec/SprayRoutes.lean) uses
+   the forward key for data and the feedback key for the return path.
    - *The common calls.* The dispatcher of Swift sends most calls to the common one
      (`Into.Common`). On these calls the driver is a `Worker`
      ([Assembly.lean](Assembly.lean)), and each arm of a run without Swift holds for them
@@ -985,19 +1001,20 @@ Neither has a port that trims or a flow with SACK, so they show only that these 
      choice with a scan. The proof does not use that comparison.
    - `reached`: a fact of the run that a state alone does not determine.
      Each arm takes one premise about it, `InRun` ([InRun.lean](InRun.lean)).
-     It names five values that the run fixes (`Fixed`): the CE bit of an
-     event, the CE bit with which a packet left a queue, the identity of a
-     packet id (also of one that the call makes), the path that a sprayed run chose for it, and the HPCC
-     record with which it arrives. The fields of `InRun` say that the Rust
-     states have these values, and that the state after the call occurs in
-     the run too. For the last fact the arm owes `Stores` and `Moves`.
+     The record `Fixed` collects observations from the log. These include event
+     and departure CE bits, packet identity, content, the HPCC record and
+     the path selected for the run. `InRun.observe` ties the receiver's label
+     and the physical queue slot to the event's input state. In Adaptive the
+     selected path must agree with every link already used. The state after
+     the call occurs in the run too. For this fact the arm owes `Stores` and `Moves`.
      `Moves`: the arm's `Travels`, a part of its `Keeps`, the invariant
      before and after the call, and where new packets come from. A packet
      that starts at the LP has a new id, or the event was the pacing timer
      that carried it. `Stores`: the call changes no stored identity, makes
      new ids with its own counter and with a size that `fits`, and keeps
-     the image. It keeps the chosen path of a stored packet. Only a packet
-     that waits at the LP after the call gets a choice (`noted`). A packet that
+     the image. For each stored packet the committed part of the route is preserved.
+     A switch can refine the remaining part in Adaptive. A packet that
+     gains a choice must join the queue or leave at once (`noted`). A packet that
      joins a queue may use links and has its path. What a call sends over a
      link waited in its queue, or it is a stage message or a control frame.
      So a data or feedback packet that arrives over a link has its path
@@ -1016,7 +1033,9 @@ Neither has a port that trims or a flow with SACK, so they show only that these 
      `Stage.inRun` about the driver: `dispatch_into` clears its children
      buffer and `take_timers_into` empties the timer buffer.
      [Into.lean](Into.lean) proves it (`Into.reuses`) from `Enters` and
-     `Takes` below. Not yet connected: the initial `Stage`.
+     `Takes` below. [Passed.stage](Launch.lean) applies `Stage.start`
+     with the initial positions and decoded routes, including the link
+     commitments of packets already in the image.
      The condition `fits` on a new packet is a parameter. No proof here
      uses it yet. It is for the channel check of the validator. A packet
      of the image does not owe it, because the validator takes such a
@@ -1077,7 +1096,12 @@ Neither has a port that trims or a flow with SACK, so they show only that these 
      sprayer's choices too (`StoreProof.store_insert_room`).
 
      `chosen` is a value of its own because a sprayed packet is stored
-     before its path is chosen: the injection chooses it. A finished packet
+     before its path is chosen. In Adaptive the initial rank is zero. At a switch
+     the packet can acquire a new rank subject to the prefix already traversed.
+     [RouteChoice.lean](RouteChoice.lean) selects a path seen in the trace that
+     respects each prefix proved so far. [PathCommit.lean](PathCommit.lean)
+     distinguishes the incoming link from the outgoing link selected at a switch.
+     In the ordinary modes the whole path stays the same. A finished packet
      gives up its path, but only after it has left the packet table
      (`dropped_choice`).
 
@@ -1130,9 +1154,10 @@ Neither has a port that trims or a flow with SACK, so they show only that these 
      `Into.takes` prove both from the extracted `impl` of the dispatcher.
      Their premise is that the driver uses it (`d.ops`). `Into.enters` is
      about a run without Swift and `Into.enters_swift` about a run with it.
-   - `Inv` in the initial state. One queue per switch LP is an admission
-     check. Scalar also runs unvalidated images with several queues per
-     switch, which this theorem does not cover.
+   - `Inv` in the initial state. Outside Adaptive the validator gives a
+     switch LP one queue. In Adaptive it checks the port for each outgoing
+     link. Each port has its own queue, service slot and ready flag. The
+     switch still has a single LP and one sequence of events.
    - `agree` (for a switch arm: the host decoding reads only the host
      store, the TCP ledger and the image) and the static image facts.
 

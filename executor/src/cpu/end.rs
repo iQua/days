@@ -4,6 +4,7 @@
 //! as in `start.rs`.
 
 use super::*;
+use crate::adaptive::AdaptiveState;
 use crate::fel::{PendingHeap, TimerMap};
 use crate::packet_store::Resident;
 use crate::result::{RunParts, SprayParts, run_result};
@@ -65,6 +66,8 @@ pub(super) struct GatheredLps {
     pub(super) mechanism_transitions: Vec<crate::MechanismTransitionRecord>,
     pub(super) pending_events: Vec<Event>,
     pub(super) spray: Option<SprayParts>,
+    /// The memory of each switch under adaptive routing.
+    switches: Vec<AdaptiveState>,
 }
 
 fn absent<T>(count: usize) -> Vec<Option<T>> {
@@ -93,6 +96,10 @@ pub(super) fn gather_lps<H: PendingHeap, M: TimerMap>(
         mechanism_transitions: Vec::new(),
         pending_events: Vec::new(),
         spray: None,
+        switches: match &input.spray {
+            Some(plan) => plan.switches.clone(),
+            None => Vec::new(),
+        },
     };
     let mut sprayed = Vec::new();
     gather(lps, &mut all, &mut sprayed)?;
@@ -100,7 +107,9 @@ pub(super) fn gather_lps<H: PendingHeap, M: TimerMap>(
     sort_packets(&mut all.tcp_segment_ledger)?;
     all.pending_events = crate::fel::sort_events(all.pending_events)?;
     if input.spray.is_some() {
-        all.spray = Some(join_sprayed(input.flows.len(), sprayed)?);
+        let mut parts = join_sprayed(input.flows.len(), sprayed)?;
+        parts.switches = std::mem::take(&mut all.switches);
+        all.spray = Some(parts);
     }
     Ok(all)
 }
@@ -209,6 +218,9 @@ fn gather_lp<H: PendingHeap, M: TimerMap>(
     all.mechanism_transitions
         .append(&mut local.mechanism_transitions);
     if let Some(spray) = local.spray {
+        if let Some(memory) = spray.memory() {
+            all.switches[local.node.state_slot as usize] = memory;
+        }
         sprayed.push(*spray);
     }
     Ok(())
@@ -391,6 +403,7 @@ fn join_sprayed(
         flows: every_flow(flows)?,
         packets,
         departed,
+        switches: Vec::new(),
     })
 }
 

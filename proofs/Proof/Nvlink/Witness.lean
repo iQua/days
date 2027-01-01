@@ -119,7 +119,7 @@ def captured : Capture := [
            [0, 0, 0, 49152, 4000, 0, 0, 0, 1, 2, 4],
            [0, 0, 0, 20000, 9000, 0, 0, 5, 6],
            [0, 0, 0, 1000, 1000, 1000000, 0, 6, 7],
-           [1, 1, 0, 64000, 9000, 3000, 1, 0, 1, 2, 3],
+           [1, 1, 0, 64000, 9000, 0, 1, 0, 1, 2, 3],
            [1, 0, 2, 80000, 9000, 2000, 0, 4, 5, 6, 7]]
     folds := [[],
            [],
@@ -219,7 +219,7 @@ def captured : Capture := [
            [0, 0, 0, 49152, 4000, 0, 0, 0, 1, 2, 4],
            [0, 0, 0, 20000, 9000, 0, 0, 5, 6],
            [0, 0, 0, 1000, 1000, 1000000, 0, 6, 7],
-           [1, 1, 0, 64000, 9000, 3000, 1, 0, 1, 2, 3],
+           [1, 1, 0, 64000, 9000, 0, 1, 0, 1, 2, 3],
            [1, 0, 2, 80000, 9000, 2000, 0, 4, 5, 6, 7]]
     folds := [[],
            [],
@@ -277,7 +277,7 @@ def portRings : List scenario.compile.notify.Ring := [
   ⟨false, false, Slice.from [0#u64, 1#u64, 2#u64, 4#u64] (by scalar_tac), 0#usize, 49152#u64, 4000#u64, 0#u64, false⟩,
   ⟨false, false, Slice.from [5#u64, 6#u64] (by scalar_tac), 0#usize, 20000#u64, 9000#u64, 0#u64, false⟩,
   ⟨false, false, Slice.from [6#u64, 7#u64] (by scalar_tac), 0#usize, 1000#u64, 1000#u64, 1000000#u64, false⟩,
-  ⟨true, true, Slice.from [0#u64, 1#u64, 2#u64, 3#u64] (by scalar_tac), 0#usize, 64000#u64, 9000#u64, 3000#u64, true⟩,
+  ⟨true, true, Slice.from [0#u64, 1#u64, 2#u64, 3#u64] (by scalar_tac), 0#usize, 64000#u64, 9000#u64, 0#u64, true⟩,
   ⟨true, false, Slice.from [4#u64, 5#u64, 6#u64, 7#u64] (by scalar_tac), 2#usize, 80000#u64, 9000#u64, 2000#u64, false⟩]
 
 /-- The load fixture's flows, as the shipped lowering reads them. -/
@@ -328,7 +328,7 @@ def loadRings : List scenario.compile.notify.Ring := [
   ⟨false, false, Slice.from [0#u64, 1#u64, 2#u64, 4#u64] (by scalar_tac), 0#usize, 49152#u64, 4000#u64, 0#u64, false⟩,
   ⟨false, false, Slice.from [5#u64, 6#u64] (by scalar_tac), 0#usize, 20000#u64, 9000#u64, 0#u64, false⟩,
   ⟨false, false, Slice.from [6#u64, 7#u64] (by scalar_tac), 0#usize, 1000#u64, 1000#u64, 1000000#u64, false⟩,
-  ⟨true, true, Slice.from [0#u64, 1#u64, 2#u64, 3#u64] (by scalar_tac), 0#usize, 64000#u64, 9000#u64, 3000#u64, true⟩,
+  ⟨true, true, Slice.from [0#u64, 1#u64, 2#u64, 3#u64] (by scalar_tac), 0#usize, 64000#u64, 9000#u64, 0#u64, true⟩,
   ⟨true, false, Slice.from [4#u64, 5#u64, 6#u64, 7#u64] (by scalar_tac), 2#usize, 80000#u64, 9000#u64, 2000#u64, false⟩]
 
 

@@ -76,10 +76,10 @@ theorem gauge_spec (good : PauseSound p) (small : lane.val < 8) {d : Option Queu
 
 /-- **The departure at a monitor is the one of the PFC specification.** -/
 theorem settle_spec (good : PauseSound p) (small : lane.val < 8) {signals : Threshold.Signals}
-    (run : settle p a packet lane incoming = some (signals, p')) :
+    (run : SwitchReady.settle p a packet lane incoming = some (signals, p')) :
     ∃ u, Threshold.drain (counts a packet incoming lane) (meter p incoming lane small) = some u ∧
       Gauged p p' incoming lane small signals u := by
-  unfold settle at run
+  unfold SwitchReady.settle at run
   replace run := of_result (Option.join_eq_some_iff.mp run)
   simp only [lift, alloc.vec.Vec.deref_mut, bind_ok, uncurry] at run
   obtain ⟨back, look, _, write⟩ := monitor_refines p.ingresses.slice incoming

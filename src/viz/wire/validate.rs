@@ -312,7 +312,7 @@ impl Stream {
             Body::Dict(d) => {
                 check(
                     !self.windows || (matches!(d.backend, 2 | 3) && d.k == 0),
-                    "WINDOW requires CPU or Metal",
+                    "WINDOW requires multicore or Metal",
                 )?;
                 let bytes = d.validate()?;
                 let id = Identity {

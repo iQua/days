@@ -27,7 +27,7 @@ d = N/2. Apply the former along a row and the latter down a column.
 * A declaration selects a prefix in global host ID order. An empty request
   still requires a valid grid and policy. Neither policy uses randomness.
 
-See Days `docs/content/docs/configuration/topology.mdx`, "Flow-set pairing",
+See Days `docs/content/docs/transport/flows.mdx`, "Many flows",
 and `lean/LeanGuard/Days/EcmpEventLog.lean`, `checkFlowSets`.
 -/
 

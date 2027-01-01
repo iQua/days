@@ -1,14 +1,15 @@
+import Proof.Dispatch.PortInventory
 import Proof.PacketStore.Shipped2
 import Proof.PacketStore.Store
 import Proof.Dispatch.Steered
+import Proof.Dispatch.AdaptiveMemory
 
-/-! # The chosen path of a stored packet does not change
+/-! # Packet choices outside the routing decision
 
-A sprayed run chooses a path for each data packet when it injects the packet,
-and keeps the choice in a table of its own. `drop_spray_choice` removes a choice
-only after the packet has left the packet table, and a Full run then moves it to
-a list. So the path that `spray_decoded_path` decodes for a packet stays
-the same for as long as the packet is stored. -/
+A host chooses a path on injection. Under Adaptive a reply starts again
+at zero and a switch may refine the route before admission. The ordinary
+arms preserve all existing paths. Dropping an entry at the end of a packet
+may keep a copy in the list of departed choices. -/
 
 namespace DispatchProof.Completion
 
@@ -21,14 +22,28 @@ def choiceOf (entry : scalar.SprayPacketEntry) : U64 := entry.payload
 
 theorem choice_reads : StoreProof.Reads choiceInst choiceOf := fun _ => rfl
 
+/-- The label offered to a reply by the translated receiver. -/
+def replyLabel (im : image.SimulationImage) (choice : Option U32) : Option U32 :=
+  if Routing.adaptive im then some 0#u32 else choice
+
+theorem echo_choice (x : scalar.TransitionState) (p : U64) :
+    scalar.host.TransitionState.echoed_choice true x p =
+      (if Routing.adaptive x.image then ok (some 0#u32) else x.spray_packet_choice p) := by
+  unfold scalar.host.TransitionState.echoed_choice Routing.adaptive
+  cases has : x.image.spray with
+  | none => rfl
+  | some plan => cases mode : plan.config.mode <;> simp [spray.SprayImage.adaptive, mode]
+
 /-- **The sprayer's state is well formed**: its table of path choices, and its table of flows. -/
 structure Choosing (x : scalar.TransitionState) : Prop where
   table : ∀ runtime, x.spray = some runtime → StoreInv choiceOf runtime.packets
   steered : Steered x
+  memory : Remembers x
 
 theorem Choosing.of {x y : scalar.TransitionState} (before : Choosing x) (net : y.image = x.image) (same : y.spray = x.spray) :
     Choosing y :=
-  ⟨fun rt eq => before.table rt (same ▸ eq), .of net same before.steered⟩
+  ⟨fun rt eq => before.table rt (same ▸ eq), .of net same before.steered,
+    Remembers.kept before.memory net (by rw [same])⟩
 
 /-- The newest recorded choice for a packet that left. -/
 def newest (l : List spray.SprayPacketChoice) (p : U64) : Option U32 :=
@@ -315,7 +330,8 @@ theorem dropped_choice {x y : scalar.TransitionState} {payload : event.PayloadId
       KeepsPaths x { x with spray := some { runtime with packets := ps, departed := list } } := by
     intro list agree had
     have after : Choosing { x with spray := some { runtime with packets := ps, departed := list } } :=
-      ⟨fun rt eq => by cases eq; exact inv, .kept (x := x) rfl (by rw [kind]; rfl) before.steered⟩
+      ⟨fun rt eq => by cases eq; exact inv, .kept (x := x) rfl (by rw [kind]; rfl) before.steered,
+        Remembers.kept before.memory rfl (by rw [kind]; rfl)⟩
     refine ⟨fun _ => after, fun _ d stored _ => path_congr (x := x)
       (y := { x with spray := some { runtime with packets := ps, departed := list } }) rfl before after ?_,
       by simp [kind], fun _ p drawn => .inl ?_, fun _ => ⟨rfl, fun _ => by simp only [entryNow, kind, Option.bind_some]⟩, fun _ p now => ?_⟩

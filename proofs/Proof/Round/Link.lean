@@ -25,7 +25,7 @@ theorem rowed (sync : Synced r.image r.shape g s) {n : Node} (mem : descriptor n
     lines g n = (s.localState (descriptor n)).serviceQueue ∧
       ∀ q, serves g n q = if q ∈ (s.localState (descriptor n)).committedService then 1 else 0 := by
   have at' := sync.arena _ mem
-  have real := sync.valid.2.2.1
+  have once := (List.nodup_append.mp (sync.valid.2.2.2.2.1.copies _ mem)).2.1
   obtain ⟨id, k, slot⟩ := n
   have home' : (home ⟨id, k, slot⟩).val = slot.val := StoreProof.cast_u32 slot
   cases k with
@@ -46,16 +46,21 @@ theorem rowed (sync : Synced r.image r.shape g s) {n : Node} (mem : descriptor n
     have row : (g.switch_states.val.mapIdx (SwitchArm.row r.values.sent g.switch_queue_bytes g.switch_pfc_orders g.image))[slot.val]? = some R := row
     rw [List.getElem?_mapIdx] at row
     obtain ⟨w, there, rfl⟩ := Option.map_eq_some_iff.mp row
-    obtain ⟨u, one⟩ := List.length_eq_one_iff.mp (real.single w (List.mem_of_getElem? there))
-    rw [← eq]
+    rw [← eq] at once ⊢
     refine ⟨?_, fun q => ?_⟩
-    · simp only [lines, home', LocalProof.vec, there, Option.elim_some, one, List.flatMap_cons, List.flatMap_nil, List.append_nil]
-      change _ = ((w.queues.val.head?.map fun q => (Completion.waitingPackets q).map (·.val)).getD [])
-      rw [one]; rfl
-    · simp only [serves, home', LocalProof.vec, there, Option.elim_some, one, List.countP_cons, List.countP_nil]
-      change _ = if q ∈ (w.queues.val.head?.bind fun q => q.in_service.map (·.val)).toList then 1 else 0
-      rw [one]
-      simp
+    · simp only [lines, home', LocalProof.vec, there, Option.elim_some, decode, Row.queue, Model.PortRow.waiting_eq,
+        SwitchArm.row, List.flatMap_map, Function.comp_def, SwitchArm.portRow]
+    · rw [show serves g ⟨id, .Switch, slot⟩ q = ((w.queues.val.filterMap (·.in_service)).map (·.val)).count q by
+        simp only [serves, home', LocalProof.vec, there, Option.elim_some, busy_count]]
+      let r' := SwitchArm.row r.values.sent g.switch_queue_bytes g.switch_pfc_orders g.image slot.val w
+      have list : r'.committed = (w.queues.val.filterMap (·.in_service)).map (·.val) := by
+        rw [Row.committed_eq]
+        simp only [r', SwitchArm.row, Model.PortRow.committed, List.filterMap_map, List.map_filterMap, Function.comp_def, SwitchArm.portRow]
+      rw [← list]
+      change _ = if q ∈ r'.committed then 1 else 0
+      split
+      · exact List.count_eq_one_of_mem once (by assumption)
+      · exact List.count_eq_zero_of_not_mem (by assumption)
 
 /-! ## The nodes, the packets and the pending events -/
 
@@ -144,6 +149,7 @@ theorem sum_countP {α : Type} (p : α → Bool) (l : List α) : (l.map fun a =>
   | nil => rfl
   | cons a l ih => rw [List.map_cons, List.sum_cons, ih, List.countP_cons, Nat.add_comm]
 
+open private count_ports from Proof.Dispatch.CutStore in
 include E sync in
 /-- **The LPs together transmit a packet as often as the rows say.** -/
 theorem Shipped.serving (q : Nat) : (g.image.nodes.val.map fun n => serves g n q).sum = SwitchArm.serving (hostStorage r.values.sent) g q := by
@@ -164,15 +170,26 @@ theorem Shipped.serving (q : Nat) : (g.image.nodes.val.map fun n => serves g n q
       obtain ⟨u, _, _, _, sole⟩ := (owned.2 k m'.stateSlot).mp (size k ▸ low k m' mem' kind')
       exact (sole m mem kind eq).trans (sole m' mem' kind' rfl).symm
   have served : ∀ m ∈ r.image.nodes, ∀ k, m.kind = k → decide (q ∈ (s.localState m).committedService) =
-      (((hostStorage r.values.sent).rows g k)[m.stateSlot]?).any fun R => decide (R.busy = some q) := fun m mem k is => by
+      (((hostStorage r.values.sent).rows g k)[m.stateSlot]?).any fun R => decide (q ∈ R.committed) := fun m mem k is => by
     subst is
     have at' := sync.arena m mem
     obtain ⟨R, row, eq⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ at')
     rw [← eq, row]
-    simp [decode]
+    by_cases h : q ∈ R.committed <;> simp [decode, h]
+  have copies (k : NodeKind) (R : Row (SwitchArm.Role HostArm.Kept k))
+      (inside : R ∈ (hostStorage r.values.sent).rows g k) : R.committed.Nodup := by
+    obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp inside
+    obtain ⟨m, mem, rfl, rfl⟩ := all k i (List.getElem?_eq_some_iff.mp at').1
+    have state := sync.arena m mem
+    obtain ⟨N, there, eq⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ state)
+    obtain rfl : N = R := Option.some.inj (there.symm.trans at')
+    have nodup := sync.valid.2.2.2.2.1.copies _ mem
+    rw [← eq] at nodup
+    exact (List.nodup_append.mp nodup).2.1
   unfold SwitchArm.serving
+  rw [count_ports q (copies .host), count_ports q (copies .switch)]
   rw [countP_nodes _ ids (low .host) (all .host) (one .host), countP_nodes _ ids (low .switch) (all .switch) (one .switch)]
-  have both : ∀ k, (r.image.nodes.filter (·.kind = k)).countP (fun m => (((hostStorage r.values.sent).rows g k)[m.stateSlot]?).any fun R => decide (R.busy = some q)) =
+  have both : ∀ k, (r.image.nodes.filter (·.kind = k)).countP (fun m => (((hostStorage r.values.sent).rows g k)[m.stateSlot]?).any fun R => decide (q ∈ R.committed)) =
       (r.image.nodes.filter (·.kind = k)).countP fun m => decide (q ∈ (s.localState m).committedService) := fun k =>
     List.countP_congr fun m mem => by
       obtain ⟨mem, kind⟩ := List.mem_filter.mp mem

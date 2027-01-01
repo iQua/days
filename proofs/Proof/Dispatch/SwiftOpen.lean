@@ -79,13 +79,19 @@ theorem switch_common {x : Rust} {n : RustTime.image.NodeDescriptor} {a : Raw} {
 /-- **The transmitter of a host**, which stamps a Swift packet. -/
 theorem SwiftOpen.ready {m : Machine r} {t : Tables r.d r.image} (o : SwiftOpen m t) (s : MachineState Rows) :
     Guarded m (wakeChoice r.port) (swiftBodies r) .HostTxReady := by
-  refine ⟨Wakes.protocol m.ids m.oracle, Wakes.lawful (port := writing stamped r.port) stamped_writes s, fun run => ?_⟩
+  have picks : wakeChoice (writing stamped r.port) = wakeChoice r.port := by
+    unfold wakeChoice
+    congr 1
+    funext n a input
+    simp only [Port.choice]
+    cases input.privateState.layout <;> rfl
+  refine ⟨Wakes.protocol m.ids m.oracle, picks ▸ Wakes.lawful (port := writing stamped r.port) stamped_writes s, fun run => ?_⟩
   have first : Lone r.image r.course r.values.sent r.During :=
     { first := fun declared host next => by
         rw [o.mapped.course] at next ⊢; exact o.relayed.first o.steers declared host next
       filled := fun there => o.accepted.filled (run.still there) }
   intro x₁ x₂ s₁ n₁ h₁ a₁ old₁ children₁ slot₁
-  exact wake_handles (HPCC := r.HPCC) m.owned m.ids m.oracle m.distinct stamped_writes
+  exact wake_handles (HPCC := r.HPCC) m.owned m.ids m.oracle m.distinct stamped_writes (by rw [o.hpcc]; exact nofun)
     first (by rw [o.hpcc]; exact swift_ready_routes o.enters) (o.wired m) o.listed o.accepted.count o.accepted.small
     o.accepted.steady o.accepted.one o.packetArrival.sprayer o.packetArrival.sized (fun there => o.accepted.filled (run.still there)) o.falcon.frames run
     m.buffer rfl rfl

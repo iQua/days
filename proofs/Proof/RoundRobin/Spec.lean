@@ -15,8 +15,8 @@ import Proof.Pfc.SwitchRole
   weight in consecutive packets. Unused opportunities expire on departure
   from that queue.
 * IEEE 802.1Qbb-2011 §8.6.8 and `Proof/Pfc/SwitchRole.lean` give the
-  transmission gate. See `docs/content/docs/components/schedulers.mdx`,
-  “Service sequence” and “Disciplines”, and `configuration/switches.mdx`
+  transmission gate. See `docs/content/docs/network/queues.mdx`,
+  “A packet arrives” and “The link becomes free”,
   for the Days conventions. LeanGuard's `Semantics.Drr.schedule` gives the
   first arrival of the pointer at which a class can pay, by ceiling division
   of each shortfall. `Semantics.Wrr.schedule` enumerates at most two cycles

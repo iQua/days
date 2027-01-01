@@ -221,15 +221,44 @@ theorem rest_emptied {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packe
   obtain ⟨ps, sp, rfl, inv', step, keeps⟩ := retired_paths (by exact inv) run
   exact ⟨control, states, queues, ps, sp, rfl, wrote, one, same', others, inv', step, keeps.around rfl rfl rfl rfl rfl, lengths⟩
 
-/-- **What `drop_arrival` does**: the packet ends, and the records of the other packets stay. The statement says nothing about its own record. -/
-theorem drop_emptied {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packet : image.PacketDescriptor}
+theorem drop_tail {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packet : image.PacketDescriptor}
     {s : image.SwitchState} {q : image.SwitchQueueState}
     (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (read : x.switch_states.val[slot.val]? = some s) (lone : s.queues.val = [q]) (first : zero.val = 0)
+    (read : x.switch_states.val[slot.val]? = some s) (head : s.queues.val[0]? = some q)
+    (single : HPCC = true → s.queues.val.length = 1 ∧ zero.val = 0)
+    (run : dropRest HPCC SPRAY x slot zero packet = ok (.Ok (), y)) :
+    ∃ control states queues ps sp, y = { x with switch_states := states, packets := ps, spray := sp } ∧
+      states.val = x.switch_states.val.set slot.val { s with queues := queues } ∧
+      queues.val = s.queues.val.set 0 { q with pfc := control } ∧ unrecorded control = unrecorded q.pfc ∧
+      (∀ p, p ≠ packet.id.val → sides control p = sides q.pfc p) ∧
+      StoreProof.StoreInv StoreProof.payloadOf ps ∧
+      StoreSpec.drop (packets x) packet.id.val false = .ok (packets y) ∧ KeepsPaths x y ∧
+      (∀ p, packets y p ≠ none → saved y.packets p = saved x.packets p) := by
+  cases HPCC with
+  | true =>
+    obtain ⟨one, first⟩ := single rfl
+    have lone := (SwitchArm.lone one head).2
+    obtain ⟨c, states, queues, ps, sp, frame, wrote, saved', h⟩ := rest_emptied inv read lone first run
+    exact ⟨c, states, queues, ps, sp, frame, wrote, by rw [saved', lone]; rfl, h⟩
+  | false =>
+    have mark : scalar.TransitionState.mark_terminal_mode SPRAY x packet.id = ok (.Ok (), y) := run
+    have lengths := retired_lengths inv mark
+    obtain ⟨ps, sp, rfl, inv', step, keeps⟩ := retired_paths inv mark
+    obtain ⟨fits, here⟩ := List.getElem?_eq_some_iff.mp read
+    obtain ⟨len, eq⟩ := List.getElem?_eq_some_iff.mp head
+    exact ⟨q.pfc, x.switch_states, s.queues, ps, sp, rfl, by rw [← here]; exact (List.set_getElem_self fits).symm,
+      by rw [← eq]; exact (List.set_getElem_self len).symm, rfl, fun _ _ => rfl, inv', step, keeps, lengths⟩
+
+/-- **What `drop_arrival` does**: the packet ends, and the records of the other packets stay. The statement says nothing about its own record. -/
+theorem drop_head {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packet : image.PacketDescriptor}
+    {s : image.SwitchState} {q : image.SwitchQueueState}
+    (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (read : x.switch_states.val[slot.val]? = some s) (head : s.queues.val[0]? = some q)
+    (single : HPCC = true → s.queues.val.length = 1 ∧ zero.val = 0)
     (run : scalar.switch.TransitionState.drop_arrival HPCC SPRAY x slot zero packet = ok (.Ok (), y)) :
     ∃ control states queues ps sp, y = { x with switch_states := states, packets := ps, spray := sp } ∧
       states.val = x.switch_states.val.set slot.val { s with queues := queues } ∧
-      queues.val = [{ q with pfc := control }] ∧ unrecorded control = unrecorded q.pfc ∧
+      queues.val = s.queues.val.set 0 { q with pfc := control } ∧ unrecorded control = unrecorded q.pfc ∧
       (∀ p, p ≠ packet.id.val → sides control p = sides q.pfc p) ∧
       StoreProof.StoreInv StoreProof.payloadOf ps ∧
       StoreSpec.drop (packets x) packet.id.val false = .ok (packets y) ∧ KeepsPaths x y ∧
@@ -237,7 +266,7 @@ theorem drop_emptied {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packe
   unfold scalar.switch.TransitionState.drop_arrival at run
   obtain ⟨acks, _, run⟩ := bound run
   cases acks with
-  | false => exact rest_emptied inv read lone first run
+  | false => exact drop_tail inv read head single run
   | true =>
   simp only [ite_true] at run
   obtain ⟨⟨s0, putState⟩, readS, run⟩ := bound run
@@ -245,7 +274,7 @@ theorem drop_emptied {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packe
   obtain ⟨atS, writeS⟩ := taken readS
   obtain ⟨atQ, writeQ⟩ := taken readQ
   obtain rfl : s = s0 := Option.some.inj (read.symm.trans atS)
-  obtain rfl : q = q0 := by rw [lone] at atQ; simpa using atQ
+  obtain rfl : q = q0 := Option.some.inj (head.symm.trans atQ)
   have inside := (List.getElem?_eq_some_iff.mp read).1
   -- The rest runs on a port whose control is `control`.
   have next : ∀ control, unrecorded control = unrecorded q.pfc → (∀ p, p ≠ packet.id.val → sides control p = sides q.pfc p) →
@@ -253,18 +282,22 @@ theorem drop_emptied {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packe
         ok (.Ok (), y) →
       ∃ control states queues ps sp, y = { x with switch_states := states, packets := ps, spray := sp } ∧
         states.val = x.switch_states.val.set slot.val { s with queues := queues } ∧
-        queues.val = [{ q with pfc := control }] ∧ unrecorded control = unrecorded q.pfc ∧
+        queues.val = s.queues.val.set 0 { q with pfc := control } ∧ unrecorded control = unrecorded q.pfc ∧
         (∀ p, p ≠ packet.id.val → sides control p = sides q.pfc p) ∧
         StoreProof.StoreInv StoreProof.payloadOf ps ∧
         StoreSpec.drop (packets x) packet.id.val false = .ok (packets y) ∧ KeepsPaths x y ∧
       (∀ p, packets y p ≠ none → saved y.packets p = saved x.packets p) := by
     intro control shape others run
     have wrote := writeS { s with queues := putQueue { q with pfc := control } }
-    have lone' : (putQueue { q with pfc := control }).val = [{ q with pfc := control }] := by rw [writeQ, lone]; rfl
+    have updated : (putQueue { q with pfc := control }).val = s.queues.val.set 0 { q with pfc := control } := writeQ _
+    have front : (putQueue { q with pfc := control }).val[0]? = some { q with pfc := control } := by
+      rw [updated, List.getElem?_set_self (List.getElem?_eq_some_iff.mp head).1]
     obtain ⟨control', states, queues, ps, sp, rfl, wrote', one, shape', others', inv', step, keeps, lengths⟩ :=
-      rest_emptied (x := { x with switch_states := putState { s with queues := putQueue { q with pfc := control } } }) (by exact inv)
-        (by change (putState _).val[_]? = _; rw [wrote]; exact List.getElem?_set_self inside) lone' first run
-    exact ⟨control', states, queues, ps, sp, rfl, by rw [wrote']; change (putState _).val.set _ _ = _; rw [wrote, List.set_set], one,
+      drop_tail (x := { x with switch_states := putState { s with queues := putQueue { q with pfc := control } } }) (by exact inv)
+        (by change (putState _).val[_]? = _; rw [wrote]; exact List.getElem?_set_self inside) front
+        (fun hp => ⟨by rw [updated, List.length_set]; exact (single hp).1, (single hp).2⟩) run
+    exact ⟨control', states, queues, ps, sp, rfl, by rw [wrote']; change (putState _).val.set _ _ = _; rw [wrote, List.set_set],
+      by rw [one]; change (putQueue _).val.set _ _ = _; rw [updated, List.set_set],
       shape'.trans shape, fun p ne => (others' p ne).trans (others p ne), inv', step, keeps.around rfl rfl rfl rfl rfl, lengths⟩
   obtain ⟨c, ctl⟩ : ∃ c, q.pfc = c := ⟨_, rfl⟩
   dsimp only [uncurry] at run
@@ -285,6 +318,23 @@ theorem drop_emptied {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packe
       rw [ctl]
       exact SideRecords.ext rfl (change.other p ne) (change.other p ne)
     | _ => exact next q.pfc rfl (fun _ _ => rfl) run
+
+/-- **What `drop_arrival` does**: the packet ends, and the records of the other packets stay. The statement says nothing about its own record. -/
+theorem drop_emptied {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packet : image.PacketDescriptor}
+    {s : image.SwitchState} {q : image.SwitchQueueState}
+    (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (read : x.switch_states.val[slot.val]? = some s) (lone : s.queues.val = [q]) (first : zero.val = 0)
+    (run : scalar.switch.TransitionState.drop_arrival HPCC SPRAY x slot zero packet = ok (.Ok (), y)) :
+    ∃ control states queues ps sp, y = { x with switch_states := states, packets := ps, spray := sp } ∧
+      states.val = x.switch_states.val.set slot.val { s with queues := queues } ∧
+      queues.val = [{ q with pfc := control }] ∧ unrecorded control = unrecorded q.pfc ∧
+      (∀ p, p ≠ packet.id.val → sides control p = sides q.pfc p) ∧
+      StoreProof.StoreInv StoreProof.payloadOf ps ∧
+      StoreSpec.drop (packets x) packet.id.val false = .ok (packets y) ∧ KeepsPaths x y ∧
+      (∀ p, packets y p ≠ none → saved y.packets p = saved x.packets p) := by
+  obtain ⟨c, states, queues, ps, sp, frame, wrote, saved', rest⟩ :=
+    drop_head inv read (q := q) (by rw [lone]; rfl) (fun _ => ⟨by rw [lone]; rfl, first⟩) run
+  exact ⟨c, states, queues, ps, sp, frame, wrote, by rw [saved', lone]; rfl, rest⟩
 
 /-- The paths after a drop, seen from the state before the call. `z` is the state when the
     packet is dropped. -/
@@ -324,17 +374,18 @@ variable {sentBits : SentBits} {bytes bytes' : Slice (alloc.vec.Vec U64)} {order
 theorem row_after (lone : s.queues.val = [q]) (lone' : t.queues.val = [{ q' with pfc := control }])
     (same : unrecorded control = unrecorded q'.pfc) (busy : q'.in_service = q.in_service)
     (physical : t.physical_switch = s.physical_switch) (departed : t.departed_packets = s.departed_packets) :
-    row sentBits bytes' orders' net slot t = { row sentBits bytes orders net slot s with
-      queue := (waitingPackets q').map (·.val), wake := q'.tx_ready_pending, cursor := t.next_origin_seq.val
-      rest := { (row sentBits bytes orders net slot s).rest with
+    row sentBits bytes' orders' net slot t = Row.one ((waitingPackets q').map (·.val))
+      (row sentBits bytes orders net slot s).busy (row sentBits bytes orders net slot s).sent
+      q'.tx_ready_pending (row sentBits bytes orders net slot s).departed t.next_origin_seq.val
+      { (row sentBits bytes orders net slot s).rest with
         queues := [erase q'], arrived := t.arrived_packets, dropped := t.dropped_packets, bytes := bytes'.val[slot]?
         order := orderAt orders' slot
         records := shown ((waitingPackets q').map (·.val)) (recordsOf control)
-        options := visible ((waitingPackets q').map (·.val)) (optionsOf control) } } := by
+        options := visible ((waitingPackets q').map (·.val)) (optionsOf control) } := by
   have fifo : high control = high q'.pfc := by
     rw [← high_erase { q' with pfc := control }, ← high_erase q']
     exact congrArg high same
-  simp [row, lone, lone', busy, physical, departed, erase, same, waitingPackets, fifo]
+  simp [row, lone, lone', Row.one, portRow, Row.busy, Row.sent, busy, physical, departed, erase, same, waitingPackets, fifo]
 
 /-- The records after packet `p` joined. -/
 theorem records_join {x : Rust} {id p i : Nat} {r : SideRecords} (read : x.switch_states.val[slot]? = some s)

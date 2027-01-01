@@ -332,9 +332,9 @@ theorem launched_int {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {p
     {port : scalar.switch.SwitchPort} {packet : image.PacketDescriptor}
     {target : core.result.Result event.NodeId scalar.ExecutionError}
     {bag : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)} {suffix : scalar.pfc.egress.Suffix}
-    {s : image.SwitchState} {q : image.SwitchQueueState}
-    (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
-    (zero : port.queue_slot.val = 0)
+    {q : image.SwitchQueueState}
+    (found : HPCC = true → ∃ s, x.switch_states.val[port.state_slot.val]? = some s ∧
+      s.queues.val[port.queue_slot.val]? = some q)
     (run : scalar.switch.TransitionState.launch HPCC x node parent port packet target none =
       ok (.Ok suffix, y, bag)) :
     (∃ link arrival departure, linkOf x.image port.egress_link = some link ∧ link.source = node.id ∧
@@ -386,8 +386,9 @@ theorem launched_int {HPCC : Bool} {x y : Rust} {node : image.NodeDescriptor} {p
     simp only [ite_true] at run
     obtain ⟨s0, readS, run⟩ := bound run
     obtain ⟨q0, readQ, run⟩ := bound run
+    obtain ⟨s, read, hit⟩ := found rfl
     obtain rfl : s = s0 := Option.some.inj (read.symm.trans (looked readS))
-    obtain rfl : q = q0 := by have := looked readQ; rw [lone, zero] at this; simpa using this
+    obtain rfl : q = q0 := Option.some.inj (hit.symm.trans (looked readQ))
     rw [int_read, bind_ok] at run
     cases is : intOf q.pfc with
     | none =>
@@ -492,7 +493,7 @@ structure Departed (sentBits : SentBits) (x y : Rust) (slot : Nat) (s : image.Sw
     (target : event.NodeId) (p : Nat) (left : Option (hpcc.SwitchIntState × Option Hops)) : Prop where
   fields : ∃ hs ss, y = { x with hosts := hs, switch_states := ss } ∧ HostArm.tabled hs = HostArm.tabled x.hosts
   hosts : HostArm.hosts sentBits y = HostArm.hosts sentBits x
-  single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
+  single : Routing.Inventory y.image y.switch_states.val
   port : (y.switch_states.val.mapIdx (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image)) =
     (x.switch_states.val.mapIdx (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image)).set slot
       { row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s with
@@ -512,7 +513,8 @@ theorem held_at (x : Rust) {m n : NodeDescriptor} (kind : m.kind = n.kind) (slot
 theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar.switch.SwitchPort}
     {target : event.NodeId} {packet : image.PacketDescriptor} {now : U64}
     {bag : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)} {s : image.SwitchState} {q : image.SwitchQueueState}
-    (whole : x.local_node = none) (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
+    (whole : x.local_node = none) (single : Routing.Inventory x.image x.switch_states.val)
+    (ordinary : HPCC = true → Routing.adaptive x.image = false)
     (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
     (zero : port.queue_slot.val = 0) (gone : packet.id.val ∉ (waitingPackets q).map (·.val))
     (absent : ∀ n ∈ x.image.nodes.val, n.id = target → HostArm.Absent sentBits x (descriptor n) packet.id.val)
@@ -560,7 +562,7 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
           counted (some { bared int with tx_bytes := int'.tx_bytes }) (erase q) := by
         simp only [erase, counted, unrecorded_withInt, bared, stamps]
       simp only [row, one, lone, List.head?_cons, Option.map_some, Option.getD_some, Option.bind_some, Option.any_some,
-        List.map_cons, List.map_nil, shape, waiting_withInt, optionsOf_withInt, records]
+        List.map_cons, List.map_nil, shape, waiting_withInt, optionsOf_withInt, records, portRow, List.tail_cons, List.mapIdx_nil, replies]
     have rowsZ : zs.val.mapIdx (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image) =
         (x.switch_states.val.mapIdx (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image)).set port.state_slot.val
           (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val { s with queues := qs }) := by
@@ -572,12 +574,10 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
       · subst here
         by_cases fits : port.state_slot.val < x.switch_states.val.length <;> simp [fits]
       · simp only [here, ite_false]
-    have singleZ : ∀ s ∈ zs.val, s.queues.val.length = 1 := by
-      intro t mem
-      rw [wrote] at mem
-      rcases List.mem_or_eq_of_mem_set mem with old | rfl
-      · exact single t old
-      · change qs.val.length = 1; rw [one]; rfl
+    have singleZ : Routing.Inventory x.image zs.val := by
+      rw [wrote]
+      apply single.replace read
+      simp [Routing.links, one, lone]
     have heldZ : ∀ m r, HostArm.held { x with switch_states := zs } m r = HostArm.held x m r ∨
         r = packet.id.val ∧ HostArm.At m .switch port.state_slot.val := by
       intro m r
@@ -643,7 +643,7 @@ theorem departed {HPCC : Bool} {x y : Rust} {node : event.NodeId} {port : scalar
               exact clear (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s) rows0
             · cases found
           · exact clear R found
-      obtain ⟨n, mem, aim, D⟩ := HostArm.delivered (sentBits := sentBits) (x := { x with switch_states := zs }) whole singleZ absentZ deliver
+      obtain ⟨n, mem, aim, D⟩ := HostArm.delivered (sentBits := sentBits) (x := { x with switch_states := zs }) whole singleZ (ordinary rfl) absentZ deliver
       obtain ⟨hs, ss, rfl, form⟩ := D.fields
       refine ⟨⟨⟨_, _, rfl, form⟩, D.rows, D.single, ?_, fun m p => ?_, fun int hops is => ?_⟩, fun m p bit => ?_⟩
       · exact D.switches.trans (rowsZ.trans (congrArg _ rowZ))

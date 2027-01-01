@@ -101,12 +101,12 @@ theorem picks {e : scalar.SprayPacketEntry} (run : scalar.TransitionState.instal
   cases has : l.spray with
   | none =>
     simp only [has] at run; cases same run
-    exact ⟨l.spray, rfl, rfl, fun _ => rfl, fun inv => ⟨inv, fun _ => id, fun q => by simp [has]⟩⟩
+    exact ⟨l.spray, rfl, rfl, rfl, fun _ => rfl, fun inv => ⟨inv, fun _ => id, fun q => by simp [has]⟩⟩
   | some rt =>
     simp only [has] at run
     obtain ⟨⟨o, ps⟩, insert, run⟩ := bound run
     cases same run
-    refine ⟨_, rfl, by simp [has], fun f => by simp only [flowed, has]; rfl, fun inv => ?_⟩
+    refine ⟨_, rfl, by simp [has], by rw [has]; rfl, fun f => by simp only [flowed, has]; rfl, fun inv => ?_⟩
     obtain ⟨t, step, inv', view, _⟩ := store_insert choiceInst choiceCopy choiceOf choice_reads rt.packets (inv rt has) e
       (store_insert_room choiceInst choiceCopy choiceOf choice_reads rt.packets (inv rt has) e insert)
     obtain ⟨-, rfl⟩ := Prod.mk.inj (same (insert.symm.trans step))

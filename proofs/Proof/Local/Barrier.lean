@@ -21,14 +21,15 @@ theorem no_choice {net : image.SimulationImage} (plain : net.spray = none) (d : 
 /-- The two sides install the same record in the same place. -/
 theorem lands_agree {packet : Packet} {rec : hpcc.HpccPacketInt} (T : Twin n A o g l) (plain : g.image.spray = none) :
     Agree (Step fun _ _ x y => Twin n A o x y) (scalar.TransitionState.install_hpcc_int_at g n packet rec) (scalar.TransitionState.install_hpcc_int_at l n packet rec) := by
-  have free (d : Packet) : sprays o.1.image d = false := no_choice (T.still.1 ▸ plain) d
-  have ready : Ready n A o := fun _ _ _ _ h => by rw [free] at h; cases h
-  have asked : Asked n A o g.spray l.spray packet := fun _ _ h => by rw [free] at h; cases h
+  have link : Agree Eq (g.packet_egress_link packet n.id) (l.packet_egress_link packet n.id) := by
+    have path := settled_path_agree (a := packet) (b := packet) T ⟨rfl, rfl, rfl⟩
+      (fun needs => by rw [no_choice (show l.image.spray = none by rw [T.net, plain])] at needs; cases needs)
+    unfold scalar.TransitionState.packet_egress_link
+    walk
   unfold scalar.TransitionState.install_hpcc_int_at
   cases kind : n.kind
   · walk <;> exact .inl ((purse_queue ‹_› _).1 ▸ ‹_›)
-  · have read : Read n A o packet.id.val := .inl kind
-    walk <;> exact .put rfl (by assumption) (int_queue (by assumption) _)
+  · walk <;> exact .put rfl (by assumption) (int_queue (by assumption) _)
 
 /-- An LP keeps its part if only the records of other LPs change. -/
 theorem Part.aside (P : Part n k l) (X : Ahead W g k) (Y : Ahead W' g k') (host : n.kind = .Host → W'.host (home n).val = W.host (home n).val)

@@ -143,6 +143,18 @@ theorem last_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last')
       have id : d.id.val = q := by simpa using List.find?_some found
       exact id ▸ SetupProof.spare_pinned a made mem ((stays d mem).mp (id ▸ left))
     lengths := ended_lengths ended
+    current := fun n mem q old => by
+      obtain ⟨b, pending, _, _, _, within, _⟩ := W.earlier n mem q old
+      rw [net] at within
+      apply ended.quiet b pending
+      refine ⟨within, ?_⟩
+      change (match d.cut with
+        | none => True
+        | some t => belowBound (fun _ => t) b)
+      cases cut : d.cut with
+      | none => trivial
+      | some t =>
+        exact (EventKey.lt_timeBoundary_iff ..).mpr (Nat.lt_of_le_of_lt within (full t (by rw [cut]; rfl)))
     lack := fun q gone => no_choice E P₀ P (fun n mem => ⟨_, W.part n mem⟩) gone
     sources := fun e mem some' => by
       obtain ⟨h, mh, g, mg, flow⟩ := still.sent.sender e mem some'

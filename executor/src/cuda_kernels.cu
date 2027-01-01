@@ -37,6 +37,9 @@
 #ifndef DAYS_PLB
 #define DAYS_PLB 0
 #endif
+#ifndef DAYS_ADAPTIVE
+#define DAYS_ADAPTIVE 0
+#endif
 #ifndef DAYS_NSCC
 #define DAYS_NSCC 0
 #endif
@@ -431,6 +434,11 @@ constexpr uint SP_LINK_B_OFF = 13;
 constexpr uint SP_LINK_C_OFF = 14;
 constexpr uint SP_LINK_D_OFF = 15;
 constexpr uint SP_FLOW_TABLE_OFF = 16;
+#if DAYS_ADAPTIVE
+constexpr uint SP_SWITCHES_OFF = 17;
+constexpr uint SP_PORT_ROWS_OFF = 18;
+constexpr uint SP_QUEUE_ROWS = 19;
+#endif
 constexpr uint SPRAY_FLOW_WORDS = 8;
 constexpr uint SF_KEY = 0;
 constexpr uint SF_ORDINAL = 1;
@@ -1639,7 +1647,12 @@ __device__ __forceinline__ bool classified_push(
             stream_records
         );
     }
+#if DAYS_ADAPTIVE
+    // Several ports end out of the order of their starts, so a ring cannot hold their events.
+    if ((kind == TX_READY || kind == TX_COMPLETE) && record[E_TARGET] == node) {
+#else
     if (kind == TX_READY || kind == TX_COMPLETE) {
+#endif
         return stream_push(
             node,
             params[P_SERVICE_STREAM_BASE] + node,
@@ -2614,7 +2627,11 @@ __device__ __forceinline__ bool emit_child(
         child[E_SEQUENCE] = node_state[base + N_HOST_END_SEQUENCE];
     }
 #endif
+#if DAYS_ADAPTIVE
+    if (target == node || target >= params[P_NODE_COUNT]) {
+#else
     if (target == node) {
+#endif
         return classified_push(
             node,
             child,
@@ -2788,6 +2805,21 @@ __device__ __forceinline__ ulong cubic_window_scaled(
 #else
 #define ROCE_ECHO(word) (word >> 32)
 #define SERVICE_RING(owner) owner
+#endif
+#if DAYS_ADAPTIVE
+// The ports of the switches have rows after those of the processes. A service event of a switch
+// names its row in E_TARGET, so `port` is known in every handler. A reply starts at rank 0.
+#define QUEUE_ROW(owner) port
+#define HIGH_ROWS tcp_state[params[P_SPRAY_OFFSET] + SP_QUEUE_ROWS]
+#define SPRAY_ECHO PK_SPRAY_VALID
+#define PROCESS_BASE (node * NODE_WORDS)
+#else
+#define QUEUE_ROW(owner) owner
+#define HIGH_ROWS params[P_NODE_COUNT]
+#if DAYS_SPRAY
+#define SPRAY_ECHO (PK_SPRAY_VALID | PK_SPRAY_MASK)
+#endif
+#define PROCESS_BASE node_base
 #endif
 #if DAYS_NSCC
 #define NSCC_FN __device__ __forceinline__
@@ -3755,6 +3787,9 @@ __device__ __noinline__ ulong spray_commit_kind(
     if (row[SF_ROUTED] == 0ull) {
         return kind_word;
     }
+#if DAYS_ADAPTIVE
+    return pk_with_spray(kind_word, 0u);
+#else
     ulong j = row[SF_ORDINAL];
     ulong next_j;
     if (!checked_add(j, 1ull, next_j)) {
@@ -3842,6 +3877,7 @@ __device__ __noinline__ ulong spray_commit_kind(
     }
     row[SF_ORDINAL] = next_j;
     return pk_with_spray(kind_word, choice);
+#endif
 }
 
 __device__ __noinline__ ulong spray_query_hop(
@@ -3876,7 +3912,12 @@ __device__ __noinline__ ulong spray_query_hop(
         return SPRAY_INVALID;
     }
     uint choice = pk_spray_val(kind_word);
+#if DAYS_ADAPTIVE
+    // The choices of the switches are the rank of the path.
+    ulong mode = 0ull;
+#else
     ulong mode = tcp_state[base + SP_MODE];
+#endif
     uint rank = 0u;
 #if DAYS_PLB
     // A label uses the directional key and the switches in travel order, below.
@@ -4014,7 +4055,13 @@ __device__ __noinline__ ulong spray_query_hop(
 #define FALCON_CLZ __clzll
 #endif
 #include "kernels/falcon.inc"
+#define ADAPTIVE_FN __device__ __forceinline__
+#define ADAPTIVE_DEVICE
+#define ADAPTIVE_LOCAL
 #include "kernels/adaptive.inc"
+#if DAYS_ADAPTIVE
+#include "kernels/adaptive_arrive.inc"
+#endif
 // The mechanisms kernel also routes RoCE data (kind 7) on the forward path.
 __device__ __forceinline__ bool flow_route_mechanisms(
     const ulong *packet,
@@ -6963,7 +7010,7 @@ __device__ __forceinline__ bool roce_data_arrival(
     roce_receiver_packet(
         packet, now, feedback_payload, flow, reply_size, reply_kind, reply_m0, reply_m1, reply_m2);
 #if DAYS_SPRAY
-    packet[PK_KIND] |= event[PK_KIND] & (PK_SPRAY_VALID | PK_SPRAY_MASK);
+    packet[PK_KIND] |= event[PK_KIND] & SPRAY_ECHO;
 #endif
     if (!source_queue_insert<true>(node, packet, error, queue_meta, queue_records) ||
         !record_sourced(node, packet, error, params, summary, observation_meta, observed)) {
@@ -7661,7 +7708,7 @@ __device__ __noinline__ bool swift_data_arrival(
         packet[PK_SIZE] = record[SW_ACK_SIZE];
         packet[PK_KIND] = fb_kind;
 #if DAYS_PLB
-        packet[PK_KIND] |= event[PK_KIND] & (PK_SPRAY_VALID | PK_SPRAY_MASK);
+        packet[PK_KIND] |= event[PK_KIND] & SPRAY_ECHO;
 #endif
         packet[PK_META_0] = record[SW_EXPECTED];
         packet[PK_META_1] = t1;
@@ -9219,21 +9266,25 @@ __device__ __forceinline__ bool event_transition(
     }
 
     if (kind == TX_READY) {
+#if DAYS_ADAPTIVE
+        ulong port = event[E_TARGET];
+        ulong node_base = port * NODE_WORDS;
+#endif
         node_state[node_base + N_READY_PENDING] = 0;
         if (node_state[node_base + N_SERVICE_VALID] != 0) {
             set_semantic_error(error, 9, node);
             return false;
         }
         ulong selected[EVENT_WORDS];
-        ulong scheduler_base = node * SCHEDULER_NODE_WORDS;
+        ulong scheduler_base = QUEUE_ROW(node) * SCHEDULER_NODE_WORDS;
         ulong scheduler_kind = role == SWITCH
             ? scheduler_state[scheduler_base + S_KIND]
             : SCHED_FIFO;
 #if DAYS_TRIM
-        ulong ring = node;
+        ulong ring = QUEUE_ROW(node);
         if (role == SWITCH && params[P_SPRAY_OFFSET + 1] != 0 &&
-            queue_meta[(node + params[P_NODE_COUNT]) * QUEUE_META_WORDS + 3] != 0) {
-            ring += params[P_NODE_COUNT];
+            queue_meta[(QUEUE_ROW(node) + HIGH_ROWS) * QUEUE_META_WORDS + 3] != 0) {
+            ring += HIGH_ROWS;
             scheduler_kind = SCHED_FIFO;
         }
 #endif
@@ -9335,7 +9386,7 @@ __device__ __forceinline__ bool event_transition(
 #endif
         if (scheduler_kind == SCHED_DRR) {
             selected_position_valid = drr_select_position<MECHANISMS>(
-                node,
+                QUEUE_ROW(node),
                 error,
                 queue_meta,
                 queue_records,
@@ -9346,7 +9397,7 @@ __device__ __forceinline__ bool event_transition(
             );
         } else if (scheduler_kind == SCHED_WRR) {
             selected_position_valid = wrr_select_position<MECHANISMS>(
-                node,
+                QUEUE_ROW(node),
                 error,
                 queue_meta,
                 queue_records,
@@ -9362,8 +9413,8 @@ __device__ __forceinline__ bool event_transition(
         bool positional = scheduler_kind == SCHED_DRR || scheduler_kind == SCHED_WRR ||
             (MECHANISMS && paused_mask != 0);
         bool removed = positional
-            ? queue_remove_at(node, selected_position, queue_meta, queue_records, selected)
-            : queue_pop(SERVICE_RING(node), queue_meta, queue_records, selected);
+            ? queue_remove_at(QUEUE_ROW(node), selected_position, queue_meta, queue_records, selected)
+            : queue_pop(SERVICE_RING(QUEUE_ROW(node)), queue_meta, queue_records, selected);
         if (!removed) {
             if (positional) {
                 set_semantic_error(error, 35, node);
@@ -9386,7 +9437,7 @@ __device__ __forceinline__ bool event_transition(
         }
 #endif
         if (role == SWITCH) {
-            ulong queue_base = SERVICE_RING(node) * QUEUE_META_WORDS;
+            ulong queue_base = SERVICE_RING(QUEUE_ROW(node)) * QUEUE_META_WORDS;
             ulong queued_bytes = queue_meta[queue_base + 4];
             if (queued_bytes < selected[PK_SIZE]) {
                 set_semantic_error(error, 60, node);
@@ -9406,7 +9457,7 @@ __device__ __forceinline__ bool event_transition(
                 current * SCHEDULER_CLASS_WORDS + SC_ACTIVE;
             ulong ignored_position, ignored_size;
             if (scheduler_state[credit] != 0 && !scheduler_first_packet_for_class<MECHANISMS>(
-                node, classes, current, queue_meta, queue_records, params,
+                QUEUE_ROW(node), classes, current, queue_meta, queue_records, params,
                 scheduler_state, 0, ignored_position, ignored_size
             )) {
                 scheduler_state[credit] = 0;
@@ -9496,7 +9547,7 @@ __device__ __forceinline__ bool event_transition(
 #if !DAYS_PLAIN
         // Save the packet before any telemetry is stamped on the outgoing copy.
         node_state[node_base + N_SERVICE_VALID] = 1;
-        copy_thread_to_device(selected, in_service, node);
+        copy_thread_to_device(selected, in_service, QUEUE_ROW(node));
 #endif
         ulong egress = node_state[node_base + N_EGRESS];
         if (egress == NONE || egress >= params[P_LINK_COUNT]) {
@@ -9589,7 +9640,7 @@ __device__ __forceinline__ bool event_transition(
             // An end at or beyond a cut must retain both the packet and the real event.
             node_state[node_base + N_SERVICE_VALID] = 1;
             copy_thread_to_device(selected, in_service, node);
-            if (!emit_child(node, event, node, TX_COMPLETE, departure_time, selected,
+            if (!emit_child(node, event, QUEUE_ROW(node), TX_COMPLETE, departure_time, selected,
                     error, params, node_state, fel_meta, fel_records, remote_meta, remote_staging,
                     stream_state, stream_records, tcp_state)) {
                 return false;
@@ -9603,7 +9654,7 @@ __device__ __forceinline__ bool event_transition(
         // A waiting packet needs only a token. Dequeue in phase two, after tied arrivals.
         if (fold_end && queue_meta[node * QUEUE_META_WORDS + 3] != 0) {
             node_state[node_base + N_READY_PENDING] = 1;
-            return emit_child(node, event, node, TX_READY, departure_time, selected, error,
+            return emit_child(node, event, QUEUE_ROW(node), TX_READY, departure_time, selected, error,
                 params, node_state, fel_meta, fel_records, remote_meta, remote_staging,
                 stream_state, stream_records, tcp_state);
         }
@@ -9618,7 +9669,7 @@ __device__ __forceinline__ bool event_transition(
         if (!emit_child(
             node,
             event,
-            node,
+            QUEUE_ROW(node),
             TX_COMPLETE,
             departure_time,
             selected,
@@ -9655,20 +9706,24 @@ __device__ __forceinline__ bool event_transition(
     }
 
     if (kind == TX_COMPLETE) {
+#if DAYS_ADAPTIVE
+        ulong port = event[E_TARGET];
+        ulong node_base = port * NODE_WORDS;
+#endif
         if (
             node_state[node_base + N_SERVICE_VALID] == 0 ||
-            in_service[node * EVENT_WORDS + PK_ID] != event[PK_ID]
+            in_service[QUEUE_ROW(node) * EVENT_WORDS + PK_ID] != event[PK_ID]
         ) {
             set_semantic_error(error, 15, node);
             return false;
         }
         node_state[node_base + N_SERVICE_VALID] = 0;
         uint departure_counter = role == HOST ? N_COUNTER_1 : N_COUNTER_2;
-        if (node_state[node_base + departure_counter] == NONE) {
+        if (node_state[PROCESS_BASE + departure_counter] == NONE) {
             set_semantic_error(error, 16, node);
             return false;
         }
-        node_state[node_base + departure_counter] += 1;
+        node_state[PROCESS_BASE + departure_counter] += 1;
         if (!record_departure(
             node,
             event,
@@ -9684,13 +9739,13 @@ __device__ __forceinline__ bool event_transition(
         ulong card = MECHANISMS && role == HOST
             ? host_card(node, params, scheduler_state) : NONE;
 #if DAYS_TRIM
-        ulong ring = node;
+        ulong ring = QUEUE_ROW(node);
         if (role == SWITCH && params[P_SPRAY_OFFSET + 1] != 0 &&
-            queue_meta[(node + params[P_NODE_COUNT]) * QUEUE_META_WORDS + 3] != 0) {
-            ring += params[P_NODE_COUNT];
+            queue_meta[(QUEUE_ROW(node) + HIGH_ROWS) * QUEUE_META_WORDS + 3] != 0) {
+            ring += HIGH_ROWS;
         }
 #endif
-        bool more = queue_meta[SERVICE_RING(node) * QUEUE_META_WORDS + 3] != 0;
+        bool more = queue_meta[SERVICE_RING(QUEUE_ROW(node)) * QUEUE_META_WORDS + 3] != 0;
         if (MECHANISMS && card != NONE) {
             more = card_sends(
                 node, card, queue_meta, queue_records,
@@ -9730,7 +9785,7 @@ __device__ __forceinline__ bool event_transition(
                         return true;
                     }
                     pfc_copy_queue_record(node, position, queue_meta, queue_records, next);
-                } else if (!queue_front(SERVICE_RING(node), queue_meta, queue_records, next)) {
+                } else if (!queue_front(SERVICE_RING(QUEUE_ROW(node)), queue_meta, queue_records, next)) {
                     set_semantic_error(error, 17, node);
                     return false;
                 }
@@ -9740,7 +9795,7 @@ __device__ __forceinline__ bool event_transition(
             if (!build_child(
                 node,
                 event,
-                node,
+                QUEUE_ROW(node),
                 TX_READY,
                 event[E_TIME],
                 next,
@@ -9797,6 +9852,12 @@ __device__ __forceinline__ bool event_transition(
             return false;
         }
         node_state[node_base + N_COUNTER_0] += 1;
+#if DAYS_ADAPTIVE
+        if (!adaptive_arrive(node, event, params, node_state, queue_meta, in_service, tcp_state)) {
+            set_semantic_error(error, 19, node);
+            return false;
+        }
+#endif
         ulong egress;
 #if DAYS_SPRAY
         if (!(MECHANISMS
@@ -9810,12 +9871,16 @@ __device__ __forceinline__ bool event_transition(
             set_semantic_error(error, 19, node);
             return false;
         }
+#if DAYS_ADAPTIVE
+        ulong port = adaptive_port(egress, params, tcp_state);
+        node_base = port * NODE_WORDS;
+#endif
         if (egress != node_state[node_base + N_EGRESS]) {
             set_semantic_error(error, 20, node);
             return false;
         }
         ulong semantic_capacity = node_state[node_base + N_SEMANTIC_QUEUE_CAPACITY];
-        ulong scheduler_base = node * SCHEDULER_NODE_WORDS;
+        ulong scheduler_base = QUEUE_ROW(node) * SCHEDULER_NODE_WORDS;
         // PFC: the monitor of the packet's incoming link, when it controls the packet's priority.
         // Admission past its buffer capacity drops before any AQM decision.
         ulong pfc_row =
@@ -9842,7 +9907,7 @@ __device__ __forceinline__ bool event_transition(
                 scheduler_state[pfc_ingress + PI_CAPACITY + pfc_priority])) {
             admission = 2;
         } else if (!switch_admission_action<MECHANISMS>(
-            node,
+            QUEUE_ROW(node),
             event,
             semantic_capacity,
             error,
@@ -9853,7 +9918,7 @@ __device__ __forceinline__ bool event_transition(
             return false;
         }
 #if DAYS_TRIM
-        ulong ring = node;
+        ulong ring = QUEUE_ROW(node);
         if (MECHANISMS) {
 #include "kernels/trim_admit.inc"
         }
@@ -9879,11 +9944,11 @@ __device__ __forceinline__ bool event_transition(
                 return false;
             }
 #endif
-            if (node_state[node_base + N_COUNTER_1] == NONE) {
+            if (node_state[PROCESS_BASE + N_COUNTER_1] == NONE) {
                 set_semantic_error(error, 21, node);
                 return false;
             }
-            node_state[node_base + N_COUNTER_1] += 1;
+            node_state[PROCESS_BASE + N_COUNTER_1] += 1;
             return record_arrival(
                 node,
                 event,
@@ -9904,13 +9969,13 @@ __device__ __forceinline__ bool event_transition(
         bool inserted;
         if (
 #if DAYS_TRIM
-            ring != node ||
+            ring != QUEUE_ROW(node) ||
 #endif
             scheduler_kind == SCHED_FIFO) {
-            inserted = queue_push(SERVICE_RING(node), event, error, queue_meta, queue_records);
+            inserted = queue_push(SERVICE_RING(QUEUE_ROW(node)), event, error, queue_meta, queue_records);
         } else if (scheduler_kind == SCHED_SP) {
             inserted = sp_queue_insert(
-                node,
+                QUEUE_ROW(node),
                 event,
                 error,
                 queue_meta,
@@ -9918,7 +9983,7 @@ __device__ __forceinline__ bool event_transition(
                 scheduler_state
             );
         } else if (scheduler_kind == SCHED_DRR || scheduler_kind == SCHED_WRR) {
-            inserted = queue_push(node, event, error, queue_meta, queue_records);
+            inserted = queue_push(QUEUE_ROW(node), event, error, queue_meta, queue_records);
         } else {
             set_semantic_error(error, 32, node);
             return false;
@@ -9926,7 +9991,7 @@ __device__ __forceinline__ bool event_transition(
         if (!inserted) {
             return false;
         }
-        ulong queue_base = SERVICE_RING(node) * QUEUE_META_WORDS;
+        ulong queue_base = SERVICE_RING(QUEUE_ROW(node)) * QUEUE_META_WORDS;
         ulong queued_bytes = queue_meta[queue_base + 4];
         if (queued_bytes > NONE - event[PK_SIZE]) {
             set_semantic_error(error, 60, node);
@@ -10024,7 +10089,7 @@ __device__ __forceinline__ bool event_transition(
             return emit_child(
                 node,
                 event,
-                node,
+                QUEUE_ROW(node),
                 TX_READY,
 #if DAYS_PLAIN
                 max(event[E_TIME], node_state[node_base + N_SWITCH_FREE]),
@@ -10089,7 +10154,7 @@ __device__ __forceinline__ bool event_transition(
             ack[PK_KIND] |= event[PK_KIND] & PK_ECN_FLAG;
         }
 #if DAYS_SPRAY
-        ack[PK_KIND] |= event[PK_KIND] & (PK_SPRAY_VALID | PK_SPRAY_MASK);
+        ack[PK_KIND] |= event[PK_KIND] & SPRAY_ECHO;
 #endif
         ack[PK_META_0] = tcp_state[receiver + 3];
         ack[PK_META_1] = event[PK_SIZE];
@@ -10588,7 +10653,10 @@ __device__ __forceinline__ bool hydrate_tx_complete_event(
     if (event[E_KIND] != TX_COMPLETE) {
         return true;
     }
-    ulong service = node * EVENT_WORDS;
+#if DAYS_ADAPTIVE
+    ulong port = event[E_TARGET];
+#endif
+    ulong service = QUEUE_ROW(node) * EVENT_WORDS;
     if (in_service[service + PK_ID] != event[E_PAYLOAD]) {
         set_semantic_error(error, 15, node);
         return false;

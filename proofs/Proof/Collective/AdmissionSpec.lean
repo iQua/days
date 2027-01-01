@@ -19,13 +19,14 @@ declaration denotes, so that the stage specification of `Spec.lean` applies to i
   `f5efb5a93ea9be7db25a8843f9f7ff54044f6062`, pinned in `evidence/proof/coverage/C5/spec/vendor`).
   Each channel is a permutation of the ranks.
 * **Seeded all-to-all.** The table's own admission is the Seeded row's `SeededSpec.admission`.
-* **Days' semantics.** `docs/content/docs/configuration/collectives.mdx`: "`[[collective]]`
-  fields" (`flow_count`: at least 2 for `RingAllReduce`, exactly 2 for `SendRecv`, at least 1
-  otherwise; `sources`, `sinks`; `channels`; `chunk`; duration-terminated traffic is rejected),
-  "Endpoints" (ring-next order `sinks[i] == sources[(i + 1) % n]`; participants are distinct
-  configured hosts; omitted endpoints are every configured host in ascending host-ID order,
-  with `flow_count` equal to the host count; explicitly empty lists are refused) and "Stages and
-  messages" (`S ≥ n` except for a seeded all-to-all, and at least one byte per message).
+* **Days' semantics.** `docs/content/docs/workloads/collectives.mdx`, "Keys" (`flow_count`
+  and `sources`: participants are distinct hosts, and omitted endpoints are every host in
+  ascending order; `sinks` in ring-next order `sinks[i] == sources[(i + 1) % n]`), and
+  `docs/content/docs/workloads/algorithms.mdx`, "Ring" (`channels`, `chunk`). Further rules of
+  Days: `flow_count` is at least 2 for `RingAllReduce`, exactly 2 for `SendRecv` and at least 1
+  otherwise, and equals the host count when the endpoints are omitted; duration-terminated
+  traffic and explicitly empty lists are refused; `S ≥ n` except for a seeded all-to-all, and
+  every message has at least one byte.
 
 ## Differences from the standard
 

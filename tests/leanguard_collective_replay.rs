@@ -624,6 +624,8 @@ duration_ns = 500
 after = "local_ring"
 "#
     )
+    // A collective with `after` cannot have a delay of its own.
+    .replace("initial_delay = 0.000005", "initial_delay = 0.0")
     .replace(
         "sinks = [1, 0]",
         "name = \"local_ring\"\nsinks = [1, 0]\nafter = \"pre\"",
@@ -734,10 +736,14 @@ hosts = [0, 1, 2, 3, 4, 5, 6, 7]
 duration_ns = 500
 after = ["tcp_ring", "roce_a2a"]
 "#,
-        RAIL_BASE.replace("size = 4008003", "size = 16000").replace(
-            "sinks = [1, 2, 3, 4, 5, 6, 7, 0]",
-            "name = \"tcp_ring\"\nsinks = [1, 2, 3, 4, 5, 6, 7, 0]\nafter = \"fwd\""
-        )
+        // `tcp_ring` waits with `after`, so it cannot have a delay of its own.
+        RAIL_BASE
+            .replace("size = 4008003", "size = 16000")
+            .replace("initial_delay = 0.000005", "initial_delay = 0.0")
+            .replace(
+                "sinks = [1, 2, 3, 4, 5, 6, 7, 0]",
+                "name = \"tcp_ring\"\nsinks = [1, 2, 3, 4, 5, 6, 7, 0]\nafter = \"fwd\""
+            )
     );
     let dir = capture_toml(&rail_mixed, None);
     accept(dir.path());

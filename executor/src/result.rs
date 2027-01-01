@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::adaptive::AdaptiveState;
 use crate::cpu::end::{refer_port, refer_ports};
 use crate::scalar::{
     DiagnosticPlanes, PacketArrivalObservation, PacketDeparture, RunResult, RunSummary,
@@ -95,6 +96,7 @@ pub(crate) struct SprayParts {
     pub packets: Vec<SprayPacketChoice>,
     /// Full observation only: the choices of the packets that have left a process.
     pub departed: Vec<SprayPacketChoice>,
+    pub switches: Vec<AdaptiveState>,
 }
 
 pub(crate) fn run_result(mut parts: RunParts) -> RunResult {
@@ -119,6 +121,7 @@ pub(crate) fn run_result(mut parts: RunParts) -> RunResult {
                 flows: spray.flows,
                 packet_choices: values(kept),
                 observed_choices: values(observed),
+                switches: spray.switches,
             }))
         }
     };
@@ -249,14 +252,22 @@ fn keep_choices(
     }
 }
 
+/// Under adaptive routing the processes of a packet can know different values, since each switch
+/// refines the rank of its path. The largest is the last.
 fn keep_choice(
     choice: SprayPacketChoice,
     wanted: &BTreeSet<PayloadId>,
     kept: &mut BTreeMap<PayloadId, SprayPacketChoice>,
 ) {
-    if wanted.contains(&choice.payload) {
-        kept.insert(choice.payload, choice);
+    if !wanted.contains(&choice.payload) {
+        return;
     }
+    if let Some(known) = kept.get(&choice.payload) {
+        if known.value >= choice.value {
+            return;
+        }
+    }
+    kept.insert(choice.payload, choice);
 }
 
 #[cfg(test)]

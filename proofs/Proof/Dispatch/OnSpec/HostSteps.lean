@@ -551,7 +551,10 @@ theorem wakes_steps {write} (writes : HeaderWrites write) (now : OccursAt net sl
     · rw [sent] at mem
       refine (List.mem_append.mp mem).elim (emits_away ?_ c) (pair_away c)
       cases o.new.tick <;> cases o.new.deadline <;> simp [HostArm.asks]
-  · obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
+  · have one := serves_host call
+    obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := (Serves.one one).mp call
+    change p.layout = none at one
+    simp only [idleFrame, Private.spend, one] at pick
     split at pick
     · obtain ⟨_, rfl⟩ := pick; exact ⟨.quiet old rfl rfl rfl le_rfl, .none' fun c mem => by cases mem⟩
     · obtain ⟨s, d, arr, next, leaves, first, _, rfl⟩ := pick
@@ -605,7 +608,8 @@ theorem host_steps (now : OccursAt r.net slot input.privateState.rest) (one : On
     wakes_steps unwritten now one old (by rw [writing_none]; exact call)
   have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       CallSteps r.net a input.privateState.rest res := by
-    rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩
+    intro complete
+    obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ := (Completes.one (completes_host complete)).mp complete
     refine ⟨.quiet old rfl rfl rfl le_rfl, .none' fun c mem is => ?_⟩
     change c ∈ (if reserve then _ else _) at mem
     split at mem

@@ -10,6 +10,25 @@ use tempfile::NamedTempFile;
 
 use super::{Cli, FNV1A64_OFFSET_BASIS, FNV1A64_PRIME, Fingerprint};
 
+/// The names of the files that `--observe full` can write beside `state.txt` and `summary.json`.
+const CSV_FILES: [&str; 15] = [
+    "aqm.csv",
+    "arrivals.csv",
+    "collective.csv",
+    "dcqcn.csv",
+    "departures.csv",
+    "drr.csv",
+    "fifo.csv",
+    "packets.csv",
+    "pfc.csv",
+    "roce_receiver.csv",
+    "roce_sender.csv",
+    "sp.csv",
+    "tcp.csv",
+    "wfq.csv",
+    "wrr.csv",
+];
+
 impl Fingerprint {
     const EMPTY: Self = Self {
         bytes: 0,
@@ -126,7 +145,7 @@ impl<'a> Output<'a> {
             if dir.canonicalize().ok() == parent.canonicalize().ok()
                 && ["state.txt", "summary.json"]
                     .into_iter()
-                    .chain(self.csvs.keys().copied())
+                    .chain(CSV_FILES)
                     .any(|file| name.eq_ignore_ascii_case(file))
             {
                 return Err(format!(
@@ -179,6 +198,7 @@ impl<'a> Output<'a> {
         records: usize,
         write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
     ) -> Result<(), String> {
+        debug_assert!(CSV_FILES.contains(&name), "{name} is not in CSV_FILES");
         let dir = self
             .cli
             .output
@@ -257,6 +277,16 @@ impl<'a> Output<'a> {
             }
             Ok(())
         };
+        // A file of an earlier run that this run does not write would read as its own.
+        for name in CSV_FILES {
+            let path = dir.join(name);
+            if self.cli.force && !self.csvs.contains_key(name) && !path.is_dir() {
+                match std::fs::remove_file(path) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
+            }
+        }
         publish(
             self.state.expect("successful run produces a result"),
             "state.txt",

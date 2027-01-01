@@ -164,7 +164,7 @@ theorem routed : Routed compiled :=
 
 theorem homed : Homed compiled :=
   ⟨Unit, Unit, Unit, Unit, answers _ _ (.Ok ()), answers' _ _ (.Ok ()), answers _ _ (.Ok ()), (), (), (), (), by
-    evaluate [answers', answers]⟩
+    evaluate [answers', answers, Routing.adaptive]⟩
 
 theorem carried : Carried compiled :=
   ⟨Unit, Unit, Unit, Unit, Unit, Unit, answers _ _ false, answers _ _ true, answers _ _ (.Ok ()), answers _ _ .Fixed,
@@ -371,6 +371,9 @@ theorem approved : SwiftApproved false compiled where
   attended := attended
   flowIds := flow_ids
   packetIds := packet_ids
+  uncontrolled := by intro on; cases on
+  tallied := by intro on; cases on
+  adaptive := by intro plan has; cases has
   nodeIds := node_ids
   linkIds := link_ids
   scan := scanned

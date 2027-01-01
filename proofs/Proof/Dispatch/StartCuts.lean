@@ -119,7 +119,7 @@ theorem Imports.copies_at {n : NodeDescriptor} (declared : n ∈ net.nodes) {s :
     ∃ e ∈ im.nodes.val, n = descriptor e ∧ ∀ p, p ∈ s.wireCopies ↔ ∃ w, (p, w) ∈ heldAt im e := by
   obtain ⟨e, own, rfl, r, at', rfl⟩ := h.toProjects.state declared here
   refine ⟨e, own, rfl, fun p => ?_⟩
-  rw [row_at one at']
+  simp only [(row_at one at').mem_iff]
   simp [RoleState.wireCopies, decode, or_comm]
 
 include cutting stands h tabled decoded relayed steers flows packets positions lanes claims quiet keys targets owned one loose ids in
@@ -255,11 +255,10 @@ include cutting stands h distinct flows positions keys in
 theorem Cutting.flight {T1 : Type} {siblings : core.ops.function.Fn T1 (Raw × Raw) Bool} {s1 : T1}
     (single : Placed.Single siblings s1 im.initial_events.val) (pairs : Siblings im via siblings s1) :
     InFlight net (prepared net fallback) := by
-  refine ⟨fun b mem => (keys b mem).1, fun b mem done => ?_, fun b mem done _ => .inl ?_⟩
-  · obtain ⟨e, me, rfl⟩ := h.pending mem
-    have kind := completes.mp done
-    exact congrArg UScalar.val (cutting.own e me (by rw [kind]; decide) (by rw [kind]; decide))
-  · obtain ⟨e, me, rfl⟩ := h.pending mem
+  have paired : ∀ b ∈ (prepared net fallback).pending, b.kind = .txComplete →
+      ∃ a ∈ (prepared net fallback).pending, PairedWith b a := by
+    intro b mem done
+    obtain ⟨e, me, rfl⟩ := h.pending mem
     have kind := completes.mp done
     obtain ⟨a, ma, kindA, same⟩ := single.arrives e me kind
     obtain ⟨_, _, _, _, _, _, sent⟩ := pairs e me kind a (single.siblings e me a ma kind kindA same.symm)
@@ -268,6 +267,11 @@ theorem Cutting.flight {T1 : Type} {siblings : core.ops.function.Fn T1 (Raw × R
     · change _ ∈ net.initialEvents
       rw [h.events]; exact List.mem_map_of_mem ma
     · exact congrArg UScalar.val ((cutting.own e me (by rw [kind]; decide) (by rw [kind]; decide)).trans sent.origin)
+  refine ⟨fun b mem => (keys b mem).1, fun b mem done => ?_,
+    fun b mem done => .inl (paired b mem done), fun b mem done _ => .inl (paired b mem done)⟩
+  obtain ⟨e, me, rfl⟩ := h.pending mem
+  have kind := completes.mp done
+  exact congrArg UScalar.val (cutting.own e me (by rw [kind]; decide) (by rw [kind]; decide))
 
 include cutting stands h distinct flows packets roles ids quiet in
 /-- **A data packet that comes from a switch is in service there, or on the link behind it.** -/

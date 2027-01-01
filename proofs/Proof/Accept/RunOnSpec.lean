@@ -21,7 +21,10 @@ variable {HPCC SPRAY SWIFT TRIM : Bool} {c : Containers HeapT M A} {d : Driver A
 
 /-- **Every step of a run without Swift of an accepted image is the step of its specification.** The states of the senders, receivers and stages
     at the start come from `Accepted` and `Starts` alone. For an ACK, a timeout or a departure event of a TCP sender with BBR, `OnSpec` names the
-    extracted step of BBR. `accepted_bbr_on_spec` says that this step is the one of the specification of BBR. -/
+    extracted step of BBR. `accepted_bbr_on_spec` says that this step is the one of the specification of BBR.
+    For an adaptive arrival, `SwitchStep.ports` names the output of the extracted `adaptive_choice`. It checks the queue,
+    discipline, wire marks and unchanged neighbours against their specifications. `accepted_adaptive_on_spec` compares the
+    choice itself with `AdaptiveSpec.Switch.step`. -/
 theorem accepted_on_spec (a : Accepted HPCC SPRAY false TRIM im last')
     (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
     (o : Start.Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t) {q last : Queue HeapT M}
@@ -32,7 +35,10 @@ theorem accepted_on_spec (a : Accepted HPCC SPRAY false TRIM im last')
     ∀ f ∈ frames, OnSpec.Numbered (OnSpec.OnSpec (Start.first HPCC SPRAY TRIM c d sides im x log).setting) f :=
   OnSpec.run_on_spec a.premises.1 a.checked start o init run
 
-/-- **Every step of a run with Swift of an accepted image is the step of its specification.** -/
+/-- **Every step of a run with Swift of an accepted image is the step of its specification.**
+    For an adaptive arrival the row identifies the port by the extracted `adaptive_choice` and checks the queue,
+    discipline, wire marks and unchanged neighbours against their specifications. `accepted_adaptive_on_spec` compares
+    the port choice with `AdaptiveSpec.Switch.step`. -/
 theorem accepted_swift_on_spec (a : Accepted HPCC SPRAY true TRIM im last') (start : Start.Starts im mode x)
     {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
     (o : Start.Driven (Start.first HPCC SPRAY TRIM c d sides im x log).setting t) {q last : Queue HeapT M}

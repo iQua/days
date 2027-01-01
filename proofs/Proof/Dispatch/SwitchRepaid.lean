@@ -117,7 +117,7 @@ theorem repaid_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
       creditOf q.pfc = some c → c'.ingresses = c.ingresses → good { rest with queues := [{ q with pfc := withCredit q.pfc c' }] })
     {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {R : Row Kept}
     {e : StoreSpec.Entry RustTime.image.PacketDescriptor} {header : RustTime.image.CreditReturnHeader}
-    {blank out : Children} (real : Real (hostStorage fix.sent) x) (owner : node.id = a.target)
+    {blank out : Children} (real : Real (hostStorage fix.sent) x) (ordinary : Routing.adaptive x.image = false) (owner : node.id = a.target)
     (faces : Facing SPRAY x.image good fix x a node.state_slot.val R e) (is : e.descriptor.kind = .CreditReturn header)
     (run : scalar.switch.TransitionState.switch_credit_return_arrival x node a header blank = ok (.Ok (), y, out)) :
     ∃ N l seq, Touched image course fits fix.sent good x y ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq
@@ -135,7 +135,7 @@ theorem repaid_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
   obtain ⟨atState, writeState⟩ := taken readState
   have cast : (UScalar.cast .Usize node.state_slot).val = node.state_slot.val := by simp
   rw [cast] at atState writeState
-  obtain ⟨q, one⟩ := List.length_eq_one_iff.mp (real.single s (List.mem_of_getElem? atState))
+  obtain ⟨q, one⟩ := List.length_eq_one_iff.mp (real.one ordinary s (List.mem_of_getElem? atState))
   try simp only [uncurry] at run
   obtain ⟨slot, find, run⟩ := bound run
   split at run
@@ -190,7 +190,7 @@ theorem repaid_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
   have flat : waitingPackets q0 = q0.queue.contents := no_high_credit which.symm
   have queueR : R.queue = q0.queue.contents.map (·.val) := by rw [← flat, R1]; simp only [row, one]; rfl
   have busyR : R.busy = q0.in_service.map (·.val) := by rw [R1]; simp only [row, one]; rfl
-  have wakeR : R.wake = q0.tx_ready_pending := by rw [R1]; simp only [row, one, List.head?_cons, Option.any_some]
+  have wakeR : R.wake = q0.tx_ready_pending := by rw [R1]; simp only [row, one, Row.wake, portRow, List.map_cons, List.head?_cons, Option.any_some]
   have away : a.payload.val ∉ R.queue := fun mem => faces.absent (List.mem_append_left _ mem)
   have seen1 : seenOf x1 q0.queue.contents = seenIn x R.queue := by
     rw [queueR]; simp only [seenIn, seenOf, List.map_map]
@@ -203,7 +203,7 @@ theorem repaid_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
     rw [seen1, ← queueR]
     have c := faces.named
     unfold Named at c
-    rw [Row.wire, show seenIn x (_ ++ _) = seenIn x _ ++ seenIn x _ from List.map_append, List.map_append, List.map_append] at c
+    rw [Row.wire, Row.committed_one _ (switch_layout real ordinary faces.old), show seenIn x (_ ++ _) = seenIn x _ ++ seenIn x _ from List.map_append, List.map_append, List.map_append] at c
     exact (List.append_inj c (by simp [seenIn])).1
   -- The end of the proof, from the wake-up as it was sent.
   have close : ∀ (next : Option event.PayloadId) (last : U64) (s' : RustTime.image.SwitchState),
@@ -230,7 +230,7 @@ theorem repaid_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
     have stay : (withCredit q0.pfc c').isSome = q0.pfc.isSome := by
       rcases h : q0.pfc with _ | (_ | _ | _ | _ | _ | _ | _) <;> simp only [h, creditOf] at which <;> first | rfl | cases which
     have order' : orderAt y.switch_pfc_orders node.state_slot.val = R.rest.order := by rw [whole, orderR]
-    obtain ⟨N, touched⟩ := ended (y := y) (s' := s') (next := next) rfl faces real.single atState one states shape one' rfl
+    obtain ⟨N, touched⟩ := ended (y := y) (s' := s') (next := next) rfl faces real.single ordinary atState one states shape one' rfl
       records options ((high_paid (creditOf_with _ _)).trans (high_paid which.symm).symm)
       (tuningOf_withCredit which.symm c' rfl rfl) (compatible_withCredit _ _)
       (fun id is => by rw [queueR]; exact List.mem_map_of_mem (waits id is)) stay (by rw [whole]) (fun i _ => by rw [whole]) (by rw [whole]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
@@ -260,7 +260,7 @@ theorem repaid_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
     have idle : (R.busy.toList = [] ∧ q0.tx_ready_pending = false) ↔ (q0.in_service = none ∧ q0.tx_ready_pending = false) := by
       rw [busyR]; cases q0.in_service <;> simp
     simp only [← idle] at token
-    simp only [repays, content, decode, queuesR, is, pays]
+    simp only [repays, content, switch_decode (switch_layout real ordinary faces.old), queuesR, is, pays]
     have waiting : R.queue.map (fun p => ((hostStorage fix.sent).table x p).map Resident.seen) = seenIn x R.queue := rfl
     simp only [waiting, erase, wakeR, order', rung]
     rw [show unrecorded q1.pfc = _ from control]

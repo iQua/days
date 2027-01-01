@@ -2,7 +2,7 @@
 
 Small, fast Days scenario configs covering every LeanGuard test-generation
 protocol. Every seed lowers on Days (`compile_config`), runs well under 1 s on
-Scalar, and accepts under `leanguard-run --engine days simulate-and-check`.
+the serial engine, and accepts under `leanguard-run --engine days simulate-and-check`.
 
 Legacy seeds (`configs/dcqcn_*.toml`, `configs/simple.toml`, `configs/pfc.toml`)
 do not lower on Days and are excluded. Non-PFC seeds omit inert all-zero

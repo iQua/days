@@ -152,7 +152,9 @@ theorem dispatch_hpcc_same {out out' : Outgoing} {o o' : Option Outgoing} (P : P
     | Ok =>
     kept one; kept two
     cases same one; cases same two
-    have ⟨e, box, z, over, T⟩ := switch_start_same P at' ready once dry .on run run'
+    have ⟨e, box, z, over, T⟩ := switch_start_same P at' ready
+      (fun p old => old.1 ((P.sprays.same p).missing (by
+        change picked g.spray p = none; rw [off]; rfl))) once dry .on run run'
     exact ⟨e, ⟨z, over, T.scans⟩, box⟩
   | switchComplete at' single =>
     dsimp only at serial local'

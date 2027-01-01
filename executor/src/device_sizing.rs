@@ -5,6 +5,7 @@
 //! materializes event planes or initializes a device backend. Exact allocated layouts come from
 //! `size_cuda_plan_for_testing` and `size_metal_plan_for_testing`.
 
+use crate::device_ports::PortRows;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -245,14 +246,37 @@ pub(crate) struct PlanDimensions {
     pub scheduler: usize,
 }
 
-/// The second bank uses the same ring operations as the ordinary queues. A host has no
-/// high FIFO, so its row needs only metadata and no records.
-pub(crate) fn queue_rows(image: &SimulationImage) -> usize {
-    image.nodes.len() * if image.trim_config().is_some() { 2 } else { 1 }
+/// Whether the module of the image reads the parameters of trimming, which are 0 without it: every
+/// module with `DAYS_TRIM` does.
+pub(crate) fn has_trim_params(image: &SimulationImage) -> bool {
+    image.trim_config().is_some()
+        || image.marks_at_departure()
+        || image.has_nscc()
+        || (image.has_adaptive() && !image.has_sack())
 }
 
+/// The second bank uses the same ring operations as the ordinary queues. A host has no
+/// high FIFO, so its row needs only metadata and no records.
+pub(crate) fn queue_rows(image: &SimulationImage, ports: &PortRows) -> usize {
+    ports.count() * if image.trim_config().is_some() { 2 } else { 1 }
+}
+
+/// The service events of a switch with several ports stand in the heap of its process: a port has a
+/// completion or a start open, and an arrival or completion adds the next before it leaves.
+pub(crate) fn add_port_events(image: &SimulationImage, heap: &mut [usize]) {
+    if !image.has_adaptive() {
+        return;
+    }
+    for node in image.nodes.iter().filter(|n| n.kind == NodeKind::Switch) {
+        let ports = image.switch_states[node.state_slot as usize].queues.len();
+        heap[node.id.0 as usize] = heap[node.id.0 as usize].saturating_add(2 * ports);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn append_high_queues(
     image: &SimulationImage,
+    ports: &PortRows,
     capacities: &mut Vec<usize>,
     aggregate: &[usize],
     minimum: &[u64],
@@ -263,26 +287,28 @@ pub(crate) fn append_high_queues(
     let Some(config) = image.trim_config() else {
         return;
     };
-    capacities.extend(image.nodes.iter().map(|node| {
+    // The rows of hosts, and of the processes of switches with several ports, stay empty.
+    let high = capacities.len();
+    capacities.resize(high + ports.count(), 0);
+    for (node, row, port) in ports.each(image) {
         if node.kind == NodeKind::Host {
-            return 0;
+            continue;
         }
         let Some(port) = image.switch_states[node.state_slot as usize]
             .queues
-            .first()
+            .get(port)
             .and_then(|q| q.trim_state())
         else {
-            return 0;
+            continue;
         };
-        let lp = node.id.0 as usize;
-        let size = minimum[lp].min(config.size_bytes).max(1);
+        let size = minimum[row].min(config.size_bytes).max(1);
         let by_bytes = usize::try_from(config.control_capacity_bytes / size).unwrap_or(usize::MAX);
-        let bound = aggregate[lp]
+        let bound = aggregate[row]
             .min(by_bytes)
             .min(cap.unwrap_or(usize::MAX))
             .max(1);
-        limit.unwrap_or(bound).max(floor).max(port.high.len())
-    }));
+        capacities[high + row] = limit.unwrap_or(bound).max(floor).max(port.high.len());
+    }
 }
 
 impl PlanDimensions {
@@ -291,19 +317,24 @@ impl PlanDimensions {
         image: &SimulationImage,
     ) -> Result<[usize; 28], DeviceSizingError> {
         let nodes = image.nodes.len();
+        let ports = PortRows::new(image);
         Ok([
             self.control,
             self.params,
-            checked_product(nodes, NODE_WORDS, "node-state plane")?,
+            checked_product(ports.count(), NODE_WORDS, "node-state plane")?,
             checked_product(self.generator_rows, GENERATOR_WORDS, "generator plane")?.max(1),
             checked_product(image.flows.len().max(1), FLOW_WORDS, "flow plane")?,
             self.routes.max(1),
             checked_product(image.links.len().max(1), LINK_WORDS, "link plane")?,
             checked_product(nodes, ARENA_META_WORDS, "FEL metadata plane")?,
             checked_product(self.fel_slots, EVENT_WORDS, "FEL record plane")?.max(1),
-            checked_product(queue_rows(image), QUEUE_META_WORDS, "queue metadata plane")?,
+            checked_product(
+                queue_rows(image, &ports),
+                QUEUE_META_WORDS,
+                "queue metadata plane",
+            )?,
             checked_product(self.queue_slots, EVENT_WORDS, "queue record plane")?.max(1),
-            checked_product(nodes, EVENT_WORDS, "in-service plane")?.max(1),
+            checked_product(ports.count(), EVENT_WORDS, "in-service plane")?.max(1),
             checked_product(self.outbox_slots, EVENT_WORDS, "outbox plane")?.max(1),
             self.worklist.max(1),
             checked_product(nodes.max(1), SUMMARY_COUNTERS * 2, "summary plane")?,
@@ -514,9 +545,10 @@ pub fn size_default_device_plan(
     let mut queue_charges = crate::stage_sizing::ConcurrentCharges::default();
     let mut fel_charges = crate::stage_sizing::ConcurrentCharges::default();
 
-    let mut queue_capacities = vec![1_usize; node_count];
-    let mut aggregate_queue_packets = vec![0_usize; node_count];
-    let mut minimum_queue_packet_bytes = vec![u64::MAX; node_count];
+    let ports = PortRows::new(image);
+    let mut queue_capacities = vec![1_usize; ports.count()];
+    let mut aggregate_queue_packets = vec![0_usize; ports.count()];
+    let mut minimum_queue_packet_bytes = vec![u64::MAX; ports.count()];
     let mut runtime_timer_slots = 0_usize;
     let mut legacy_fel_capacities = vec![8_usize; node_count];
     for event in &image.initial_events {
@@ -580,6 +612,7 @@ pub fn size_default_device_plan(
             legacy_fel_capacities[source_slot].saturating_add(legacy);
         runtime_timer_slots = runtime_timer_slots.saturating_add(fallback);
         let mut route_capacities = FlowRouteCapacities {
+            ports: &ports,
             group,
             fel_charges: &mut fel_charges,
             fel: &mut legacy_fel_capacities,
@@ -626,8 +659,8 @@ pub fn size_default_device_plan(
             legacy_fel_capacities[node] = legacy_fel_capacities[node].saturating_add(count);
         }
     }
-    for node in &image.nodes {
-        let slot = node.id.0 as usize;
+    add_port_events(image, &mut legacy_fel_capacities);
+    for (node, slot, port) in ports.each(image) {
         match node.kind {
             NodeKind::Host => {
                 let state = &image.host_states[node.state_slot as usize];
@@ -635,7 +668,7 @@ pub fn size_default_device_plan(
             }
             NodeKind::Switch => {
                 let state = &image.switch_states[node.state_slot as usize];
-                let queue = state.queues.first();
+                let queue = state.queues.get(port);
                 let initial = queue.map_or(0, |queue| queue.queue.len());
                 aggregate_queue_packets[slot] = aggregate_queue_packets[slot].max(initial);
                 if let Some(queue) = queue {
@@ -674,8 +707,11 @@ pub fn size_default_device_plan(
         }
     }
 
-    // One slot per LP, all imported events and the source-owned timers.
-    let fallback_fel_event_slots = node_count
+    // One slot per LP, the open events of the ports, all imported events and the source-owned
+    // timers.
+    let mut port_events = vec![1_usize; node_count];
+    add_port_events(image, &mut port_events);
+    let fallback_fel_event_slots = checked_sum(&port_events, "fallback FEL slots")?
         .checked_add(image.initial_events.len())
         .and_then(|slots| slots.checked_add(runtime_timer_slots))
         .and_then(|slots| slots.checked_add(compute_timer_slots))
@@ -684,6 +720,7 @@ pub fn size_default_device_plan(
     let legacy_heap_event_slots = checked_sum(&legacy_fel_capacities, "legacy FEL slots")?;
     append_high_queues(
         image,
+        &ports,
         &mut queue_capacities,
         &aggregate_queue_packets,
         &minimum_queue_packet_bytes,
@@ -736,7 +773,7 @@ pub fn size_default_device_plan(
         });
     let words = PlanDimensions {
         control: CONTROL_WORDS,
-        params: if image.trim_config().is_some() || image.marks_at_departure() || image.has_nscc() {
+        params: if has_trim_params(image) {
             44
         } else if image.has_reply_rows() {
             42
@@ -1890,6 +1927,7 @@ fn source_queue_bounds(
 }
 
 struct FlowRouteCapacities<'a> {
+    ports: &'a PortRows,
     /// Concurrency group for an unfinished stage, if any.
     group: Option<u32>,
     fel_charges: &'a mut crate::stage_sizing::ConcurrentCharges,
@@ -1933,23 +1971,13 @@ fn add_flow_route_capacities(
             crate::stage_sizing::charge_class(packet_kind),
             burst,
         );
-        if image.nodes[target_slot].kind == NodeKind::Switch {
-            capacities.aggregate_queue_packets[target_slot] =
-                capacities.aggregate_queue_packets[target_slot].saturating_add(packet_count);
+        if let Some(row) = capacities.ports.joined(image, link_id, target) {
+            capacities.aggregate_queue_packets[row] =
+                capacities.aggregate_queue_packets[row].saturating_add(packet_count);
             let class = usize::from(!packet_kind.travels_forward());
-            capacities.minimum_queue_packet_bytes[target_slot] = capacities
-                .minimum_queue_packet_bytes[target_slot]
+            capacities.minimum_queue_packet_bytes[row] = capacities.minimum_queue_packet_bytes[row]
                 .min(context.minimum_packet_sizes[flow_index][class]);
-            let queue = image.switch_states[image.nodes[target_slot].state_slot as usize]
-                .queues
-                .first();
-            let contribution = if queue.is_some_and(|queue| {
-                matches!(
-                    queue.drop_mark,
-                    crate::DropMarkPolicy::EcnRamp(_)
-                        | crate::DropMarkPolicy::EcnRampAtDeparture(_)
-                )
-            }) {
+            let contribution = if capacities.ports.marks(image, target) {
                 let link = image.links[link_id.0 as usize];
                 horizon_queue_packet_bound(
                     packet_count,
@@ -1960,8 +1988,7 @@ fn add_flow_route_capacities(
             } else {
                 packet_count
             };
-            capacities.queue[target_slot] =
-                capacities.queue[target_slot].saturating_add(contribution);
+            capacities.queue[row] = capacities.queue[row].saturating_add(contribution);
         }
     }
 }
@@ -2040,7 +2067,8 @@ fn flow_link_round_bound(
         NodeKind::Switch => {
             let queue = image.switch_states[source.state_slot as usize]
                 .queues
-                .first();
+                .iter()
+                .find(|queue| queue.egress_link == Some(link_id));
             let current = queue.map_or(0, |queue| queue.waiting().count());
             let capacity = queue
                 .filter(|queue| queue.trim_state().is_none())

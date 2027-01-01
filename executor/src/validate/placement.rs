@@ -7,7 +7,7 @@ use super::ValidationError;
 use super::route::{direct_target, link_at};
 use crate::{
     Event, EventKind, HostState, LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind,
-    PacketKind, PayloadId, SimulationImage, SwitchState,
+    PacketKind, PayloadId, SimulationImage, SwitchQueueState, SwitchState,
 };
 
 /// Whether a packet may carry the ECN bit: a congestion mark on data, or the echo on the ACK of a
@@ -40,7 +40,14 @@ impl ServiceRefusal {
         let node = image.nodes[index];
         let egress = match node.kind {
             NodeKind::Host => None,
-            NodeKind::Switch => image.switch_states[node.state_slot as usize].queues[0].egress_link,
+            NodeKind::Switch => {
+                let queues = &image.switch_states[node.state_slot as usize].queues;
+                let port = match self {
+                    Self::Completions(_, served) => queues.iter().find(|q| q.in_service == served),
+                    _ => None,
+                };
+                port.unwrap_or(&queues[0]).egress_link
+            }
         };
         let owner = node.id;
         ValidationError::new(match self {
@@ -123,6 +130,84 @@ pub(super) fn service_events(
     let services = services(events, nodes.len());
     host_ports(nodes, hosts, &services)?;
     switch_ports(nodes, switches, &services)
+}
+
+/// As [`service_events`] under adaptive routing, where a switch LP can serve one packet at each of
+/// its ports. [`positions`] refuses wakeups and a second completion of a packet.
+pub(super) fn switch_service_events(
+    nodes: &[NodeDescriptor],
+    hosts: &[HostState],
+    switches: &[SwitchState],
+    events: &[Event],
+) -> Result<(), ServiceRefusal> {
+    let services = services(events, nodes.len());
+    host_ports(nodes, hosts, &services)?;
+    let sent = completions(events);
+    let mut index = 0;
+    while index < nodes.len() {
+        if nodes[index].kind == NodeKind::Switch {
+            let queues = &switches[nodes[index].state_slot as usize].queues;
+            every_port(index, nodes[index].id, queues, services[index], &sent)?;
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn note_completion(sent: &mut BTreeMap<PayloadId, NodeId>, item: Event) {
+    if item.kind == EventKind::TxComplete {
+        sent.insert(item.payload, item.target);
+    }
+}
+
+/// The LP that sends each packet with a completion.
+fn completions(events: &[Event]) -> BTreeMap<PayloadId, NodeId> {
+    let mut sent = BTreeMap::new();
+    let mut index = 0;
+    while index < events.len() {
+        note_completion(&mut sent, events[index]);
+        index += 1;
+    }
+    sent
+}
+
+/// Each port that serves a packet has the completion of its packet, and there is no other.
+fn every_port(
+    index: usize,
+    owner: NodeId,
+    queues: &[SwitchQueueState],
+    service: Service,
+    sent: &BTreeMap<PayloadId, NodeId>,
+) -> Result<(), ServiceRefusal> {
+    let (mut count, mut slot) = (0, 0);
+    while slot < queues.len() {
+        count += served(index, owner, &queues[slot], sent)?;
+        slot += 1;
+    }
+    if service.completions == count {
+        Ok(())
+    } else {
+        Err(ServiceRefusal::Completions(index, None))
+    }
+}
+
+/// 1 if the port serves a packet, else 0.
+fn served(
+    index: usize,
+    owner: NodeId,
+    queue: &SwitchQueueState,
+    sent: &BTreeMap<PayloadId, NodeId>,
+) -> Result<usize, ServiceRefusal> {
+    if queue.tx_ready_pending {
+        return Err(ServiceRefusal::Flag(index, true, 0));
+    }
+    let Some(payload) = queue.in_service else {
+        return Ok(0);
+    };
+    match sent.get(&payload) {
+        Some(node) if *node == owner => Ok(1),
+        _ => Err(ServiceRefusal::Completions(index, Some(payload))),
+    }
 }
 
 fn host_ports(

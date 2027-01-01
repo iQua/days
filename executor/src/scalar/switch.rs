@@ -1425,7 +1425,7 @@ struct SwitchCompletion {
 
 /// The slot of the queue that has `payload` in service, or the number of queues.
 #[inline(always)]
-fn serving_queue(queues: &[crate::SwitchQueueState], payload: PayloadId) -> usize {
+pub(super) fn serving_queue(queues: &[crate::SwitchQueueState], payload: PayloadId) -> usize {
     let mut slot = 0;
     while slot < queues.len() && queues[slot].in_service != Some(payload) {
         slot += 1;

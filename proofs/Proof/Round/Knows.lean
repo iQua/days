@@ -323,7 +323,8 @@ theorem Shipped.unchosen (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f
     rw [E.shared.listed.packet known, SwitchArm.Facts.original_flow]; rfl
   obtain ⟨q, eq, drawn⟩ := noted_of some'
   obtain rfl := UScalar.eq_of_val_eq eq
-  refine T.kept q drawn _ named (remote.selecting on _ ?_).1
+  suffices pair' : Completion.GoBackN r.net x.descriptor.flow from
+    CoversPairs.pair T.kept pair' q drawn _ named (remote.selecting on _ pair').1
   have replied : HostArm.kindOf x.descriptor.kind = .feedback → ∀ e, SwitchArm.edgeOf x.descriptor = some e → LocalProof.Paired s.before n x.descriptor.flow →
       Completion.GoBackN r.net x.descriptor.flow := by
     rintro kind e ends ⟨h, i, at', v, there, index, first, generator, _, transport⟩

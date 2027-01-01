@@ -18,9 +18,9 @@ from the sources below, not from the Rust.
 * **Residency.** `QueueSpec.Resident` (`Proof/Queue/Spec.lean`): a resident packet counts the
   transmissions of it in progress and whether it is terminal. It is released once it is
   terminal and no transmission of it is in progress; a partitioned owner releases a packet
-  once it leaves, since its next hop owns a copy. Days `components/logging.mdx`: a run returns
-  the "resident packets needed to resume"; `architecture/partitioning.mdx`: each partition
-  returns its own resident packets.
+  once it leaves, since its next hop owns a copy. Days `reference/output.mdx`, "state.txt": a
+  run returns the "packets that are still needed"; each partition of a run on several GPUs
+  (`run/several-gpus.mdx`) returns its own resident packets.
 
 ## Differences from the standard
 

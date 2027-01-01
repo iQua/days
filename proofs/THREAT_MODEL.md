@@ -481,10 +481,11 @@ not all possible inputs.
   and a stopped RoCE sender with a reachable restart tick.
 - **At least two invalid single logs accepted.** A consistent AQM
   whole-packet relabel can remove a required mark. A PFC control row can
-  name a nonexistent controller and link. The [checker limits](../docs/content/docs/verification/leanguard.mdx)
-  also document a rewritten seed, unchecked
+  name a nonexistent controller and link. Further limits are a rewritten seed, unchecked
   start times, delays and packet classes, and missing joins, sender
-  bindings or zero-send gates in isolated collective logs. Witness
+  bindings or zero-send gates in isolated collective logs ([what each
+  checker covers](../docs/content/docs/trust/checkers.mdx) says what each
+  checker takes from the file). Witness
   modes check additional inputs.
 - **One late collective refusal.** A fresh `[[collective]]` with one
   explicit channel over two or more ranks and the default

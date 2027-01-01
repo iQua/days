@@ -289,7 +289,7 @@ theorem port_in {x : Rust} {slot : Nat} {s : image.HostState} {marks : List stag
   have seen : (s.queue.contents.map (·.val)).map (fun p => ((hostStorage sentBits).table x p).map Resident.seen) =
       (s.queue.contents.map (·.val)).map (seesIn (packets x)) := List.map_congr_left fun p _ => seesIn_table sentBits x p
   have boards : scores (erase s).tcp_receivers = scores s.tcp_receivers := scores_withoutOptions _
-  simp only [decode, row]
+  simp only [decode, row, Row.queue, PortRow.waiting_one]
   rw [seen, boards]
   rfl
 

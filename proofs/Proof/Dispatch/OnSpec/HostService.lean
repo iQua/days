@@ -65,7 +65,7 @@ variable {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : L
 /-- **The end of a service at a host does no protocol work.** -/
 theorem host_finishes (call : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Rests r a mark seq input res :=
-  .sent (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind) (ends_of call)
+  .sent (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind) (ends_host call)
 
 /-- **If the card takes the queue, a packet may leave.** Each place at the card is the place of a sender. -/
 theorem queue_first {net : image.SimulationImage} {s : image.HostState} {seen : List Seen}
@@ -94,7 +94,7 @@ theorem sends_of {write} {net : image.SimulationImage} (now : OccursAt net slot 
   have ready := serves_ready call
   have seats := now.attended
   rw [← now.occurs.image] at seats
-  rcases departs_or_dozes call with ⟨none', dozes⟩ | ⟨i, picks, departs⟩
+  rcases departs_or_dozes (serves_host call) call with ⟨none', dozes⟩ | ⟨i, picks, departs⟩
   · refine .inr (.wake ready ?_ dozes)
     have none' : picked input.privateState.rest input.privateState.waiting = none := none'
     unfold picked at none'

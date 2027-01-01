@@ -806,6 +806,21 @@ fn every_image_finds_the_module_of_its_mechanisms() {
             &[spray, swift, "DAYS_PLB", "DAYS_FALCON"],
         ),
         ("days_cuda_kernels_bbr", &[spray, "DAYS_SACK", "DAYS_BBR"]),
+        (
+            "days_cuda_kernels_adaptive",
+            &[
+                selective,
+                spray,
+                "DAYS_TRIM",
+                "DAYS_NSCC",
+                "DAYS_MARK_AT_DEPARTURE",
+                "DAYS_ADAPTIVE",
+            ],
+        ),
+        (
+            "days_cuda_kernels_adaptive_sack",
+            &[spray, "DAYS_SACK", "DAYS_ADAPTIVE"],
+        ),
     ];
     for (module, (file, macros)) in expected.into_iter().enumerate() {
         assert_eq!(names(module), (file, macros.to_vec()), "module {module}");
@@ -857,6 +872,29 @@ fn every_image_finds_the_module_of_its_mechanisms() {
             assert_eq!(kernel_module(flags | neighbor), None);
         }
     }
+    let adaptive = MECHANISM_ADAPTIVE | MECHANISM_SPRAY;
+    for (flags, module) in [
+        (adaptive, 19),
+        (adaptive | MECHANISM_ROCE_SELECTIVE | nscc, 19),
+        (adaptive | MECHANISM_TRIM | departure, 19),
+        (adaptive | MECHANISM_TCP_SACK, 20),
+    ] {
+        assert_eq!(kernel_module(flags), Some(module));
+        for neighbor in [
+            MECHANISM_CREDIT,
+            MECHANISM_HPCC,
+            MECHANISM_SWIFT,
+            MECHANISM_PLB,
+            MECHANISM_FALCON,
+            MECHANISM_BBR,
+        ] {
+            assert_eq!(kernel_module(flags | neighbor), None);
+        }
+    }
+    assert_eq!(
+        kernel_module(adaptive | MECHANISM_TCP_SACK | departure),
+        None
+    );
     let bbr = MECHANISM_BBR | MECHANISM_TCP_SACK;
     for flags in [MECHANISM_BBR, bbr, bbr | MECHANISM_SPRAY] {
         assert_eq!(kernel_module(flags), Some(18));
@@ -989,18 +1027,19 @@ fn metal_keeps_the_large_round_helpers_out_of_line() {
 }
 
 #[test]
-fn only_modules_16_to_18_contain_rows_beside_a_packet() {
+fn each_protocol_is_in_its_own_modules() {
     let mut cuda = cuda_source();
     cuda.push_str(include_str!("../src/cuda_exchange_merge_body.inc"));
     for (backend, source) in [("CUDA", cuda), ("Metal", metal_source())] {
         for (index, &(flags, _)) in KERNEL_MODULES.iter().enumerate() {
             let text = preprocess(&source, flags);
             for (symbol, modules) in [
-                ("sack_step(", &[16_usize, 18][..]),
-                ("sack_ring(", &[16, 18]),
-                ("sack_blocks(", &[16, 18]),
-                ("sack_forward(", &[16, 17, 18]),
-                ("sack_merge(", &[16, 17, 18]),
+                ("sack_step(", &[16_usize, 18, 20][..]),
+                ("sack_ring(", &[16, 18, 20]),
+                ("sack_blocks(", &[16, 18, 20]),
+                ("sack_forward(", &[16, 17, 18, 20]),
+                ("sack_merge(", &[16, 17, 18, 20]),
+                ("adaptive_", &[19, 20]),
                 ("bbr_", &[18]),
                 ("TCP_PACING_TIMER_PACKET", &[18]),
                 ("falcon_data_arrival(", &[17]),
@@ -1017,7 +1056,7 @@ fn only_modules_16_to_18_contain_rows_beside_a_packet() {
 }
 
 #[test]
-fn only_module_14_contains_nscc() {
+fn only_modules_14_and_19_contain_nscc() {
     for (backend, source) in [("CUDA", cuda_source()), ("Metal", metal_source())] {
         for (index, &(flags, _)) in KERNEL_MODULES.iter().enumerate() {
             let text = preprocess(&source, flags);
@@ -1031,10 +1070,10 @@ fn only_module_14_contains_nscc() {
                 "ROCE_NSCC_ACK_PACKET",
             ] {
                 let count = text.matches(symbol).count();
-                if index == 14 {
+                if matches!(index, 14 | 19) {
                     assert!(
                         count >= 2,
-                        "{backend} module 14 must define and use {symbol}"
+                        "{backend} module {index} must define and use {symbol}"
                     );
                 } else {
                     assert_eq!(count, 0, "{backend} module {index} and {symbol}");

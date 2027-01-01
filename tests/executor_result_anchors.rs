@@ -22,7 +22,7 @@ fn cli_fingerprint_matches_the_complete_encoded_smoke_result() {
     assert_eq!((encoded.len(), hash), (8_622, 0xca9c_b485_c3d0_ae09));
 
     let output = cargo_bin_cmd!("days")
-        .args([SMOKE, "--engine", "scalar"])
+        .args([SMOKE, "--engine", "serial"])
         .assert()
         .success();
     let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();

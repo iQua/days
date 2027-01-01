@@ -29,7 +29,7 @@ https://github.com/rust-random/rand/blob/8833a502d339ae0a6a2be6272d5404a5b6eb8d5
 * Random sets share the generator state. The contract ranges over all allowed
   draws, with no distribution, seed expansion or shuffle algorithm in scope.
 
-See also `docs/content/docs/configuration/flows.mdx`, "Random sets", and
+See also `docs/content/docs/transport/flows.mdx`, "Many flows", and
 `lean/LeanGuard/Days/EcmpEventLog.lean`, "Differences from the standard" for
 the Days conventions.
 -/

@@ -15,7 +15,7 @@ attribute [local congr] lazy
 set_option maxHeartbeats 8000000
 set_option maxRecDepth 20000
 
-evaluation start.state := started compiled using [started, caches_lit, flows_lit, core.default.DefaultBool.default]
+evaluation start.state := started compiled using [started, caches_lit, flows_lit, memory_lit, core.default.DefaultBool.default]
 evaluation start.out := loaded compiled using [loaded, heap, timers, Lists.storage, drain_lit, place_cons, place_nil, Lists.same, Lists.copy]
 literal start.children := (alloc.vec.Vec.new _ : Children)
 literal start.requests := (alloc.vec.Vec.new _ : Timers)

@@ -1,3 +1,4 @@
+import Proof.Dispatch.HostPort
 import Proof.Dispatch.SwitchArm
 import Proof.Dispatch.HostAsk
 import Proof.Dispatch.Facts
@@ -179,7 +180,7 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
       rw [← same]; exact List.set_getElem_self inside
   obtain ⟨room, advanced, grown⟩ := emitted send
   let next := if may then some parent.payload else none
-  have wakes : wake.isSome = reserved R next := by
+  have wakes : wake.isSome = reserved R next parent.payload.val := by
     change _ = (!s.tx_ready_pending && next.isSome)
     simp only [wake, named, next]; cases s.tx_ready_pending <;> cases may <;> rfl
   have seen : (R.queue.map fun p => ((hostStorage sentBits).table x p).map Resident.seen) =
@@ -199,11 +200,12 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
     kinds := by intro k ne; cases k with
       | host => exact absurd rfl ne
       | switch => rfl
-    busy := congrArg (Option.map UScalar.val) busy
-    free := rfl, queue := rfl
-    wake := by
-      change (s.tx_ready_pending || may) = (s.tx_ready_pending || next.isSome)
-      simp only [next]; cases may <;> rfl
+    host := fun _ => rfl
+    release := by
+      refine ⟨0, _, rfl, congrArg (Option.map UScalar.val) busy, ?_⟩
+      have is : next.isSome = may := by cases h : may <;> simp [next, h]
+      rw [is]
+      rfl
     departed := counted, before := rfl, after := advanced, room := room
     sent := by
       rw [grown, empty]
@@ -265,10 +267,15 @@ theorem finishing_arm {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
   rw [slotted] at read
   rw [place] at E
   have input := input read E.old
+  have one : R.layout = none := host_layout E.old
+  have single := (ports finishing).at_one .host
+    (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R).privateState a R.queue (by exact one)
   refine E.shown (disc := ports finishing) owned ids oracle distinct buf held rest' sync wf live
-    mem owner rfl kindA input ?_ keeps ?_ ?_ trivial trivial trivial (run.still here) told
+    mem owner rfl kindA input ?_ (keeps.trans single.2.symm) ?_ ?_ trivial trivial trivial (run.still here) told
     cut ?_ stays
-  · change _ = if _ then _ else _
+  · refine Eq.trans ?_ single.1.symm
+    change _ = if (takes R.rest.net R.rest.state
+      (R.queue.map fun p => ((hostStorage sentBits).table x p).map Resident.seen)).isSome then some a.payload.val else none
     split <;> rfl
   · intro r inside
     rw [switches] at inside

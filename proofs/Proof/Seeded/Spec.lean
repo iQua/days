@@ -8,7 +8,7 @@ A mixture-of-experts layer sends each token to a few experts and back
 and Automatic Sharding", arXiv:2006.16668, 2020: top-2 gating, with tokens
 resharded across devices by AllToAll). Days draws the routing instead of
 computing it from activations. The Days semantics are in
-`docs/content/docs/configuration/collectives.mdx`, "Seeded all-to-all".
+`docs/content/docs/workloads/algorithms.mdx`, "All-to-all", and `executor/src/seeded_matrix.rs`.
 The parts follow these definitions.
 
 * **SplitMix64.** G. L. Steele Jr., D. Lea and C. H. Flood, "Fast Splittable

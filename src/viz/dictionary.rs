@@ -146,6 +146,9 @@ fn routes(image: &SimulationImage, links: &[Link]) -> Result<Vec<Route>, String>
     if image.has_plb() {
         return Err("the viewer does not support PLB".to_owned());
     }
+    if image.has_adaptive() {
+        return Err("the viewer does not support Adaptive routing".to_owned());
+    }
     if image.has_spray() {
         return Err("the viewer draws one route per flow and does not support Spray".to_owned());
     }
@@ -441,6 +444,20 @@ mod tests {
         assert_eq!(dict.routes[0].target, 0);
         assert_eq!((dict.links[2].limit_unit, dict.links[2].limit), (1, 100));
         assert!(dictionary("", &image, 1, 0, 1, 0, None).is_err());
+    }
+
+    #[test]
+    fn adaptive_routing_has_no_route_to_draw() {
+        let text = include_str!("../../tests/sprayed_pair.toml");
+        for (policy, name) in [
+            ("policy = \"Adaptive\"", "Adaptive"),
+            ("policy = \"Spray\"\nspray = \"permute\"", "Spray"),
+        ] {
+            let text = text.replace("policy = \"Spray\"\nspray = \"permute\"", policy);
+            let image = compile(&text);
+            let error = dictionary(&text, &image, 1, 0, 1, 0, None).err().unwrap();
+            assert!(error.contains(name), "{error}");
+        }
     }
 
     #[test]

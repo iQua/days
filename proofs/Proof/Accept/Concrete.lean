@@ -408,7 +408,7 @@ theorem noted_at : Noted compiled $notes := by
   refine ⟨Unit, Unit, Unit, answers _ _ (.Ok ()), answers _ _ (alloc.vec.Vec.new _), (), (), ?first, _, none, by simp [compiled], ?one, ?two, untrimmed, rfl⟩
   case one =>
     compute [answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, HostArm.tcpRows, no_links, noting, Notes.put, note, leastAt,
-      imagePath]
+      settledPath, Routing.adaptive, imagePath]
     rfl
   case two =>
     compute [answers, reads, replyBytes, hasData, HostArm.receiversOf, HostArm.tcpRows, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,

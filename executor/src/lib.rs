@@ -3,6 +3,7 @@
 //! Fixed-width event records and exact integer-time helpers form the common input contract for
 //! later CPU and GPU executors. The scalar backend defines their executable reference behavior.
 
+pub mod adaptive;
 mod aqm_trace;
 pub mod bbr;
 mod certificate_capture;
@@ -31,6 +32,7 @@ mod device_mechanism;
 mod device_pfc;
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 mod device_plane;
+mod device_ports;
 mod device_sack;
 mod device_scheduler;
 pub mod device_sizing;

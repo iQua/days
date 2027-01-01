@@ -1,3 +1,4 @@
+import Proof.Dispatch.SwitchReadyBase
 import Proof.Dispatch.SwitchFirm
 
 /-! # Which packet a switch port serves
@@ -132,8 +133,8 @@ theorem Took.names {sentBits : SentBits} {policy policy' : Policy}
     (owes : policy.owes = policy'.owes) :
     Took sentBits HPCC SPRAY TRIM policy' x y node parent before out slot R N := by
   have counts : (counting HPCC policy).start = (counting HPCC policy').start := by simp only [counting, start]
-  have marks : marksLeaving policy = marksLeaving policy' := by
-    funext kept seen i a; simp only [marksLeaving, start]
+  have marks : @marksLeaving policy = @marksLeaving policy' := by
+    funext kept seen i a j; simp only [marksLeaving, start]
   cases T with
   | idle moved free nothing after packets none records silent =>
     exact .idle moved free (pick ▸ nothing) after packets none records silent
@@ -179,40 +180,5 @@ theorem disciplined_starts (via : Paths) : Starts (disciplined via) (Ported HPCC
   classes good lines unique named picks short later :=
     (ported_starts (HPCC := HPCC) (TRIM := TRIM) (image := image) (net := net) via).classes good lines unique named
       ((disciplined_pick via lines.order lines.controls named).trans picks) short later
-
-/-- **The arm `switch_tx_ready` in every run**: FIFO, static priority,
-    WFQ, DRR and WRR, each without link control, with PFC and with credits.
-    HPCC and per-packet spraying may be on or off. The port serves the packet that the specification
-    of its discipline selects. -/
-theorem ported_arm {A Y : Type} {d : Driver A Rust Y}
-    {course : Course} {payloads : RoleState (family (Role H)) .host → Nat} {reached : Reached H}
-    {fits : SwitchArm.Facts → Prop} {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
-    (other : Port (Role H))
-    (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
-    (oracle : DescriptorOracleWellFormed image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .SwitchTxReady (step HPCC SPRAY TRIM))
-    (wired : Wired image net (pathsOf fix.chosen) course (Known reached)) (listed : Listed image fix.identity)
-    (controls : Controls image net course fits)
-    (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxReady
-      (Serves image (portOf HPCC TRIM fix (disciplined (pathsOf fix.chosen)) other)) reached)
-    (tuned : Tuned image net TRIM)
-    (filled : ∀ {x s}, reached x s → ∀ k, ((hostStorage fix.sent).rows x k).length = (image.stateArena k).length)
-    (moded : ∀ {x s}, reached x s → x.spray.isSome = SPRAY)
-    (buf : TimerBuffer d (view (hostStorage fix.sent) image
-      (Inv fix.sent image (HostArm.hosts fix.sent) (Ported HPCC TRIM image net) course payloads reached)))
-    (held : buf.held = (hostStorage fix.sent).timers)
-    (rest' : buf.rest = Rest (hostStorage fix.sent) image
-      (Inv fix.sent image (HostArm.hosts fix.sent) (Ported HPCC TRIM image net) course payloads reached)) :
-    Arm buf image (Serves image (portOf HPCC TRIM fix (disciplined (pathsOf fix.chosen)) other)) fix.marks
-      .SwitchTxReady :=
-  ⟨Serves.protocol ids oracle,
-    ready_handles owned ids distinct routes
-      (fun real good here owner switch fitted single ahead run => by
-        obtain ⟨R, N, T⟩ := switched_took real switch fitted (fun r at' => (good r at').1) (fun r at' => (single r at').1)
-          (fun r at' => (single r at').2) ahead (moded here.choose_spec) owner run
-        obtain ⟨⟨_, named, _⟩, lines⟩ := single R T.moved.old
-        exact ⟨R, N, T.names (disciplined_pick _ lines.order lines.controls named) rfl rfl rfl⟩)
-      ((disciplined_starts _).counting Ported.metering)
-      (fun mem owner good onNet out source sent => switched_frames controls mem owner good.1 onNet out source sent) tuned filled wired listed run buf held rest'⟩
 
 end DispatchProof.SwitchReady

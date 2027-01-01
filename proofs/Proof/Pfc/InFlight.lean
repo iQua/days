@@ -25,8 +25,8 @@ below is specific to Days.
 * days-gpu `evidence/P10c/pfc-design.md`, “F4 service semantics” and
   “Threshold and occupancy transitions”. An asserted monitor can next
   release at service start. An unasserted one can next pause on admission.
-* `docs/content/docs/configuration/l2.mdx`, “Days PFC”, and
-  `docs/content/docs/components/packet.mdx`, “Time and order”. A link
+* `docs/content/docs/network/pfc.mdx`, “Step by step”, and
+  `docs/content/docs/design/events.mdx`, “The key of an event” and “Whole nanoseconds”. A link
   serializes one packet at a time. By time t it can have delivered at
   most its bit rate times the available transmission interval, rounded
   down to whole bytes after accounting for propagation.

@@ -20,7 +20,7 @@ set_option maxHeartbeats 3200000 in
 /-- The packet joins the queue, and the port may send a pause frame. -/
 theorem metered_kept
     (controls : Controls image x.image course fits) (classes : Classed x.image)
-    (real : Real (hostStorage fix.sent) x) (empty : before.val = []) (owner : node.id = a.target)
+    (real : Real (hostStorage fix.sent) x) (ordinary : Routing.adaptive x.image = false) (empty : before.val = []) (owner : node.id = a.target)
     (member : (⟨a.target.val, .switch, node.state_slot.val⟩ : NodeDescriptor) ∈ image.nodes)
     (F : Facing SPRAY x.image good fix x a node.state_slot.val R e) (port : Metered HPCC image x.image R.rest)
     (home : Homed x.image a.target R.rest) (suited : Suited image TRIM a.target.val R.rest)
@@ -44,11 +44,11 @@ theorem metered_kept
   obtain rfl : row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s = R :=
     Option.some.inj ((row_at read).symm.trans F.old)
   have busyR : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).busy =
-      q.in_service.map (·.val) := by simp [row, lone]
+      q.in_service.map (·.val) := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have wakeR : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).wake =
-      q.tx_ready_pending := by simp [row, lone]
+      q.tx_ready_pending := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have queues : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.queues =
-      [erase q] := by simp [row, lone]
+      [erase q] := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have mix : SwitchArm.Compatible q.pfc := (compatible_unrecorded _).mp (F.lines.controls _ queues)
   obtain ⟨_, departs, _⟩ := suited _ queues
   obtain ⟨_, ⟨p0, which0⟩, _, fifo⟩ := port.1 _ queues
@@ -57,7 +57,7 @@ theorem metered_kept
   have bareHigh : high q.pfc = [] := high_pause mix which
   have flat : waitingPackets q = q.queue.contents := by rw [waitingPackets, bareHigh]; rfl
   have queueR : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).queue =
-      q.queue.contents.map (·.val) := by rw [← flat]; simp [row, lone]
+      q.queue.contents.map (·.val) := by rw [← flat]; simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have seenQ : ∀ {kept : Kept} (l : List Seen), SwitchArm.headers kept = 0 → behind kept l = l := fun l none' => by
     rw [behind, none']; rfl
   have headersR : SwitchArm.headers (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest = 0 := by
@@ -67,7 +67,7 @@ theorem metered_kept
       (seenIn x (q.queue.contents.map (·.val))) := by
     have := F.lines.order; rwa [seenQ _ headersR, queueR] at this
   have clock := F.clock
-  rw [Row.wire, queueR, busyR] at clock
+  rw [Row.wire, Row.committed_one _ (switch_layout real ordinary F.old), queueR, busyR] at clock
   -- The state so far, and the records.
   have order1 := T.order
   have orders1 := T.orders
@@ -192,7 +192,7 @@ theorem metered_kept
   have ordersY : y.switch_pfc_orders = orders := by rw [yEq]
   have netY : y.image = x.image := by rw [yEq]
   have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
-    (by rw [ordersY]; exact orders1) (by rw [T.queues]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
+    (by rw [ordersY]; exact orders1) (by rw [T.queues]; rfl) real.single ordinary (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
     (by rw [yEq]) (.of (by rw [yEq]) (by rw [yEq])) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
   have heldY : ∀ m k, HostArm.held y m k = HostArm.held x m k := fun m k =>
     HostArm.held_switch read statesY (by rw [yEq])
@@ -277,10 +277,6 @@ theorem metered_kept
       wires := by
         simp only [HostArm.wiresOf, rest1, queues, List.map_cons, List.map_nil, tuningOf_erase, tuned]
         simp only [erase, egressQ, unrecorded_isSome, isSomeQ] }, ?_⟩
-  · rw [pends] at wakeQ
-    simp only [Landing.queue, queueR, contentsN, wakeQ, bytesN, drops, rest1, order1]
-    rw [cursorE]
-    rfl
   · rw [tableY]
     cases frame with
     | none => simp [ControlFrame.joined, marking, ne]
@@ -328,12 +324,16 @@ theorem metered_kept
     cases frame with
     | none => simp at one
     | some g => simp at one two; rw [one, two]
+  · rw [pends] at wakeQ
+    simp only [Landing.queue, queueR, contentsN, wakeQ, bytesN, drops, rest1, order1]
+    rw [cursorE]
+    rfl
   · refine port.after queues rfl which pfcQ policyQ egressQ (fun is => ?_) alike
     have is : (orderAt x.switch_pfc_orders slot.val).isSome = true := by
       simpa [rest1, queued] using is
     exact ⟨is, fun _ => (ends is).2⟩
   · have absent := F.absent
-    rw [Row.wire, queueR, busyR] at absent
+    rw [Row.wire, Row.committed_one _ (switch_layout real ordinary F.old), queueR, busyR] at absent
     have := clock_join (kept' := rest1) (i := i) (stamp := e.sourceTime)
       (d := { e.descriptor with ecn_marked := false }) (packet := e.descriptor) (now := a.key.time_ns) clock
       (seenIn_length _ _) length (by rw [F.id]; exact absent) rfl rfl (by
@@ -380,7 +380,7 @@ set_option maxHeartbeats 800000 in
 /-- The port drops the packet. -/
 theorem metered_dropped
     (controls : Controls image x.image course fits) (classes : Classed x.image)
-    (real : Real (hostStorage fix.sent) x) (empty : before.val = []) (owner : node.id = a.target)
+    (real : Real (hostStorage fix.sent) x) (ordinary : Routing.adaptive x.image = false) (empty : before.val = []) (owner : node.id = a.target)
     (member : (⟨a.target.val, .switch, node.state_slot.val⟩ : NodeDescriptor) ∈ image.nodes)
     (F : Facing SPRAY x.image good fix x a node.state_slot.val R e) (port : Metered HPCC image x.image R.rest)
     (home : Homed x.image a.target R.rest) (suited : Suited image TRIM a.target.val R.rest)
@@ -405,11 +405,11 @@ theorem metered_dropped
   obtain rfl : row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s = R :=
     Option.some.inj ((row_at read).symm.trans F.old)
   have busyR : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).busy =
-      q.in_service.map (·.val) := by simp [row, lone]
+      q.in_service.map (·.val) := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have wakeR : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).wake =
-      q.tx_ready_pending := by simp [row, lone]
+      q.tx_ready_pending := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have queues : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.queues =
-      [erase q] := by simp [row, lone]
+      [erase q] := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have mix : SwitchArm.Compatible q.pfc := (compatible_unrecorded _).mp (F.lines.controls _ queues)
   obtain ⟨_, departs, _⟩ := suited _ queues
   obtain ⟨_, ⟨p0, which0⟩, _, fifo⟩ := port.1 _ queues
@@ -418,7 +418,7 @@ theorem metered_dropped
   have bareHigh : high q.pfc = [] := high_pause mix which
   have flat : waitingPackets q = q.queue.contents := by rw [waitingPackets, bareHigh]; rfl
   have queueR : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).queue =
-      q.queue.contents.map (·.val) := by rw [← flat]; simp [row, lone]
+      q.queue.contents.map (·.val) := by rw [← flat]; simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have seenQ : ∀ {kept : Kept} (l : List Seen), SwitchArm.headers kept = 0 → behind kept l = l := fun l none' => by
     rw [behind, none']; rfl
   have headersR : SwitchArm.headers (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest = 0 := by
@@ -428,7 +428,7 @@ theorem metered_dropped
       (seenIn x (q.queue.contents.map (·.val))) := by
     have := F.lines.order; rwa [seenQ _ headersR, queueR] at this
   have clock := F.clock
-  rw [Row.wire, queueR, busyR] at clock
+  rw [Row.wire, Row.committed_one _ (switch_layout real ordinary F.old), queueR, busyR] at clock
   -- The state so far, and the records.
   have order1 := T.order
   have orders1 := T.orders
@@ -523,7 +523,7 @@ theorem metered_dropped
   rw [bit] at table
   have unmarked : StoreProof.specOf StoreProof.storeView ps = packets x := table.trans (marking_false _ _)
   have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
-    (by rw [ordersY]; exact orders1) (by change queues3.val.length = 1; rw [one3]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
+    (by rw [ordersY]; exact orders1) (by change queues3.val.length = 1; rw [one3]; rfl) real.single ordinary (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
     (by rw [yEq]) (drop_paths keeps rfl rfl (by rw [yEq]) (by rw [yEq]) (by rw [yEq]) unmarked) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
   have sidesQ : ∀ k, sides q'.pfc k = sides q.pfc k := fun k => by simp only [sides, recordsQ, optionsQ]
   replace others3 := fun k ne => (others3 k ne).trans (sidesQ k)
@@ -625,7 +625,7 @@ theorem metered_dropped
 /-- **An arrival at a PFC port does what `meteredArrival` says**, with the pause frame that it
     sends: at FIFO, strict priority, WFQ, DRR and WRR, with tail drop and with the ECN ramp. -/
 theorem metered_touched (controls : Controls image x.image course fits) (classes : Classed x.image)
-    (real : Real (hostStorage fix.sent) x) (empty : before.val = []) (owner : node.id = a.target)
+    (real : Real (hostStorage fix.sent) x) (ordinary : Routing.adaptive x.image = false) (empty : before.val = []) (owner : node.id = a.target)
     (member : (⟨a.target.val, .switch, node.state_slot.val⟩ : NodeDescriptor) ∈ image.nodes)
     (F : Facing SPRAY x.image good fix x a node.state_slot.val R e) (port : Metered HPCC image x.image R.rest)
     (home : Homed x.image a.target R.rest) (suited : Suited image TRIM a.target.val R.rest)
@@ -635,13 +635,13 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧
       (meteredArrival (HostArm.pathsOf fix.chosen) R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e.sourceTime, e.descriptor)) a seq).map
         (·.bring a.payload.val (fix.carried a.payload.val a.target.val)) = some l := by
-  obtain ⟨slot, zero, s, q, slotted, first, read, lone, credit, look, _, steps⟩ := arrival_steps real.whole real.single run
+  obtain ⟨slot, zero, s, q, slotted, first, read, lone, credit, look, _, steps⟩ := arrival_steps real.whole (real.one ordinary) run
   have old := F.old
   rw [← slotted] at old
   obtain rfl : row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s = R :=
     Option.some.inj ((row_at read).symm.trans old)
   have queues : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.queues =
-      [erase q] := by simp [row, lone]
+      [erase q] := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have mix : SwitchArm.Compatible q.pfc := (compatible_unrecorded _).mp (F.lines.controls _ queues)
   obtain ⟨adm, ⟨p, which⟩, known, _⟩ := port.1 _ queues
   have adm : QueueRole.Admitted q.drop_mark := adm
@@ -659,11 +659,11 @@ theorem metered_touched (controls : Controls image x.image course fits) (classes
   obtain ⟨s', mid, q', p', f, lane, place, rate, b, b', count, v, v', T⟩ := weighed_at read lone first which known adm plain (F.ways goes) decide'
   cases hold : o.kept with
   | true =>
-    exact metered_kept controls classes real empty owner member F port home suited goes slotted first read lone which T crossed traced record hold
+    exact metered_kept controls classes real ordinary empty owner member F port home suited goes slotted first read lone which T crossed traced record hold
       (goesOn hold)
   | false =>
     obtain ⟨z4, drop, run⟩ := ends' hold
-    exact metered_dropped controls classes real empty owner member F port home suited goes slotted first read lone which T crossed traced record hold
+    exact metered_dropped controls classes real ordinary empty owner member F port home suited goes slotted first read lone which T crossed traced record hold
       drop run
 
 end DispatchProof.SwitchArrive

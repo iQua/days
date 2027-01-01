@@ -64,10 +64,11 @@ theorem runtime_flows {runtime : scalar.SprayRuntime} (few : plan.packet_choices
   suffices eq : flows = plan.flows by subst eq; exact ⟨inv, caches, dense, size, off⟩
   unfold scalar.SprayRuntime.for_scalar at run
   obtain ⟨t, start, run⟩ := Completion.bound run
-  obtain ⟨⟨flows', t'⟩, load, run⟩ := Completion.bound run
+  obtain ⟨⟨flows', rows, t'⟩, load, run⟩ := Completion.bound run
   obtain ⟨copy, clone, run⟩ := Completion.bound run
   obtain ⟨blank, _, run⟩ := Completion.bound run
   obtain ⟨caches', _, run⟩ := Completion.bound run
+  obtain ⟨memory, _, run⟩ := Completion.bound run
   cases Completion.same run
   have empty : t = .Small (alloc.vec.Vec.new _) := by
     unfold packet_store.PacketStore.new at start; exact (Completion.same start).symm
@@ -205,7 +206,7 @@ theorem spray_start {mode : scalar.ObservationMode} {x : scalar.TransitionState}
   obtain ⟨net, runtime, made, sprayer⟩ := new_runtime has run
   refine ⟨net, by rw [sprayer]; rfl, fun feedback => feedback_start woven has feedback (valid feedback) few run least, fun _ => ?_⟩
   obtain ⟨inv, caches, dense, size, off⟩ := runtime_flows few made
-  refine ⟨fun _ eq => ?_, fun plan' _ is eq => ?_⟩
+  refine ⟨fun _ eq => ?_, fun plan' _ is eq => ?_, Remembers.start (plan := plan) (by rw [net]; exact has) sprayer (AdaptiveProof.Initial.load_rows.1 made)⟩
   · cases sprayer.symm.trans eq; exact inv
   · cases sprayer.symm.trans eq
     cases has.symm.trans (net ▸ is)

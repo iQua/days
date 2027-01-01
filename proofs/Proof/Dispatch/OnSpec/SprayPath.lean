@@ -3,9 +3,9 @@ import Proof.Dispatch.OnSpec.SprayRoutes
 
 /-! # The path of a sprayed packet
 
-A sprayed packet has a choice: a path number (`random`, `permute`), an entropy value (`ecmp`, `feedback`) or the label of its flow (PLB). The engine stores
+A sprayed packet has a choice: a path number (`random`, `permute`, `adaptive`), an entropy value (`ecmp`, `feedback`) or the label of its flow (PLB). The engine stores
 the choice and decodes the path from it. `spray_paths` says that each path of the run is the path that the specification gives to
-the choice, `Fabric.packetLinks` for data and `Fabric.feedbackLinks` for replies in the four modes of spraying, and
+the choice, `Fabric.packetLinks` for data and `Fabric.feedbackLinks` for replies in the modes that use paths, and
 `Fabric.ecmpRouteLinks` with the key of the direction for a label. -/
 
 namespace DispatchProof.OnSpec
@@ -26,8 +26,8 @@ theorem spray_paths {HeapT M A Y : Type} [Ord M] {l : Launch HeapT M A Y} (spray
       l.im.spray = some plan ∧ entryOf plan d.flow = some f ∧ usesPaths f = true ∧ drawnFor z d.id = some value ∧ Routes l.im plan f value (forward d.kind) way := by
   unfold pathsOf at is
   have at' := Option.join_eq_some_iff.mp is
-  obtain ⟨z, inside, read⟩ := List.exists_of_findSome?_eq_some
-    (show (l.x :: l.log.map Visit.shown).findSome? (fixedChoice l.setting.facts l.x l.log · id.val) = some (some way) from at')
+  obtain ⟨z, inside, read⟩ := chosenRoute_source (image := l.setting.image) (events := l.setting.events)
+    (reads := l.setting.facts) (x := l.x) (log := l.log) (p := id.val) at'
   obtain ⟨⟨still, same'⟩, chosen⟩ := fixedChoice_iff.mp read
   have still : HostArm.Still l.im z := still
   obtain ⟨e, stored, chosen⟩ := Option.bind_eq_some_iff.mp (show chosenPath l.SPRAY z id.val = some (some way) from chosen)

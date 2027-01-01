@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Report switch queues from a fresh Scalar or CPU run with --observe full.
+"""Report switch queues from a fresh serial or multicore run with --observe full.
 
-Run python3 examples/port_stats.py DIR. Each switch port LP in a Days TOML
-scenario owns one queue. Admissions add waiting bytes. A schedule or select
+Run python3 examples/port_stats.py DIR. Each switch port in a Days TOML
+scenario has one queue. With adaptive routing a node is a whole switch with
+several queues. The route of a packet tells which queue it joins. Admissions add waiting bytes. A schedule or select
 in fifo.csv removes them at service start. Departures count completed sends.
 Max and mean sample after each change, including simultaneous changes in
 event order (admissions before service). The time-weighted mean integrates
 waiting bytes from zero to simulated_ns, including idle time and the tail.
+
+A trimmed packet counts with the size of its header from the port that trims it.
 
 ECN marks count AQM mark decisions at this queue. PFC pauses count received
 pause controls. Paused time is the union of intervals in which at least one
@@ -36,6 +39,7 @@ class Queue:
     pfc_pauses: int = 0
     paused_ns: int = 0
     paused_since: int = 0
+    header: int = 0  # The size that a trimmed packet has from this port on.
     paused: set = field(default_factory=set)
     waiting: int = 0
     previous_ns: int = 0
@@ -76,7 +80,7 @@ def report(directory):
         summary = json.load(stream)
     files = summary.get("files", {})
     if "fifo.csv" not in files:
-        raise ValueError("need a Scalar or CPU --observe full run with switch queues")
+        raise ValueError("need a serial or multicore --observe full run with switch queues")
     end = summary["simulated_ns"]
     if end <= 0:
         raise ValueError("time-weighted occupancy requires positive simulated time")
@@ -95,8 +99,11 @@ def report(directory):
         if count != files[name]["records"]:
             raise ValueError(f"{name} record count differs from summary.json")
 
-    sizes = {row["payload"]: int(row["size_bytes"]) for row in rows("packets.csv")}
-    ports = {}
+    sizes, routes = {}, {}
+    for row in rows("packets.csv"):
+        sizes[row["payload"]] = int(row["size_bytes"])
+        routes[row["payload"]] = iter(row["route"].split(";")[1:])
+    ports, links, whole = {}, {}, {}
     # Both streams are in event order. Read declarations first, then admissions
     # before starts on ties, without keeping a second copy of the packet history.
     arrivals = (
@@ -104,24 +111,37 @@ def report(directory):
     )
     service = (
         r for r in rows("fifo.csv")
-        if r["kind"] not in ("enqueue", "depart", "external_depart", "external_drop")
+        # "trim" and "enqueue_high" are the second queue's rows; arrivals.csv counts both.
+        if r["kind"]
+        not in ("enqueue", "enqueue_high", "trim", "depart", "external_depart", "external_drop")
     )
     for row in heapq.merge(arrivals, service, key=lambda r: int(r["time_ns"] or -1)):
         if "disposition" in row:
-            node, kind = int(row["node"]), row["disposition"]
+            kind, link = row["disposition"], next(routes[row["payload"]], None)
+            if kind == "trimmed" and link is None:
+                continue  # The receiver took the header.
+            port = links[int(link)]
         else:
-            node, kind = int(row["node_id"]), row["kind"]
-        if kind in ("initial", "SP", "DRR", "WRR", "WFQ"):
-            if node in ports or row["paused_priorities"]:
+            kind, key = row["kind"], (int(row["node_id"]), int(row["queue_id"]))
+        if kind in ("initial", "initial_trim", "SP", "DRR", "WRR", "WFQ"):
+            link = int(row["egress_link"])
+            if key in ports or link in links or row["paused_priorities"]:
                 raise ValueError("expected one initially unpaused queue per switch port")
-            ports[node] = Queue(int(row["queue_id"]), int(row["egress_link"]))
+            ports[key] = links[link] = Queue(key[1], link)
+            if kind == "initial_trim":
+                links[link].header = int(row["size_bytes"])
             continue
         if kind in ("initial_queued", "initial_in_service", "checkpoint_arrival"):
             raise ValueError("checkpoint queues are unsupported")
-        port = ports[node]
-        size = sizes[row["payload"]]
+        if "disposition" not in row:
+            port = ports[key]
         time = int(row["time_ns"])
-        if kind == "admitted":
+        if kind == "trimmed":
+            # Earlier ports sent the whole packet; from here on only its header moves.
+            whole[row["payload"]] = time, sizes[row["payload"]]
+            sizes[row["payload"]] = port.header
+        size = sizes[row["payload"]]
+        if kind in ("admitted", "trimmed"):
             port.enqueued_packets += 1
             port.enqueued_bytes += size
             port.change(time, size)
@@ -136,18 +156,21 @@ def report(directory):
         raise ValueError("no switch ports declared in fifo.csv")
 
     for row in rows("departures.csv"):
-        port = ports.get(int(row["source"]))
-        if port and port.link == int(row["link"]):
+        port = links.get(int(row["link"]))
+        if port:
             port.departed_packets += 1
-            port.departed_bytes += sizes[row["payload"]]
+            trimmed_ns, size = whole.get(row["payload"], (-1, 0))
+            if int(row["time_ns"]) > trimmed_ns:
+                size = sizes[row["payload"]]
+            port.departed_bytes += size
 
     if "aqm.csv" in files:
         for row in rows("aqm.csv"):
             if row["action"] == "mark":
-                ports[int(row["node_id"])].ecn_marks += 1
+                ports[int(row["node_id"]), int(row["queue_id"])].ecn_marks += 1
     if "pfc.csv" in files:
         for row in rows("pfc.csv"):
-            port = ports.get(int(row["node_id"]))
+            port = ports.get((int(row["node_id"]), int(row["queue_id"])))
             if port and row["kind"] == "control":
                 port.control(row)
 
@@ -158,7 +181,7 @@ def report(directory):
         "ecn_marks", "pfc_pauses", "paused_ns", "max_waiting_bytes",
         "mean_waiting_bytes", "time_weighted_waiting_bytes",
     ])
-    for node, port in sorted(ports.items()):
+    for (node, _), port in sorted(ports.items()):
         paused_ns = port.paused_ns + (end - port.paused_since if port.paused else 0)
         writer.writerow([
             node, port.queue_id, port.link, port.enqueued_packets, port.enqueued_bytes,

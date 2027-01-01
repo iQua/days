@@ -159,7 +159,7 @@ theorem Twin.unstamped {node e} (T : Twin n A o g l) (here : packets g p.val = s
   have inv := S.store
   obtain ⟨ps, kept, rfl⟩ := S.alone
   change specOf storeView ps = packets g at eq
-  have R := T.restore' (ps := ps) (ps' := l.packets) inv T.lstore (fun q H M => by rw [show SwitchArm.saved ps q = _ from congrFun S.lengths q]; exact ⟨eq ▸ H, eq ▸ M⟩) T.bare (fun q z h => .inl ⟨z, h, rfl, rfl⟩) (fun q _ idle => .inr idle)
+  have R := T.restore' (ps := ps) (ps' := l.packets) inv T.lstore (fun q H M => by rw [show SwitchArm.saved ps q = _ from congrFun S.lengths q]; exact ⟨eq ▸ H, eq ▸ M⟩) T.bare (fun q z h => .inl ⟨z, h, rfl, rfl, id⟩) (fun q _ idle => .inr idle)
     (fun q h => eq ▸ h) fun q h => h
   exact ⟨{ R with books }, eq⟩
 

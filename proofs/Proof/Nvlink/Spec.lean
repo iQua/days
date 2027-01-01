@@ -48,8 +48,8 @@ NVLink through one NVSwitch per server in ns-3. All vendor lines below are pinne
   lead, then the notify crosses a host-to-host lane whose latency is the channel's lookahead
   (K. M. Chandy and J. Misra, "Distributed Simulation: A Case Study in Design and Verification
   of Distributed Programs", IEEE TSE SE-5(5), 1979; R. M. Fujimoto, *Parallel and Distributed
-  Simulation Systems*, 2000, conservative synchronization). Days fixes the split in
-  `docs/content/docs/configuration/topology.mdx`, "NVLink is delay-only".
+  Simulation Systems*, 2000, conservative synchronization). Days fixes the split in its
+  lowering; `docs/content/docs/network/rail-fabrics.mdx`, "Within a server", gives the delay.
 
 ## Differences from the standard
 

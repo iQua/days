@@ -1191,7 +1191,7 @@ fn configured_tcp_rejects_options_outside_loss_only_profile() {
         (
             "ecn",
             "size = 4096\narr_dist = { type = \"Uniform\", low = 1.0, high = 1.0 }\npkt_size_dist = { type = \"DiscreteUniform\", low = 512, high = 512 }\n[flow.traffic.tcp]\ncc_algorithm = \"TCPReno\"\necn = true",
-            "unsupported TCP ECN (the executor models only loss feedback)",
+            "unsupported `ecn = true`: Reno and CUBIC have no ECN in Days; DCTCP has it",
         ),
         (
             "cubic-beta",
@@ -1237,7 +1237,7 @@ graph = [[0, 1]]
 #[test]
 fn inter_flow_start_dependencies_are_rejected_with_a_specific_diagnostic() {
     let directory = TempDir::new().expect("temporary directory should be available");
-    let expected = "unsupported inter-flow start dependencies; executor generators must be independently scheduled in the lowered image";
+    let expected = "unsupported inter-flow start dependencies: a flow starts by its own `initial_delay`, and collectives can wait with `after`";
 
     for (name, dependency) in [
         ("starts-before", "starts_before = [1]"),
@@ -1278,7 +1278,7 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = 512, high = 512 }}
 #[test]
 fn source_routing_and_explicit_paths_are_rejected_with_a_specific_diagnostic() {
     let directory = TempDir::new().expect("temporary directory should be available");
-    let expected = "unsupported source routing or explicit path selection; executor scenario lowering derives deterministic topology routes";
+    let expected = "unsupported source routing or explicit path selection: the paths of all flows come from `[routing]`";
 
     for (name, route) in [
         ("source-routing", "routing = \"ShortestPath\""),

@@ -17,6 +17,7 @@
     clippy::too_many_arguments
 )]
 
+use crate::adaptive::AdaptiveState;
 use crate::splitmix::mix;
 use crate::{LinkId, PayloadId};
 
@@ -46,6 +47,9 @@ pub enum SprayMode {
     Feedback = 3,
     /// Only flows with PLB use the fabric. Other flows keep their declared routes.
     Static = 4,
+    /// Each switch chooses the next link by the load of its ports (R27, [`crate::adaptive`]). The
+    /// value of a packet is the rank of its path. It is 0 at the sender, and each choice refines it.
+    Adaptive = 5,
 }
 
 /// Immutable per-scenario spraying configuration.
@@ -67,6 +71,10 @@ impl SprayConfig {
         entropy_count: 0,
         saturated_pct: 0,
         hold_ns: 0,
+    };
+    pub const ADAPTIVE: Self = Self {
+        mode: SprayMode::Adaptive,
+        ..Self::STATIC
     };
 }
 
@@ -254,7 +262,7 @@ pub struct SprayPacketChoice {
 
 /// Complete immutable + initial mutable spraying state attached to `SimulationImage`
 /// when a flow uses a label or spraying.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct SprayImage {
     pub config: SprayConfig,
     pub fabric: SprayFabric,
@@ -262,10 +270,34 @@ pub struct SprayImage {
     pub flows: Vec<SprayFlowState>,
     /// Live in-flight packet choices sorted by ascending `payload` (empty at `t = 0`).
     pub packet_choices: Vec<SprayPacketChoice>,
+    /// Under adaptive routing, the memory of each switch, by its number in the fabric.
+    pub switches: Vec<AdaptiveState>,
+}
+
+impl SprayImage {
+    pub fn adaptive(&self) -> bool {
+        matches!(self.config.mode, SprayMode::Adaptive)
+    }
+}
+
+// The representation of an image without adaptive routing is part of its fingerprint.
+impl std::fmt::Debug for SprayImage {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut image = fmt.debug_struct("SprayImage");
+        image
+            .field("config", &self.config)
+            .field("fabric", &self.fabric)
+            .field("flows", &self.flows)
+            .field("packet_choices", &self.packet_choices);
+        if !self.switches.is_empty() {
+            image.field("switches", &self.switches);
+        }
+        image.finish()
+    }
 }
 
 /// Final/checkpoint spraying state returned in `RunResult` only on spray images.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct SprayRunState {
     pub flows: Vec<SprayFlowState>,
     pub packet_choices: Vec<SprayPacketChoice>,
@@ -273,6 +305,23 @@ pub struct SprayRunState {
     /// row, by ascending payload. A packet's path follows from its choice, not from
     /// `FlowDescriptor::route`.
     pub observed_choices: Vec<SprayPacketChoice>,
+    /// Under adaptive routing, the memory of each switch, by its number in the fabric.
+    pub switches: Vec<AdaptiveState>,
+}
+
+// The representation of a result without adaptive routing is part of its fingerprint.
+impl std::fmt::Debug for SprayRunState {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut state = fmt.debug_struct("SprayRunState");
+        state
+            .field("flows", &self.flows)
+            .field("packet_choices", &self.packet_choices)
+            .field("observed_choices", &self.observed_choices);
+        if !self.switches.is_empty() {
+            state.field("switches", &self.switches);
+        }
+        state.finish()
+    }
 }
 
 /* =========================================================================
@@ -337,7 +386,7 @@ pub const fn flow_key(
 #[inline(always)]
 pub const fn config_valid(cfg: SprayConfig) -> bool {
     match cfg.mode {
-        SprayMode::Static | SprayMode::Random | SprayMode::Permute => {
+        SprayMode::Static | SprayMode::Adaptive | SprayMode::Random | SprayMode::Permute => {
             cfg.entropy_count == 0 && cfg.hold_ns == 0 && cfg.saturated_pct == 0
         }
         SprayMode::Ecmp => {
@@ -451,7 +500,7 @@ pub const fn candidate_count(
 pub const fn choice_domain(cfg: SprayConfig, m: u32) -> u32 {
     match cfg.mode {
         SprayMode::Static => 0,
-        SprayMode::Random | SprayMode::Permute => m,
+        SprayMode::Random | SprayMode::Permute | SprayMode::Adaptive => m,
         SprayMode::Ecmp | SprayMode::Feedback => cfg.entropy_count,
     }
 }
@@ -673,7 +722,7 @@ pub const fn choice_to_rank(
 ) -> Option<u32> {
     match mode {
         SprayMode::Static => None,
-        SprayMode::Random | SprayMode::Permute => {
+        SprayMode::Random | SprayMode::Permute | SprayMode::Adaptive => {
             let m = candidate_count(kind, param_a, param_b, src_sw, dst_sw);
             if choice < m { Some(choice) } else { None }
         }
@@ -1167,4 +1216,81 @@ pub fn feedback_fifo_valid(
         }
     }
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without adaptive routing both structs keep the derived `Debug` bytes that they had before it.
+    #[test]
+    fn a_plan_without_adaptive_routing_preserves_its_debug_format() {
+        mod before {
+            use super::super::{SprayConfig, SprayFabric, SprayFlowState, SprayPacketChoice};
+            #[allow(dead_code)]
+            #[derive(Debug)]
+            pub struct SprayImage {
+                pub config: SprayConfig,
+                pub fabric: SprayFabric,
+                pub flows: Vec<SprayFlowState>,
+                pub packet_choices: Vec<SprayPacketChoice>,
+            }
+            #[allow(dead_code)]
+            #[derive(Debug)]
+            pub struct SprayRunState {
+                pub flows: Vec<SprayFlowState>,
+                pub packet_choices: Vec<SprayPacketChoice>,
+                pub observed_choices: Vec<SprayPacketChoice>,
+            }
+        }
+        let fabric = SprayFabric {
+            kind: SprayFabricKind::Rail,
+            param_a: 1,
+            param_b: 1,
+            host_switch: vec![0],
+            host_uplink: vec![LinkId(0)],
+            host_downlink: vec![LinkId(1)],
+            link_a: vec![LinkId(2)],
+            link_b: vec![LinkId(3)],
+            link_c: Vec::new(),
+            link_d: Vec::new(),
+        };
+        let choice = |payload, value| SprayPacketChoice {
+            payload: PayloadId(payload),
+            value,
+        };
+        let mut image = SprayImage {
+            config: SprayConfig::STATIC,
+            fabric: fabric.clone(),
+            flows: Vec::new(),
+            packet_choices: vec![choice(3, 1)],
+            switches: Vec::new(),
+        };
+        let old = before::SprayImage {
+            config: SprayConfig::STATIC,
+            fabric,
+            flows: Vec::new(),
+            packet_choices: vec![choice(3, 1)],
+        };
+        assert_eq!(format!("{image:?}"), format!("{old:?}"));
+        assert_eq!(format!("{image:#?}"), format!("{old:#?}"));
+        let mut run = SprayRunState {
+            flows: Vec::new(),
+            packet_choices: vec![choice(3, 1)],
+            observed_choices: vec![choice(2, 0)],
+            switches: Vec::new(),
+        };
+        let old = before::SprayRunState {
+            flows: Vec::new(),
+            packet_choices: vec![choice(3, 1)],
+            observed_choices: vec![choice(2, 0)],
+        };
+        assert_eq!(format!("{run:?}"), format!("{old:?}"));
+        assert_eq!(format!("{run:#?}"), format!("{old:#?}"));
+        image.switches.push(AdaptiveState::default());
+        run.switches.push(AdaptiveState::default());
+        for text in [format!("{image:?}"), format!("{run:?}")] {
+            assert!(text.ends_with(", switches: [AdaptiveState { memory: None, decisions: 0 }] }"));
+        }
+    }
 }

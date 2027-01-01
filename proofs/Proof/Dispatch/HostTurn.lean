@@ -62,7 +62,7 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
-    (writes : HeaderWrites write)
+    (writes : HeaderWrites write) (ordinary : HPCC = true → Routing.adaptive net = false)
     (routes : ReadyRoutes d (step HPCC SPRAY) write)
     (wired : Wired image net (pathsOf fix.chosen) course (Identified net fits fix.identity))
     (listed : Listed image fix.identity)
@@ -122,7 +122,7 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     exact (List.nodup_append.mp this).1
   obtain ⟨R1, at1, p, picks⟩ := sender
   obtain ⟨s, oldRow, free, ⟨_, _, _, _, _, T, _⟩ | ⟨place, class', card', x0, x2, between, outbound, taken, port, waits, kept0, F, frame, serve⟩⟩ :=
-    took real.whole isHost real.single real.store (fun _ link here port => still.orderly here link port) single
+    took real.whole isHost real.single (by rw [onNet]; exact ordinary) real.store (fun _ link here port => still.orderly here link port) single
       (fun {_ _ _ _ _ _ _} at3 asks => by
         obtain rfl := Option.some.inj (at1.symm.trans at3)
         rw [picks] at asks; cases asks) arm
@@ -151,7 +151,7 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
   have phase : a.key.phase.val = 2 :=
     (sound.phases _ live.1).trans (by change eventPhase (kind a.kind) = 2; rw [kindA]; rfl)
   obtain ⟨N, link, g, count', token, o, port', target, via, timers, front, due, dest, next', last, D⟩ :=
-    departs real own (by simpa [row] using free) (onNet ▸ still) F kept0 taken port waits frame serve
+    departs real (by rw [onNet]; exact ordinary) own (by simpa [row, Row.busy] using free) (onNet ▸ still) F kept0 taken port waits frame serve
       (single _ oldRow) low (fun p home least inside => by
         rw [count] at home least
         have unused := (issued.fresh (above p home least)).1 mid mem
@@ -256,14 +256,16 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     omega
   have stillY : Still net shown := still.set (bits := fix.sent) L.net adds.toAddsPaths L.old L.own (by rw [L.same]; exact renewed)
     (by rw [L.same]; exact grows) calm.1 calm.3 (switches_kept (bits := fix.sent) (hosts := hosts fix.sent) (.inl L.switches)) segments
-  have fixed : pathsOf fix.chosen o.packet.id = via := by
-    unfold pathsOf
-    rw [drew stillY _ _ _ ident fresh fit chosen]; rfl
+  have fixed : pathVia x.image (pathsOf fix.chosen o.packet.id) s.egress_link o.packet = some (link, target) := by
+    obtain ⟨v, value, agrees⟩ := drew stillY _ _ _ ident fresh fit chosen
+    rw [onNet]
+    apply Trip.launched (m := mid) (u := via) rfl (wired.table.symm ▸ mem) (by rw [D.source, own])
+    · simp only [pathsOf, value, Option.join_some]; exact agrees
+    · rw [← onNet]; exact D.path
   -- The way of the packet.
   have pathW : pathVia net (pathsOf fix.chosen (write a.key.time_ns o.packet).id) s.egress_link (write a.key.time_ns o.packet) =
       some (link, target) := by
-    rw [idW, fixed, ← D.path]
-    change _ = pathVia x.image via s.egress_link o.packet
+    rw [idW, ← fixed]
     simp only [pathVia, pathOf, onward, alike.flow, alike.forward, onNet]
   have data : kindOf (write a.key.time_ns o.packet).kind = .data := alike.kind.trans D.shipped.made.kind
   have plain : kindOf (write a.key.time_ns o.packet).kind ≠ .roceTrimmed := by rw [data]; decide
@@ -333,10 +335,10 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     (timers := timers) (front := front) (fits := fits) (filled trace) owned ids distinct point run.quiet told sends buf held rest'
     sync wf live mem rfl kindA empty D.batch D.wires sent (fun t inside => ?_)
     ⟨place, _, link, g, count', token, o, port', target, by rw [input]; exact taken, by rw [input]; exact D.sending,
-      by rw [input, fixed]; exact D.path, by rw [input]; rfl⟩
+      by rw [input]; exact fixed, by rw [input]; rfl⟩
     ?counts grows routed ?way pushed (o.matches fix.marks a token) timing still adds
-    ?noted renewed calm.1 calm.3 calm.2 segments fit ⟨travels, ?path⟩
-    (fun m p => by rw [W.held, D.records]) (fun op => next (into takes' op)) run.mode ?drives ?hosted ?same record ?reports
+    ?noted renewed calm.1 calm.3 calm.2 segments fit ⟨travels, ?freshChosen⟩
+    (fun m p => by rw [W.held, D.records]) (fun op => next (into takes' op)) run.mode ?drives ?hosted ?samePacket record ?reports
   · obtain ⟨aim, plain, which, own'⟩ := D.rings t inside
     refine ⟨aim, plain, which.imp_left fun k => ⟨k, ?_⟩⟩
     rw [own']
@@ -356,7 +358,7 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     refine (drawn.noted p now).imp_right fun inside => ?_
     change p = (write a.key.time_ns o.packet).id.val
     rw [idW]; simpa using inside
-  case path =>
+  case freshChosen =>
     change chosenPath SPRAY shown (write a.key.time_ns o.packet).id.val ≠ none
     rw [idW]
     rw [show chosenPath SPRAY shown o.packet.id.val = some via from chosen]; nofun
@@ -368,7 +370,7 @@ theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     cases k : m.kind with
     | Host => rfl
     | Switch => simp only [descriptor, k] at this; cases this
-  case same => exact listed.packet knownW
+  case samePacket => exact listed.packet knownW
   case drives =>
     -- The draw reads the id and the flow, which the write keeps.
     have draws : DrawsAll x shown (drawing SPRAY [write a.key.time_ns o.packet]) := by
@@ -456,7 +458,7 @@ theorem wake_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {oth
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
-    (writes : HeaderWrites write)
+    (writes : HeaderWrites write) (ordinary : HPCC = true → Routing.adaptive net = false)
     (first : Lone image course fix.sent reached)
     (routes : ReadyRoutes d (step HPCC SPRAY) write)
     (wired : Wired image net (pathsOf fix.chosen) course (Identified net fits fix.identity))
@@ -482,9 +484,9 @@ theorem wake_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {oth
     exact ⟨_, run.known there _ _ now, run.fits there _ _ now⟩
   intro x shown before n h a old children slot prior this _ sync wf live mem owner role call read ran
   by_cases sender : SenderNext fix.sent x n
-  · exact sender_handles owned ids oracle distinct writes routes wired listed nodes small tokens lone sprayer sized filled supports run
+  · exact sender_handles owned ids oracle distinct writes ordinary routes wired listed nodes small tokens lone sprayer sized filled supports run
       (fun on op => .inl ⟨on, op⟩) buf held rest' prior this sender sync wf live mem owner role call read ran
-  · exact ready_writes owned ids distinct writes first routes (wired.mono known) listed run (fun off op => .inr ⟨off, op⟩)
+  · exact ready_writes owned ids distinct writes ordinary first routes (wired.mono known) listed run (fun off op => .inr ⟨off, op⟩)
       buf held rest' this sender sync wf live mem owner role call read ran
 
 end DispatchProof.HostArm

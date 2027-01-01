@@ -42,10 +42,11 @@ table_premises 12#u64
 path_premises
 transport_premises false
 sprayed_rows
-theorem plan_accepted : ∀ p, compiled.spray = some p → validate.spray.plan compiled p = ok (.Ok ()) := by
+theorem plan_accepted : Planned compiled := by
   intro p is
   rw [planned] at is
   cases is
+  refine ⟨?_, by unfold plan; compute⟩
   refine plan_accepted_of (labels := true) ?_ nofun (fun _ => ?_) flag ?_ ((plan_fits_iff _ _).mpr ⟨?_, ?_⟩) ?_ ?_ ?_
   · compute
   · compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]

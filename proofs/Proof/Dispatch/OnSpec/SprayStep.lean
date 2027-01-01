@@ -44,7 +44,7 @@ theorem ways_counted {ep} (wired : SprayProof.FabricWired plan.fabric ep)
 
 /-- **The next choice of a flow in the specification**, at the time `now`, and the state of the flow after it. A flow with PLB gives its packet the
     label of its count of moves, in each mode, and counts no choice. For the other flows there is one case for each mode. Only the mode `Feedback` reads the
-    time and the blocked values. The modes `Random`, `Permute` and `Ecmp` only count the choices of the flow, and `Static` has no choice for them. -/
+    time and the blocked values. The modes `Random`, `Permute` and `Ecmp` only count the choices of the flow, and `Static` has no choice for them. `Adaptive` starts at zero and leaves the ordinal alone. -/
 def nextChoice (im : image.SimulationImage) (plan : spray.SprayImage) (now : Nat) (f : spray.SprayFlowState) : Option (Nat × FeedbackState) :=
   match f.plb with
   | some row => some (PlbSpec.labelOf im.seed.val f.flow_key.val row.state.moves.val, stateOf f)
@@ -56,6 +56,7 @@ def nextChoice (im : image.SimulationImage) (plan : spray.SprayImage) (now : Nat
   | .Ecmp =>
       (selectEcmp im.seed.val f.flow_key.val plan.config.entropy_count.val f.send_ordinal.val).map fun a => (a.1, { stateOf f with sendOrdinal := a.2 })
   | .Static => none
+  | .Adaptive => some (0, stateOf f)
   | .Feedback => selectFeedback im.seed.val f.flow_key.val plan.config.entropy_count.val plan.config.saturated_pct.val now (stateOf f)
 
 /-- **What a run keeps of the sprayer**, at the time `T`. -/
@@ -190,7 +191,7 @@ theorem other_injected {flow : event.FlowId} {payload : event.PayloadId} {now : 
   obtain ⟨rfl, missing, still⟩ | ⟨f, c, rfl, atF, atC, put⟩ := flow_borrowed size lent
   · simp only [uncurry] at run
     cases Completion.same run
-    refine ⟨⟨rfl, rfl, fun mode => absurd mode other, fun _ => ⟨fun _ eq => by cases eq; exact inv, .kept (x := x) rfl ?_ choosing.steered⟩⟩,
+    refine ⟨⟨rfl, rfl, fun mode => absurd mode other, fun _ => ⟨fun _ eq => by cases eq; exact inv, .kept (x := x) rfl ?_ choosing.steered, choosing.memory.kept rfl (by rw [sprayer]; rfl)⟩⟩,
       .rests (.inr fun f here _ => ?_) fun _ => ?_, fun _ _ h => .inl (back' _ _ _ h)⟩
     · change some (back none) = Option.map _ x.spray; rw [sprayer, still, ← dense]; rfl
     · simp only [entryNow, sprayer, Option.bind_some, dense, missing] at here; cases here
@@ -205,7 +206,7 @@ theorem other_injected {flow : event.FlowId} {payload : event.PayloadId} {now : 
         entryNow { x with spray := some { runtime with flows := back (some (f', c')), packets := ps } } other = entryNow x other := by
     intro f' c' ps inv' aim' valid
     refine ⟨⟨rfl, rfl, fun mode => absurd mode other, fun _ => ⟨fun _ eq => by cases eq; exact inv',
-      choosing.steered.wrote has sprayer dense rfl rfl (put f' c') atF atC aim' valid⟩⟩, ?_⟩
+      choosing.steered.wrote has sprayer dense rfl rfl (put f' c') atF atC aim' valid, choosing.memory.kept rfl (by rw [sprayer]; rfl)⟩⟩, ?_⟩
     obtain ⟨flows', caches', eq, set, _⟩ := put f' c'
     refine ⟨by simp only [entryNow, Option.bind_some, eq, set, List.getElem?_set_self inF], fun other ne => ?_⟩
     have ne : (UScalar.cast .Usize flow).val ≠ (UScalar.cast .Usize other).val := fun eq => ne (UScalar.eq_of_val_eq eq.symm)
@@ -278,6 +279,12 @@ theorem other_injected {flow : event.FlowId} {payload : event.PayloadId} {now : 
     exact ⟨table', .refuses f here spec (.one here is' rfl others) (.one here is' (fun _ _ => le_rfl) others) e, fun _ _ h => .inl (back' _ _ _ h)⟩
   cases mode : plan.config.mode with
   | Feedback => exact absurd mode other
+  | Adaptive =>
+    simp only [mode, core.option.Option.ok_or, bind_ok, core.result.Result.Insts.CoreOpsTry.branch] at run
+    obtain ⟨⟨o', ps⟩, insert, run⟩ := Completion.bound run
+    cases Completion.same run
+    exact drew (next := f.send_ordinal) (value := 0#u32) (by unfold nextChoice; rw [plbAt, mode]; rfl)
+      (fun m on => cached _ f c m atF atC on) insert rfl (by rw [plbAt])
   | Static =>
     simp only [mode] at run
     cases Completion.same run
@@ -382,7 +389,7 @@ theorem SprayMove.stepped {now : U64} {asks : Asks} (table : SprayTable im plan 
   have still : ∀ {ps list}, StoreInv choiceOf ps → y = { x with spray := some { runtime with packets := ps, departed := list } } →
       SprayTable im plan now.val y ∧ ∀ flow, entryNow y flow = entryNow x flow := by
     rintro ps list inv' rfl
-    exact ⟨⟨net, rfl, fun eq => absurd eq mode, fun _ => ⟨fun _ eq => by cases eq; exact inv', .kept (x := x) rfl (by rw [sprayer]; rfl) choosing.steered⟩⟩,
+    exact ⟨⟨net, rfl, fun eq => absurd eq mode, fun _ => ⟨fun _ eq => by cases eq; exact inv', .kept (x := x) rfl (by rw [sprayer]; rfl) choosing.steered, choosing.memory.kept rfl (by rw [sprayer]; rfl)⟩⟩,
       fun _ => by simp only [entryNow, sprayer, Option.bind_some]⟩
   cases move with
   | still net' eq =>
@@ -414,7 +421,7 @@ theorem SprayMove.stepped {now : U64} {asks : Asks} (table : SprayTable im plan 
     · exact whole
     · exact ⟨net, rfl, fun eq => absurd eq mode, fun _ => ⟨fun _ eq => by cases eq; exact inv,
         choosing.steered.wrote (net ▸ has) sprayer dense rfl rfl (put _ c) atF atC (by simp only [aim, usesPaths, labelInputs, is, Option.map_some])
-          fun m on => cached _ f c m atF atC on⟩⟩
+          (fun m on => cached _ f c m atF atC on), choosing.memory.kept rfl (by rw [sprayer]; rfl)⟩⟩
   | drop _ payload gone run =>
     obtain ⟨⟨_, _, eq, inv'⟩, held⟩ := dropped_held sprayer inv run
     obtain ⟨after, all⟩ := still inv' eq
@@ -444,12 +451,12 @@ theorem SprayMoves.stepped {now : U64} {asks : Asks} (table : SprayTable im plan
 
 /-! ## What a call must do -/
 
-/-- **A reply gets the choice of the packet that it answers.** The host `node` has the state `x`, and `a` is the packet of its event. The state
-    holds the choice `value` for the data packet `packet` of the event, and `reply` answers it, with the next packet number of the host. -/
+/-- **A reply starts at zero under Adaptive and otherwise copies the choice.** The host `node` has the state `x`, and `a` is the packet of its event. The state
+    supplies the label `value` for the reply to the data packet `packet` of the event, and `reply` answers it, with the next packet number of the host. -/
 structure CopyFor (x : scalar.TransitionState) (node : image.NodeDescriptor) (a : event.PayloadId) (packet reply : image.PacketDescriptor) (value : U32) : Prop where
   there : x.packet a = ok (.Ok packet)
   data : HostArm.forward packet.kind = true
-  had : choiceNow x packet.id = some value
+  had : replyLabel x.image (choiceNow x packet.id) = some value
   answers : ReplyTo packet reply
   number : NextNumber x node reply.id
 
@@ -477,7 +484,7 @@ theorem LabelledReply.needs_plb {node : image.NodeDescriptor} {a packet reply va
     cases Completion.same read
 
 /-- **What the event of the call permits.** The host `node` has the state `z`, and `a` is the packet of its event. The reply to a data packet gets the
-    choice of this packet (`CopyFor`). If the packet tells of congestion (`Congested`), its flow hears of it on the path of the choice of this packet. If the
+    label for its direction (`CopyFor`). If the packet tells of congestion (`Congested`), its flow hears of it on the path of the choice of this packet. If the
     packet is a reply to a Swift sender, its acknowledgment event goes to the PLB step of its flow. -/
 def Permits (z : scalar.TransitionState) (node : image.NodeDescriptor) (a : event.PayloadId) : Asks where
   copy reply value := ∃ packet, ReplyChoice z node a packet reply value
@@ -648,6 +655,11 @@ theorem SprayMove.choice_stays {now : U64} {asks : Asks} {p : event.PayloadId} {
       refine .skip fun _ => .skip fun _ => .skip fun _ => .skip fun _ => .skip fun _ => ?_
       split
       case h_5 => exact .ret (old _)
+      case h_6 =>
+        refine .skip fun _ => .skip fun cf => ?_
+        cases cf with
+        | Break => exact .skip fun _ => .ret (old _)
+        | Continue v => exact .bind _ (put v.1) fun a now' => .ret (keeps _ _ now')
       case h_4 =>
         split
         · exact .ret (old _)

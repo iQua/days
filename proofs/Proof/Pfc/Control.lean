@@ -33,14 +33,14 @@ observes the resulting per-priority pause state.
 
 ## Days sources for the executable contract
 
-* Under `docs/content/docs/`, see `configuration/l2.mdx`, “Days PFC” and
-  “Host links”, `components/packet.mdx`, “Time and order”, and
-  `reference/output-files.mdx`, “Priority flow control”.
+* Under `docs/content/docs/`, see `network/pfc.mdx`, “Step by step”, “Keys” and
+  “Host links”, `design/events.mdx`, “The key of an event” and “Whole
+  nanoseconds”, and `reference/transitions.mdx`, “pfc.csv”.
 * days-gpu `plans/mechanism-api-v1.md`, errata E2–E3, and
   `evidence/P10c/pfc-design.md`, “F4 service semantics”. Controller
   assignments are idempotent. Only the last release can wake the port.
   A ready token names the first eligible waiter.
-* `docs/content/docs/internals/index.mdx`, “Checkpoints and admission”,
+* `docs/content/docs/develop/validator.mdx`, “The kinds of rules” and “Saved states”,
   and DaysExecutor.Execution, `ChildrenUseOriginSequence` and
   `AllocatesChildrenInOrder`, specify word bounds and cursor allocation.
 

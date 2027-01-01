@@ -70,8 +70,8 @@ theorem Twin.write_header {write : Packet → Packet} {e f} (T : Twin n A o g l)
       · cases h; cases h'; exact congrArg write alike.symm
     · simp only [h, ite_false]; exact ⟨H, M⟩
   · rw [y'] at h; dsimp only at h; split at h
-    · subst q; cases h; exact .inl ⟨f, hereL, steers⟩
-    · exact .inl ⟨z, h, rfl, rfl⟩
+    · subst q; cases h; exact .inl ⟨f, hereL, steers.1, steers.2, id⟩
+    · exact .inl ⟨z, h, rfl, rfl, id⟩
   · obtain ⟨y, h, zero⟩ := idle
     rw [y']; refine .inr ?_
     by_cases e : q = p.val

@@ -490,7 +490,7 @@ structure Noting (compute : core.ops.function.Fn C image.PacketDescriptor Bool)
     (hops : core.ops.function.Fn P (image.FlowDescriptor × Bool) (alloc.vec.Vec (event.LinkId × event.NodeId)))
     (reply : core.ops.function.Fn B image.FlowDescriptor U64)
     (data : core.ops.function.Fn D event.FlowId Bool) (im : Image) (c : C) (w : W) (p : P) (r : B) (d : D) : Prop where
-  paths : ∀ q ∈ im.initial_packets.val, ∀ f taken, way.call w (q, f) = ok taken → match imagePath im q.id with
+  paths : ∀ q ∈ im.initial_packets.val, ∀ f taken, way.call w (q, f) = ok taken → match settledPath im q.id with
     | some path => taken = .Chosen path
     | none => if sprays im q = true then ∃ all, taken = .Any all ∧ hops.call p (f, !forward q.kind) = ok all else taken = .Fixed
   computes : ∀ q ∈ im.initial_packets.val, compute.call c q = ok true → ∀ f, HostArm.flowOf im q.flow = some f → f.route.val = []
@@ -858,7 +858,10 @@ theorem walks_of (one : Edges.Single im) (notes : n.Notes note) (reads : Noting 
   · obtain ⟨x, y, _, _, _, here, after⟩ := packets.each q mem
     have later := (after.along (.refl n) (fun x y => x.trans y) fun _ _ _ here => (Packed.of here).later notes).trans rest
     -- A packet with a path travels on the service lane.
-    have own {way : spray.DecodedPath} (is : imagePath im q.id = some way) : (kindOf q.kind).deliveryLane = some .service ∧ f'.route.val ≠ [] := by
+    have own {way : spray.DecodedPath} (is : settledPath im q.id = some way) : (kindOf q.kind).deliveryLane = some .service ∧ f'.route.val ≠ [] := by
+      unfold settledPath at is
+      split at is
+      · cases is
       obtain ⟨plan, plan'⟩ : ∃ plan, im.spray = some plan := by
         cases plan' : im.spray with
         | none => rw [imagePath_off plan'] at is; cases is
@@ -872,7 +875,7 @@ theorem walks_of (one : Edges.Single im) (notes : n.Notes note) (reads : Noting 
     | computes own' token still =>
       have none' := reads.computes q mem own' f' found
       have data : kindOf q.kind = .data := by rw [(token_kind token).1]; rfl
-      cases is : imagePath im q.id with
+      cases is : settledPath im q.id with
       | some way => exact absurd none' (own is).2
       | none =>
       refine ⟨f'.route.deref, f'.target, q.size_bytes, false, note, y, y, ?_, Nat.le_refl _, notes, delays_nil (by simpa using none'), later⟩
@@ -881,7 +884,7 @@ theorem walks_of (one : Edges.Single im) (notes : n.Notes note) (reads : Noting 
     | control _ is => cases k : q.kind <;> simp [image.PacketKind.is_control_frame, k, Facts.travels, factsOf, kindOf, PacketKind.deliveryLane] at is travels
     | spread g flow full plain all taken run =>
       have paths := reads.paths q mem g _ taken
-      cases is : imagePath im q.id with
+      cases is : settledPath im q.id with
       | some choice => rw [is] at paths; cases paths
       | none =>
       rw [is] at paths
@@ -891,7 +894,7 @@ theorem walks_of (one : Edges.Single im) (notes : n.Notes note) (reads : Noting 
     | walked g flow full plain path terminal ends taken run =>
       cases (Option.some.inj (flow.symm.trans found))
       refine ⟨path, terminal, q.size_bytes, true, note, x, y, ?_, Nat.le_refl _, notes, run, later⟩
-      cases is : imagePath im q.id with
+      cases is : settledPath im q.id with
       | some choice =>
         have data := (own is).1
         obtain ⟨fixed, _⟩ | ⟨choice', chosen, cut⟩ := taken
@@ -919,7 +922,7 @@ theorem walks_of (one : Edges.Single im) (notes : n.Notes note) (reads : Noting 
         first
           | simp [trip, forward, kindOf]; done
           | simp [k, Facts.travels, factsOf, kindOf, PacketKind.deliveryLane] at travels
-  · -- A sprayed packet without a choice: `spread` walked all paths of its flow.
+  · -- A sprayed packet without a settled choice: `spread` walked all paths of its flow.
     obtain ⟨data, plan, entry, is, at', routed⟩ := sprays_iff.mp route
     have sp := spreads plan is
     intro f' found

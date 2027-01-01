@@ -96,7 +96,11 @@ pub(crate) fn run_cpu_partition(
     let setup = (|| {
         if task.image.has_spray() {
             return Err(ExecutionError::InvalidPartition(
-                "partitioned CPU execution does not support per-packet spraying",
+                if task.image.has_adaptive() {
+                    "partitioned CPU execution does not support Adaptive routing"
+                } else {
+                    "partitioned CPU execution does not support per-packet spraying"
+                },
             ));
         }
         let (shards, placement, seeded_events) = place_static_ownership(

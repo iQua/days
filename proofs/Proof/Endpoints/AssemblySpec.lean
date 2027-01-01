@@ -28,7 +28,7 @@ The traffic patterns and vendor draw contracts are specified in
   per member. A structural declaration preserves the state. Every possible
   initial state and every sequence of permitted draws is in scope.
 
-Days conventions: `docs/content/docs/configuration/flows.mdx`, “Flow set”,
+Days conventions: `docs/content/docs/transport/flows.mdx`, “Many flows”,
 and `lean/LeanGuard/Days/EcmpEventLog.lean`, `checkFlowSets`.
 -/
 

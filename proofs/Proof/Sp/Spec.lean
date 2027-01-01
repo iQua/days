@@ -9,9 +9,9 @@ defines priority queuing by selecting from the highest occupied priority.
 A transmission already in progress finishes first. IEEE Std 802.1Qbb-2011
 §§8.6.8 and 36.1.3.2 supply the per-priority inhibition rule.
 
-Days sources are `docs/content/docs/components/schedulers.mdx`,
-`configuration/switches.mdx`, `configuration/l2.mdx` and
-`verification/leanguard.mdx` (“Days WFQ and SP rows”). The independent
+Days sources are `docs/content/docs/network/queues.mdx`,
+`network/pfc.mdx` and
+`reference/transitions.mdx` (“sp.csv”). The independent
 reference `LeanGuard.Days.Sp.Semantics` appends arrivals and applies
 `bestQueued` to the eligible backlog. The checkpoint class restriction
 is documented in days-gpu `evidence/proof/coverage/M4/reachability/README.md`.

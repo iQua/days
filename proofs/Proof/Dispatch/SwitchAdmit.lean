@@ -274,17 +274,17 @@ def rouses (q : image.SwitchQueueState) : Bool := q.egress_link.isSome && q.in_s
 
 /-- **What `decide_arrival` does at every port without PFC.** -/
 structure Chosen (x y : Rust) (node : image.NodeDescriptor) (packet : image.PacketDescriptor)
-    (slot : Nat) (s s' : image.SwitchState) (q q' : image.SwitchQueueState) (place : scalar.queue.Place)
+    (slot : Nat) (index : Usize) (s s' : image.SwitchState) (q q' : image.SwitchQueueState) (place : scalar.queue.Place)
     (rate b b' count : U64) (v v' : alloc.vec.Vec U64) : Prop where
   flow : Nonempty image.FlowDescriptor
   placed : scalar.switch.TransitionState.arrival_place x node q packet.flow = ok (.Ok (place, rate))
   bytes : x.switch_queue_bytes.val[slot]? = some v
-  byte : v.val[0]? = some b
+  byte : v.val[index.val]? = some b
   bytes' : y.switch_queue_bytes.val = x.switch_queue_bytes.val.set slot v'
-  byte' : v'.val = v.val.set 0 b'
+  byte' : v'.val = v.val.set index.val b'
   states : y.switch_states.val = x.switch_states.val.set slot s'
   frame : ∃ states bytes ps, y = { x with switch_states := states, switch_queue_bytes := bytes, packets := ps }
-  queues : s'.queues.val = [q']
+  queues : s'.queues.val = s.queues.val.set index.val q'
   counted : U64.checked_add s.arrived_packets 1#u64 = some s'.arrived_packets
   state : ∃ queues arrived dropped, s' =
     { s with queues := queues, arrived_packets := arrived, dropped_packets := dropped }
@@ -294,10 +294,10 @@ structure Chosen (x y : Rust) (node : image.NodeDescriptor) (packet : image.Pack
 /-- **The data queue takes the packet or the port drops it.** Queue `q` of the LP in state `s`
     becomes `q'`, by way of `mid`, before WFQ stamps the packet. -/
 structure Taken (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event) (packet : image.PacketDescriptor)
-    (slot : Nat) (s s' : image.SwitchState) (q mid q' : image.SwitchQueueState) (act : QueueSpec.Action)
+    (slot : Nat) (index : Usize) (s s' : image.SwitchState) (q mid q' : image.SwitchQueueState) (act : QueueSpec.Action)
     (o : scalar.pfc.egress.Admission) (place : scalar.queue.Place) (rate b b' count : U64) (v v' : alloc.vec.Vec U64) : Prop
-    extends Chosen x y node packet slot s s' q q' place rate b b' count v v' where
-  gates : gate x.image q (QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent 0#u64) packet =
+    extends Chosen x y node packet slot index s s' q q' place rate b b' count v v' where
+  gates : gate x.image q (QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent (UScalar.cast .U64 index)) packet =
     some (.low act)
   waiting : ∃ queue pending, mid = { q with queue := queue, tx_ready_pending := pending }
   arrived : QueueRole.Arrived parent q.tx_ready_pending s.dropped_packets b packet.size_bytes.val
@@ -308,10 +308,10 @@ structure Taken (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event
 
 /-- **The packet joins the high FIFO**, and the switch may have cut it. The data queue and its bytes stay. -/
 structure Raised (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event) (packet : image.PacketDescriptor)
-    (slot : Nat) (s s' : image.SwitchState) (q q' : image.SwitchQueueState) (port port' : trim.TrimQueueState) (cut : Option U64)
+    (slot : Nat) (index : Usize) (s s' : image.SwitchState) (q q' : image.SwitchQueueState) (port port' : trim.TrimQueueState) (cut : Option U64)
     (o : scalar.pfc.egress.Admission) (place : scalar.queue.Place) (rate b count : U64) (v v' : alloc.vec.Vec U64) : Prop
-    extends Chosen x y node packet slot s s' q q' place rate b b count v v' where
-  gates : gate x.image q (QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent 0#u64) packet =
+    extends Chosen x y node packet slot index s s' q q' place rate b b count v v' where
+  gates : gate x.image q (QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent (UScalar.cast .U64 index)) packet =
     some (.high (highView port') cut)
   trims : trimOf q.pfc = some port
   config : port'.config = port.config
@@ -387,31 +387,29 @@ theorem arrival_answered {q q' : Library.Ids} {e : event.Event} {id seed : U64} 
     exact ⟨free, arrived⟩
 
 theorem taken_at {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
-    {packet : image.PacketDescriptor} {slot zero : Usize} {s : image.SwitchState} {q : image.SwitchQueueState}
-    {o : scalar.pfc.egress.Admission} (read : x.switch_states.val[slot.val]? = some s) (lone : s.queues.val = [q])
-    (first : zero.val = 0) (bare : pfcOf q.pfc = none) (adm : QueueRole.Admitted q.drop_mark)
+    {packet : image.PacketDescriptor} {slot index : Usize} {s : image.SwitchState} {q : image.SwitchQueueState}
+    {o : scalar.pfc.egress.Admission} (read : x.switch_states.val[slot.val]? = some s)
+    (found : s.queues.val[index.val]? = some q) (bare : pfcOf q.pfc = none) (adm : QueueRole.Admitted q.drop_mark)
     (off : TRIM = false → trimOf q.pfc = none) (plain : trimOf q.pfc ≠ none → ∀ wfq, q.scheduler ≠ .WeightedFairQueue wfq)
     (whole : ∀ r back, packet_store.PacketStore.get_mut scalar.ResidentPacket.Insts.Days_executorPacket_storeResident
       scalar.ResidentPacket.Insts.CoreMarkerCopy x.packets packet.id = ok (some r, back) → r.descriptor = packet)
     (fits : ∀ (_ : image.FlowDescriptor) place rate, scalar.switch.TransitionState.arrival_place x node q packet.flow = ok (.Ok (place, rate)) →
       QueueRole.Place.fits place q.queue.contents.length)
-    (run : scalar.switch.TransitionState.decide_arrival HPCC SPRAY TRIM x node parent packet slot zero = ok (.Ok o, y)) :
+    (run : scalar.switch.TransitionState.decide_arrival HPCC SPRAY TRIM x node parent packet slot index = ok (.Ok o, y)) :
     (∃ s' mid q' act place rate b b' count v v',
-      Taken x y node parent packet slot.val s s' q mid q' act o place rate b b' count v v') ∨
+      Taken x y node parent packet slot.val index s s' q mid q' act o place rate b b' count v v') ∨
     ∃ s' q' port port' cut place rate b count v v',
-      Raised x y node parent packet slot.val s s' q q' port port' cut o place rate b count v v' := by
+      Raised x y node parent packet slot.val index s s' q q' port port' cut o place rate b count v v' := by
   obtain ⟨noPfc, back0, noPfc', back0'⟩ := pfc_none HPCC bare
   unfold scalar.switch.TransitionState.decide_arrival at run
   obtain ⟨s0, readState, run⟩ := bound run
   obtain rfl : s = s0 := Option.some.inj (read.symm.trans (looked readState))
   obtain ⟨q0, readQueue, run⟩ := bound run
   have at0 := looked readQueue
-  rw [lone, first] at at0
+  rw [found] at at0
   obtain rfl : q = q0 := Option.some.inj at0
   obtain ⟨id, cast, run⟩ := bound run
-  have id0 : id = 0#u64 := by
-    cases same cast
-    exact UScalar.eq_of_val_eq (by simp [first])
+  have id0 : id = UScalar.cast .U64 index := (same cast).symm
   obtain ⟨r, placeRun, run⟩ := bound run
   replace run := passed run
   rcases run with ⟨⟨place, rate⟩, rfl, run⟩ | ⟨_, rfl, run⟩
@@ -440,14 +438,14 @@ theorem taken_at {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescrip
   obtain ⟨⟨q1, putQueue⟩, readQueue, run⟩ := bound run
   obtain ⟨atQueue, writeQueue⟩ := taken readQueue
   have at1 := atQueue
-  rw [lone, first] at at1
+  rw [found] at at1
   obtain rfl : q = q1 := Option.some.inj at1
   obtain ⟨⟨v, putBytes⟩, readBytes, run⟩ := bound run
   obtain ⟨atBytes, writeBytes⟩ := slice_taken readBytes
   obtain ⟨⟨b, putByte⟩, readByte, run⟩ := bound run
   obtain ⟨atByte, writeByte⟩ := taken readByte
   subst id0
-  have queue1 : ∀ qn, (putQueue qn).val = [qn] := fun qn => by simp [writeQueue, lone, first]
+  have queue1 : ∀ qn, (putQueue qn).val = s.queues.val.set index.val qn := writeQueue
   cases trims : trimOf q.pfc with
   | none =>
     left
@@ -471,8 +469,8 @@ theorem taken_at {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescrip
       swap
       · failed run
       obtain ⟨count, size, short, free, arrived'⟩ := arrival_plain adm rfl (fits flow _ _ placeRun) arrive
-      obtain ⟨act, said⟩ : ∃ act, QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent 0#u64 = some act := by
-        cases d : QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent 0#u64 with
+      obtain ⟨act, said⟩ : ∃ act, QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent (UScalar.cast .U64 index) = some act := by
+        cases d : QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent (UScalar.cast .U64 index) with
         | none => rw [d] at arrived'; simp [QueueRole.Arrived] at arrived'
         | some act => exact ⟨act, rfl⟩
       rw [said] at arrived'
@@ -490,8 +488,8 @@ theorem taken_at {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescrip
         cases same run
         rw [back0'] at rank
         exact ⟨_, { q with queue := left, tx_ready_pending := pending }, q', act, place, rate, b, bytes1, count, v, putByte bytes1,
-          { flow := ⟨flow⟩, placed := placeRun, bytes := atBytes, byte := by rw [← first]; exact atByte
-            bytes' := writeBytes _, byte' := by rw [writeByte, first], states := writeState _
+          { flow := ⟨flow⟩, placed := placeRun, bytes := atBytes, byte := atByte
+            bytes' := writeBytes _, byte' := writeByte _, states := writeState _
             frame := ⟨_, _, _, rfl⟩, queues := queue1 _, counted := counted, state := ⟨_, _, _, rfl⟩
             gates := by rw [gates, said]; rfl, same := rfl
             waiting := ⟨_, _, rfl⟩, size := size, short := short, arrived := arrived'
@@ -500,8 +498,8 @@ theorem taken_at {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescrip
         simp only [hold, Bool.false_eq_true, ite_false] at run
         cases same run
         exact ⟨_, { q with queue := left, tx_ready_pending := pending }, _, act, place, rate, b, bytes1, count, v, putByte bytes1,
-          { flow := ⟨flow⟩, placed := placeRun, bytes := atBytes, byte := by rw [← first]; exact atByte
-            bytes' := writeBytes _, byte' := by rw [writeByte, first], states := writeState _
+          { flow := ⟨flow⟩, placed := placeRun, bytes := atBytes, byte := atByte
+            bytes' := writeBytes _, byte' := writeByte _, states := writeState _
             frame := ⟨_, _, _, rfl⟩, queues := queue1 _, counted := counted, state := ⟨_, _, _, rfl⟩
             gates := by rw [gates, said]; rfl, same := rfl
             waiting := ⟨_, _, rfl⟩, size := size, short := short, arrived := arrived'
@@ -537,16 +535,16 @@ theorem taken_at {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescrip
       obtain ⟨n, shipped, _⟩ := bound arrive
       exact ⟨n, shipped⟩
     obtain ⟨short, size⟩ := counts counted'
-    have gates : gate x.image q (QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent 0#u64) packet =
+    have gates : gate x.image q (QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent (UScalar.cast .U64 index)) packet =
         some (gateOf port' out) := by
       obtain ⟨c, len, rfl⟩ := count_cast counted'
       simp only [gate, trims, asks c len, Option.bind_some, step, ControlFrame.result_ok, Option.map_some]
     have unstamped := plain (by rw [trims]; simp)
     -- The data queue takes the packet, or the port drops it.
     have low : ∀ act, TrimProof.choice out = QueueProof.answer act → gateOf port' out = .low act → ps = x.packets → port' = port →
-        (act = .drop ∨ QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent 0#u64 = some act) →
+        (act = .drop ∨ QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent (UScalar.cast .U64 index) = some act) →
         ∃ s' mid q' act place rate b b' count v v',
-          Taken x y node parent packet slot.val s s' q mid q' act o place rate b b' count v v' := by
+          Taken x y node parent packet slot.val index s s' q mid q' act o place rate b b' count v v' := by
       rintro act chosen gated rfl rfl said
       rw [chosen] at arrive
       obtain ⟨free, arrived'⟩ := arrival_answered adm rfl (fits flow _ _ placeRun) counted' said arrive
@@ -565,8 +563,8 @@ theorem taken_at {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescrip
         cases same run
         rw [control] at rank
         exact ⟨_, { q with queue := left, tx_ready_pending := pending }, q', act, place, rate, b, bytes1, count, v, putByte bytes1,
-          { flow := ⟨flow⟩, placed := placeRun, bytes := atBytes, byte := by rw [← first]; exact atByte
-            bytes' := writeBytes _, byte' := by rw [writeByte, first], states := writeState _
+          { flow := ⟨flow⟩, placed := placeRun, bytes := atBytes, byte := atByte
+            bytes' := writeBytes _, byte' := writeByte _, states := writeState _
             frame := ⟨_, _, _, rfl⟩, queues := queue1 _, counted := counted, state := ⟨_, _, _, rfl⟩
             gates := by rw [gates, gated], same := rfl
             waiting := ⟨_, _, rfl⟩, size := size, short := short, arrived := arrived'
@@ -575,8 +573,8 @@ theorem taken_at {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescrip
         simp only [hold, Bool.false_eq_true, ite_false] at run
         cases same run
         exact ⟨_, { q with queue := left, tx_ready_pending := pending }, _, act, place, rate, b, bytes1, count, v, putByte bytes1,
-          { flow := ⟨flow⟩, placed := placeRun, bytes := atBytes, byte := by rw [← first]; exact atByte
-            bytes' := writeBytes _, byte' := by rw [writeByte, first], states := writeState _
+          { flow := ⟨flow⟩, placed := placeRun, bytes := atBytes, byte := atByte
+            bytes' := writeBytes _, byte' := writeByte _, states := writeState _
             frame := ⟨_, _, _, rfl⟩, queues := queue1 _, counted := counted, state := ⟨_, _, _, rfl⟩
             gates := by rw [gates, gated], same := rfl
             waiting := ⟨_, _, rfl⟩, size := size, short := short, arrived := arrived'
@@ -588,7 +586,7 @@ theorem taken_at {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescrip
           | some size => size.val = min port.config.size_bytes.val packet.size_bytes.val ∧
               Cut x.image q.egress_link packet x.packets ps (.Trimmed size)) →
         ∃ s' q' port port' cut place rate b count v v',
-          Raised x y node parent packet slot.val s s' q q' port port' cut o place rate b count v v' := by
+          Raised x y node parent packet slot.val index s s' q q' port port' cut o place rate b count v v' := by
       intro cut' chosen gated config joins cuts
       rw [QueueRole.high_admission (n := counted') (unordered := rfl) (high := by rw [chosen]; cases cut' <;> simp)] at arrive
       cases same arrive
@@ -602,14 +600,14 @@ theorem taken_at {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescrip
         obtain ⟨long, eq⟩ := List.getElem?_eq_some_iff.mp atByte
         rw [← eq, List.set_getElem_self])
       exact ⟨_, _, port, port', cut', place, rate, b, count, v, putByte b,
-        { flow := ⟨flow⟩, placed := placeRun, bytes := atBytes, byte := by rw [← first]; exact atByte
-          bytes' := writeBytes _, byte' := by rw [writeByte, first], states := writeState _
+        { flow := ⟨flow⟩, placed := placeRun, bytes := atBytes, byte := atByte
+          bytes' := writeBytes _, byte' := writeByte _, states := writeState _
           frame := ⟨_, _, _, rfl⟩, queues := queue1 _, counted := counted, state := ⟨_, _, _, rfl⟩
           size := size, short := short, gates := by rw [gates, gated], trims := trims, config := config, joins := joins
           after := by rw [back2']; rfl
           drops := rfl, answer := by rw [chosen]; rfl, cuts := by cases cut' <;> exact cuts }⟩
     have fifo := arrive_joins step
-    have decided : let d := QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent 0#u64
+    have decided : let d := QueueRole.decision q.drop_mark q.queue_capacity_packets count b packet x.image.seed parent (UScalar.cast .U64 index)
         (out = .Queued → d = some .enqueue) ∧ (out = .Marked → d = some .mark) := by
       obtain ⟨c, len, rfl⟩ := count_cast counted'
       exact asked_low (asks c len) step

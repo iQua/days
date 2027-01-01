@@ -1,4 +1,6 @@
 import Proof.Accept.Validated
+import Proof.Accept.AdaptivePackets
+import Proof.Accept.AdaptiveFlows
 import Proof.Accept.SenderStates
 import Proof.Accept.StagesOnSpec
 import Proof.Dispatch.OnSpec.Checked
@@ -46,6 +48,9 @@ theorem Attended.sound (a : Attended im) : OnSpec.ReceiversFit im := by
 /-- **The checks of the senders, the receivers and the stages**, as the theorems about the steps of a run ask for them. -/
 theorem Accepted.checked (a : Accepted HPCC SPRAY SWIFT TRIM im last) : OnSpec.Checked im :=
   { a with
+    fabric := fun plan has mode =>
+      let woven := a.spraying.woven _ has
+      ⟨(a.sprayed plan has).uses a.flows.routed woven mode, fun off => eligible off a.replied woven mode⟩
     nsccRows := fun h mh g mg r s _ kind row _ => by
       obtain ⟨o, search⟩ := HostArm.record_search_ends h.roce_selective g.flow
       obtain rfl := (HostArm.recordFor_of search).symm.trans row

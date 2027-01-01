@@ -28,7 +28,7 @@ def fabric : spray.SprayFabric :=
   { kind := .Rail, param_a := 2#u32, param_b := 2#u32, host_switch := vec [0#u32, 1#u32], host_uplink := vec [0#u64, 1#u64], host_downlink := vec [2#u64, 3#u64]
     link_a := vec [4#u64, 5#u64, 6#u64, 7#u64], link_b := vec [8#u64, 9#u64, 10#u64, 11#u64], link_c := vec [], link_d := vec [] }
 def path (key : U64) (src dst : U32) (sent : U64) : spray.SprayFlowState := ⟨key, src, dst, sent, none, none⟩
-def plan : spray.SprayImage := ⟨⟨.Random, 0#u32, 0#u8, 0#u64⟩, fabric, vec [path 10#u64 0#u32 1#u32 0#u64, path 11#u64 0#u32 1#u32 0#u64, path 12#u64 1#u32 0#u32 0#u64], vec []⟩
+def plan : spray.SprayImage := ⟨⟨.Random, 0#u32, 0#u8, 0#u64⟩, fabric, vec [path 10#u64 0#u32 1#u32 0#u64, path 11#u64 0#u32 1#u32 0#u64, path 12#u64 1#u32 0#u32 0#u64], vec [], vec []⟩
 
 def link (id src dst : U64) : image.LinkDescriptor := ⟨id, src, dst, 8000000000#u64, 500#u64⟩
 def flow (id src dst : U64) (there back : List U64) (h : there.length ≤ 4294967295 := by decide) (h' : back.length ≤ 4294967295 := by decide) : image.FlowDescriptor :=
@@ -58,7 +58,7 @@ def u₁ : image.HostState := { host 1#u64 [] none 3#u64 with
 def data (id flow : U64) (time : Option U64) : scalar.ResidentPacket := ⟨⟨id, flow, 1000#u64, false, .Data⟩, time, 0#u64, 0#u32, false⟩
 
 abbrev fresh : spray.SprayEpochCache := ⟨0#u64, 0#u32, false, false⟩
-def chosen (flows : scalar.SprayFlowStore) (es : List scalar.SprayPacketEntry) (h : es.length ≤ 4294967295 := by decide) : Option scalar.SprayRuntime := some ⟨flows, .Small (vec es h), vec []⟩
+def chosen (flows : scalar.SprayFlowStore) (es : List scalar.SprayPacketEntry) (h : es.length ≤ 4294967295 := by decide) : Option scalar.SprayRuntime := some ⟨flows, .Small (vec es h), vec [], vec []⟩
 
 def v : scalar.TransitionState := { state .Full none (.Table ⟨vec [u₀, u₁], vec [listed 0#u64, listed 2#u64]⟩)
     [hub 2#u64 2#u64 4#u64 5#u64, hub 3#u64 3#u64 6#u64 7#u64, hub 4#u64 8#u64 9#u64 9#u64, hub 5#u64 10#u64 11#u64 11#u64]
@@ -159,7 +159,7 @@ theorem owned : owns web n₀ 0#u64 = true ∧ owns web n₀ 1#u64 = true ∧ ow
 
 /-- The state of the flows 0 and 1 in both tables of host 0, and of flow 2 in those of host 1. -/
 theorem states : (flowed v₀.spray 0#u64 = flowed v.spray 0#u64 ∧ flowed v₀.spray 1#u64 = flowed v.spray 1#u64) ∧ flowed v₁.spray 2#u64 = flowed v.spray 2#u64 := by
-  have at' : ∀ {s s' : scalar.SprayFlowStore} {f a}, sprayed s f = ok a → sprayed s' f = ok a → ∀ {ps ps' d d'}, flowed (some ⟨s, ps, d⟩) f = flowed (some ⟨s', ps', d'⟩) f :=
+  have at' : ∀ {s s' : scalar.SprayFlowStore} {f a}, sprayed s f = ok a → sprayed s' f = ok a → ∀ {ps ps' d d' m m'}, flowed (some ⟨s, ps, d, m⟩) f = flowed (some ⟨s', ps', d', m'⟩) f :=
     fun x y => by intros; simp only [flowed, Option.map_some, x, y]
   exact ⟨⟨at' (by runs [sprayed]) (by runs [sprayed]), at' (by runs [sprayed]) (by runs [sprayed])⟩, at' (by runs [sprayed]) (by runs [sprayed])⟩
 
@@ -171,26 +171,29 @@ theorem lacks : ∀ p, packets v p = none → picked v.spray p = none :=
 theorem sprays₀ : Sprays n₀ web v.spray v₀.spray (packets v) (packets v₀) v.observation_mode where
   both := rfl
   archive := by rintro p ⟨i, rfl, _, ⟨⟩, h⟩; exact h rfl |>.elim
+  memory := by unfold OwnMemory; split <;> rfl
   store := chosen_store
   lstore := by rintro _ ⟨⟩; choices
   lack := lacks
-  same := five rfl rfl rfl rfl rfl fun p a b c d e => by looks [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e]
+  same := by intro p; left; revert p; exact five rfl rfl rfl rfl rfl (fun p a b c d e => by looks [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e])
   flows := fun f own => by rcases (senders f).1 own with rfl | rfl; exacts [states.1.1, states.1.2]
 theorem sprays₁ : Sprays n₁ web v.spray v₁.spray (packets v) (packets v₁) v.observation_mode where
   both := rfl
   archive := by rintro p ⟨i, rfl, _, ⟨⟩, h⟩; exact h rfl |>.elim
+  memory := by unfold OwnMemory; split <;> rfl
   store := chosen_store
   lstore := by rintro _ ⟨⟩; choices
   lack := lacks
-  same := five rfl rfl rfl rfl rfl fun p a b c d e => by looks [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e]
+  same := by intro p; left; revert p; exact five rfl rfl rfl rfl rfl (fun p a b c d e => by looks [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e])
   flows := fun f own => by obtain rfl := (senders f).2.1 own; exact states.2
 theorem sprays₂ : Sprays n₂ web v.spray v₂.spray (packets v) (packets v₂) v.observation_mode where
   both := rfl
   archive := by rintro p ⟨i, rfl, _, ⟨⟩, h⟩; exact h rfl |>.elim
+  memory := by unfold OwnMemory; split <;> rfl
   store := chosen_store
   lstore := by rintro _ ⟨⟩; choices
   lack := lacks
-  same := five rfl rfl rfl rfl rfl fun p a b c d e => by looks [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e]
+  same := by intro p; left; revert p; exact five rfl rfl rfl rfl rfl (fun p a b c d e => by looks [Ne.symm a, Ne.symm b, Ne.symm c, Ne.symm d, Ne.symm e])
   flows := fun f own => by cases (senders f).2.2.symm.trans own
 
 theorem store : StoreProof.StoreInv StoreProof.payloadOf v.packets := by stores [v, data]

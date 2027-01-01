@@ -34,15 +34,16 @@ noncomputable def bodies (r : Setting HeapT M A Y) : model.TransitionHandler →
   | .HostRetransmissionTimeout => Timeout r.image r.values.loaded
   | .HostRemoteArrival => Answers r.image r.replies
   | .HostPacingTimer => Pacing r.image r.values.loaded r.values.timed
-  | .SwitchRemoteArrival => Lands r.image (SwitchArrive.landings (pathsOf r.values.chosen) r.values.content r.values.carried)
+  | .SwitchRemoteArrival => Lands r.image (SwitchArrive.landingsAt (pathsOf r.values.chosen) r.values.content r.values.carried r.values.slot)
 
 /-- **The wiring that a ready arm asks for**, from the accepted tables and routes
     (`Wiring.wired`) and the channels of the recorded packets (`Wiring.covered`). -/
 theorem wired {image : SimulationImage Rows} {net : RustTime.image.SimulationImage} {via : Paths} {course : Course}
-    {used : Nat → Prop} (nodes : ∀ n ∈ net.nodes.val, descriptor n ∈ image.nodes)
+    {used : Nat → Prop} (table : net.nodes.val.map descriptor = image.nodes)
     (directed : ChannelsReferenceDirectedLinks image) (wiring : Wiring.Wired image net via course)
     (covered : Wiring.Covered image net via used) : HostArm.Wired image net via course used where
-  nodes := nodes
+  table := table
+  nodes := fun _ mem => table ▸ List.mem_map_of_mem mem
   link := wiring.link
   onward {d egress l t} agrees path here lane crosses := by
     obtain ⟨peer, next⟩ := wiring.onward agrees path lane
@@ -118,6 +119,7 @@ structure Shared (m : Machine r) (t : Tables r.d r.image) : Prop where
   staffed : Staffed r.net
   packetArrival : Arriving r
   remoteArrival : Remote r
+  ordinaryPorts : r.HPCC = true → Routing.adaptive r.net = false
   switchReady : Switching r
   switchArrival : Receiving r
   timeout : Timing r
@@ -126,7 +128,7 @@ structure Shared (m : Machine r) (t : Tables r.d r.image) : Prop where
 /-- The wiring of the run, for each packet that the run knows. -/
 theorem Shared.wired {t : Tables r.d r.image} (m : Machine r) (o : Shared m t) :
     HostArm.Wired r.image r.net (pathsOf r.values.chosen) r.course (Identified r.net r.fits r.values.identity) :=
-  Assembly.wired o.declared m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring o.covered
+  Assembly.wired o.switchReady.tuned.nodes m.static.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 o.mapped.wiring o.covered
 
 /-- **The arms that do not depend on the timer tokens.** -/
 theorem Shared.arms {m : Machine r} {t : Tables r.d r.image} (o : Shared m t) (s : MachineState Rows) :
@@ -137,7 +139,7 @@ theorem Shared.arms {m : Machine r} {t : Tables r.d r.image} (o : Shared m t) (s
       change InRun w.d r.image r.facts r.course r.values .HostTxReady (Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port) r.During at run
       change HandlesAt w.buffer r.image (Wakes r.image (fun _ d => d) (pathsOf r.values.chosen) r.port) r.values.marks .HostTxReady
       rw [← port] at run ⊢
-      exact HandlesFrom.everywhere (wake_handles (scope := fun _ => True) m.owned m.ids m.oracle m.distinct unwritten
+      exact HandlesFrom.everywhere (wake_handles (scope := fun _ => True) m.owned m.ids m.oracle m.distinct unwritten o.ordinaryPorts
         ⟨o.first, fun there => o.accepted.filled (run.still there)⟩
         (ready_plain (w.routed Into.host_ready)) (o.wired m) o.listed o.accepted.count o.accepted.small o.accepted.steady o.accepted.one
         o.packetArrival.sprayer o.packetArrival.sized (fun there => o.accepted.filled (run.still there))

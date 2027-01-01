@@ -22,7 +22,7 @@ fn main() {
     let fixture = fixture.unwrap_or_else(|| DEFAULT_FIXTURE.to_owned());
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(&fixture);
     let image = days::scenario::compile_config(&path)
-        .unwrap_or_else(|error| panic!("failed to lower {}: {error}", path.display()));
+        .unwrap_or_else(|error| panic!("failed to compile {}: {error}", path.display()));
     let report = days_executor::size_default_device_plan(&image)
         .unwrap_or_else(|error| panic!("failed to size {}: {error}", path.display()));
 

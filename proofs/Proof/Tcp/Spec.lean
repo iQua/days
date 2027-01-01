@@ -67,7 +67,7 @@ below and from the documented Days rules, not from the Rust code.
   at least 60 seconds may be placed on it. (2.1) the initial RTO is 1 second.
   §5 (5.5): on expiry "RTO <- RTO * 2", bounded by the (2.5) maximum.
 * **Days rules.** `executor/src/tcp.rs` module documentation and
-  `docs/content/docs/configuration/flows.mdx` (Days TCP v1). Windows are in
+  `docs/content/docs/transport/tcp.mdx`, "Step by step". Windows are in
   bytes for Reno and in fixed-point nanosegments (10^9 per SMSS) for CUBIC,
   times are integer nanoseconds, and sequence numbers are byte offsets.
 

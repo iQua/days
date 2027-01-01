@@ -1,3 +1,4 @@
+import Proof.Dispatch.PortServices
 import Proof.Dispatch.Imported
 import Proof.Dispatch.Once
 import Proof.Dispatch.Placed
@@ -48,18 +49,29 @@ variable {im : Image} {T1 : Type} {siblings : core.ops.function.Fn T1 (Raw × Ra
 
 /-- **A completion is pending exactly for a served packet**, in both directions. -/
 theorem completions_match
-    (run : validate.placement.service_events im.nodes.deref im.host_states.deref im.switch_states.deref
+    (run : Services im)
+    (owners : validate.ownership.unique_payloads im.nodes.deref im.host_states.deref im.switch_states.deref
       im.initial_events.deref = ok (.Ok ()))
+    (slots : Slots.Exact .Switch im.nodes.val im.switch_states.val.length)
     (dense : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i)
     (declared : ∀ e ∈ im.initial_events.val, e.target.val < im.nodes.val.length) (one : OneQueue im) :
     (∀ e ∈ im.initial_events.val, e.kind = .TxComplete → ∀ d ∈ im.nodes.val, d.id.val = e.target.val →
       (e.payload.val, false) ∈ heldAt im d) ∧
     ∀ d ∈ im.nodes.val, ∀ p, (p, false) ∈ heldAt im d → ∃ e ∈ im.initial_events.val,
       e.kind = .TxComplete ∧ e.target.val = d.id.val ∧ e.payload.val = p := by
-  have both {d : image.NodeDescriptor} (own : d ∈ im.nodes.val) (p : Nat) :=
-    Placed.service_events run (by simpa [slice_val] using dense) (by simpa [slice_val] using declared)
-      (by simpa [slice_val] using (show ∀ s ∈ im.switch_states.val, s.queues.val.length = 1 from one)) (d := d) (by simpa [slice_val] using own) p
-  simp only [slice_val] at both
+  have both {d : image.NodeDescriptor} (own : d ∈ im.nodes.val) (p : Nat) :
+      (p, false) ∈ heldAt im d ↔
+        ∃ e ∈ im.initial_events.val, e.kind = .TxComplete ∧ e.target.val = d.id.val ∧ e.payload.val = p := by
+    cases mode : Routing.adaptive im with
+    | false =>
+      simpa only [slice_val, heldAt] using Placed.service_events ((Services.one mode).mp run)
+        (by simpa only [slice_val] using dense) (by simpa only [slice_val] using declared)
+        (by simpa only [slice_val] using (OneQueue.single mode).mp one) (d := d)
+        (by simpa only [slice_val] using own) p
+    | true =>
+      simpa only [slice_val, heldAt] using Placed.switch_service_events ((Services.ports mode).mp run)
+        owners (by simpa only [slice_val] using dense) (by simpa only [slice_val] using declared)
+        (by simpa only [slice_val] using slots) (d := d) (by simpa only [slice_val] using own) p
   exact ⟨fun e mem kind d own id => (both own _).mpr ⟨e, mem, kind, id.symm, rfl⟩, fun d own p => (both own p).mp⟩
 
 /-- **A packet has at most one pending completion and at most one pending arrival.** -/
@@ -121,8 +133,8 @@ theorem Projects.opening (projects : Projects bits im c net) (owned : ExactState
   rw [local']
   obtain ⟨d, own, rfl, r, at', rfl⟩ := projects.state mem here
   refine ⟨d, own, rfl, here, fun p => ?_, fun p => ?_, ?_⟩
-  · rw [row_at one at']; simp [decode]
-  · rw [row_at one at']; simp [decode]
+  · simp only [(row_at one at').mem_iff]; simp [decode]
+  · simp only [(row_at one at').mem_iff]; simp [decode]
   · obtain ⟨id, kind, slot⟩ := d
     cases kind with
     | Host =>

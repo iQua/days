@@ -1,3 +1,4 @@
+mod adaptive;
 mod admission;
 mod all_to_all;
 mod bbr;
@@ -253,6 +254,8 @@ enum RoutingPolicy {
     SimAiEcmp,
     /// Per-packet spraying across canonical equal-cost fabric paths (R26).
     Spray(days_executor::SprayConfig),
+    /// Each switch chooses the next link of each packet by the bytes at its ports (R27).
+    Adaptive,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1855,7 +1858,7 @@ fn compile_text_impl<const ROUTES: bool, const STAGES: bool>(
         lower_impl::<ROUTES, STAGES>(model, &graph, hosts, profile, route_workers, inputs)?;
     days_executor::phase_marks::mark("lowered", 0);
     let image = ValidatedImage::new(image, backend).map_err(|error| {
-        CompileError::Invalid(format!("lowered image failed validation: {error}"))
+        CompileError::Invalid(format!("compiled image failed validation: {error}"))
     })?;
     days_executor::phase_marks::mark("compile_validated", 0);
     Ok(CompiledScenario {
@@ -2013,9 +2016,15 @@ impl SupportedModel {
                     .switch
                     .priorities
                     .clone()
-                    .filter(|priorities| !priorities.is_empty())
-                    .unwrap_or_else(|| vec![1]);
-                SchedulerKind::static_priority(priorities)
+                    .filter(|priorities| !priorities.is_empty());
+                if priorities.is_none() && source.switch.weights.is_some() {
+                    return Err(CompileError::Invalid(
+                        "SP scheduling does not read `switch.weights`: give the priority of \
+                         each class in `switch.priorities`"
+                            .to_owned(),
+                    ));
+                }
+                SchedulerKind::static_priority(priorities.unwrap_or_else(|| vec![1]))
             }
             "WFQ" => {
                 let weights = source.switch.weights.clone().ok_or_else(|| {
@@ -2387,10 +2396,19 @@ impl SupportedModel {
                         "PLB does not support Adaptive routing".into(),
                     ));
                 }
+                "Adaptive" => {
+                    adaptive::parse(routing)?;
+                    adaptive::check_uses(adaptive::Uses {
+                        pfc: pfc.is_some(),
+                        credits: credit.is_some(),
+                        ..Default::default()
+                    })?;
+                    RoutingPolicy::Adaptive
+                }
                 unsupported => {
                     return Err(CompileError::Unsupported(format!(
-                        "unsupported `routing.policy` `{unsupported}`; Days lowering supports \
-                         ShortestPath, FatTreeEcmp, SimAiEcmp and Spray"
+                        "unsupported `routing.policy` `{unsupported}`; Days supports \
+                         ShortestPath, FatTreeEcmp, SimAiEcmp, Spray and Adaptive"
                     )));
                 }
             },
@@ -2660,7 +2678,7 @@ fn reject_flow_options(
         || starts_after.is_some_and(|dependencies| !dependencies.is_empty())
     {
         return Err(CompileError::Unsupported(
-            "unsupported inter-flow start dependencies; executor generators must be independently scheduled in the lowered image"
+            "unsupported inter-flow start dependencies: a flow starts by its own `initial_delay`, and collectives can wait with `after`"
                 .to_owned(),
         ));
     }
@@ -2671,7 +2689,7 @@ fn reject_flow_options(
     }
     if routing.is_some() || path.is_some() {
         return Err(CompileError::Unsupported(
-            "unsupported source routing or explicit path selection; executor scenario lowering derives deterministic topology routes"
+            "unsupported source routing or explicit path selection: the paths of all flows come from `[routing]`"
                 .to_owned(),
         ));
     }
@@ -2762,7 +2780,7 @@ fn validate_pairing(pairing: Option<&str>) -> Result<PairingPolicy, CompileError
         Some("SwitchOffsetHalf") => Ok(PairingPolicy::SwitchOffsetHalf),
         Some("SameSwitchNext") => Ok(PairingPolicy::SameSwitchNext),
         Some(unsupported) => Err(CompileError::Unsupported(format!(
-            "unsupported flow-set pairing `{unsupported}`; Days lowering supports Random, \
+            "unsupported flow-set pairing `{unsupported}`; Days supports Random, \
              SwitchOffsetHalf, and SameSwitchNext"
         ))),
     }
@@ -2789,7 +2807,7 @@ fn collective_algorithm(name: &str) -> Result<CollectiveAlgorithm, CompileError>
         "Broadcast" => Ok(CollectiveAlgorithm::Broadcast),
         "NvlsAllReduce" => Ok(CollectiveAlgorithm::NvlsAllReduce),
         unsupported => Err(CompileError::Unsupported(format!(
-            "unsupported collective algorithm `{unsupported}`; Days lowers RingAllReduce, TreeAllReduce, HierarchicalAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll, Broadcast, NvlsAllReduce and SendRecv"
+            "unsupported collective algorithm `{unsupported}`; Days supports RingAllReduce, TreeAllReduce, HierarchicalAllReduce, RecursiveAllReduce, RecursiveReduceScatter, RecursiveAllGather, AllGather, ReduceScatter, AllToAll, Broadcast, NvlsAllReduce and SendRecv"
         ))),
     }
 }
@@ -2839,7 +2857,7 @@ fn collective_key(
     }
     if routing.is_some() || paths.is_some_and(|paths| !paths.is_empty()) {
         return Err(CompileError::Unsupported(
-            "unsupported collective source routing or explicit paths; executor lowering derives deterministic topology routes"
+            "unsupported collective source routing or explicit paths: the paths of all flows come from `[routing]`"
                 .to_owned(),
         ));
     }
@@ -3597,7 +3615,7 @@ fn dcqcn_traffic_key(
     ] {
         if present {
             return Err(CompileError::Unsupported(format!(
-                "unsupported paper-form DCQCN key `{key}` ({reason}). See docs/content/docs/configuration/flows.mdx"
+                "unsupported paper-form DCQCN key `{key}` ({reason}). See https://days.sh/docs/transport/dcqcn"
             )));
         }
     }
@@ -3916,10 +3934,12 @@ fn swift_traffic_key(
             CompileError::Invalid("Swift default `rx_packets * mtu_bytes` exceeds u64".to_owned())
         })?,
     };
-    if rx_bytes == 0 {
-        return Err(CompileError::Invalid(
-            "Swift `rx_bytes` must be positive".to_owned(),
-        ));
+    // A receiver that cannot hold one packet refuses it for ever.
+    let max_pkt = mtu_bytes.min(total_bytes);
+    if rx_bytes < max_pkt {
+        return Err(CompileError::Invalid(format!(
+            "Swift `rx_bytes` must hold a packet of {max_pkt} bytes, got {rx_bytes}"
+        )));
     }
     let rx_service_bps = optional_scaled_decimal(
         scenario_text,
@@ -3933,7 +3953,6 @@ fn swift_traffic_key(
             "Swift `rx_service_gbps` must be positive".to_owned(),
         ));
     }
-    let max_pkt = mtu_bytes.min(total_bytes);
     if days_executor::swift::rx_service_ns(max_pkt, rx_service_bps).is_none() {
         return Err(CompileError::Invalid(
             "Swift receiver service time exceeds u64".to_owned(),
@@ -4132,7 +4151,8 @@ fn validate_traffic(
                 }
                 (TcpAlgorithm::Reno | TcpAlgorithm::Cubic, Some(true)) => {
                     return Err(CompileError::Unsupported(
-                        "unsupported TCP ECN (the executor models only loss feedback)".to_owned(),
+                        "unsupported `ecn = true`: Reno and CUBIC have no ECN in Days; DCTCP has it"
+                            .to_owned(),
                     ));
                 }
                 _ => {}
@@ -4282,7 +4302,7 @@ fn validate_traffic(
                         }
                         SourceCcTable::None => {
                             return Err(CompileError::Invalid(
-                                "RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` for its controller, or set `congestion_control = \"none\"`, `\"swift\"`, `\"hpcc\"` or `\"nscc\"` in `[flow.traffic.roce]`"
+                                "RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` for its controller, or set `congestion_control = \"none\"`, `\"swift\"`, `\"hpcc\"`, `\"nscc\"` or `\"falcon\"` in `[flow.traffic.roce]`"
                                     .to_owned(),
                             ));
                         }
@@ -5483,10 +5503,16 @@ fn prepare<const STAGES: bool>(
         });
     }
 
+    if model.routing == RoutingPolicy::Adaptive {
+        adaptive::check_topology(profile, graph, hosts)?;
+    }
     let switch_port_keys = link_keys
         .iter()
         .copied()
         .filter_map(|egress| match egress.source {
+            PhysicalNodeKey::Switch(switch) if model.routing == RoutingPolicy::Adaptive => {
+                Some(LpKey::Switch(switch))
+            }
             PhysicalNodeKey::Switch(switch) => Some(LpKey::SwitchPort { switch, egress }),
             PhysicalNodeKey::Host(_) => None,
         })
@@ -5563,7 +5589,9 @@ impl Fabric {
             .map(|(key, id)| {
                 let (kind, slot) = match key {
                     LpKey::Host(_) => (NodeKind::Host, host_slots[&key]),
-                    LpKey::SwitchPort { .. } => (NodeKind::Switch, switch_slots[&key]),
+                    LpKey::SwitchPort { .. } | LpKey::Switch(_) => {
+                        (NodeKind::Switch, switch_slots[&key])
+                    }
                 };
                 let state_slot = u32::try_from(slot).map_err(|_| {
                     CompileError::Invalid(format!("{kind:?} state slot exceeds u32"))
@@ -5590,25 +5618,28 @@ impl Fabric {
             link_delay,
             ..
         } = self;
+        let queue = |egress| SwitchQueueState {
+            egress_link: Some(egress),
+            scheduler: model.scheduler.clone(),
+            queue_capacity_packets: model.queue_capacity_packets,
+            drop_mark: model.drop_mark,
+            pfc: None,
+            queue: VecDeque::new(),
+            in_service: None,
+            tx_ready_pending: false,
+        };
         let mut switch_states: Vec<SwitchState> = switch_port_keys
             .iter()
-            .map(|port| {
-                let LpKey::SwitchPort { switch, egress } = *port else {
-                    unreachable!("switch-port key set contains only switch ports")
+            .map(|key| {
+                let (switch, queues) = match *key {
+                    LpKey::SwitchPort { switch, egress } => (switch, vec![queue(ids.link(egress))]),
+                    LpKey::Switch(switch) => (switch, ids.links_from(switch).map(queue).collect()),
+                    LpKey::Host(_) => unreachable!("the keys are those of switches"),
                 };
                 SwitchState {
                     // Discard the port tag on parallel torus links.
                     physical_switch: switch & u64::from(u32::MAX),
-                    queues: vec![SwitchQueueState {
-                        egress_link: Some(ids.link(egress)),
-                        scheduler: model.scheduler.clone(),
-                        queue_capacity_packets: model.queue_capacity_packets,
-                        drop_mark: model.drop_mark,
-                        pfc: None,
-                        queue: VecDeque::new(),
-                        in_service: None,
-                        tx_ready_pending: false,
-                    }],
+                    queues,
                     next_origin_seq: 0,
                     arrived_packets: 0,
                     dropped_packets: 0,
@@ -5646,24 +5677,22 @@ impl Fabric {
         // Apply ECN rows by egress link rate in a separate pass only when configured. Keeping the
         // initial port map infallible preserves its exact size hint and avoids reallocations.
         if let Some(rows) = &model.ecn_by_rate {
-            for state in &mut switch_states {
-                let egress = state.queues[0]
-                    .egress_link
-                    .expect("each port owns an egress");
+            for queue in switch_states.iter_mut().flat_map(|state| &mut state.queues) {
+                let egress = queue.egress_link.expect("each port owns an egress");
                 let rate_bps = links[egress.0 as usize].rate_bps;
                 let policy = *rows.get(&rate_bps).ok_or_else(|| {
                     CompileError::Invalid(format!(
                         "`switch.ecn_by_rate` has no row for a {rate_bps} b/s egress link"
                     ))
                 })?;
-                state.queues[0].drop_mark = DropMarkPolicy::EcnRamp(policy);
+                queue.drop_mark = DropMarkPolicy::EcnRamp(policy);
             }
         }
         Ok((switch_states, links))
     }
 }
 
-/// Both the ordinary compiler and Ply emit their normalized operations here.
+/// Both the ordinary compiler and the serving scheduler emit their normalized operations here.
 fn emit<const ROUTES: bool, const STAGES: bool>(
     model: &SupportedModel,
     graph: &petgraph::graph::UnGraph<usize, ()>,
@@ -5701,6 +5730,15 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         return Err(CompileError::Unsupported(
             "serving grafts do not support PLB".into(),
         ));
+    }
+    if model.routing == RoutingPolicy::Adaptive {
+        adaptive::check_uses(adaptive::Uses {
+            bbr: flows.iter().any(|flow| bbr::is_bbr_flow(&flow.traffic)),
+            #[cfg(feature = "serving")]
+            serving_graft: serving.is_some(),
+            ecmp_manifest: ROUTES,
+            ..Default::default()
+        })?;
     }
     if (ROUTES || model.credit.is_some())
         && roce_keys
@@ -5852,7 +5890,8 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         routes::Refusal::Unreachable(index) => unreachable_flow(&flows[index]),
     };
     match model.routing {
-        RoutingPolicy::ShortestPath => {}
+        // `check_uses` has refused a graft of an adaptive image.
+        RoutingPolicy::ShortestPath | RoutingPolicy::Adaptive => {}
         RoutingPolicy::SimAiEcmp => {
             // A serving fragment continues the ports of its private ordinal copy.
             let mut ordinals = BTreeMap::new();
@@ -5900,9 +5939,14 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             }
         }
     }
-    let spray_image = if has_plb || matches!(model.routing, RoutingPolicy::Spray(_)) {
+    let spray_image = if has_plb
+        || matches!(
+            model.routing,
+            RoutingPolicy::Spray(_) | RoutingPolicy::Adaptive
+        ) {
         let config = match model.routing {
             RoutingPolicy::Spray(config) => config,
+            RoutingPolicy::Adaptive => days_executor::SprayConfig::ADAPTIVE,
             _ => days_executor::SprayConfig::STATIC,
         };
         Some(spray::build_spray_image(
@@ -7032,6 +7076,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
     };
     #[cfg(not(feature = "serving"))]
     let (mut switch_states, links) = fabric.ports(model, graph)?;
+    if let Some(plan) = spray_image.as_ref().filter(|plan| plan.adaptive()) {
+        adaptive::accept(&plan.fabric, &links, &flows, &roce_keys)?;
+    }
     let path_row = |index: usize| {
         spray_image
             .as_ref()
@@ -8309,16 +8356,18 @@ fn canonical_flows<const CAPTURE: bool>(
     let nvls_id_fits = collectives.len() <= 1 << 30;
     let mut has_rendezvous = false;
     for semantic in &mut collectives {
+        // A gated collective starts on the completion of the groups it follows, never on a clock.
+        if semantic.traffic.initial_delay_ns > 0 && !after_names(semantic.after.as_ref()).is_empty()
+        {
+            return Err(CompileError::Invalid(
+                "a collective with `after` cannot have a positive `initial_delay`: it starts when \
+                 the groups in `after` are complete"
+                    .into(),
+            ));
+        }
         if semantic.rendezvous.is_some() {
             has_rendezvous = true;
             needs_matrix_certificates = true;
-            if semantic.traffic.initial_delay_ns > 0
-                && !after_names(semantic.after.as_ref()).is_empty()
-            {
-                return Err(CompileError::Invalid(
-                    "rendezvous cannot combine a positive initial_delay with after".into(),
-                ));
-            }
         }
         admission::participants(semantic, &tools).map_err(|refusal| {
             CompileError::Invalid(match refusal {
@@ -9407,11 +9456,11 @@ mod tests {
             (format!("{dctcp}\ncubic = {{}}"), "CUBIC parameters"),
             (
                 format!("{}\necn = true", dctcp.replace("DCTCP", "Reno")),
-                "unsupported TCP ECN",
+                "Reno and CUBIC have no ECN in Days",
             ),
             (
                 format!("{}\necn = true", dctcp.replace("DCTCP", "CUBIC")),
-                "unsupported TCP ECN",
+                "Reno and CUBIC have no ECN in Days",
             ),
         ] {
             let error = lower(&config).unwrap_err();
@@ -10641,9 +10690,15 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
         let (fabric, body) = ring.split_once("[[collective]]").unwrap();
         let gate = "[[compute]]\nname = 'gate'\nhosts = [1, 0]\nduration_ns = 10\n";
         let head = format!("{fabric}{gate}[[collective]]\nname = 'first'\nafter = 'gate'{body}");
-        let join = format!("{head}[[collective]]\nafter = ['gate', 'first']{body}");
+        let delayed = format!("{head}[[collective]]\nafter = ['gate', 'first']{body}");
+        let refusal = lower(&delayed).unwrap_err().to_string();
+        assert!(
+            refusal.contains("a collective with `after` cannot have a positive `initial_delay`"),
+            "{refusal}"
+        );
+        // The refusals below need a text without the delay.
+        let join = delayed.replace("0.000005", "0.0");
         let image = lower(&join).unwrap();
-        assert_eq!(image, lower(&join.replace("0.000005", "0.0")).unwrap());
         assert_eq!(image.initial_events.len(), 2);
         assert!(
             image

@@ -24,6 +24,9 @@ using namespace metal;
 #ifndef DAYS_PLB
 #define DAYS_PLB 0
 #endif
+#ifndef DAYS_ADAPTIVE
+#define DAYS_ADAPTIVE 0
+#endif
 #ifndef DAYS_NSCC
 #define DAYS_NSCC 0
 #endif
@@ -416,6 +419,11 @@ constant uint SP_LINK_B_OFF = 13;
 constant uint SP_LINK_C_OFF = 14;
 constant uint SP_LINK_D_OFF = 15;
 constant uint SP_FLOW_TABLE_OFF = 16;
+#if DAYS_ADAPTIVE
+constant uint SP_SWITCHES_OFF = 17;
+constant uint SP_PORT_ROWS_OFF = 18;
+constant uint SP_QUEUE_ROWS = 19;
+#endif
 constant uint SPRAY_FLOW_WORDS = 8;
 constant uint SF_KEY = 0;
 constant uint SF_ORDINAL = 1;
@@ -1600,7 +1608,12 @@ inline bool classified_push(
             stream_records
         );
     }
+#if DAYS_ADAPTIVE
+    // Several ports end out of the order of their starts, so a ring cannot hold their events.
+    if ((kind == TX_READY || kind == TX_COMPLETE) && record[E_TARGET] == node) {
+#else
     if (kind == TX_READY || kind == TX_COMPLETE) {
+#endif
         return stream_push(
             node,
             params[P_SERVICE_STREAM_BASE] + node,
@@ -2519,7 +2532,11 @@ inline bool emit_child(
         child[E_SEQUENCE] = node_state[base + N_HOST_END_SEQUENCE];
     }
 #endif
+#if DAYS_ADAPTIVE
+    if (target == node || target >= params[P_NODE_COUNT]) {
+#else
     if (target == node) {
+#endif
         return classified_push(
             node,
             child,
@@ -2839,6 +2856,14 @@ inline ulong cubic_window_scaled(ulong w_max_scaled, ulong k_ns, ulong elapsed_n
 #else
 #define ROCE_ECHO(word) (word >> 32)
 #define SERVICE_RING(owner) owner
+#endif
+#if DAYS_ADAPTIVE
+// The ports of the switches have rows after those of the processes. A service event of a switch
+// names its row in E_TARGET, so `port` is known in every handler. A reply starts at rank 0.
+#define QUEUE_ROW(owner) port
+#define HIGH_ROWS tcp_state[params[P_SPRAY_OFFSET] + SP_QUEUE_ROWS]
+#define SPRAY_ECHO PK_SPRAY_VALID
+#define PROCESS_BASE (node * NODE_WORDS)
 #endif
 #if DAYS_NSCC
 #define NSCC_MULHI mulhi
@@ -3796,6 +3821,9 @@ PLB_FN uint plb_rank(ulong, uint, uint, ulong, ulong, uint, uint, uint);
     if (row[SF_ROUTED] == 0ul) {
         return kind_word;
     }
+#if DAYS_ADAPTIVE
+    return pk_with_spray(kind_word, 0u);
+#else
     ulong j = row[SF_ORDINAL];
     ulong next_j;
     if (!checked_add(j, 1ul, next_j)) {
@@ -3883,6 +3911,7 @@ PLB_FN uint plb_rank(ulong, uint, uint, ulong, ulong, uint, uint, uint);
     }
     row[SF_ORDINAL] = next_j;
     return pk_with_spray(kind_word, choice);
+#endif
 }
 
 [[gnu::noinline]] ulong spray_query_hop(
@@ -3917,7 +3946,12 @@ PLB_FN uint plb_rank(ulong, uint, uint, ulong, ulong, uint, uint, uint);
         return SPRAY_INVALID;
     }
     uint choice = pk_spray_val(kind_word);
+#if DAYS_ADAPTIVE
+    // The choices of the switches are the rank of the path.
+    ulong mode = 0ul;
+#else
     ulong mode = tcp_state[base + SP_MODE];
+#endif
     uint rank = 0u;
 #if DAYS_PLB
     // A label uses the directional key and the switches in travel order, below.
@@ -4054,7 +4088,14 @@ PLB_FN uint plb_rank(ulong, uint, uint, ulong, ulong, uint, uint, uint);
 #define FALCON_CLZ clz
 #endif
 #include "kernels/falcon.inc"
+#if DAYS_ADAPTIVE
+#define ADAPTIVE_DEVICE device
+#define ADAPTIVE_LOCAL thread
+#endif
 #include "kernels/adaptive.inc"
+#if DAYS_ADAPTIVE
+#include "kernels/adaptive_arrive.inc"
+#endif
 // The mechanisms kernel also routes RoCE data (kind 7) on the forward path.
 inline bool flow_route_mechanisms(
     const thread ulong *packet,
@@ -7106,7 +7147,7 @@ inline bool roce_data_arrival(
     roce_receiver_packet(
         packet, now, feedback_payload, flow, reply_size, reply_kind, reply_m0, reply_m1, reply_m2);
 #if DAYS_SPRAY
-    packet[PK_KIND] |= event[PK_KIND] & (PK_SPRAY_VALID | PK_SPRAY_MASK);
+    packet[PK_KIND] |= event[PK_KIND] & SPRAY_ECHO;
 #endif
     if (!source_queue_insert(node, packet, error, params, queue_meta, queue_records) ||
         !record_sourced(node, packet, error, params, summary, observation_meta, observed)) {
@@ -7854,7 +7895,7 @@ inline bool swift_stamp_tx_ready(
         packet[PK_SIZE] = record[SW_ACK_SIZE];
         packet[PK_KIND] = fb_kind;
 #if DAYS_PLB
-        packet[PK_KIND] |= event[PK_KIND] & (PK_SPRAY_VALID | PK_SPRAY_MASK);
+        packet[PK_KIND] |= event[PK_KIND] & SPRAY_ECHO;
 #endif
         packet[PK_META_0] = record[SW_EXPECTED];
         packet[PK_META_1] = t1;
@@ -9526,21 +9567,25 @@ inline bool dispatch_tx_ready(
     ulong node_base = node * NODE_WORDS;
     ulong role = node_state[node_base + N_KIND];
     {
+#if DAYS_ADAPTIVE
+        ulong port = event[E_TARGET];
+        ulong node_base = port * NODE_WORDS;
+#endif
         node_state[node_base + N_READY_PENDING] = 0;
         if (node_state[node_base + N_SERVICE_VALID] != 0) {
             set_semantic_error(error, 9, node);
             return false;
         }
         ulong selected[EVENT_WORDS];
-        ulong scheduler_base = node * SCHEDULER_NODE_WORDS;
+        ulong scheduler_base = QUEUE_ROW(node) * SCHEDULER_NODE_WORDS;
         ulong scheduler_kind = role == SWITCH
             ? scheduler_state[scheduler_base + S_KIND]
             : SCHED_FIFO;
 #if DAYS_TRIM
-        ulong ring = node;
+        ulong ring = QUEUE_ROW(node);
         if (role == SWITCH && params[P_SPRAY_OFFSET + 1] != 0 &&
-            queue_meta[(node + params[P_NODE_COUNT]) * QUEUE_META_WORDS + 3] != 0) {
-            ring += params[P_NODE_COUNT];
+            queue_meta[(QUEUE_ROW(node) + HIGH_ROWS) * QUEUE_META_WORDS + 3] != 0) {
+            ring += HIGH_ROWS;
             scheduler_kind = SCHED_FIFO;
         }
 #endif
@@ -9642,7 +9687,7 @@ inline bool dispatch_tx_ready(
 #endif
         if (scheduler_kind == SCHED_DRR) {
             selected_position_valid = drr_select_position(
-                node,
+                QUEUE_ROW(node),
                 error,
                 queue_meta,
                 queue_records,
@@ -9653,7 +9698,7 @@ inline bool dispatch_tx_ready(
             );
         } else if (scheduler_kind == SCHED_WRR) {
             selected_position_valid = wrr_select_position(
-                node,
+                QUEUE_ROW(node),
                 error,
                 queue_meta,
                 queue_records,
@@ -9669,8 +9714,8 @@ inline bool dispatch_tx_ready(
         bool positional = scheduler_kind == SCHED_DRR || scheduler_kind == SCHED_WRR ||
             (DAYS_MECHANISMS && paused_mask != 0);
         bool removed = positional
-            ? queue_remove_at(node, selected_position, queue_meta, queue_records, selected)
-            : queue_pop(SERVICE_RING(node), queue_meta, queue_records, selected);
+            ? queue_remove_at(QUEUE_ROW(node), selected_position, queue_meta, queue_records, selected)
+            : queue_pop(SERVICE_RING(QUEUE_ROW(node)), queue_meta, queue_records, selected);
         if (!removed) {
             if (scheduler_kind == SCHED_DRR || scheduler_kind == SCHED_WRR) {
                 set_semantic_error(error, 35, node);
@@ -9693,7 +9738,7 @@ inline bool dispatch_tx_ready(
         }
 #endif
         if (role == SWITCH) {
-            ulong queue_base = SERVICE_RING(node) * QUEUE_META_WORDS;
+            ulong queue_base = SERVICE_RING(QUEUE_ROW(node)) * QUEUE_META_WORDS;
             ulong queued_bytes = queue_meta[queue_base + 4];
             if (queued_bytes < selected[PK_SIZE]) {
                 set_semantic_error(error, 60, node);
@@ -9713,7 +9758,7 @@ inline bool dispatch_tx_ready(
                 current * SCHEDULER_CLASS_WORDS + SC_ACTIVE;
             ulong ignored_position, ignored_size;
             if (scheduler_state[credit] != 0 && !scheduler_first_packet_for_class(
-                node, classes, current, queue_meta, queue_records, params,
+                QUEUE_ROW(node), classes, current, queue_meta, queue_records, params,
                 scheduler_state, 0, ignored_position, ignored_size
             )) {
                 scheduler_state[credit] = 0;
@@ -9802,7 +9847,7 @@ inline bool dispatch_tx_ready(
 #endif
 #ifndef DAYS_FOLD_ENDS
         node_state[node_base + N_SERVICE_VALID] = 1;
-        copy_thread_to_device(selected, in_service, node);
+        copy_thread_to_device(selected, in_service, QUEUE_ROW(node));
 #endif
         ulong egress = node_state[node_base + N_EGRESS];
         if (egress == NONE || egress >= params[P_LINK_COUNT]) {
@@ -9877,7 +9922,7 @@ inline bool dispatch_tx_ready(
             // Leave the queue intact until phase two, after all tied arrivals.
             if (queue_meta[node * QUEUE_META_WORDS + 3] != 0) {
                 node_state[node_base + N_READY_PENDING] = 1;
-                return emit_child(node, event, node, TX_READY, departure_time, selected,
+                return emit_child(node, event, QUEUE_ROW(node), TX_READY, departure_time, selected,
                     error, params, node_state, fel_meta, fel_records, remote_meta,
                     remote_staging, stream_state, stream_records, tcp_state);
             }
@@ -9917,7 +9962,7 @@ inline bool dispatch_tx_ready(
         if (!emit_child(
             node,
             event,
-            node,
+            QUEUE_ROW(node),
             TX_COMPLETE,
             departure_time,
             selected,
@@ -9995,20 +10040,24 @@ inline bool dispatch_tx_complete(
     ulong node_base = node * NODE_WORDS;
     ulong role = node_state[node_base + N_KIND];
     {
+#if DAYS_ADAPTIVE
+        ulong port = event[E_TARGET];
+        ulong node_base = port * NODE_WORDS;
+#endif
         if (
             node_state[node_base + N_SERVICE_VALID] == 0 ||
-            in_service[node * EVENT_WORDS + PK_ID] != event[PK_ID]
+            in_service[QUEUE_ROW(node) * EVENT_WORDS + PK_ID] != event[PK_ID]
         ) {
             set_semantic_error(error, 15, node);
             return false;
         }
         node_state[node_base + N_SERVICE_VALID] = 0;
         uint departure_counter = role == HOST ? N_COUNTER_1 : N_COUNTER_2;
-        if (node_state[node_base + departure_counter] == NONE) {
+        if (node_state[PROCESS_BASE + departure_counter] == NONE) {
             set_semantic_error(error, 16, node);
             return false;
         }
-        node_state[node_base + departure_counter] += 1;
+        node_state[PROCESS_BASE + departure_counter] += 1;
         if (!record_departure(
             node,
             event,
@@ -10024,13 +10073,13 @@ inline bool dispatch_tx_complete(
         ulong card = DAYS_MECHANISMS && role == HOST
             ? host_card(node, params, scheduler_state) : NONE;
 #if DAYS_TRIM
-        ulong ring = node;
+        ulong ring = QUEUE_ROW(node);
         if (role == SWITCH && params[P_SPRAY_OFFSET + 1] != 0 &&
-            queue_meta[(node + params[P_NODE_COUNT]) * QUEUE_META_WORDS + 3] != 0) {
-            ring += params[P_NODE_COUNT];
+            queue_meta[(QUEUE_ROW(node) + HIGH_ROWS) * QUEUE_META_WORDS + 3] != 0) {
+            ring += HIGH_ROWS;
         }
 #endif
-        bool more = queue_meta[SERVICE_RING(node) * QUEUE_META_WORDS + 3] != 0;
+        bool more = queue_meta[SERVICE_RING(QUEUE_ROW(node)) * QUEUE_META_WORDS + 3] != 0;
         if (DAYS_MECHANISMS && card != NONE) {
             more = card_sends(
                 node, card, queue_meta, queue_records,
@@ -10070,7 +10119,7 @@ inline bool dispatch_tx_complete(
                         return true;
                     }
                     pfc_copy_queue_record(node, position, queue_meta, queue_records, next);
-                } else if (!queue_front(SERVICE_RING(node), queue_meta, queue_records, next)) {
+                } else if (!queue_front(SERVICE_RING(QUEUE_ROW(node)), queue_meta, queue_records, next)) {
                     set_semantic_error(error, 17, node);
                     return false;
                 }
@@ -10079,7 +10128,7 @@ inline bool dispatch_tx_complete(
             // Return this sole same-time child in the consumed event, including for HPCC.
             ulong child[EVENT_WORDS];
             if (!build_child(
-                node, event, node, TX_READY, event[E_TIME], next, error, node_state, child
+                node, event, QUEUE_ROW(node), TX_READY, event[E_TIME], next, error, node_state, child
             )) {
                 return false;
             }
@@ -10145,6 +10194,12 @@ inline bool dispatch_switch_remote(
             return false;
         }
         node_state[node_base + N_COUNTER_0] += 1;
+#if DAYS_ADAPTIVE
+        if (!adaptive_arrive(node, event, params, node_state, queue_meta, in_service, tcp_state)) {
+            set_semantic_error(error, 19, node);
+            return false;
+        }
+#endif
         ulong egress;
 #if DAYS_SPRAY
         if (!(DAYS_MECHANISMS
@@ -10158,12 +10213,16 @@ inline bool dispatch_switch_remote(
             set_semantic_error(error, 19, node);
             return false;
         }
+#if DAYS_ADAPTIVE
+        ulong port = adaptive_port(egress, params, tcp_state);
+        node_base = port * NODE_WORDS;
+#endif
         if (egress != node_state[node_base + N_EGRESS]) {
             set_semantic_error(error, 20, node);
             return false;
         }
         ulong semantic_capacity = node_state[node_base + N_SEMANTIC_QUEUE_CAPACITY];
-        ulong scheduler_base = node * SCHEDULER_NODE_WORDS;
+        ulong scheduler_base = QUEUE_ROW(node) * SCHEDULER_NODE_WORDS;
         // PFC: the monitor of the packet's incoming link, when it controls the packet's priority.
         // Admission past its buffer capacity drops before any AQM decision.
         ulong pfc_row =
@@ -10190,7 +10249,7 @@ inline bool dispatch_switch_remote(
                 scheduler_state[pfc_ingress + PI_CAPACITY + pfc_priority])) {
             admission = 2;
         } else if (!switch_admission_action(
-            node,
+            QUEUE_ROW(node),
             event,
             semantic_capacity,
             error,
@@ -10201,7 +10260,7 @@ inline bool dispatch_switch_remote(
             return false;
         }
 #if DAYS_TRIM
-        ulong ring = node;
+        ulong ring = QUEUE_ROW(node);
         if (DAYS_MECHANISMS) {
 #include "kernels/trim_admit.inc"
         }
@@ -10227,11 +10286,11 @@ inline bool dispatch_switch_remote(
                 return false;
             }
 #endif
-            if (node_state[node_base + N_COUNTER_1] == NONE) {
+            if (node_state[PROCESS_BASE + N_COUNTER_1] == NONE) {
                 set_semantic_error(error, 21, node);
                 return false;
             }
-            node_state[node_base + N_COUNTER_1] += 1;
+            node_state[PROCESS_BASE + N_COUNTER_1] += 1;
             return record_arrival(
                 node,
                 event,
@@ -10252,13 +10311,13 @@ inline bool dispatch_switch_remote(
         bool inserted;
         if (
 #if DAYS_TRIM
-            ring != node ||
+            ring != QUEUE_ROW(node) ||
 #endif
             scheduler_kind == SCHED_FIFO) {
-            inserted = queue_push(SERVICE_RING(node), event, error, params, queue_meta, queue_records);
+            inserted = queue_push(SERVICE_RING(QUEUE_ROW(node)), event, error, params, queue_meta, queue_records);
         } else if (scheduler_kind == SCHED_SP) {
             inserted = sp_queue_insert(
-                node,
+                QUEUE_ROW(node),
                 event,
                 error,
                 params,
@@ -10267,7 +10326,7 @@ inline bool dispatch_switch_remote(
                 scheduler_state
             );
         } else if (scheduler_kind == SCHED_DRR || scheduler_kind == SCHED_WRR) {
-            inserted = queue_push(node, event, error, params, queue_meta, queue_records);
+            inserted = queue_push(QUEUE_ROW(node), event, error, params, queue_meta, queue_records);
         } else {
             set_semantic_error(error, 32, node);
             return false;
@@ -10275,7 +10334,7 @@ inline bool dispatch_switch_remote(
         if (!inserted) {
             return false;
         }
-        ulong queue_base = SERVICE_RING(node) * QUEUE_META_WORDS;
+        ulong queue_base = SERVICE_RING(QUEUE_ROW(node)) * QUEUE_META_WORDS;
         ulong queued_bytes = queue_meta[queue_base + 4];
         if (queued_bytes > NONE - event[PK_SIZE]) {
             set_semantic_error(error, 60, node);
@@ -10373,7 +10432,7 @@ inline bool dispatch_switch_remote(
             return emit_child(
                 node,
                 event,
-                node,
+                QUEUE_ROW(node),
                 TX_READY,
 #ifdef DAYS_FOLD_ENDS
                 max(event[E_TIME], node_state[node_base + N_SWITCH_FREE]),
@@ -10497,7 +10556,7 @@ inline bool dispatch_host_tcp_remote(
             ack[PK_KIND] |= event[PK_KIND] & PK_ECN_FLAG;
         }
 #if DAYS_SPRAY
-        ack[PK_KIND] |= event[PK_KIND] & (PK_SPRAY_VALID | PK_SPRAY_MASK);
+        ack[PK_KIND] |= event[PK_KIND] & SPRAY_ECHO;
 #endif
         ack[PK_META_0] = tcp_state[receiver + 3];
         ack[PK_META_1] = event[PK_SIZE];
@@ -11468,7 +11527,10 @@ inline bool hydrate_tx_complete_event(
     if (event[E_KIND] != TX_COMPLETE) {
         return true;
     }
-    ulong service = node * EVENT_WORDS;
+#if DAYS_ADAPTIVE
+    ulong port = event[E_TARGET];
+#endif
+    ulong service = QUEUE_ROW(node) * EVENT_WORDS;
     if (in_service[service + PK_ID] != event[E_PAYLOAD]) {
         set_semantic_error(error, 15, node);
         return false;

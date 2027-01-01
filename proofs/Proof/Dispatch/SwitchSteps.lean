@@ -1,3 +1,4 @@
+import Proof.Dispatch.PortAddress
 import Proof.Dispatch.SwitchAdmit
 import Proof.Dispatch.Recording
 import Proof.Dispatch.HostChoice
@@ -16,37 +17,36 @@ variable {HPCC SPRAY TRIM : Bool} {x y : Rust}
 
 /-- **One successful call at a port without credits, step by step.** `w` is the state after the decision `o`, `z` after the
     trace rows, `z'` after the record of the arrival. -/
-theorem arrival_steps {node : image.NodeDescriptor} {a : event.Event} {packet : image.PacketDescriptor}
+theorem arrival_steps_at {node : image.NodeDescriptor} {a : event.Event} {packet : image.PacketDescriptor}
     {before out : alloc.vec.Vec event.Event} (whole : x.local_node = none)
-    (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
     (run : scalar.switch.TransitionState.queued_arrival HPCC SPRAY TRIM x node a packet before = ok (.Ok (), y, out)) :
-    ∃ slot zero s q, slot.val = node.state_slot.val ∧ zero.val = 0 ∧ x.switch_states.val[slot.val]? = some s ∧ s.queues.val = [q] ∧
+    ∃ slot index s q, slot.val = node.state_slot.val ∧
+      scalar.TransitionState.switch_port x node a.payload = ok (.Ok (slot, index)) ∧
+      x.switch_states.val[slot.val]? = some s ∧ s.queues.val[index.val]? = some q ∧
       ∃ credit, image.SwitchLinkControl.credit_in HPCC q.pfc = ok credit ∧
-        (credit.isSome = true → ∃ mark, scalar.switch.TransitionState.switch_credit_remote_arrival HPCC SPRAY x node a packet slot zero before =
+        (credit.isSome = true → ∃ mark, scalar.switch.TransitionState.switch_credit_remote_arrival HPCC SPRAY x node a packet slot index before =
           ok (.Ok mark, y, out)) ∧
         (credit = none → ∃ o w full w1 z z',
-          scalar.switch.TransitionState.decide_arrival HPCC SPRAY TRIM x node a packet slot zero = ok (.Ok o, w) ∧
+          scalar.switch.TransitionState.decide_arrival HPCC SPRAY TRIM x node a packet slot index = ok (.Ok o, w) ∧
           scalar.pfc.egress.record scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink w o.update.2 = ok (full, w1) ∧
           Traced w1 z ∧ scalar.switch.TransitionState.record_admission TRIM z node.id a packet o = ok (.Ok (), z') ∧
           (o.kept = true → scalar.switch.TransitionState.publish_switch_children z' slot a o.update.1 (.Wake o.token) before =
             ok (.Ok (), y, out)) ∧
-          (o.kept = false → ∃ z4, scalar.switch.TransitionState.drop_arrival HPCC SPRAY z' slot zero packet = ok (.Ok (), z4) ∧
+          (o.kept = false → ∃ z4, scalar.switch.TransitionState.drop_arrival HPCC SPRAY z' slot index packet = ok (.Ok (), z4) ∧
             scalar.switch.TransitionState.publish_switch_children z4 slot a o.update.1 (.Wake o.token) before = ok (.Ok (), y, out))) := by
   unfold scalar.switch.TransitionState.queued_arrival at run
   obtain ⟨r, port, run⟩ := bound run
   replace run := passed run
-  rcases run with ⟨⟨slot, zero⟩, rfl, run⟩ | ⟨_, rfl, run⟩
+  rcases run with ⟨⟨slot, index⟩, rfl, run⟩ | ⟨_, rfl, run⟩
   swap
   · failed run
-  obtain ⟨slotted, first, s, q, read, lone⟩ := port_found whole single port
-  obtain ⟨s0, readState, run⟩ := bound run
-  obtain rfl : s = s0 := Option.some.inj (read.symm.trans (looked readState))
-  obtain ⟨q0, readQueue, run⟩ := bound run
-  have at0 := looked readQueue
-  rw [lone, first] at at0
-  obtain rfl : q = q0 := Option.some.inj at0
+  have slotted := port_address whole port
+  obtain ⟨s, readState, run⟩ := bound run
+  obtain ⟨q, readQueue, run⟩ := bound run
+  have read := looked readState
+  have found := looked readQueue
   obtain ⟨credit, look, run⟩ := bound run
-  refine ⟨slot, zero, s, q, slotted, first, read, lone, credit, look, fun is => ?_, fun is => ?_⟩
+  refine ⟨slot, index, s, q, slotted, port, read, found, credit, look, fun is => ?_, fun is => ?_⟩
   · simp only [core.option.Option.is_some, is, ite_true] at run
     obtain ⟨⟨r, y', out'⟩, step, run⟩ := bound run
     replace run := passed run
@@ -115,6 +115,26 @@ theorem arrival_steps {node : image.NodeDescriptor} {a : event.Event} {packet : 
     swap
     · failed run
     exact ⟨z4, drop, run⟩
+
+theorem arrival_steps {node : image.NodeDescriptor} {a : event.Event} {packet : image.PacketDescriptor}
+    {before out : alloc.vec.Vec event.Event} (whole : x.local_node = none)
+    (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
+    (run : scalar.switch.TransitionState.queued_arrival HPCC SPRAY TRIM x node a packet before = ok (.Ok (), y, out)) :
+    ∃ slot zero s q, slot.val = node.state_slot.val ∧ zero.val = 0 ∧ x.switch_states.val[slot.val]? = some s ∧ s.queues.val = [q] ∧
+      ∃ credit, image.SwitchLinkControl.credit_in HPCC q.pfc = ok credit ∧
+        (credit.isSome = true → ∃ mark, scalar.switch.TransitionState.switch_credit_remote_arrival HPCC SPRAY x node a packet slot zero before =
+          ok (.Ok mark, y, out)) ∧
+        (credit = none → ∃ o w full w1 z z',
+          scalar.switch.TransitionState.decide_arrival HPCC SPRAY TRIM x node a packet slot zero = ok (.Ok o, w) ∧
+          scalar.pfc.egress.record scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink w o.update.2 = ok (full, w1) ∧
+          Traced w1 z ∧ scalar.switch.TransitionState.record_admission TRIM z node.id a packet o = ok (.Ok (), z') ∧
+          (o.kept = true → scalar.switch.TransitionState.publish_switch_children z' slot a o.update.1 (.Wake o.token) before =
+            ok (.Ok (), y, out)) ∧
+          (o.kept = false → ∃ z4, scalar.switch.TransitionState.drop_arrival HPCC SPRAY z' slot zero packet = ok (.Ok (), z4) ∧
+            scalar.switch.TransitionState.publish_switch_children z4 slot a o.update.1 (.Wake o.token) before = ok (.Ok (), y, out))) := by
+  obtain ⟨slot, index, s, q, at', _, read, found, rest⟩ := arrival_steps_at whole run
+  obtain ⟨first, queues⟩ := SwitchArm.lone (single s (List.mem_of_getElem? read)) found
+  exact ⟨slot, index, s, q, at', first, read, queues, rest⟩
 
 /-- A packet that is not cut has the record of a decision. -/
 theorem admission_decided {node : event.NodeId} {a : event.Event} {packet : image.PacketDescriptor} {o : scalar.pfc.egress.Admission}

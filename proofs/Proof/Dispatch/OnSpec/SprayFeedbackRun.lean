@@ -23,10 +23,10 @@ theorem path_of_choice (on : r.SPRAY = true) (woven : Woven r.net plan) (has : r
     (after : Synced r.image r.shape y t) {packet : image.PacketDescriptor} {e : StoreSpec.Entry image.PacketDescriptor}
     (stored : SwitchArm.packets y packet.id.val = some e) (alike : Alike e.descriptor packet) (sprayed : sprays r.net packet = true)
     {value : U32} (drawn : drawnFor y packet.id = some value) (low : ∀ g m, entryOf plan packet.flow = some g → ways plan g = ok m → g.plb = none →
-      plan.config.mode = .Random ∨ plan.config.mode = .Permute → value.val < m.val) :
-    ∃ g way, entryOf plan packet.flow = some g ∧ pathsOf r.values.chosen packet.id = some way ∧ Routes r.net plan g value (HostArm.forward packet.kind) way := by
+      plan.config.mode = .Random ∨ plan.config.mode = .Permute ∨ plan.config.mode = .Adaptive → value.val < m.val) :
+    ∃ g way, entryOf plan packet.flow = some g ∧ (plan.config.mode ≠ .Adaptive → pathsOf r.values.chosen packet.id = some way) ∧ Routes r.net plan g value (HostArm.forward packet.kind) way := by
   have still := (during_of_sync after).still
   obtain ⟨g, way, entry, run, routes⟩ := path_exists woven has still sprayed drawn low
-  exact ⟨g, way, entry, fixed_path on after stored alike run, routes⟩
+  exact ⟨g, way, entry, fun off => fixed_path on (ordinary_mode has off) after stored alike run, routes⟩
 
 end DispatchProof.OnSpec

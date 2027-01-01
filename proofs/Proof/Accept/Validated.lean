@@ -96,8 +96,7 @@ structure Accepted (HPCC SPRAY SWIFT TRIM : Bool) (im : Image) (last : Notes) : 
   ports : Homed im
   packets : Noted im last
   events : Nonempty (Scanned im.nodes.deref im.initial_events.deref)
-  services : validate.placement.service_events im.nodes.deref im.host_states.deref im.switch_states.deref
-    im.initial_events.deref = ok (.Ok ())
+  services : Services im
   owners : validate.ownership.unique_payloads im.nodes.deref im.host_states.deref im.switch_states.deref
     im.initial_events.deref = ok (.Ok ())
   positions : ∃ (T1 : Type) (siblings : core.ops.function.Fn T1 (Raw × Raw) Bool) (s1 : T1),
@@ -388,7 +387,7 @@ theorem Accepted.noting (a : Accepted HPCC SPRAY SWIFT TRIM im last) {P : Type}
     Noting (reads (token im)) (wayOf im hops p) hops (reads (replyBytes im)) (reads (hasData im)) im () () p () () where
   paths q _ f taken run := by
     simp only [wayOf, reader] at run
-    cases path : imagePath im q.id with
+    cases path : Start.settledPath im q.id with
     | some way => rw [path] at run; exact (Start.same run).symm
     | none =>
       rw [path] at run
@@ -410,7 +409,7 @@ theorem Accepted.noting (a : Accepted HPCC SPRAY SWIFT TRIM im last) {P : Type}
 theorem Accepted.unmixed (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Unmixed im := unmixed_of a.alone.choose_spec a.planned
 
 theorem Accepted.fits (a : Accepted HPCC SPRAY SWIFT TRIM im last) {plan : spray.SprayImage} (is : im.spray = some plan) :
-    validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true := (plan_checked (a.planned plan is)).2.2.2.1
+    validate.spray.plan_fits plan.fabric.param_b plan.packet_choices.len = ok true := (plan_checked (a.planned plan is).1).2.2.2.1
 
 /-- **The timer packets of an accepted image are those of its run**: of RoCE, of a sender with BBR, or of HPCC in a run with HPCC, and in a run
     with Swift none of HPCC. -/
@@ -496,8 +495,8 @@ theorem Accepted.bounds (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Bound im 
 /-- **What `validate_spray_image` checked**, as the theorems about a sprayed run ask for it. -/
 theorem Accepted.spraying (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Sprayable im :=
   a.sprayed.sprayable ⟨a.dense, a.hosts.1⟩ a.linkIds
-    (fun plan is => ⟨(plan_checked (a.planned plan is)).2.2.2.2.1, ((plan_fits_iff _ _).mp (a.fits is)).1,
-      (plan_checked (a.planned plan is)).2.2.2.2.2.1⟩) (packet_ids_nodup a.packetIds)
+    (fun plan is => ⟨(plan_checked (a.planned plan is).1).2.2.2.2.1, ((plan_fits_iff _ _).mp (a.fits is)).1,
+      (plan_checked (a.planned plan is).1).2.2.2.2.2.1⟩) (packet_ids_nodup a.packetIds)
     fun plan is h mh g mg f at' row has =>
       (a.labelled plan is h mh g mg f at' row has).imp (fun ⟨sender, kind, _⟩ => ⟨sender, kind⟩)
         (fun ⟨handle, _, kind, _⟩ => ⟨handle, kind⟩)

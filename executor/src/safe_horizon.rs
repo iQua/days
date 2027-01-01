@@ -57,6 +57,7 @@ pub struct ScalarRoundRun {
 ///
 /// `exclusive_horizon_ns` is an optional half-open partial-run boundary, exactly as in
 /// [`crate::run_scalar`].
+/// For adaptive routing with trimming, use [`crate::run_scalar`] or the CPU engine.
 pub fn run_scalar_rounds(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
@@ -65,7 +66,8 @@ pub fn run_scalar_rounds(
 }
 
 /// Runs the single-threaded safe-horizon executor with explicit observation retention.
-/// For Full observation with trimming, use [`crate::run_scalar_with_observations`] or the CPU engine.
+/// When combining trimming with Full observation or adaptive routing, use
+/// [`crate::run_scalar_with_observations`] or the CPU engine.
 pub fn run_scalar_rounds_with_observations(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
@@ -181,12 +183,14 @@ impl<'image> RoundExecutor<'image> {
         image: &'image SimulationImage,
         observation_mode: ObservationMode,
     ) -> Result<Self, ExecutionError> {
-        // Draining a downstream LP first can give the original packet size
-        // to the trimmed header's completion in the shared packet table.
-        if observation_mode == ObservationMode::Full && image.trim_config().is_some() {
+        // A downstream LP can finish the trimmed header first and consume
+        // the original size. This changes Full departures and adaptive loads.
+        if image.trim_config().is_some()
+            && (observation_mode == ObservationMode::Full || image.has_adaptive())
+        {
             return Err(ExecutionError::InvalidCpuConfig(
-                "Scalar rounds do not support trimming with Full observation. \
-                 Use run_scalar_with_observations or the CPU engine instead.",
+                "Serial rounds cannot combine trimming with Full observation or adaptive routing. \
+                 Use run_scalar_with_observations or the multicore engine instead.",
             ));
         }
         let hpcc_enabled = crate::scalar::image_has_hpcc(image);

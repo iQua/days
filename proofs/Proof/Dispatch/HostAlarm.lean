@@ -1,3 +1,4 @@
+import Proof.Dispatch.HostPort
 import Proof.Dispatch.Alarm
 import Proof.Dispatch.Facts
 import Proof.Dispatch.CompletionArm
@@ -148,13 +149,13 @@ structure Rung (sentBits : SentBits) (x y : Rust) (slot : Nat) (a : Raw) (R N : 
   old : ((hostStorage sentBits).rows x .host)[slot]? = some R
   own : (hostStorage sentBits).rows y .host = ((hostStorage sentBits).rows x .host).set slot N
   switches : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch
-  same : N = { R with wake := R.wake || token.isSome, cursor := seq.val + ops.length + token.toList.length, rest := N.rest }
+  same : N = Row.one R.queue R.busy R.sent (R.wake || token.isSome) R.departed (seq.val + ops.length + token.toList.length) N.rest
   ids : N.rest.payloads = R.rest.payloads
   start : R.cursor = seq.val
   sent : ∃ rows last, Posts a seq ops token rows before last out
   stored : y.packets = x.packets
   whole : y.local_node = x.local_node
-  single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
+  single : Routing.Inventory y.image y.switch_states.val
   timers : y.superseded_timers = x.superseded_timers
   net : y.image = x.image
   choices : y.spray = x.spray
@@ -178,16 +179,13 @@ theorem Rung.table (E : Rung sentBits x y slot a R N ops token seq before out) :
 theorem Rung.real (E : Rung sentBits x y slot a R N ops token seq before out) (real : Real (hostStorage sentBits) x) :
     Real (hostStorage sentBits) y := by
   have table : packets y = packets x := by funext p; simp only [packets, E.stored]
-  have busy : N.busy = R.busy := by rw [E.same]
-  have queue : N.queue = R.queue := by rw [E.same]
+  have busy : N.busy = R.busy := by rw [E.same]; rfl
+  have queue : N.queue = R.queue := by rw [E.same]; rfl
   refine ⟨E.whole.trans real.whole, E.single, E.stored ▸ real.store, ?_, ?_, fun p e stored => real.leaves p e (table ▸ stored)⟩
   · intro p e stored
-    have count := countP_replaced (P := fun r : Row (Role Kept .host) => decide (r.busy = some p))
-      (b := N) E.old
-    have total : serving (hostStorage sentBits) y p = serving (hostStorage sentBits) x p := by
-      simp only [serving, E.own, E.switches]
-      rw [busy] at count
-      omega
+    have count := host_serving E.old E.own E.switches p
+    rw [busy] at count
+    have total := Nat.add_right_cancel count
     rw [total]; exact real.counted p e (table ▸ stored)
   · intro p e stored gone k r mem
     rw [table] at stored
@@ -197,7 +195,7 @@ theorem Rung.real (E : Rung sentBits x y slot a R N ops token seq before out) (r
       rw [E.own] at mem
       rcases List.mem_or_eq_of_mem_set mem with old | rfl
       · exact real.idle p e stored gone .host r old
-      · rw [queue]; exact real.idle p e stored gone .host R (List.mem_of_getElem? E.old)
+      · erw [queue]; exact real.idle p e stored gone .host R (List.mem_of_getElem? E.old)
 
 /-- The row of the host at `slot` with the state `s`. -/
 abbrev lender (sentBits : SentBits) (x : Rust) (slot : Nat) (s : RustTime.image.HostState) : Row Kept :=
@@ -302,9 +300,9 @@ theorem Rung.ask {z : Rust} {mid : Children} {node : RustTime.image.NodeDescript
     have wake : (R.wake || false) = s.tx_ready_pending := congrArg Row.wake (E.same.symm.trans after)
     have seen : (R.queue.map fun p => ((hostStorage sentBits).table x p).map Resident.seen) = seenOf y s.queue.contents := by
       rw [queue, ← E.table, List.map_map]; rfl
-    rw [told, read, after, tokenAt]
+    rw [told, read, after, tokenAt, decode_host (host_layout E.old)]
     change _ = tokenOf (R.busy.toList.head?) R.wake y.image (erase s) _ R.queue
-    rw [tokenOf_erase, show (decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table x) R).privateState.waiting = _ from seen, queue, busy, ← wake,
+    rw [tokenOf_erase, seen, queue, busy, ← wake,
       Bool.or_false, Option.head?_toList]
   rw [← told]
   refine ⟨lender sentBits y node.state_slot.val s', ?_, ?_⟩
@@ -319,7 +317,7 @@ theorem Rung.ask {z : Rust} {mid : Children} {node : RustTime.image.NodeDescript
           change List.mapIdx _ z.switch_states.val = List.mapIdx _ y.switch_states.val
           rw [F.switches, F.bytes, F.orders, F.net]
         same := by
-          have old : N = { R with wake := R.wake || false, cursor := seq.val + ops.length + 0, rest := N.rest } := E.same
+          have old : N = Row.one R.queue R.busy R.sent (R.wake || false) R.departed (seq.val + ops.length + 0) N.rest := E.same
           have count : last.val = seq.val + ops.length + (token.map (·.val)).toList.length := by
             have all := (batch_result batch).2.1
             have more := congrArg List.length wires
@@ -327,7 +325,7 @@ theorem Rung.ask {z : Rust} {mid : Children} {node : RustTime.image.NodeDescript
             rw [all, more, start]
           have wake : (R.wake || false) = s.tx_ready_pending := congrArg Row.wake (E.same.symm.trans after)
           have made : lender sentBits y node.state_slot.val s' =
-              { N with wake := s.tx_ready_pending || token.isSome, cursor := last.val } := by rw [after]; rfl
+              Row.one N.queue N.busy N.sent (s.tx_ready_pending || token.isSome) N.departed last.val N.rest := by rw [after]; rfl
           rw [made, ← wake, count, Bool.or_false, Option.isSome_map]
           generalize N.rest = kept at old
           subst old
@@ -340,7 +338,7 @@ theorem Rung.ask {z : Rust} {mid : Children} {node : RustTime.image.NodeDescript
           exact (List.mem_append.mp inside).elim (posts.plain row) (plain row), posts.kinds⟩
         stored := stored.trans E.stored
         whole := F.whole.trans E.whole
-        single := F.switches ▸ E.single
+        single := by rw [F.net, F.switches]; exact E.single
         timers := F.timers.trans E.timers
         net := F.net.trans E.net
         choices := F.choices.trans E.choices
@@ -383,7 +381,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
       (before.localState ⟨id, .host, place⟩) seq rows req r →
       seq.val = before.nextOriginSeq id → children.val = rows.map Recorded.event →
       (∀ row ∈ rows, marks row.event = row.marked) → (hostStorage sentBits).timers y = req.toList →
-      Stores image (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
+      Stores image course (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
       Moves image (counters payloads) course before ⟨id, .host, place⟩ (project marks a) r →
       reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before)) :
     ∃ seq rows req r, Shown buf image (Alarms image step) marks before x y ⟨id, .host, place⟩ h a children
@@ -403,7 +401,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
   have written : decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table y) N = result.nextState := by
     rw [E.table]
     simp only [result, rung]
-    rw [read, E.same]
+    rw [read, decode_host (host_layout E.old), E.same]
     rfl
   have pinned : ∀ p, (image.packetIdentity p).kind = .rocePacingTimer → image.cut p = none := by
     intro p timer
@@ -463,7 +461,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
   · change Model.arena (hostStorage sentBits) y = _
     rw [stateN.arena, written]; rfl
   · refine stateN.cursor owned ids range mem ?_
-    rw [E.same, count, Nat.add_assoc]
+    rw [E.same, count, Nat.add_assoc]; rfl
   · have on' := on.step distinct wf.1 ids mem live.1 owner body.travels
     have issued' := issued.step (e := project marks a) wf.1 ids mem (body.issues issued grows)
     have packetless := body.packetless
@@ -486,7 +484,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
     have parent : (project marks a).kind = .pacingTimer ∨ (project marks a).kind = .retransmissionTimeout :=
       due.imp (congrArg kind) (congrArg kind)
     have held' : ¬Books image (project marks a) := fun books => absurd books.2 (not_deferred carries)
-    have stored : Stores image (reads SPRAY net fits payloads) x y before mid (project marks a) result :=
+    have stored : Stores image course (reads SPRAY net fits payloads) x y before mid (project marks a) result :=
       { grows := grows
         kept := fun p t there => .inl (by
           change (packets y p).map _ = _ at there
@@ -496,7 +494,7 @@ theorem Rung.shown {A Y : Type} {d : Driver A Rust Y} {step : Step (Role Kept)}
         chosen := fun p w chose there => by
           obtain ⟨t, there⟩ := Option.ne_none_iff_exists'.mp there
           obtain ⟨e, there, _⟩ := Option.map_eq_some_iff.mp there
-          exact (chosen_kept E.net still.choosing paths (E.real real).store (same ▸ there) there (.refl _)).trans chose
+          exact .inl ((chosen_kept E.net still.choosing paths (E.real real).store (same ▸ there) there (.refl _)).trans chose)
         noted := fun p now => .inl (noted_same paths still.choosing now)
         spent := spent_kept paths still.choosing
         queued := fun p waits => .inl (body.still.1 ▸ waits)

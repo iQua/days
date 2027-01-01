@@ -1,3 +1,4 @@
+import Proof.Adaptive.Ports
 import Proof.Dispatch.Loops
 import Proof.Dispatch.StartLanes
 import Proof.Dispatch.StartPorts
@@ -225,25 +226,9 @@ theorem ports_run (run : validate.ports.check room claim service im.nodes.deref 
   obtain ⟨s, t, _, _, _, here, _⟩ := all.each n (by simpa using mem)
   exact ⟨s, t, here kind⟩
 
-/-- **A switch LP has exactly one queue, and the link of the queue starts at the LP**
-    (`ports::check`). This is `homed` of `Linking`. -/
-theorem ports_homed (run : validate.ports.check room claim service im.nodes.deref im.links.deref im.switch_states.deref r k v = ok (.Ok (), k')) :
-    ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
-      s.queues.val.length = 1 ∧
-      ∀ q ∈ s.queues.val, ∃ egress l, q.egress_link = some egress ∧ HostArm.linkOf im egress = some l ∧ l.source = n.id := by
-  intro n mem kind s at'
-  obtain ⟨a, b, here⟩ := ports_run run n mem kind
-  unfold validate.ports.port at here
-  simp only [lift, bind_ok] at here
-  obtain ⟨p, read, here⟩ := bound here
-  have slot : (UScalar.cast .Usize n.state_slot).val = n.state_slot.val := by simp
-  have read := slice_at read
-  rw [slot, slice_val, at'] at read
-  cases read
-  split at here
-  · simp at here
-  rename_i one
-  refine ⟨by simpa [UScalar.eq_equiv] using one, ?_⟩
+private theorem loop_homed {n : image.NodeDescriptor} {s : image.SwitchState} {a b : B}
+    (here : validate.ports.port_loop room claim service im.links.deref n.id n.kind n.state_slot r a v s.queues 0#usize = ok (.Ok (), b)) :
+    ∀ q ∈ s.queues.val, ∃ egress l, q.egress_link = some egress ∧ HostArm.linkOf im egress = some l ∧ l.source = n.id := by
   have all := runs (l := s.queues.val) (step := fun q x y => ∃ i,
       validate.ports.queue room claim service im.links.deref ⟨n.id, n.kind, n.state_slot⟩ i q r x v = ok (.Ok (), y))
     (loop := fun x i => validate.ports.port_loop room claim service im.links.deref n.id n.kind n.state_slot r x v s.queues i)
@@ -291,6 +276,68 @@ theorem ports_homed (run : validate.ports.check room claim service im.nodes.dere
   | false =>
   refine ⟨egress, l, rfl, link_found (by simpa using atLink) named, ?_⟩
   simpa [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, event.NodeId.Insts.CoreCmpPartialEqNodeId.eq] using eq
+
+/-- Both branches run the same queue check. Their outer length tests differ. -/
+private theorem every_port_checked {n : image.NodeDescriptor} {s : image.SwitchState} {a b : B} {i : Usize}
+    (here : validate.ports.every_port_loop0 room claim service im.links.deref n.id n.kind n.state_slot r a v s.queues i = ok (.Ok (), b) ∨
+      validate.ports.every_port_loop1 room claim service im.links.deref n.id n.kind n.state_slot r a v s.queues i = ok (.Ok (), b)) :
+    validate.ports.port_loop room claim service im.links.deref n.id n.kind n.state_slot r a v s.queues i = ok (.Ok (), b) := by
+  rw [validate.ports.port_loop.eq_def]
+  rcases here with here | here
+  all_goals
+    first | rw [validate.ports.every_port_loop0.eq_def] at here | rw [validate.ports.every_port_loop1.eq_def] at here
+    dsimp only at here ⊢
+    split at here
+    · rename_i inside
+      obtain ⟨q, read, here⟩ := bound here
+      obtain ⟨⟨o, y⟩, checked, here⟩ := bound here
+      cases o with
+      | Err => simp [core.result.Result.Insts.CoreOpsTry.branch,
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, core.convert.FromSame.from] at here
+      | Ok =>
+        obtain ⟨_, went, here⟩ := bound here
+        cases same went
+        obtain ⟨j, add, here⟩ := bound here
+        have later := next add
+        simp only [inside, ite_true, read, checked, bind_ok, uncurry_apply_pair, core.result.Result.Insts.CoreOpsTry.branch, add]
+        have low : i.val < s.queues.val.length := inside
+        refine every_port_checked (n := n) (s := s) ?_
+        first | exact .inl here | exact .inr here
+    · rename_i end'
+      rw [ite_eq_right end']
+      exact here
+termination_by s.queues.val.length - i.val
+decreasing_by all_goals omega
+
+/-- The link recorded at every adaptive port is a link out of its owner. -/
+theorem switches_homed (run : validate.ports.check_switches room claim service im.nodes.deref im.links.deref im.switch_states.deref r k v = ok (.Ok (), k')) :
+    ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
+      ∀ q ∈ s.queues.val, ∃ egress l, q.egress_link = some egress ∧ HostArm.linkOf im egress = some l ∧ l.source = n.id := by
+  intro n mem kind s at'
+  obtain ⟨_, _, a, b, here⟩ := AdaptiveProof.check_switches_ports run (by simpa [slice_val] using mem) kind
+    (ss := s) (by simpa [slice_val] using at')
+  exact loop_homed (im := im) (n := n) (s := s) (every_port_checked (im := im) (n := n) (s := s) here)
+
+/-- **A switch LP has exactly one queue, and the link of the queue starts at the LP**
+    (`ports::check`). This is `homed` of `Linking`. -/
+theorem ports_homed (run : validate.ports.check room claim service im.nodes.deref im.links.deref im.switch_states.deref r k v = ok (.Ok (), k')) :
+    ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
+      s.queues.val.length = 1 ∧
+      ∀ q ∈ s.queues.val, ∃ egress l, q.egress_link = some egress ∧ HostArm.linkOf im egress = some l ∧ l.source = n.id := by
+  intro n mem kind s at'
+  obtain ⟨a, b, here⟩ := ports_run run n mem kind
+  unfold validate.ports.port at here
+  simp only [lift, bind_ok] at here
+  obtain ⟨p, read, here⟩ := bound here
+  have slot : (UScalar.cast .Usize n.state_slot).val = n.state_slot.val := by simp
+  have read := slice_at read
+  rw [slot, slice_val, at'] at read
+  cases read
+  split at here
+  · simp at here
+  rename_i one
+  refine ⟨by simpa [UScalar.eq_equiv] using one, ?_⟩
+  exact loop_homed (im := im) (n := n) (s := s) here
 
 end Ports
 

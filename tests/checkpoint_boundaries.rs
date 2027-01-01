@@ -328,7 +328,7 @@ fn scalar_event_count_excludes_cancelled_tcp_timers() {
         .map(|round| round.events_processed)
         .sum();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_days"))
-        .args([config, "--engine", "scalar"])
+        .args([config, "--engine", "serial"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{:?}", output.stderr);

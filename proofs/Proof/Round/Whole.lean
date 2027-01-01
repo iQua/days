@@ -35,6 +35,15 @@ def serves (g : State) (n : Node) (q : Nat) : Nat := match n.kind with
   | .Host => ((HostArm.states g.hosts)[(home n).val]?).elim 0 fun s => if s.in_service.map (·.val) = some q then 1 else 0
   | .Switch => (vec g.switch_states (home n).val).elim 0 (·.queues.val.countP fun u => u.in_service.map (·.val) = some q)
 
+theorem busy_count (q : Nat) : ∀ us : List image.SwitchQueueState,
+    ((us.filterMap (·.in_service)).map (·.val)).count q = us.countP fun u => u.in_service.map (·.val) = some q
+  | [] => rfl
+  | u :: us => by
+    rw [List.filterMap_cons, List.countP_cons, ← busy_count q us]
+    cases u.in_service with
+    | none => simp
+    | some p => simp [List.count_cons]
+
 /-- The event brings a packet to its LP: an arrival, the first packet of a source, or a timer that carries a packet for later. The
     timer of a token does not. `left` are the packets of the image that wait nowhere and that no event brings, as each token. -/
 def Brings (left : Nat → Prop) (e : Event) : Prop :=
@@ -116,6 +125,13 @@ def Kept (o : State × (Node → State)) (g : State) (x : Node → Seat) : Prop 
   ∃ all all' : List (Node × Change), Changed (all.map (·.2)) o.1 g ∧ List.Forall₂ (fun a b => a.1 = b.1 ∧ Same a.2 b.2) all all' ∧
     (∀ c ∈ all', c.1 ∈ g.image.nodes.val) ∧ ∀ n ∈ g.image.nodes.val, Changed ((all'.filter (·.1 = n)).map (·.2)) (o.2 n) (x n).state
 
+/-- A completion for this worker and payload is at the earliest
+    pending time, inside the inclusive simulation stop. It has phase
+    one, ahead of a service start. -/
+def CompletionDue (pending : List Event) (stop : Nat) (n : Node) (q : Nat) : Prop :=
+  ∃ b ∈ pending, b.kind = .txComplete ∧ b.target = n.id.val ∧ b.payload = q ∧ b.key.timeNs ≤ stop ∧
+    ∀ a ∈ pending, b.key.timeNs ≤ a.key.timeNs
+
 /-- **All workers together are the serial engine.** `x n` is what the worker of LP `n` has for it. The messages in `flight` are sent and
     not merged yet. `pin n` are the packets that this worker pinned at the start of the run, and `o` are the states there. -/
 structure Whole (left : Nat → Prop) (pin : Node → Nat → Prop) (o : State × (Node → State)) (g : State) (pending : List Event) (flight : List Mail)
@@ -137,6 +153,12 @@ structure Whole (left : Nat → Prop) (pin : Node → Nat → Prop) (o : State �
   /-- A message brings a pending event and an exact copy of its packet. -/
   flies : (flight.map (Mail.shown m)).Nodup ∧ ∀ f ∈ flight, f.shown m ∈ pending ∧ f.event.kind = .RemoteArrival ∧ Exact g f
   books : Kept o g x
+  /-- A worker can retain an earlier adaptive choice only during
+      the overlap of an arrival with its upstream completion. -/
+  earlier : ∀ n ∈ g.image.nodes.val, ∀ q, Earlier g.spray (x n).state.spray q → CompletionDue pending g.image.stop_time_ns.val n q
+  /-- No worker can extend the memory table into an unowned slot. -/
+  unowned : ∀ i, (∀ n ∈ g.image.nodes.val, n.kind = .Switch → i ≠ (home n).val) →
+    memoryAt g.spray i = g.image.spray.bind (·.switches.val[i]?)
 
 /-! ## One event -/
 
@@ -259,7 +281,7 @@ def Mail.blocks (f : Mail) : Option (event.PayloadId × image.SackReply) := f.op
 
 /-- The path choice `c` enters the table of a worker. -/
 def Picks (l l' : State) (c : scalar.SprayPacketEntry) : Prop := ∃ sp, l' = { l with spray := sp } ∧ sp.isSome = l.spray.isSome ∧
-  (∀ f, flowed sp f = flowed l.spray f) ∧ (Listed l → (∀ r, sp = some r → StoreProof.StoreInv choiceOf r.packets) ∧
+  memoryAt sp 0 = memoryAt l.spray 0 ∧ (∀ f, flowed sp f = flowed l.spray f) ∧ (Listed l → (∀ r, sp = some r → StoreProof.StoreInv choiceOf r.packets) ∧
     (∀ p, Archived sp p → Archived l.spray p) ∧
     ∀ q, picked sp q = if q = c.payload.val ∧ l.spray.isSome then some c else picked l.spray q)
 

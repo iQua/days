@@ -61,7 +61,8 @@ private theorem data_whole {k : image.PacketKind} (data : kindOf k = .data) : Sa
     of the queue has an id from the host's counter on. -/
 theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank mid out : Children}
     {outbound : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)} {s : image.HostState} {place class' : Usize}
-    {card' : image.HostPfcState} (real : Real (hostStorage sentBits) x) (own : node.id = a.target) (idle : s.in_service = none)
+    {card' : image.HostPfcState} (real : Real (hostStorage sentBits) x)
+    (ordinary : HPCC = true → Routing.adaptive x.image = false) (own : node.id = a.target) (idle : s.in_service = none)
     (still : Still x.image x) (F : Framed x x1 (UScalar.cast .Usize node.state_slot) s { s with tx_ready_pending := false })
     (kept1 : x1.packets = x.packets)
     (taken : takes x.image (erase s) (Row.seen x (row sentBits (indices x.hosts) x.tcp_sent_segments x.image node.state_slot.val s)) =
@@ -127,7 +128,8 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
     rw [L.enters]; simp [StoreSpec.Map.put]
   obtain ⟨front, N, payload, e, link', target, dest, due, last, via, old2, start2, at2, z, shifted, sent, stamp⟩ :=
     served (sentBits := sentBits) slotted (L.whole.trans (F.whole.trans real.whole))
-      (by rw [L.switches, F.switches]; exact real.single) L.store (show s2.in_service = none from idle) F2 rfl rfl
+      (by rw [L.switches, F.switches, L.net, F.net]; exact real.single) (by rw [L.net, F.net]; exact ordinary)
+      L.store (show s2.in_service = none from idle) F2 rfl rfl
       (by
         change (queue.contents.map (·.val)).Nodup
         rw [line, List.map_cons, List.nodup_cons]; exact ⟨new, once⟩)
@@ -262,8 +264,8 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
         visible (s2.queue.contents.map (·.val)) (bitmapsOf s2.swift_receivers) from rfl, bitmaps]
       simp only [row, ledger]
       rfl
-    exact congrArg₂ (fun (q : List Nat) (rest : Nat × Kept) => (⟨q, some o.packet.id.val,
-      sentBits .host node.state_slot.val o.packet.id.val, false, s.departed_packets.val, rest.1, rest.2⟩ : Row Kept)) tail
+    exact congrArg₂ (fun (q : List Nat) (rest : Nat × Kept) => Row.one q (some o.packet.id.val)
+      (sentBits .host node.state_slot.val o.packet.id.val) false s.departed_packets.val rest.1 rest.2) tail
       (congrArg₂ Prod.mk ends rest)
 
 end DispatchProof.HostArm

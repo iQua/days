@@ -1,3 +1,4 @@
+import Proof.Dispatch.PortView
 import Proof.Dispatch.SwitchState
 import Proof.Dispatch.Sound
 import Proof.Dispatch.Rational
@@ -243,18 +244,30 @@ variable {H : Type}
 /-- `Clock` at a switch LP. A host has no WFQ clock. -/
 def ClockAt : {k : NodeKind} → RoleState (family (Role H)) k → Prop
   | .host, _ => True
-  | .switch, st => Clock st.privateState.rest st.wireCopies
-      (st.privateState.waiting ++ st.privateState.serving)
+  | .switch, st => EachPort (fun k _ ids w b => Clock k ids (w ++ b)) st
+
+theorem ClockAt.one {st : RoleState (family (Role H)) .switch} (one : st.privateState.layout = none) :
+    ClockAt st ↔ Clock st.privateState.rest st.wireCopies
+      (st.privateState.waiting ++ st.privateState.serving) :=
+  EachPort.one (P := fun k _ ids w b => Clock k ids (w ++ b)) one
 
 /-- The LP's WFQ clock is not ahead of time `t`. -/
 def BehindAt (t : Nat) : {k : NodeKind} → RoleState (family (Role H)) k → Prop
   | .host, _ => True
-  | .switch, st => ∀ wfq, wfqOf st.privateState.rest = some wfq → wfq.last_updated_ns.val ≤ t
+  | .switch, st => EachPort (fun k _ _ _ _ => ∀ wfq, wfqOf k = some wfq → wfq.last_updated_ns.val ≤ t) st
+
+theorem BehindAt.one {st : RoleState (family (Role H)) .switch} {t : Nat} (one : st.privateState.layout = none) :
+    BehindAt t st ↔ ∀ wfq, wfqOf st.privateState.rest = some wfq → wfq.last_updated_ns.val ≤ t :=
+  EachPort.one (P := fun k _ _ _ _ => ∀ wfq, wfqOf k = some wfq → wfq.last_updated_ns.val ≤ t) one
 
 theorem BehindAt.mono {t u : Nat} (le : t ≤ u) :
     ∀ {k : NodeKind} {st : RoleState (family (Role H)) k}, BehindAt t st → BehindAt u st
   | .host, _, _ => trivial
-  | .switch, _, behind => fun w eq => (behind w eq).trans le
+  | .switch, st, behind => by
+    simp only [BehindAt, EachPort] at behind ⊢
+    cases state : st.privateState.layout <;> rw [state] at behind
+    · exact fun w eq => (behind w eq).trans le
+    · exact fun i port found w eq => (behind i port found w eq).trans le
 
 structure Ticking (image : SimulationImage (family (Role H)))
     (s : MachineState (family (Role H))) : Prop where

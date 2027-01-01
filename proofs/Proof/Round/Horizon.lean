@@ -21,17 +21,6 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.image}
 /-- The step is one of the shipped run, and the model takes the same step. This is all that the theorems about the handlers know of the serial side. -/
 def Stands (r : Setting HeapT M A Y) (SWIFT : Bool) (_ : Node) (s : Step) : Prop := ∃ before b f, Taken r SWIFT s before b f
 
-/-- A child is not before its cause. -/
-theorem Backed.after' (T : Taken r SWIFT s before b f) {c : Raw} (mem : c ∈ s.children) : s.parent.key.time_ns.val ≤ c.key.time_ns.val := by
-  have inside : project r.c.marks c ∈ f.result.children := T.called.output.1 ▸ T.output ▸ List.mem_map_of_mem mem
-  have := (EventProof.child_obligations (realized _)).1 _ _ _ _ T.called.transition _ inside
-  rw [T.called.parent] at this
-  have := EventKey.lt_implies_le this
-  change EventKey.lexLE _ _ at this
-  unfold EventKey.lexLE at this
-  change (project r.c.marks s.parent).key.timeNs ≤ (project r.c.marks c).key.timeNs
-  omega
-
 /-- A child for another LP is later by the delay of a channel. -/
 theorem Backed.delayed (T : Taken r SWIFT s before b f) {c : Raw} (mem : c ∈ s.sent) :
     ∃ channel ∈ r.image.channels, s.parent.key.time_ns.val + channel.minDelayNs ≤ c.key.time_ns.val := by

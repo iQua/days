@@ -1,4 +1,5 @@
 import Proof.Round.Loaded
+import Proof.Accept.AdaptiveRuntime
 import Proof.Local.Spray
 
 /-! # The sprayer of a worker at the start
@@ -244,16 +245,16 @@ private theorem sourced_loop {im : image.SimulationImage} {plan : spray.SprayIma
 /-! ## The path choices -/
 
 private theorem choices_local {plan : spray.SprayImage} {t : Packets} (ht : inv t) (n : Nat) :
-    ∀ {i : Usize} {a b : packet_store.PacketStore scalar.SprayPacketEntry} {ps ps' : packet_store.PacketStore scalar.SprayPacketEntry} {flows co fa ch},
+    ∀ {i : Usize} {a b : packet_store.PacketStore scalar.SprayPacketEntry} {ps ps' : packet_store.PacketStore scalar.SprayPacketEntry} {flows co fa ch sw sw'},
       plan.packet_choices.val.length - i.val = n → StoreProof.StoreInv choiceOf a → StoreProof.StoreInv choiceOf b →
       (∀ p, StoreProof.storeMap choiceOf b p = if found t p = none then none else StoreProof.storeMap choiceOf a p) →
-      scalar.SprayRuntime.for_scalar_loop plan a i = ok (flows, ps) →
-      scalar.SprayRuntime.for_local_loop plan t b i = ok (co, fa, flows', ch, ps') →
-      StoreProof.StoreInv choiceOf ps ∧ StoreProof.StoreInv choiceOf ps' ∧ flows = plan.flows ∧ flows' = plan.flows ∧
+      scalar.SprayRuntime.for_scalar_loop plan a i = ok (flows, sw, ps) →
+      scalar.SprayRuntime.for_local_loop plan t b i = ok (co, fa, flows', ch, sw', ps') →
+      StoreProof.StoreInv choiceOf ps ∧ StoreProof.StoreInv choiceOf ps' ∧ flows = plan.flows ∧ flows' = plan.flows ∧ sw' = plan.switches ∧
         ∀ p, StoreProof.storeMap choiceOf ps' p = if found t p = none then none else StoreProof.storeMap choiceOf ps p := by
   induction n using Nat.strongRecOn with
   | _ n ih =>
-    intro i a b ps ps' flows co fa ch left ha hb agree one two
+    intro i a b ps ps' flows co fa ch sw sw' left ha hb agree one two
     rw [scalar.SprayRuntime.for_scalar_loop] at one
     rw [scalar.SprayRuntime.for_local_loop] at two
     by_cases more : i < alloc.vec.Vec.len plan.packet_choices
@@ -310,7 +311,7 @@ private theorem choices_local {plan : spray.SprayImage} {t : Packets} (ht : inv 
         · exact agree p
     · simp only [more, ite_false] at one two
       cases same one; cases same two
-      exact ⟨ha, hb, rfl, rfl, agree⟩
+      exact ⟨ha, hb, rfl, rfl, rfl, agree⟩
 
 /-! ## Both sprayers -/
 
@@ -320,49 +321,95 @@ private theorem blanks {n : Usize} {blank : spray.SprayEpochCache} {ca : alloc.v
   obtain rfl : v = ca := same (make.symm.trans run)
   rw [all, List.getElem?_replicate]; simp [low]
 
+/-- The worker reads the physical slot or, for a host or a plan
+    without that row, imports an empty vector. -/
+private theorem owned_memory {n : Node} {kind : model.NodeKind} {s : scalar.SprayRuntime}
+    {flows ps log v} {plan : spray.SprayImage} (rows : s.switches = plan.switches)
+    (role : kind = n.kind)
+    (read : scalar.own_memory plan { n with kind } = ok v) :
+    OwnMemory n (some s) (some ⟨flows, ps, log, v⟩) := by
+  subst kind
+  unfold OwnMemory memoryAt home
+  rw [Option.bind_some, Option.bind_some, rows]
+  cases kind : n.kind with
+  | Host =>
+    simp only [scalar.own_memory, lift, bind_ok, kind] at read
+    cases same read
+    rw [ite_eq_right (by nofun)]
+    rfl
+  | Switch =>
+    rw [ite_eq_left rfl]
+    simp only [scalar.own_memory, lift, bind_ok, kind] at read
+    split at read
+    · obtain ⟨_, atRow, done⟩ := bound read
+      cases same done
+      rw [Start.vec_at atRow]
+      simp [alloc.slice.Slice.into_vec, Array.to_slice, alloc.vec.Vec.val]
+    · next outside =>
+      cases same read
+      rw [List.getElem?_eq_none (Nat.le_of_not_lt outside)]
+      rfl
+
 /-- **The sprayer of a worker is the part of the serial sprayer that belongs to it.** `dense`: the number of a flow is its place. `noted`: the image has no path choice for a packet that
     the serial engine does not keep. -/
-theorem sprays_agree {im : image.SimulationImage} {n : Node} {segments : Slice Packet} {x y : State} (X : Loads im x) (Y : LoadsLocal im n segments y) (hy : inv y.packets)
+theorem sprays_exact {im : image.SimulationImage} {n : Node} {segments : Slice Packet} {x y : State} (X : Loads im x) (Y : LoadsLocal im n segments y) (hy : inv y.packets)
     (dense : ∀ (i : Nat) w, im.flows.val[i]? = some w → w.id.val = i) (noted : ∀ p, found x.packets p = none → picked x.spray p = none) :
-    Sprays n im x.spray y.spray (found x.packets) (found y.packets) x.observation_mode := by
+    Sprays n im x.spray y.spray (found x.packets) (found y.packets) x.observation_mode ∧ (∀ p, ¬Earlier x.spray y.spray p) := by
   have one := X.sprays
   have two := Y.sprays
   cases which : im.spray with
   | none =>
     rw [which] at one two
     rw [one, two]
-    exact ⟨rfl, fun _ no => (nomatch no), fun _ no => (nomatch no), fun _ _ => rfl, fun p => by simp [picked], fun _ _ => rfl, by rintro _ ⟨_, _, _, ⟨⟩, _⟩⟩
+    refine ⟨?_, fun _ old => old.1 rfl⟩
+    exact ⟨rfl, fun _ no => (nomatch no), fun _ no => (nomatch no), fun _ _ => rfl, fun p => .inl (by simp [picked]), fun _ _ => rfl,
+      by rintro _ ⟨_, _, _, ⟨⟩, _⟩, by unfold OwnMemory; split <;> rfl⟩
   | some plan =>
     rw [which] at one two
     obtain ⟨s, is, serial⟩ := one
     obtain ⟨t, is', mine⟩ := two
+    have rows := AdaptiveProof.Initial.load_rows.1 serial
     rw [is] at noted ⊢
     rw [is']
     unfold scalar.SprayRuntime.for_scalar at serial
     obtain ⟨a, start, serial⟩ := bound serial
-    obtain ⟨⟨flows, ps⟩, load, serial⟩ := bound serial
+    obtain ⟨⟨flows, sw, ps⟩, load, serial⟩ := bound serial
     obtain ⟨v1, clone, serial⟩ := bound serial
     obtain ⟨blank, unseen, serial⟩ := bound serial
     obtain ⟨v2, filled, serial⟩ := bound serial
+    obtain ⟨memory, kept, serial⟩ := bound serial
     cases same serial
     unfold scalar.SprayRuntime.for_local at mine
     obtain ⟨b, start', mine⟩ := bound mine
-    obtain ⟨⟨co, fa, flows', ch, ps'⟩, load', mine⟩ := bound mine
-    obtain ⟨store, sourced, mine⟩ := bound mine
+    obtain ⟨⟨co, fa, flows', ch, sw', ps'⟩, load', mine⟩ := bound mine
+    obtain ⟨⟨kind, store⟩, sourced, mine⟩ := bound mine
+    obtain ⟨own', kept', mine⟩ := bound mine
     cases same mine
     have empty : a = .Small (alloc.vec.Vec.new _) := by unfold packet_store.PacketStore.new at start; exact (same start).symm
     have empty' : b = .Small (alloc.vec.Vec.new _) := by unfold packet_store.PacketStore.new at start'; exact (same start').symm
     subst empty; subst empty'
     have nothing : ∀ p, StoreProof.storeMap choiceOf (.Small (alloc.vec.Vec.new _)) p = none := fun p => by simp [StoreProof.storeMap, StoreProof.lookup]
-    obtain ⟨hs, ht, rfl, rfl, agree⟩ := choices_local hy _ rfl (by simp [StoreProof.StoreInv, StoreProof.Distinct]) (by simp [StoreProof.StoreInv, StoreProof.Distinct])
+    obtain ⟨hs, ht, rfl, rfl, rfl, agree⟩ := choices_local hy _ rfl (by simp [StoreProof.StoreInv, StoreProof.Distinct]) (by simp [StoreProof.StoreInv, StoreProof.Distinct])
       (fun p => by rw [nothing]; simp) load load'
-    refine ⟨rfl, fun r eq => by cases eq; exact hs, fun r eq => by cases eq; exact ht, noted, agree, fun f own => ?_, ?_⟩
+    have role : kind = n.kind := by
+      cases k : n.kind <;> rw [k] at sourced
+      · obtain ⟨_, _, result⟩ := bound sourced
+        cases same result; rfl
+      · cases same sourced; rfl
+    refine ⟨?_, fun p old => ?_⟩
+    case refine_2 =>
+      by_cases h : found y.packets p = none
+      · exact old.1 ((agree p).trans (ite_eq_left h))
+      · exact old.2 ((agree p).trans (ite_eq_right h))
+    refine ⟨rfl, fun r eq => by cases eq; exact hs, fun r eq => by cases eq; exact ht, noted, fun p => .inl (agree p), fun f own => ?_, ?_, owned_memory (plan := ⟨co, fa, plan.flows, ch, plan.switches⟩) rows role kept'⟩
     case refine_2 => rintro _ ⟨_, _, _, ⟨⟩, miss⟩; exact (miss rfl).elim
     have ⟨⟨host, _⟩, w, at', src⟩ : (hosts n = true ∧ fits f = true) ∧ ∃ w, im.flows.val[(index f).val]? = some w ∧ w.source = n.id := by
       simpa [owns, Option.any_eq_true, alloc.vec.Vec.deref, Slice.from_val] using own
     have kind : n.kind = .Host := by unfold hosts at host; cases h : n.kind <;> simp [h] at host ⊢
     have number : w.id = f := UScalar.eq_of_val_eq ((dense _ _ at').trans (by simpa [fits] using (show fits f = true from ‹_›)))
     rw [kind] at sourced
+    obtain ⟨_, sourced, eq⟩ := bound sourced
+    cases same eq
     unfold scalar.SprayFlowStore.sourced at sourced
     obtain ⟨⟨ids, fl⟩, walk, sourced⟩ := bound sourced
     obtain ⟨blank', unseen', sourced⟩ := bound sourced
@@ -395,5 +442,11 @@ theorem sprays_agree {im : image.SimulationImage} {n : Node} {segments : Slice P
         obtain ⟨s, _, from', _⟩ := each k f there
         exact low (place ▸ (List.getElem?_eq_some_iff.mp from').1)
       rw [sprayed_absent out, List.getElem?_eq_none (by rw [← copies.length_eq]; omega)]; rfl
+
+/-- The sprayer component of the initial state relation. -/
+theorem sprays_agree {im : image.SimulationImage} {n : Node} {segments : Slice Packet} {x y : State} (X : Loads im x) (Y : LoadsLocal im n segments y) (hy : inv y.packets)
+    (dense : ∀ (i : Nat) w, im.flows.val[i]? = some w → w.id.val = i) (noted : ∀ p, found x.packets p = none → picked x.spray p = none) :
+    Sprays n im x.spray y.spray (found x.packets) (found y.packets) x.observation_mode :=
+  (sprays_exact X Y hy dense noted).1
 
 end RoundProof.Opening

@@ -33,7 +33,10 @@ theorem wakes {write} (writes : HeaderWrites write) (keeps : Preserves write)
     Handled run p u h id slot a mark input res := by
   rcases call with ⟨_, call⟩ | ⟨_, call⟩
   · exact c.turn keeps (turns_of writes c.now (fun there => c.stands.senders.waits there) call)
-  obtain ⟨priv, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
+  have single := serves_host call
+  obtain ⟨priv, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := (Serves.one single).mp call
+  change priv.layout = none at single
+  simp only [idleFrame, Private.spend, single] at pick
   split at pick
   · obtain ⟨_, eq⟩ := pick
     exact c.finish (by rw [eq]; intro e mem; cases mem) (by rw [eq]; exact c.quiet)
@@ -55,7 +58,7 @@ theorem wakes {write} (writes : HeaderWrites write) (keeps : Preserves write)
       simp only [servicePair, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at sent
       rcases sent with rfl | rfl <;> rfl
     refine served (time := stamp) c.step child remote carried ?_ ?_ left
-    · change res.nextState.committedService = _; rw [eq, payload]; rfl
+    · change res.nextState.committedService = _; rw [eq, payload]; simp only [serveFrame, Private.engage, single]
     · change res.nextState.privateState.serving = _
       rw [eq]
       change (writing write run.port).sends .host priv.waiting[i]?.toList a = _
@@ -66,7 +69,7 @@ theorem wakes {write} (writes : HeaderWrites write) (keeps : Preserves write)
 theorem completes
     (call : Completes run.image (ports finishing) arm (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Handled run p u h id slot a mark input res := by
-  obtain ⟨pr, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, eq⟩ := call
+  obtain ⟨pr, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, eq⟩ := (Completes.one (completes_host call)).mp call
   refine c.finish ?_ (by rw [eq]; exact c.quiet)
   intro e mem remote
   rw [eq] at mem

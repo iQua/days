@@ -242,8 +242,10 @@ theorem Stands.positions {T1 : Type} {siblings : core.ops.function.Fn T1 (Raw ×
     (follows : Follows im via course) (distinct : ∀ p, (course p).Nodup)
     (outside : ∀ e ∈ im.initial_events.val,
       Owners.Outside (Owners.allHeld im.nodes.val im.host_states.val im.switch_states.val) e)
-    (services : validate.placement.service_events im.nodes.deref im.host_states.deref im.switch_states.deref
+    (services : Services im)
+    (owners : validate.ownership.unique_payloads im.nodes.deref im.host_states.deref im.switch_states.deref
       im.initial_events.deref = ok (.Ok ()))
+    (slots : Slots.Exact .Switch im.nodes.val im.switch_states.val.length)
     (places : validate.placement.positions siblings im.initial_events.deref s1 = ok (.Ok ()))
     (dense : ∀ (i : Nat) (d : image.NodeDescriptor), im.nodes.val[i]? = some d → d.id.val = i)
     (declared : ∀ e ∈ im.initial_events.val, e.target.val < im.nodes.val.length) (one : OneQueue im)
@@ -252,7 +254,7 @@ theorem Stands.positions {T1 : Type} {siblings : core.ops.function.Fn T1 (Raw ×
       q.id = e.payload → (kindOf q.kind).deliveryLane ≠ some .service → e.target.val ∈ course q.id.val)
     (made : ∀ q ∈ im.initial_packets.val, ∀ d ∈ im.nodes.val, d.id.val = q.id.val % im.nodes.val.length →
       q.id.val / im.nodes.val.length < nextId im d) : Positions im course := by
-  obtain ⟨serving, served⟩ := completions_match services dense declared one
+  obtain ⟨serving, served⟩ := completions_match services owners slots dense declared one
   refine ⟨serving, served, completes_once places, arrives_ahead places ?_ distinct,
     stands.home follows outside served, stands.enters follows lanes, stands.known, made⟩
   intro a ma kind b both

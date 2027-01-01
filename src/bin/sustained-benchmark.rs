@@ -307,7 +307,7 @@ fn cpu_engine_name(workers: usize, best_workers: usize) -> &'static str {
     } else if workers == best_workers {
         "wbest"
     } else {
-        "cpu"
+        "multicore"
     }
 }
 
@@ -382,7 +382,7 @@ const SCALAR_SAMPLES: usize = 2;
     all(feature = "metal", target_vendor = "apple")
 ))]
 fn recorded_predecessor_for_engine(engine: &str) -> &'static str {
-    if engine == "scalar" {
+    if engine == "serial" {
         "none"
     } else {
         "same_kind_discarded"
@@ -497,8 +497,8 @@ fn main() {
             sample: 0,
             order: "warmup",
             predecessor: "none",
-            engine: "scalar",
-            backend: "scalar",
+            engine: "serial",
+            backend: "serial",
             stream_mode: "na",
             metal_mode_order: "na",
             workers: 1,
@@ -564,14 +564,14 @@ fn main() {
         let engine = match workers {
             4 => "w4",
             18 => "w18",
-            _ => "cpu",
+            _ => "multicore",
         };
         Measurement {
             sample: 0,
             order: "warmup",
             predecessor: "none",
             engine,
-            backend: "cpu",
+            backend: "multicore",
             stream_mode: "na",
             metal_mode_order: "na",
             workers,
@@ -942,7 +942,7 @@ fn main() {
 
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(&relative);
     let image = compile_config(&path)
-        .unwrap_or_else(|error| panic!("failed to lower {}: {error}", path.display()));
+        .unwrap_or_else(|error| panic!("failed to compile {}: {error}", path.display()));
     let workload = benchmark_workload(&image);
     let oracle_run = run_cpu(
         &image,
@@ -1134,7 +1134,7 @@ fn main() {
         }
     }
 
-    for engine in ["scalar", "w4", "w18", "metal_heap", "metal_streams"] {
+    for engine in ["serial", "w4", "w18", "metal_heap", "metal_streams"] {
         let pooled = measurements
             .iter()
             .filter(|measurement| measurement.engine == engine)
@@ -1179,7 +1179,7 @@ fn main() {
     };
     let scalar_samples = measurements
         .iter()
-        .filter(|measurement| measurement.engine == "scalar")
+        .filter(|measurement| measurement.engine == "serial")
         .count();
     let w4_samples = retained_marginals("w4");
     let w18_samples = retained_marginals("w18");
@@ -1412,7 +1412,7 @@ mod tests {
     #[test]
     fn scalar_measurement_exemption_uses_two_samples_without_predecessors() {
         assert_eq!(SCALAR_SAMPLES, 2);
-        assert_eq!(recorded_predecessor_for_engine("scalar"), "none");
+        assert_eq!(recorded_predecessor_for_engine("serial"), "none");
         for engine in ["w4", "w18", "wbest", "cuda", "metal_heap", "metal_streams"] {
             assert_eq!(
                 recorded_predecessor_for_engine(engine),

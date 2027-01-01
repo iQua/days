@@ -1,5 +1,5 @@
 import Proof.Dispatch.Admitted
-import Proof.Dispatch.HostReady
+import Proof.Dispatch.PathVia
 import Proof.Dispatch.SprayRoute
 
 /-! # Routes and channels of an accepted image
@@ -21,14 +21,6 @@ open Model Completion SwitchArm Route HostArm
 
 /-- The path that a sprayed run chose for each packet, if any. -/
 abbrev Choices := event.PayloadId → Option spray.DecodedPath
-
-/-- The links that a packet of flow `f` takes, and the LP where it ends. -/
-def trip (via : Option spray.DecodedPath) (f : image.FlowDescriptor) (data : Bool) :
-    List event.LinkId × event.NodeId :=
-  (match via with
-    | some path => path.links.val.take path.len.val
-    | none => if data then f.route.val else f.reverse_route.val,
-   if data then f.target else f.source)
 
 /-- The path of payload `p`. A payload is a 64-bit identifier. -/
 def chosen (via : Choices) (p : Nat) : Option spray.DecodedPath :=
@@ -96,19 +88,6 @@ def Covered {S : StateFamily} (image : SimulationImage S) (net : RustTime.image.
 
 /-! ## Lookups -/
 
-theorem link_known {net : image.SimulationImage} {id : event.LinkId} {l : image.LinkDescriptor}
-    (found : linkOf net id = some l) : l ∈ net.links.deref.val ∧ l.id = id := by
-  unfold linkOf at found
-  split at found
-  · rename_i r look
-    cases found
-    have run : scalar.indexed_lookup
-        scalar.TransitionState.link.closure.Insts.CoreOpsFunctionFnTupleShared2LinkDescriptorBool
-        net.links.deref id id = ok (some l) := Result.match.isOk.mp look
-    obtain ⟨mem, eq⟩ := indexed _ _ _ _ _ run
-    exact ⟨mem, of_decide_eq_true (same eq)⟩
-  · cases found
-
 theorem flow_known {net : image.SimulationImage} {id : event.FlowId} {f : image.FlowDescriptor}
     (found : flowOf net id = some f) : f ∈ net.flows.deref.val ∧ f.id = id := by
   unfold flowOf at found
@@ -131,50 +110,6 @@ theorem chosen_eq (via : Choices) (p : event.PayloadId) : chosen via p.val = via
   have small : p.val < 2 ^ UScalarTy.U64.numBits := p.hBounds
   simp only [chosen, small, ↓reduceDIte]
   exact congrArg via (UScalar.eq_of_val_eq (UScalar.ofNatCore_val_eq small))
-
-/-- `pathVia` reads the link, the flow and the LP behind the link on the trip. -/
-theorem path_trip {net : image.SimulationImage} {via : Option spray.DecodedPath}
-    {egress : event.LinkId} {d : image.PacketDescriptor} {l : image.LinkDescriptor} {t : U64}
-    (path : pathVia net via egress d = some (l, t)) :
-    linkOf net egress = some l ∧ ∃ f, flowOf net d.flow = some f ∧
-      let w := trip via f (forward d.kind)
-      w.1.idxOf l.id < w.1.length ∧
-        (match w.1[w.1.idxOf l.id + 1]? with
-          | some next => (linkOf net next).map (·.source)
-          | none => some w.2) = some t := by
-  have here := via_link path
-  refine ⟨here, ?_⟩
-  cases via with
-  | none =>
-    simp only [pathVia, pathOf, here, Option.map_eq_some_iff] at path
-    obtain ⟨u, run, eq⟩ := path
-    cases eq
-    unfold onward at run
-    split at run
-    · cases run
-    · rename_i f found
-      refine ⟨f, found, ?_⟩
-      change (if (trip none f (forward d.kind)).1.idxOf l.id < (trip none f (forward d.kind)).1.length then
-        (match (trip none f (forward d.kind)).1[(trip none f (forward d.kind)).1.idxOf l.id + 1]? with
-          | some next => (linkOf net next).map (·.source)
-          | none => some (trip none f (forward d.kind)).2) else none) = some t at run
-      split at run
-      · rename_i inside
-        exact ⟨inside, run⟩
-      · cases run
-  | some decoded =>
-    simp only [pathVia, here] at path
-    split at path
-    · rename_i l' f first found
-      cases first
-      refine ⟨f, found, ?_⟩
-      split at path
-      · rename_i inside
-        obtain ⟨u, run, eq⟩ := Option.map_eq_some_iff.mp path
-        cases eq
-        exact ⟨inside, run⟩
-      · cases path
-    · cases path
 
 /-! ## The next LP -/
 
@@ -323,8 +258,9 @@ theorem wired {A X Y : Type} {S : StateFamily} {d : Driver A X Y} {image : Simul
       split at next
       · rename_i id at'
         obtain ⟨n, look, rfl⟩ := Option.map_eq_some_iff.mp next
-        exact placed look
-      · exact Option.some.inj next
+        rw [at']; exact placed look
+      · rename_i at'
+        rw [at']; exact Option.some.inj next
   · unfold courseOf
     dsimp only
     split

@@ -14,7 +14,7 @@ use days_executor::spray::{
     SprayFlowState, SprayImage, SprayMode, collect_pair_forward_hops, config_valid,
     decode_path_links, flow_key,
 };
-use days_executor::{FlowDescriptor, LinkId};
+use days_executor::{FlowDescriptor, LinkId, adaptive::AdaptiveState};
 
 use super::{
     CollectiveKey, CompileError, ComputeKey, FlowInput, RoceControlKey, RoceRecoveryKey,
@@ -77,7 +77,7 @@ pub(super) fn parse_spray_config(routing: &SourceRouting) -> Result<SprayConfig,
     };
 
     let cfg = match mode {
-        SprayMode::Static | SprayMode::Random | SprayMode::Permute => {
+        SprayMode::Static | SprayMode::Adaptive | SprayMode::Random | SprayMode::Permute => {
             if routing.entropy_count.is_some() {
                 return Err(CompileError::Invalid(format!(
                     "`routing.entropy_count` is not allowed when `routing.spray = \"{mode_name}\"`"
@@ -187,13 +187,17 @@ pub(super) fn build_spray_image(
         ids,
     )
     .map_err(|error| {
-        if roce_keys.iter().any(|key| key.control.plb().is_some()) {
-            CompileError::Unsupported(format!(
-                "PLB requires a canonical fat tree or SpectrumX rail with leaf hosts: {error}"
-            ))
-        } else {
-            error
+        if !roce_keys.iter().any(|key| key.control.plb().is_some()) {
+            return error;
         }
+        // Without `routing.policy = "Spray"` the refusal must not speak of it.
+        let mut reason = format!(": {error}");
+        if config.mode == SprayMode::Static && reason.contains("routing.policy") {
+            reason.clear();
+        }
+        CompileError::Unsupported(format!(
+            "PLB requires a canonical fat tree or SpectrumX rail with leaf hosts{reason}"
+        ))
     })?;
 
     let mut spray_flows = Vec::with_capacity(flows.len());
@@ -217,7 +221,8 @@ pub(super) fn build_spray_image(
         if super::bbr::is_bbr_flow(&flow.traffic) {
             return Err(super::bbr::sprayed());
         }
-        if let Some(key) = roce.filter(|_| plb.is_none()) {
+        // `adaptive::accept` checks the transports of an adaptive image.
+        if let Some(key) = roce.filter(|_| plb.is_none() && config.mode != SprayMode::Adaptive) {
             if matches!(key.control, RoceControlKey::Swift(_)) {
                 return Err(CompileError::Unsupported(format!(
                     "Swift under Spray requires PLB for flow {} -> {}",
@@ -226,7 +231,7 @@ pub(super) fn build_spray_image(
             }
             if !matches!(key.recovery, RoceRecoveryKey::Selective { .. }) {
                 return Err(CompileError::Unsupported(format!(
-                    "sprayed reliable RoCE flow {} -> {} requires selective recovery (R25)",
+                    "sprayed reliable RoCE flow {} -> {} requires selective recovery",
                     flow.source, flow.target
                 )));
             }
@@ -284,6 +289,10 @@ pub(super) fn build_spray_image(
         fabric,
         flows: spray_flows,
         packet_choices: Vec::new(),
+        switches: match config.mode {
+            SprayMode::Adaptive => vec![AdaptiveState::default(); graph.node_count()],
+            _ => Vec::new(),
+        },
     })
 }
 
