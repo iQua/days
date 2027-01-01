@@ -140,6 +140,16 @@ def us(points, scale=1):
     return [(ns / 1000, value / scale) for ns, value in points]
 
 
+def table(name, x, y, **curves):
+    """Writes the points of curves that keep their value until the next point: data/NAME.csv."""
+    lines = [f"series,{x},{y}"]
+    for series, points in curves.items():
+        for i, (at, value) in enumerate(points):
+            if i in (0, len(points) - 1) or value != points[i - 1][1]:
+                lines.append(f"{series},{round(at, 6)},{value:.5g}")
+    (HERE / "data" / f"{name}.csv").write_text("\n".join(lines) + "\n")
+
+
 FIGURES = {}
 
 
@@ -893,42 +903,9 @@ def dcqcn_steps(folder):
 @figure
 def dcqcn():
     folder = run("transport/dcqcn")
-    c = Canvas()
-    ticks = [(t / 10, "") for t in range(0, 9, 2)]
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        220,
-        (0, 0.84),
-        (0, 105),
-        ticks,
-        range(0, 101, 25),
-        "",
-        "Rate of the sender, Gbit/s",
-    )
-    b = c.axes(LEFT, 332, WIDTH, 100, (0, 0.84), (0, 1.05), ticks, (0, 0.5, 1), "", "alpha")
     rate, target, alpha = dcqcn_steps(folder)
-    a.line(target, "quiet", steps=True, width=2, dashed=True)
-    a.line(rate, "flow1", steps=True)
-    b.line(alpha, "marked", steps=True)
-    a.label(0.2, 75, "target", "quiet", dy=-14)
-    a.label(0.275, 25, "rate", "flow1")
-    b = queue(
-        c,
-        folder,
-        500,
-        190,
-        0.84,
-        1e6,
-        120,
-        range(0, 121, 40),
-        [(t / 10, f"{t / 10:g}") for t in range(0, 9, 2)],
-        "Time, ms",
-    )
-    b.level(30, colour="marked")
-    b.label(0.4, 30, "marks begin", "marked", dy=-14)
-    return c
+    waits = [(ns / 1e6, size / 1000) for ns, size in thin(waiting(folder, 3), 2800)]
+    table("dcqcn", "ms", "value", rate=rate, target=target, alpha=alpha, queue=waits)
 
 
 @figure
@@ -1377,5 +1354,8 @@ def two_flows():
 if __name__ == "__main__":
     for name in sys.argv[1:] or FIGURES:
         canvas = FIGURES[name]()
-        canvas.save(name)
-        print(name, canvas.height)
+        if canvas:
+            canvas.save(name)
+            print(name, canvas.height)
+        else:
+            print(f"data/{name}.csv: now run Rscript plots.R {name}")
