@@ -1,6 +1,7 @@
 """The diagrams in the documentation of Days. See ../README.md."""
 
 import itertools
+import json
 import math
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from style import (
 )
 
 HERE = Path(__file__).resolve().parent
+NUMBERS = json.loads((HERE.parent / "data/numbers.json").read_text())
 
 
 # The events of six devices in three rounds. Every engine runs these 17 events.
@@ -1153,6 +1155,7 @@ def viewer_signs(E):
 
 def compare_engines(E):
     """What is compared with what. A solid line is a proof, a dashed one a test."""
+    equal = NUMBERS["exactness"]["equal"]
     w, h, mid = 150, 62, 180
     tile(E, 0, mid - h / 2, w, h, "plain", "Specification\nof a protocol")
     tile(E, 226, mid - h / 2, 110, h, "serial", "Serial")
@@ -1160,9 +1163,9 @@ def compare_engines(E):
     text(E, 188, mid - 20, "proof", MUTED)
     rows = (
         ("Multicore", "multicore", "proof, and tests", 0, True),
-        ("Metal", "metal", "1,610 comparisons", 1, False),
-        ("CUDA", "cuda", "1,617 comparisons", 2, False),
-        ("ns.py", "nspy", "64 scenarios", 3, False),
+        ("Metal", "metal", f"{equal['metal']:,} comparisons", 1, False),
+        ("CUDA", "cuda", f"{equal['cuda']:,} comparisons", 2, False),
+        ("ns.py", "nspy", f"{NUMBERS['nspy']['scenarios']} scenarios", 3, False),
     )
     for name, role, words, i, proof in rows:
         y = 31 + i * 99

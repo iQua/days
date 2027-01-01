@@ -3,7 +3,7 @@ title: Comparisons with other simulators
 description: How long Days and ten other simulators need for the same traffic, and the cases in which Days is slower.
 ---
 
-{/* This page is generated from the measured values of the website (`bun run numbers` there). Change it there, not here. */}
+{/* This page is generated: its text is in docs/data/pages.ts, its numbers are in docs/data/numbers.json. Write it with `bun run numbers` in docs. */}
 
 We compared Days with ns-3 on one thread and in parallel, Unison, OMNeT++, GeDES, htsim, SimAI, ASTRA-sim, Multiverse, and the simulator that the authors of HPCC published, called HPCC simulator here. In each of the 49 comparisons, both programs ran the same traffic on the same computer. In one of them, [the longest](#one-training-iteration-of-2048-gpus), they get it in different forms. The fastest engine of Days was always faster, by a factor between 1.56 and 4,582. The smallest factor is that of a small scenario with 64 senders, the largest that of OMNeT++, which uses one thread.
 
