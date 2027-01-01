@@ -1,5 +1,6 @@
 """The diagrams in the documentation of Days. See ../README.md."""
 
+import itertools
 import math
 from pathlib import Path
 
@@ -505,9 +506,9 @@ def port(E):
         y = top + i * step
         text(E, 0, y, name, align="left")
         x = left
-        for packet in order:
-            w = unit * (3 if packet == "A" else 1)
-            mark(E, x + w / 2, y, "flow1" if packet == "A" else "flow2", w, 30)
+        for flow in order:
+            w = unit * (3 if flow == "A" else 1)
+            mark(E, x + w / 2, y, "flow1" if flow == "A" else "flow2", w, 30)
             x += w
     y = top + 5 * step - 14
     arrow(E, left, y, WIDTH, y, MUTED)
@@ -681,7 +682,7 @@ def torus_dragonfly(E):
             (((0, y), (-30, y), (-30, y - 26), (end + 30, y - 26), (end + 30, y), (end, y)), blue),
             (((x, 0), (x, -40), (x + 26, -40), (x + 26, end + 30), (x, end + 30), (x, end)), pink),
         ):
-            for (a, b), (c, d) in zip(points, points[1:]):
+            for (a, b), (c, d) in itertools.pairwise(points):
                 rule(E, left + a, top + b, left + c, top + d, colour, w=w if i == 1 else 1)
     for i, (x, y) in enumerate(at):
         role = "host" if i == 5 else "flow1" if i in (4, 6) else "flow2" if i in near else "switch"
@@ -934,6 +935,55 @@ def hpcc_reports(E):
     text(E, 300, bottom + 52, "The ACK brings both reports back")
 
 
+def ring_parts(E):
+    """How many GPUs each part of the vector has the sum of, after each step of a ring of four."""
+    w, left, high = 33, 92, 44
+    group = (WIDTH - left + 12) / 4
+    have = {(g, p): {g} for g in range(4) for p in range(4)}
+    for g in range(4):
+        text(E, left + g * group + 2 * w, 12, f"GPU {g}")
+    for step_ in range(7):
+        y = 32 + step_ * high + (14 if step_ else 0) + (14 if step_ > 3 else 0)
+        text(E, 0, y + w / 2, f"Step {step_}" if step_ else "Start", align="left")
+        if step_:
+            new = {((g + 1) % 4, (g - step_ + 1) % 4): have[g, (g - step_ + 1) % 4] for g in range(4)}
+            for key, value in new.items():
+                have[key] = have[key] | value
+        for (g, p), value in have.items():
+            n, role = len(value), f"flow{p + 1}"
+            x = left + g * group + p * w
+            r = tile(E, x, y, w, w, role if n > 1 else "empty", str(n), radius=0)
+            if n == 4:
+                r["backgroundColor"] = ROLE[role][2]
+            r["strokeWidth"] = 1
+    for y in (32 + high + 1, 32 + 4 * high + 15):
+        rule(E, 0, y, WIDTH, y, CURVE["link"])
+
+
+def chakra(E):
+    """The graph in the trace of one GPU, and when its nodes run in the example."""
+    nodes = (
+        ("forward", "host", "computes", 0, 100),
+        ("gradients", "flow2", "all-reduce", 100, 729.7),
+        ("update", "host", "computes", 729.7, 749.7),
+    )
+    scale, y = WIDTH / 760, 150
+    for i, (name, role, kind, start, end) in enumerate(nodes):
+        x = i * 250
+        tile(E, x, 0, 180, 66, role, f"{name}\n{kind}")
+        if i:
+            arrow(E, x - 66, 33, x - 4, 33)
+        bar = tile(E, start * scale, y, (end - start) * scale, 40, role, radius=3)
+        bar["backgroundColor"] = ROLE[role][2]
+    for ns, align in ((0, "left"), (100, "center"), (729.7, "right"), (749.7, "left")):
+        x = ns * scale
+        rule(E, x, y + 40, x, y + 50, MUTED)
+    text(E, 0, y + 66, "0", MUTED, "left")
+    text(E, 100 * scale, y + 66, "100 µs", MUTED)
+    text(E, WIDTH, y + 66, "729.7 and 749.7 µs", MUTED, "right")
+    text(E, 0, y - 26, "On each GPU", align="left")
+
+
 FIGURES = {
     "collectives": collectives,
     "port": port,
@@ -955,6 +1005,8 @@ FIGURES = {
     "tcp-sack": sack,
     "roce-recovery": roce_recovery,
     "hpcc-reports": hpcc_reports,
+    "ring-parts": ring_parts,
+    "chakra": chakra,
 }
 SVG = HERE.parent / "public/figures"
 

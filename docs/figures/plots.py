@@ -9,6 +9,7 @@ Results are kept in the folder RUNS, by default below the temporary folder.
 """
 
 import collections
+import contextlib
 import csv
 import functools
 import hashlib
@@ -1071,6 +1072,173 @@ def pairing():
             x1, x2, rise = x1 - 7, x2 + 7, y - 44 + 10 * n
             arrow(c, [(x1, y - 2), (x1, rise), (x2, rise), (x2, y - 2)], FLOWS[n])
     c.height = 2 * high + 84 + 66
+    return c
+
+
+# Chapter 4
+
+
+def activity(folder, hosts):
+    """What each host does: the times of its computations, and of its messages with their first data.
+
+    A computation is (start, end), and a message (start, end, bytes, number of the flow), in µs.
+    """
+    computes = {h: {} for h in hosts}
+    for r in rows(folder, "collective"):
+        h, end = int(r["node_id"]), int(r["after_next_time_ns"])
+        if h in computes and r["stage_kind"] == "compute" and r["activated"] == "1":
+            computes[h][r["flow_id"]] = (end - int(r["duration_ns"])) / 1000, end / 1000
+        h = int(r["cause_target_node"] or -1)
+        if h in computes and r["cause_kind"] == "compute":  # also those that waited for nothing
+            end = int(r["time_ns"])
+            computes[h][r["cause_flow_id"]] = (end - int(r["cause_delay_ns"])) / 1000, end / 1000
+    of, messages = packets(folder), {h: {} for h in hosts}
+    for r in rows(folder, "departures"):
+        packet, h = of[r["payload"]], int(r["source"])
+        if h in messages and is_data(packet):
+            end, size = int(r["time_ns"]) / 1000, int(packet["size_bytes"])
+            start, _, total, _ = messages[h].get(packet["flow"], (end - 0.08, 0, 0, 0))
+            messages[h][packet["flow"]] = start, end, total + size, int(packet["flow"])
+    return (
+        {h: sorted(x.values()) for h, x in computes.items()},
+        {h: sorted(x.values()) for h, x in messages.items()},
+    )
+
+
+def timeline(c, top, hosts, begin, end, ticks, name, label="Host", high=46, xname="Time, µs"):
+    """Axes with a row for each host. Returns them, and a function that draws a bar."""
+    n = len(hosts)
+    a = c.axes(
+        LEFT, top, WIDTH, n * high, (begin, end), (0, n), ticks,
+        [(n - i - 0.5, f"{label} {h}") for i, h in enumerate(hosts)], xname, name, grid=False,
+    )
+
+    def bar(row, x1, x2, role, text=None, part=(0, 1)):
+        x1, x2 = max(x1, begin), min(x2, end)
+        if x1 >= x2:
+            return
+        y = top + row * high + 5 + part[0] * (high - 10)
+        w = max(a.x(x2) - a.x(x1), 1.5)
+        h = (part[1] - part[0]) * (high - 10)
+        if w > 6:
+            c.rect(a.x(x1), y, w, h, role)
+        else:
+            c.add("rect", x=a.x(x1), y=y, width=w, height=h, fill=f"[{role}.line]")
+        if text:
+            c.text(a.x(x1) + w / 2, y + h / 2, text)
+
+    return a, bar
+
+
+PARTS = ("flow1", "flow2", "flow3", "flow4")  # the four parts of a vector
+
+
+@figure
+def ring_time():
+    c = Canvas()
+    _, messages = activity(run("workloads/collectives", file="ring"), range(4))
+    _, bar = timeline(c, 50, range(4), 0, 560, range(0, 501, 100), "Which part of the vector each host sends")
+    for h in range(4):
+        for step, (start, end, _, _) in enumerate(messages[h]):
+            part = (h - step) % 4
+            bar(h, start, end, PARTS[part], str(part))
+    return c
+
+
+@figure
+def order():
+    c = Canvas()
+    computes, messages = activity(run("workloads/order", file="step"), range(4))
+    _, bar = timeline(c, 50, range(4), 0, 730, range(0, 701, 100), "What each host does")
+    for h in range(4):
+        for start, end in computes[h]:
+            bar(h, start, end, "host", "computes" if end - start > 120 else None)
+        for step, (start, end, _, _) in enumerate(messages[h]):
+            part = (h - step) % 4
+            bar(h, start, end, PARTS[part], str(part))
+    return c
+
+
+@figure
+def alltoall():
+    """How much each host gets, with the program for the draw that stands on the page."""
+    page = (PAGES / "workloads/algorithms.mdx").read_text()
+    names = {}
+    with contextlib.redirect_stdout(None):
+        exec(re.search(r"```python\n(M = .*?)```", page, re.DOTALL)[1], names)  # noqa: S102
+    drawn = names["draw"](4, 7, 8, 2, 1000, 1000)
+    equal = [[500_000] * 4 for _ in range(4)]
+    c = Canvas()
+    for i, (matrix, name) in enumerate(((equal, "Equal parts"), (drawn, "Popular experts"))):
+        last = i == 1
+        a = c.axes(
+            LEFT, 54 + i * 218, WIDTH, 150, (0, 3.2), (0, 4),
+            [(x, f"{x:g}" if last else "") for x in (0, 1, 2, 3)],
+            [(3.5 - h, f"Host {h}") for h in range(4)], "Millions of bytes that a host receives" if last else "", name, grid=False,
+        )
+        for to in range(4):
+            x = 0
+            for source in range(4):
+                if source != to:
+                    w = matrix[source][to] / 1e6
+                    c.rect(a.x(x), a.top + to * 37.5 + 4, w * WIDTH / 3.2, 29, PARTS[source])
+                    if w > 0.16:
+                        c.text(a.x(x + w / 2), a.top + to * 37.5 + 19, str(source))
+                    x += w
+    return c
+
+
+@figure
+def training_step():
+    """One training step on four GPUs."""
+    computes, messages = activity(run("workloads/training-step", file="train"), range(4))
+    gradients = max(m[2] for m in messages[0])
+
+    def role(m):
+        if m[2] == gradients:
+            return "flow2"
+        return "flow4" if m[2] > 500_000 else "flow1" if m[0] < 205 else "flow3"
+
+    c = Canvas()
+    _, bar = timeline(c, 104, range(4), 0, 600, range(0, 601, 100), "", "GPU", 50)
+    for i, (x, r, words) in enumerate((
+        (10, "host", "computes, or exchanges data within its server"),
+        (10, "flow1", "tokens for experts, and results"), (370, "flow2", "gradients"),
+        (10, "flow3", "small messages at the end"), (370, "flow4", "changed parameters"),
+    )):
+        y = 16 + (i + 1) // 2 * 30
+        c.rect(x, y - 8, 22, 16, r)
+        c.text(x + 32, y, words, align="start")
+    for g in range(4):
+        for start, end in computes[g]:
+            bar(g, start, end, "host", part=(0, 0.45))
+        for m in messages[g]:
+            bar(g, m[0], m[1], role(m), part=(0.5, 1))
+    return c
+
+
+@figure
+def inference():
+    computes, messages = activity(run("workloads/inference"), range(2))
+    c = Canvas()
+    for top, begin, end, ticks, name in (
+        (110, 0, 240, range(0, 241, 50), "The whole run"),
+        (330, 182.504, 208.672, range(185, 209, 5), "The first decode step"),
+    ):
+        a, bar = timeline(c, top, range(2), begin, end, ticks, name, "GPU", 54)
+        for g in range(2):
+            for start, stop in computes[g]:
+                bar(g, start, stop, "host", part=(0, 0.45))
+            for i, m in enumerate(messages[g]):
+                bar(g, m[0], m[1], "flow2" if i % 2 else "flow1", part=(0.5, 1))
+        if begin == 0:
+            for t in (182.504, 208.672, 234.84):
+                c.add("line", x1=a.x(t), x2=a.x(t), y1=top, y2=top + 108, stroke="[ink]", stroke_width=2)
+            a.label(182.5, 2, "prefill", "ink", "end", dx=-4, dy=-14)
+            a.label(212, 2, "2 tokens", "ink", "middle", dy=-14)
+    for x, r, words in ((10, "host", "computes"), (160, "flow1", "tokens to the experts"), (420, "flow2", "results")):
+        c.rect(x, 8, 22, 16, r)
+        c.text(x + 32, 16, words, align="start")
     return c
 
 

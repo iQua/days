@@ -39,6 +39,14 @@ In the following, `S` is the `size` of the collective and `n` the number of GPUs
 | 5 | 0 | 3 | parts 0, 1 and 3 |
 | 6 | 3 | 2 | everything |
 
+The next figure shows all four GPUs. A number says from how many GPUs the sum in this part comes. After step 3, each GPU has one complete part, and the other steps only distribute these:
+
+<Figure
+  src="/figures/ring-parts.svg"
+  height={376}
+  alt="For each of four GPUs, the four parts of its vector at the start and after each of the six steps, with the number of GPUs in the sum. At the start, all numbers are 1. After step 3, each GPU has one part with a 4: GPU 0 has part 1, GPU 1 part 2, GPU 2 part 3 and GPU 3 part 0. After step 6, all numbers are 4."
+/>
+
 `"ReduceScatter"` is the first half alone, and `"AllGather"` the second. If the size does not divide evenly, the last part also has the remainder.
 
 **Several rings at once** use more than one path. With `channels`, you give a list of rings, each with all hosts in its own order, instead of `sinks`:
@@ -124,6 +132,14 @@ alltoall = { seed = 7, experts = 8, topk = 2, tokens = 1000, bytes_per_copy = 10
 | `matrix`, `group` | 0 | Numbers that give another draw with the same `seed` |
 
 `size` must be `tokens` × `topk` × `bytes_per_copy`, here 2,000,000 bytes. With four hosts at 100 Gbit/s, each connected as in the [example of a ring](/docs/workloads/collectives#example), this draw sends 3,072,000 bytes to the most loaded host, and the all-to-all needs 254 µs. With equal parts, each host receives 1,500,000 bytes in 131 µs. The draw is made before the run, so every engine uses the same sizes.
+
+In the figure, each bar is what one host receives, and the numbers in it are the senders:
+
+<Figure
+  src="/figures/alltoall.svg"
+  height={486}
+  alt="Two bar charts of the bytes that hosts 0 to 3 receive. With equal parts, every host receives 500,000 bytes from each of the three others. With popular experts, hosts 0 to 2 receive about one million bytes each, and host 3 receives 3,072,000."
+/>
 
 This program draws the same numbers for `n` hosts. Expert `e` belongs to the host with rank `e // (experts // n)`, and `result[a][b]` is what host `a` has for host `b`. With `transpose`, the two change places.
 

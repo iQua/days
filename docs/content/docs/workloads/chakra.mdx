@@ -59,6 +59,12 @@ days chakra.toml --engine serial --observe full --output with-chakra
 
 The gradients need 629,700 ns, and the step ends at 749,700 ns. `with-chakra/collective.csv` has the time at which each host begins `update`, 729,700 ns.
 
+<Figure
+  src="/figures/chakra.svg"
+  height={248}
+  alt="Above, the graph in the trace: forward computes, then gradients is an all-reduce, then update computes. Below, the same three nodes on a time line: forward until 100 µs, gradients until 729.7 µs, and update until 749.7 µs."
+/>
+
 Traces of real models have hundreds of nodes for each GPU. They come from tools of the Chakra project or from a profiler.
 
 ## Keys
