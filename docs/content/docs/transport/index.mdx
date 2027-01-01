@@ -1,0 +1,26 @@
+---
+title: 3. Choose the transport
+description: Who sends how much to whom, and how a sender finds the rate at which it may send.
+---
+
+A host can send 100 Gbit/s, but a link on the way carries only 50. How does the host find out, and what does it do then? The answer is the main difference between the transport protocols. TCP Reno waits until a packet is lost. Others react to a mark from a switch, to a longer delay, or to measurements that the switches write into the packets.
+
+Afterwards you can create the traffic of a scenario, choose a protocol for it, and see how it behaves at a slow link. Begin with the first page. After it, read about the protocols that you need.
+
+- [Flows and flow sets](/docs/transport/flows): who sends how much to whom, and when
+
+**TCP**
+
+- [TCP](/docs/transport/tcp): Reno, CUBIC and DCTCP
+- [BBR](/docs/transport/bbr): a sender that measures the rate and the delay of its path
+
+**RDMA over Ethernet**
+
+- [RoCE](/docs/transport/roce): reliable flows between network cards, with one of the next four for the rate
+- [DCQCN](/docs/transport/dcqcn): lowers the rate after a mark
+- [HPCC](/docs/transport/hpcc): reads what every switch on the path reports
+- [Swift](/docs/transport/swift): keeps the delay near a target
+- [NSCC](/docs/transport/nscc): looks at the mark and the delay together
+- [Falcon](/docs/transport/falcon): a transport of its own, with Swift for the rate
+
+Most of these pages send 4 MB over the same slow link, so you can compare what the protocols do with it.

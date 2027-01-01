@@ -1,0 +1,22 @@
+---
+title: 5. Run it
+description: Which engine to take, what comes out, and what to do when a network is too large for one GPU.
+---
+
+Your scenario is ready. Should it run on one core, on many, or on a GPU? And where in the output is the answer to your question?
+
+The first choice cannot spoil a result. All engines that accept a scenario return the same one, and only the time and the memory differ.
+
+Afterwards you can choose an engine by what it prints, find completion times, queues and losses in the files, and run a network that does not fit into the memory of one GPU.
+
+Two pages are for every run:
+
+- [Choose an engine](/docs/run/engine): which one is fast for which scenario, and how to find out
+- [Read the results](/docs/run/results): what Days prints and saves, and where a number comes from
+
+The others are for special cases:
+
+- [What each engine supports](/docs/run/support): a table, for the case that an engine refuses your scenario
+- [When a GPU runs out of memory](/docs/run/gpu-memory): what Days does by itself, and which options help
+- [Use several GPUs](/docs/run/several-gpus): one network, divided among the GPUs of one computer
+- [Use Days from Rust](/docs/run/library): start, stop and continue a run from a program of your own

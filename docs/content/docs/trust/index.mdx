@@ -1,0 +1,28 @@
+---
+title: 7. Can you trust the result?
+description: What is proved about Days, what is tested, how to check a run of your own, and what stays open.
+---
+
+A wrong rule in a simulator gives a wrong number and no error message. How would you notice it?
+
+This chapter shows what there is against such errors in Days: proofs about the Rust code, tests that compare the engines, and LeanGuard, a program that checks a finished run. It also says what none of them can tell you. A result can be computed exactly and still differ from a real network.
+
+Afterwards you can say how well a result is supported, and check it yourself. The first page has the short answer.
+
+- [What is proved, tested and checked](/docs/trust/overview): each kind of evidence, and its limits
+- [How the engines are compared](/docs/trust/tests): why two results can be equal to the last byte
+
+**Proofs**
+
+- [How the proofs work](/docs/trust/how-proofs-work): one rule, from the paper to a whole run
+- [What is proved](/docs/trust/proved): the theorems in words, with their conditions
+- [What the proofs rest on](/docs/trust/assumptions): what you still have to trust
+- [Where each specification comes from](/docs/trust/specifications): the document behind each protocol
+- [Check the proofs yourself](/docs/trust/check-proofs): on your own computer, and see one of them fail
+
+**LeanGuard**
+
+- [Check a run](/docs/trust/leanguard): for example, after you have changed a protocol
+- [What each checker covers](/docs/trust/checkers): also, which protocols have none
+- [How a checker decides](/docs/trust/verdicts): what its messages mean
+- [Generate scenarios that reach more rules](/docs/trust/test-generator): many small runs, each of them checked

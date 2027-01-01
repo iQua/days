@@ -15,7 +15,7 @@ Days answers such a question by following every packet through every queue and o
 
 ## A scenario goes in
 
-You write down the network and its traffic in a TOML file, the **scenario**: which switches and hosts exist, how fast the links are, who sends to whom, and with which protocol. The [scenario of the three hosts](#the-scenario-of-this-section) stands at the end.
+You write down the network and its traffic in a TOML file, the **scenario**: which switches and hosts exist, how fast the links are, who sends to whom, and with which protocol. The [scenario of the three hosts](#the-scenario-of-this-section) stands at the end of this page.
 
 The **compiler** turns the scenario into an **image**, one data structure with everything that a run needs: hosts, switch ports, links, the route of each flow, the state in which every protocol starts, and the first events. All engines start from the same image.
 
@@ -60,9 +60,9 @@ Both statements are about scenarios that the validator accepted and runs that en
 
 A right simulation is still a simulation. Days computes exactly what its [model of a network](/docs/design/packet#what-the-model-leaves-out) says, and a real network can behave differently.
 
-## The scenario of this section
+## The scenario of this chapter [#the-scenario-of-this-section]
 
-All numbers in this section come from it. Save it as `three-hosts.toml` to follow them:
+All numbers on this page come from it, and the other pages of this chapter use it too. Save it as `three-hosts.toml` to follow them:
 
 ```toml title="three-hosts.toml"
 seed = 1

@@ -1,0 +1,29 @@
+---
+title: 2. Describe the network
+description: Which switches and links exist, which way the packets take, and what a switch does when a queue grows.
+---
+
+Which network do you want to simulate? In a scenario, you say which switches there are and how they are connected, how fast and how long the links are, how packets find their way, and what happens when too many of them want to use the same link.
+
+Afterwards you can describe a network of your own, or one that is like a real cluster, and choose what its switches do. You always need a topology. Of the other pages, read those that match your question. The order does not matter.
+
+**Switches and links**
+
+- [Topologies](/docs/network/topologies): a fat tree, a torus, a dragonfly, or any graph
+- [Rail fabrics for GPU servers](/docs/network/rail-fabrics): the network of an AI cluster
+- [Links and delays](/docs/network/links): how fast and how long each link is
+
+**The way through the network**
+
+- [Routing](/docs/network/routing): one path for each flow
+- [Per-packet spraying](/docs/network/spraying): another path for each packet
+- [Protective load balancing](/docs/network/plb): a flow that leaves a congested path
+- [Adaptive routing](/docs/network/adaptive-routing): a switch that looks for a short queue
+
+**What happens at a queue**
+
+- [Queues and schedulers](/docs/network/queues): who goes first, and who is dropped
+- [ECN marking](/docs/network/ecn): a warning to the sender
+- [Packet trimming](/docs/network/trimming): the header goes on, the data does not
+- [Priority flow control](/docs/network/pfc): a pause for the neighbour
+- [Link credits](/docs/network/credits): no packet without room for it
