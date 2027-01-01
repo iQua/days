@@ -75,6 +75,14 @@ At a host, the network card serves its RoCE flows in turn. If the credits do not
 
 A credit is away from the moment when its packet is sent until it returns. In the example, this takes 80 ns to send the packet, 500 ns to cross the link, and 506 ns for the message back, so 1,086 ns if the packet does not wait. In this time, the slow link carries about 6,800 bytes. With fewer than 7 credits of 1,000 bytes, it must be idle at times. The times do not fit together exactly, so the example needs 8.
 
+With only 6 credits, the start of the example looks like this:
+
+<Figure
+  src="/figures/credits.svg"
+  height={322}
+  alt="Time runs from left to right for 2,000 ns. The host sends six packets one after another and has used all credits at 480 ns. The switch sends each credit back when it passes the packet on. The first one returns at 1,086 ns, and only then does the host send again, one packet for each credit."
+/>
+
 ## Keys
 
 `[link]` needs `mode = "Credit"`. The other keys belong to `[link.credit]`.

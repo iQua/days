@@ -54,11 +54,27 @@ This is how fast the sender sends, computed from the times in `with-hpcc/departu
 
 At most 22,000 bytes wait at the slow link, and from 12 µs on the queue is empty except for the packet that is being sent. The last data arrives after 674 µs. The slow link needs 640 µs for 4 MB, and 674 µs at 95 %. With [DCQCN](/docs/transport/dcqcn#example), up to 117,000 bytes wait in the same network, and the flow takes 822 µs.
 
+The rate in the figure is the mean over ten packets:
+
+<Figure
+  src="/figures/hpcc.svg"
+  height={520}
+  alt="Two plots of the first 60 µs. The rate is 100 Gbit/s for 3.5 µs, falls to about 21, rises to 45, and settles just below the 50 of the slow link. The queue rises to 22,000 bytes at 4 µs and is almost empty from 12 µs on."
+/>
+
 ## Step by step
 
 ### At the switch
 
 When a switch begins to send a data packet of an HPCC flow, it adds three numbers: the bytes that still wait at this port, the bytes that the port has sent so far, and the time. The bytes include all traffic of the port, not only that of HPCC. The receiver copies the numbers into the ACK or NACK.
+
+This is the 41st packet of the example on its way:
+
+<Figure
+  src="/figures/hpcc-reports.svg"
+  height={417}
+  alt="Host 0, switch 0, switch 1 and host 1 in a row. Behind switch 0, the packet has a first report: 11,000 bytes waiting, 40,000 bytes sent, time 6,980 ns. Behind switch 1, it has a second one: 0 bytes waiting, 40,000 bytes sent, time 7,640 ns. The ACK brings both reports back to host 0."
+/>
 
 ### At the sender
 

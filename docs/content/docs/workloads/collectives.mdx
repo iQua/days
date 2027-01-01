@@ -49,6 +49,14 @@ The run has 24 messages, 6 from each host. In `with-ring/arrivals.csv`, the last
 - 2,072 ns until the last packet has crossed the four links,
 - 2,024 ns until its ACK is back, because a host begins the next step only when its last message is acknowledged.
 
+In the figure, the numbers and colours are the four parts of the vector:
+
+<Figure
+  src="/figures/ring-time.svg"
+  height={298}
+  alt="Four hosts over 540 µs, each with six bars of equal length that begin together. Host 0 sends parts 0, 3, 2, 1, 0 and 3. Every host sends in each step the part that its neighbour before it sent one step earlier."
+/>
+
 With other operations and the same 4 MB, the last data arrives at these times:
 
 | `collective_type` | Messages | Last data arrives |

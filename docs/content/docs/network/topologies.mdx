@@ -34,6 +34,14 @@ hosts_per_edge = 4
 
 This is the network with 128 hosts from above: 32 edge, 32 aggregation and 16 core switches, with 4 hosts on each edge switch.
 
+Each of the eight pods looks like the one in colour. Each of its aggregation switches leads to four core switches:
+
+<Figure
+  src="/figures/fat-tree.svg"
+  height={364}
+  alt="A fat tree with eight pods below 16 core switches. Each pod has 4 aggregation switches, each connected to all 4 edge switches of the pod, and 4 hosts at each edge switch. The 16 cables of one pod to the core are in colour: one to each core switch."
+/>
+
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `k` | required | Ports of a switch; even and positive |
@@ -55,6 +63,14 @@ n = 4
 ```
 
 These are 4 × 4 = 16 switches with 16 hosts, and 32 cables between the switches.
+
+On the left is this torus. Host 5 has the neighbours 4 and 6 in its row, and 1 and 9 in its column. On the right is the dragonfly of the next section, with the eight cables of one group in colour:
+
+<Figure
+  src="/figures/torus-dragonfly.svg"
+  height={400}
+  alt="Left, a torus of 4 by 4 switches with the numbers 0 to 15. Each row and each column closes to a ring. Right, a dragonfly with nine groups in a circle. Each group has four switches that are all connected, and one cable leads from each group to every other one."
+/>
 
 | Key | Default | Meaning |
 | --- | --- | --- |

@@ -69,6 +69,12 @@ A port counts the bytes that wait in its queue separately for each link they cam
 
 In the example, the count reaches 40,000 bytes at 6,820 ns. The pause frame needs 506 ns, so the host stops at 7,326 ns. At 10,340 ns, only 30,000 bytes wait, and at 10,846 ns the host goes on.
 
+<Figure
+  src="/figures/pfc.svg"
+  height={384}
+  alt="Bytes waiting for the slow link in the first 20 µs. They rise to 40,000, where the port sends a pause, and go on to 46,000 until the pause works. While the host is paused, they fall below 30,000, where the port releases the host, and then to 24,000 before the next packets arrive. Then it all begins again."
+/>
+
 A port can feed several others behind the next switch. If one of them pauses it, the port stops for all packets of this priority, also for those on their way to other ports. It goes on when every port that paused it has released it. Other priorities continue: the [scheduler](/docs/network/queues) passes over the paused packets.
 
 The number of the priority is the key `priority` of a [flow](/docs/transport/flows), which is 0 if you do not set it. Acknowledgments of a TCP flow have the priority of the flow. Those of a RoCE flow can have their own, set with `feedback_priority`.

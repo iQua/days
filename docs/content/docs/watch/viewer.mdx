@@ -41,6 +41,14 @@ In the scene:
 - An amber bar shows the bytes that wait at the sending end. The packet that is being sent is not counted.
 - Small signs show ECN marks at the queue that a packet leaves, pause messages (XOFF) and resume messages (XON) at the link that they control, and paused priorities at the port that has to stop.
 
+These are their colours:
+
+<Figure
+  src="/figures/viewer-signs.svg"
+  height={320}
+  alt="A link between a switch and its neighbour. At the sending end are an amber bar for the bytes that wait, a pink sign for paused priorities and a violet one for ECN marks. At the other end are a green sign for a resume message and an orange one for a pause message. Yellow light on the link stands for a busy link, on a scale from blue for 0 % over green and yellow to orange for 100 %."
+/>
+
 **Link measurements** in the panel opens a table with these numbers for every direction of every link. For a large network, the recording has [groups of links](/docs/watch/record#large-networks), and the table shows them.
 
 A recording made of samples has no busy times, ECN marks and pause messages. There, bright links are those that send a packet at the end of the sample, and the table has the bytes that were sent since the last one.

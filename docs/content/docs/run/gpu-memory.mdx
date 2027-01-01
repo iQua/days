@@ -7,6 +7,12 @@ A program on a CPU asks for more memory whenever it needs some. A kernel on a GP
 
 How much a run needs is known only afterwards. The engine makes a plan from the scenario, with a limit for each part. If a part turns out to be too small, the engine discards this attempt, makes the part larger, and starts again at time zero. No event is ever dropped. So a tight plan costs time, but it does not change the result.
 
+<Figure
+  src="/figures/gpu-memory.svg"
+  height={419}
+  alt="Two attempts. In the first, the space for events is full before the end, and everything computed so far is discarded. In the second, this space is twice as large, the run begins again at time zero and reaches its end."
+/>
+
 Two things can go wrong: the plan is larger than the GPU, or the run starts again many times.
 
 ## The plan does not fit

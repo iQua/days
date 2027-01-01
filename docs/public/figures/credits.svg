@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="322" viewBox="0 0 700 322" font-family="Helvetica, Arial, Liberation Sans, sans-serif" font-size="20">
+<polygon points="82.0,70.0 105.8,70.0 254.3,250.0 230.5,250.0" fill="#b4d3ff" stroke="#63768c" stroke-width="1"/>
+<polygon points="105.8,70.0 129.5,70.0 278.0,250.0 254.3,250.0" fill="#b4d3ff" stroke="#63768c" stroke-width="1"/>
+<polygon points="129.5,70.0 153.3,70.0 301.8,250.0 278.0,250.0" fill="#b4d3ff" stroke="#63768c" stroke-width="1"/>
+<polygon points="153.3,70.0 177.0,70.0 325.5,250.0 301.8,250.0" fill="#b4d3ff" stroke="#63768c" stroke-width="1"/>
+<polygon points="177.0,70.0 200.8,70.0 349.3,250.0 325.5,250.0" fill="#b4d3ff" stroke="#63768c" stroke-width="1"/>
+<polygon points="200.8,70.0 224.6,70.0 373.1,250.0 349.3,250.0" fill="#b4d3ff" stroke="#63768c" stroke-width="1"/>
+<polygon points="404.5,70.0 428.3,70.0 576.8,250.0 553.0,250.0" fill="#b4d3ff" stroke="#63768c" stroke-width="1"/>
+<polygon points="452.1,70.0 475.8,70.0 624.3,250.0 600.6,250.0" fill="#b4d3ff" stroke="#63768c" stroke-width="1"/>
+<polygon points="499.6,70.0 523.3,70.0 671.8,250.0 648.1,250.0" fill="#b4d3ff" stroke="#63768c" stroke-width="1"/>
+<polygon points="547.1,70.0 570.9,70.0 676.0,197.4 676.0,226.2" fill="#b4d3ff" stroke="#63768c" stroke-width="1"/>
+<polygon points="594.6,70.0 618.4,70.0 676.0,139.8 676.0,168.6" fill="#b4d3ff" stroke="#63768c" stroke-width="1"/>
+<polyline points="254.3,250.0 396.2,80.0" fill="none" stroke="#8a8a12" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="404.5,70.0 399.7,82.9 392.8,77.1" fill="#8a8a12"/>
+<polyline points="301.8,250.0 443.7,80.0" fill="none" stroke="#8a8a12" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="452.1,70.0 447.2,82.9 440.3,77.1" fill="#8a8a12"/>
+<polyline points="349.3,250.0 491.3,80.0" fill="none" stroke="#8a8a12" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="499.6,70.0 494.7,82.9 487.8,77.1" fill="#8a8a12"/>
+<polyline points="396.8,250.0 538.8,80.0" fill="none" stroke="#8a8a12" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="547.1,70.0 542.2,82.9 535.3,77.1" fill="#8a8a12"/>
+<polyline points="444.3,250.0 586.3,80.0" fill="none" stroke="#8a8a12" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="594.6,70.0 589.7,82.9 582.8,77.1" fill="#8a8a12"/>
+<polyline points="491.9,250.0 633.8,80.0" fill="none" stroke="#8a8a12" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="642.1,70.0 637.3,82.9 630.4,77.1" fill="#8a8a12"/>
+<text x="70" y="77.0" text-anchor="end" fill="#12181a">Host</text>
+<line x1="82" x2="676" y1="70" y2="70" stroke="#5b676a" stroke-width="2"/>
+<text x="70" y="257.0" text-anchor="end" fill="#12181a">Switch</text>
+<line x1="82" x2="676" y1="250" y2="250" stroke="#5b676a" stroke-width="2"/>
+<text x="314.55" y="55.0" text-anchor="middle" fill="#12181a">no credit left: the host waits</text>
+<line x1="224.56" x2="224.56" y1="60" y2="70" stroke="#12181a" stroke-width="2"/>
+<line x1="404.54" x2="404.54" y1="60" y2="70" stroke="#12181a" stroke-width="2"/>
+<line x1="82.0" x2="82.0" y1="250" y2="258" stroke="#5b676a" stroke-width="2"/>
+<text x="82.0" y="281.0" text-anchor="middle" fill="#5b676a">0</text>
+<line x1="230.5" x2="230.5" y1="250" y2="258" stroke="#5b676a" stroke-width="2"/>
+<text x="230.5" y="281.0" text-anchor="middle" fill="#5b676a">500</text>
+<line x1="379.0" x2="379.0" y1="250" y2="258" stroke="#5b676a" stroke-width="2"/>
+<text x="379.0" y="281.0" text-anchor="middle" fill="#5b676a">1,000</text>
+<line x1="527.5" x2="527.5" y1="250" y2="258" stroke="#5b676a" stroke-width="2"/>
+<text x="527.5" y="281.0" text-anchor="middle" fill="#5b676a">1,500</text>
+<line x1="676.0" x2="676.0" y1="250" y2="258" stroke="#5b676a" stroke-width="2"/>
+<text x="676.0" y="281.0" text-anchor="end" fill="#5b676a">2,000</text>
+<text x="676" y="309.0" text-anchor="end" fill="#12181a">Time, ns</text>
+<rect x="82" y="294" width="26" height="16" fill="#b4d3ff" stroke="#63768c" stroke-width="1"/>
+<text x="118" y="309.0" text-anchor="start" fill="#12181a">packet</text>
+<polyline points="212.0,310.0 226.9,300.8" fill="none" stroke="#8a8a12" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="238.0,294.0 229.3,304.6 224.6,297.0" fill="#8a8a12"/>
+<text x="248" y="309.0" text-anchor="start" fill="#12181a">credit on its way back</text>
+</svg>

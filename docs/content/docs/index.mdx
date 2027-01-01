@@ -15,6 +15,14 @@ Here is a question for it. In a small datacenter network, 16 hosts each send 1 M
 
 In the first case, four flows share one link while other links are empty. In the last, all links have the same load. Such questions are hard to answer with a formula, and expensive with real switches. Other examples are how long a training step takes on a given network, which queues grow during it, and what changes with another protocol.
 
+In the figure, each part of the network sends in its own colour. A line is as thick as the amount of data that crosses the link, and the bars show when the last byte of each part arrives.
+
+<Figure
+  src="/figures/transfers.svg"
+  height={782}
+  alt="The fat tree with 16 hosts three times, each with the paths of all 16 transfers. With always the same shortest path, two of four core switches carry everything over thick lines, and it takes 323 µs. With one path for each flow, all core switches are used, but some lines are thicker than others, and it takes 190 µs. With another path for each packet, all lines are equally thin, and it takes 90 µs."
+/>
+
 ## What makes Days different
 
 **It is fast.** Days computes many hosts and switch ports at the same time, on the cores of a CPU or on a GPU. We [compared it with ten other simulators](/docs/speed/results) in 49 cases, always on the same computer, and its fastest engine was ahead in all of them. For example, take 8,192 hosts with UDP traffic at 10 % load. The fastest other simulator that we gave it to needed 207 seconds. Days needed 10.6 seconds on the same CPU, and 4.7 seconds on the GPU of this computer.

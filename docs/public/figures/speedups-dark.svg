@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="456" viewBox="0 0 700 456" font-family="Helvetica, Arial, Liberation Sans, sans-serif" font-size="20">
+<circle cx="17.0" cy="16" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<text x="32.0" y="16" dy="0.35em" fill="#eaf0ee" text-anchor="start">general traffic</text>
+<circle cx="197.0" cy="16" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<text x="212.0" y="16" dy="0.35em" fill="#eaf0ee" text-anchor="start">AI workloads</text>
+<line x1="222.0" x2="222.0" y1="52" y2="392" stroke="#232c2e" stroke-width="2"/>
+<text x="222.0" y="410" dy="0.35em" fill="#93a09e" text-anchor="middle">1</text>
+<line x1="342.2" x2="342.2" y1="52" y2="392" stroke="#232c2e" stroke-width="2"/>
+<text x="342.2" y="410" dy="0.35em" fill="#93a09e" text-anchor="middle">10</text>
+<line x1="462.3" x2="462.3" y1="52" y2="392" stroke="#232c2e" stroke-width="2"/>
+<text x="462.3" y="410" dy="0.35em" fill="#93a09e" text-anchor="middle">100</text>
+<line x1="582.5" x2="582.5" y1="52" y2="392" stroke="#232c2e" stroke-width="2"/>
+<text x="582.5" y="410" dy="0.35em" fill="#93a09e" text-anchor="middle">1,000</text>
+<text x="206.0" y="69" dy="0.35em" fill="#eaf0ee" text-anchor="end">OMNeT++</text>
+<circle cx="615.1" cy="69" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="653.0" cy="69" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="661.9" cy="69" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="659.5" cy="69" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<text x="206.0" y="103" dy="0.35em" fill="#eaf0ee" text-anchor="end">ns-3</text>
+<circle cx="544.4" cy="103" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="581.7" cy="103" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="589.7" cy="103" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="583.8" cy="103" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="558.5" cy="103" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="548.9" cy="103" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="454.7" cy="103" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<text x="206.0" y="137" dy="0.35em" fill="#eaf0ee" text-anchor="end">Unison</text>
+<circle cx="408.1" cy="137" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="419.5" cy="137" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="425.2" cy="137" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="421.0" cy="137" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="400.7" cy="137" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="386.1" cy="137" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="358.5" cy="137" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="445.5" cy="137" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<text x="206.0" y="171" dy="0.35em" fill="#eaf0ee" text-anchor="end">ns-3, parallel</text>
+<circle cx="398.5" cy="171" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="434.2" cy="171" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="442.2" cy="171" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="434.4" cy="171" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="402.8" cy="171" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="393.1" cy="171" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="349.9" cy="171" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<text x="206.0" y="205" dy="0.35em" fill="#eaf0ee" text-anchor="end">ASTRA-sim with ns-3</text>
+<circle cx="432.7" cy="205" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<text x="206.0" y="239" dy="0.35em" fill="#eaf0ee" text-anchor="end">HPCC simulator</text>
+<circle cx="355.1" cy="239" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="377.8" cy="239" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="350.2" cy="239" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="344.9" cy="239" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="321.8" cy="239" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="245.3" cy="239" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="396.0" cy="239" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="423.2" cy="239" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<text x="206.0" y="273" dy="0.35em" fill="#eaf0ee" text-anchor="end">SimAI</text>
+<circle cx="391.1" cy="273" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="395.7" cy="273" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="362.0" cy="273" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="346.1" cy="273" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="360.9" cy="273" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<text x="206.0" y="307" dy="0.35em" fill="#eaf0ee" text-anchor="end">Multiverse</text>
+<circle cx="364.3" cy="307" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<text x="206.0" y="341" dy="0.35em" fill="#eaf0ee" text-anchor="end">GeDES</text>
+<circle cx="349.3" cy="341" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="275.0" cy="341" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="254.4" cy="341" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="253.4" cy="341" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<circle cx="252.4" cy="341" r="7" fill="#0c4a9c" stroke="#86bdf5" stroke-width="2"/>
+<text x="206.0" y="375" dy="0.35em" fill="#eaf0ee" text-anchor="end">htsim</text>
+<circle cx="340.2" cy="375" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="282.6" cy="375" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<circle cx="319.8" cy="375" r="7" fill="#6f1868" stroke="#e39ad0" stroke-width="2"/>
+<text x="676.0" y="438" dy="0.35em" fill="#eaf0ee" text-anchor="end">How many times as fast Days is</text>
+</svg>

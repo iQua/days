@@ -29,6 +29,12 @@ In the first scenario, 1,024 hosts send at the same time, and `mean_events_per_r
 
 A GPU needs still larger rounds. We fitted two numbers to four runs with UDP traffic on an RTX 4090: about 55 µs for each round, and 0.62 ns for each event. Other GPUs and protocols have other numbers, but the pattern is the same. With 3,000 events in a round, most of the time is the 55 µs. With 100,000 events, it is about half of the time.
 
+<Figure
+  src="/figures/gpu-round.svg"
+  height={374}
+  alt="The time of a round on the GPU against its events. It is 55 µs without any event and rises in a straight line to 179 µs for 200,000 events. At 3,000 events, almost all of it is the round itself, and at 100,000 events a little more than half is for the events."
+/>
+
 Three measured examples show the difference. Each line is one scenario on one computer:
 
 | Scenario | `multicore` | `cuda` |

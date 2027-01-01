@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="324" viewBox="0 0 700 324" font-family="Helvetica, Arial, Liberation Sans, sans-serif" font-size="20">
+<line x1="82" x2="676" y1="260.0" y2="260.0" stroke="#e3e8e7"/>
+<text x="72" y="267.0" text-anchor="end" fill="#5b676a">0</text>
+<line x1="82" x2="676" y1="218.0" y2="218.0" stroke="#e3e8e7"/>
+<text x="72" y="225.0" text-anchor="end" fill="#5b676a">0.2</text>
+<line x1="82" x2="676" y1="155.0" y2="155.0" stroke="#e3e8e7"/>
+<text x="72" y="162.0" text-anchor="end" fill="#5b676a">0.5</text>
+<line x1="82" x2="676" y1="50.0" y2="50.0" stroke="#e3e8e7"/>
+<text x="72" y="57.0" text-anchor="end" fill="#5b676a">1</text>
+<line x1="82.0" x2="82.0" y1="260" y2="266" stroke="#5b676a" stroke-width="2"/>
+<text x="82.0" y="288.0" text-anchor="middle" fill="#5b676a">0</text>
+<line x1="166.86" x2="166.86" y1="260" y2="266" stroke="#5b676a" stroke-width="2"/>
+<text x="166.86" y="288.0" text-anchor="middle" fill="#5b676a">10</text>
+<line x1="336.57" x2="336.57" y1="260" y2="266" stroke="#5b676a" stroke-width="2"/>
+<text x="336.57" y="288.0" text-anchor="middle" fill="#5b676a">30</text>
+<line x1="506.29" x2="506.29" y1="260" y2="266" stroke="#5b676a" stroke-width="2"/>
+<text x="506.29" y="288.0" text-anchor="middle" fill="#5b676a">50</text>
+<line x1="676.0" x2="676.0" y1="260" y2="266" stroke="#5b676a" stroke-width="2"/>
+<text x="676.0" y="288.0" text-anchor="middle" fill="#5b676a">70</text>
+<line x1="82" x2="676" y1="260" y2="260" stroke="#5b676a" stroke-width="2"/>
+<text x="0" y="31.0" text-anchor="start" fill="#12181a">Probability of a mark</text>
+<text x="676" y="315.0" text-anchor="end" fill="#12181a">Waiting bytes with the new packet, thousands</text>
+<path d="M82.0 260.0L166.9 260.0L506.3 218.0" fill="none" stroke="#dd6a10" stroke-width="3" stroke-linejoin="round"/>
+<path d="M506.3 218.0L506.3 50.0" fill="none" stroke="#dd6a10" stroke-width="2" stroke-linejoin="round" stroke-dasharray="8 6"/>
+<path d="M506.3 50.0L676.0 50.0" fill="none" stroke="#dd6a10" stroke-width="3" stroke-linejoin="round"/>
+<circle cx="336.57" cy="239.0" r="7" fill="#ffb066" stroke="#886440" stroke-width="1.5"/>
+<text x="336.57" y="222.0" text-anchor="middle" fill="#12181a">30,000 bytes: 0.1</text>
+<text x="124.43" y="251.0" text-anchor="middle" fill="#5b676a">never</text>
+<text x="591.14" y="77.0" text-anchor="middle" fill="#5b676a">always</text>
+</svg>

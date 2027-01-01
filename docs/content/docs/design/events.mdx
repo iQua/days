@@ -55,6 +55,12 @@ These are the four events at 1,240 ns, in their order. Host 0, 1 and 2 are the p
 | 1,240 | 1 | 7 | 1 | The first packet of host 0 has left |
 | 1,240 | 2 | 7 | 3 | The port chooses: the first packet of host 1, which has waited since 1,160 ns |
 
+<Figure
+  src="/figures/event-key.svg"
+  height={339}
+  alt="The four events from top to bottom with the four parts of their keys. The first two differ in the origin, where 4 is less than 6. The second and the third differ in the phase, where 0 is less than 1, and so do the third and the fourth, where 1 is less than 2."
+/>
+
 The two arrivals differ only in their origin, 4 before 6. For the same reason, host 0 went first at 1,160 ns. Nothing in the network prefers host 0. Days has to choose one of two packets that are equally early, and it makes the same choice in every run.
 
 A run with `--observe full` writes these keys into its [files of protocol steps](/docs/reference/transitions), in the columns `time_ns`, `event_phase`, `event_origin_node` and `event_origin_sequence`.

@@ -61,6 +61,14 @@ days step.toml --engine serial --observe full --output with-step
 
 The file `with-step/collective.csv` has a line for every step of progress. Its lines for `update` show that the last host is finished at 716,330 ns. If all hosts compute for 100 µs, this happens at 660,576 ns. So the 50 µs of host 3 cost all four 56 µs: 50 µs for the waiting, and the rest because the messages in the ring now begin at different times and disturb each other.
 
+Here is the whole run. The numbers are the parts of the vector that a host sends, as in a [ring](/docs/workloads/collectives#example), and the short bars at the end are `update`. The gap that host 3 causes moves from host 0 to host 1 and then to host 2:
+
+<Figure
+  src="/figures/order.svg"
+  height={298}
+  alt="What four hosts do over 716 µs. Hosts 0 to 2 compute for 100 µs, and host 3 for 150 µs. Then each sends six messages. Host 0 waits after its first message, host 1 after its second and host 2 after its third. At the end, each computes for 20 µs."
+/>
+
 ## What waits for what
 
 The rule holds for each host by itself. A host begins `gradients` when the groups in `after` that run on this host are finished. In the example, hosts 0, 1 and 2 begin at 100 µs, although host 3 still computes, and send their first message. Host 2 sends it to host 3. After that, the ring stops where a part from host 3 is missing.

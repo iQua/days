@@ -20,6 +20,12 @@ While several threads compute, they are at different simulated times. One port m
 
 At the end of a [round](/docs/design/rounds) this is different. All processes have handled every event before the end of the round, and no earlier one can arrive any more. So the queues belong to the same moment, and the counts of all links belong to the same interval. The viewer shows only such moments. This holds for any number of threads.
 
+<Figure
+  src="/figures/viewer-moment.svg"
+  height={187}
+  alt="Two ports on time lines from 0 to 114 ns. At this moment, they are at 90 and 20 ns. A line at 114 ns, the end of the round, crosses both, and the picture is taken there."
+/>
+
 Three rules make the numbers of a round right:
 
 - **A transmission counts in every round that it touches.** A packet may take 1,000 ns to send while a round lasts 114 ns. If it counted only at its end, the link would look idle in the rounds before.

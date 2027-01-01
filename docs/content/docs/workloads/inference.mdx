@@ -78,6 +78,12 @@ In `with-inference/collective.csv`, the lines with `stage_kind` = `compute` have
 
 So each generated token takes 26,168 ns here.
 
+<Figure
+  src="/figures/inference.svg"
+  height={502}
+  alt="What two GPUs do. In the whole run of 235 µs, the prefill takes most of the time: four long computations alternate with four long messages, tokens to the experts and results back. Each of the two decode steps takes 26 µs. In the enlarged first decode step, the messages are so short that they are only thin lines between the computations, and most of the remaining time is the delay of the network."
+/>
+
 ## What is sent
 
 In every layer with experts, a GPU computes the attention and chooses `top_k` experts for each token. It sends the token to the GPUs that have these experts, they compute, and the results return. Each of these two exchanges is an [all-to-all](/docs/workloads/algorithms#all-to-all) among all GPUs.

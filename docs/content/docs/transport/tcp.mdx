@@ -54,6 +54,12 @@ The file `with-reno/tcp.csv` has the window before and after each acknowledgment
 
 At 510,565 ns, this happens once more. Eight packets are lost in all. The last data arrives after 650 µs, and the slow link needs 640 µs for 4 MB, so it is almost always busy. The window that fills this link without a queue is about 21,000 bytes. As it never falls below 30,000, there is always something to send.
 
+<Figure
+  src="/figures/tcp-window.svg"
+  height={602}
+  alt="Above, the congestion window over 0.65 ms. It jumps to 65,535 bytes, and after each of three losses it falls to about half and then grows by one packet in each round trip. Below, the bytes waiting for the slow link. They follow the window and reach the limit of 40 packets three times, where packets are lost."
+/>
+
 ## Step by step
 
 ### Growth
@@ -62,6 +68,14 @@ A flow starts with a window of two packets, or one with CUBIC. There is no hands
 
 - **Reno** and **DCTCP** add one packet for each window that has been acknowledged.
 - **CUBIC** remembers the window at which the last loss happened. It approaches this window fast at first and then slowly, stays near it for a while, and then grows faster again to find out whether there is more room. If a sender like Reno would have a larger window by then, CUBIC takes that one.
+
+The next figure compares the three at the same slow link. Reno and CUBIC lose packets there, and DCTCP reacts to marks instead. The lines have gaps while a sender repairs losses.
+
+<Figure
+  src="/figures/tcp-growth.svg"
+  height={414}
+  alt="The congestion windows of Reno, CUBIC and DCTCP over 0.65 ms. Reno falls to 31,000 bytes after a loss and grows to 62,000. CUBIC falls less far, to 46,000 and 43,000, and grows more slowly. DCTCP goes up and down in small steps between 41,000 and 51,000 bytes."
+/>
 
 ### A lost packet
 
@@ -74,6 +88,14 @@ If fewer than three packets follow the lost one, there is no third repetition. T
 ### Selective acknowledgments
 
 Without them, the sender learns about only one gap in each round trip. With `sack = true`, each acknowledgment also names up to four ranges of bytes that have arrived beyond the gap. The sender can then repair several losses at once, and repairs only what is missing.
+
+In this example, packets 3, 5 and 6 of 1,000 bytes each are lost. The lower rows show what the sender knows from one acknowledgment:
+
+<Figure
+  src="/figures/tcp-sack.svg"
+  height={300}
+  alt="Ten packets, of which 3, 5 and 6 are lost. Without SACK, the acknowledgment says that byte 2,000 is next: the sender knows that packets 1 and 2 are there and 3 is missing, and nothing about 4 to 10. With SACK, it also names bytes 3,000 to 4,000 and 6,000 to 10,000, so the sender knows all three gaps."
+/>
 
 In `configs/tcp_sack.toml`, three senders share a short queue. With `capacity = 12` there, the last data arrives after 0.66 ms. Without `sack`, one of the flows has to wait for its timeout, and it takes 1,000.5 ms. The opposite can happen too, because it depends on which packets are lost.
 

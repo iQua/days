@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="384" viewBox="0 0 700 384" font-family="Helvetica, Arial, Liberation Sans, sans-serif" font-size="20">
+<line x1="82" x2="676" y1="320.0" y2="320.0" stroke="#e3e8e7"/>
+<text x="72" y="327.0" text-anchor="end" fill="#5b676a">0</text>
+<line x1="82" x2="676" y1="266.0" y2="266.0" stroke="#e3e8e7"/>
+<text x="72" y="273.0" text-anchor="end" fill="#5b676a">20</text>
+<line x1="82" x2="676" y1="212.0" y2="212.0" stroke="#e3e8e7"/>
+<text x="72" y="219.0" text-anchor="end" fill="#5b676a">40</text>
+<line x1="82" x2="676" y1="158.0" y2="158.0" stroke="#e3e8e7"/>
+<text x="72" y="165.0" text-anchor="end" fill="#5b676a">60</text>
+<line x1="82" x2="676" y1="104.0" y2="104.0" stroke="#e3e8e7"/>
+<text x="72" y="111.0" text-anchor="end" fill="#5b676a">80</text>
+<line x1="82" x2="676" y1="50.0" y2="50.0" stroke="#e3e8e7"/>
+<text x="72" y="57.0" text-anchor="end" fill="#5b676a">100</text>
+<line x1="82.0" x2="82.0" y1="320" y2="326" stroke="#5b676a" stroke-width="2"/>
+<text x="82.0" y="348.0" text-anchor="middle" fill="#5b676a">0</text>
+<line x1="166.86" x2="166.86" y1="320" y2="326" stroke="#5b676a" stroke-width="2"/>
+<text x="166.86" y="348.0" text-anchor="middle" fill="#5b676a">10</text>
+<line x1="251.71" x2="251.71" y1="320" y2="326" stroke="#5b676a" stroke-width="2"/>
+<text x="251.71" y="348.0" text-anchor="middle" fill="#5b676a">20</text>
+<line x1="336.57" x2="336.57" y1="320" y2="326" stroke="#5b676a" stroke-width="2"/>
+<text x="336.57" y="348.0" text-anchor="middle" fill="#5b676a">30</text>
+<line x1="421.43" x2="421.43" y1="320" y2="326" stroke="#5b676a" stroke-width="2"/>
+<text x="421.43" y="348.0" text-anchor="middle" fill="#5b676a">40</text>
+<line x1="506.29" x2="506.29" y1="320" y2="326" stroke="#5b676a" stroke-width="2"/>
+<text x="506.29" y="348.0" text-anchor="middle" fill="#5b676a">50</text>
+<line x1="591.14" x2="591.14" y1="320" y2="326" stroke="#5b676a" stroke-width="2"/>
+<text x="591.14" y="348.0" text-anchor="middle" fill="#5b676a">60</text>
+<line x1="676.0" x2="676.0" y1="320" y2="326" stroke="#5b676a" stroke-width="2"/>
+<text x="676.0" y="348.0" text-anchor="middle" fill="#5b676a">70</text>
+<line x1="82" x2="676" y1="320" y2="320" stroke="#5b676a" stroke-width="2"/>
+<text x="0" y="31.0" text-anchor="start" fill="#12181a">Packets with data that have arrived</text>
+<text x="676" y="375.0" text-anchor="end" fill="#12181a">Time, µs</text>
+<path d="M82.0 320.0H97.4V317.3H98.8V314.6H100.2V311.9H101.5V309.2H102.9V306.5H104.2V303.8H105.6V301.1H106.9V298.4H108.3V295.7H109.7V293.0H111.0V290.3H112.4V287.6H113.7V284.9H115.1V282.2H116.5V279.5H117.8V276.8H119.2V274.1H120.5V271.4H121.9V268.7H123.2V266.0H124.6V263.3H126.0V260.6H127.3V257.9H128.7V255.2H130.0V252.5H131.4V249.8H132.7V247.1H134.1V244.4H135.5V241.7H136.8V239.0H138.2V236.3H139.5V233.6H140.9V230.9H142.2V228.2H143.6V225.5H145.0V222.8H146.3V220.1H147.7V217.4H149.0V214.7H150.4V212.0H151.8V209.3H153.1V206.6H154.5V203.9H155.8V201.2H157.2V198.5H158.5V195.8H159.9V193.1H161.3V190.4H162.6V187.7H164.0V185.0H165.3V182.3H166.7V179.6H168.0V176.9H169.4V174.2H170.8V171.5H172.1V168.8H173.5V166.1H174.8V163.4H176.2V160.7H177.5V158.0H178.9V155.3H180.3V152.6H181.6V149.9H183.0V147.2H184.3V144.5H185.7V141.8H187.1V139.1H188.4V136.4H189.8V133.7H191.1V131.0H603.0V128.3H604.4V125.6H605.8V122.9H607.1V120.2H608.5V117.5H609.8V114.8H611.2V112.1H612.6V109.4H613.9V106.7H615.3V104.0H616.6V101.3H618.0V98.6H619.3V95.9H620.7V93.2H622.1V90.5H623.4V87.8H624.8V85.1H626.1V82.4H627.5V79.7H628.8V77.0H630.2V74.3H631.6V71.6H632.9V68.9H634.3V66.2H635.6V63.5H637.0V60.8H638.3V58.1H639.7V55.4H641.1V52.7H642.4V50.0H642.4" fill="none" stroke="#5b676a" stroke-width="3" stroke-linejoin="round"/>
+<text x="387.49" y="158.9" text-anchor="start" fill="#5b676a">without trimming:</text>
+<text x="387.49" y="181.9" text-anchor="start" fill="#5b676a">a timeout of 50 µs</text>
+<path d="M82.0 320.0H97.4V317.3H98.8V314.6H100.2V311.9H101.5V309.2H102.9V306.5H104.2V303.8H105.6V301.1H106.9V298.4H108.3V295.7H109.7V293.0H111.0V290.3H112.4V287.6H113.7V284.9H115.1V282.2H116.5V279.5H117.8V276.8H119.2V274.1H120.5V271.4H121.9V268.7H123.2V266.0H124.7V263.3H126.1V260.6H127.6V257.9H129.0V255.2H130.5V252.5H131.9V249.8H133.4V247.1H134.9V244.4H136.4V241.7H137.8V239.0H139.3V236.3H140.7V233.6H142.2V230.9H143.7V228.2H145.2V225.5H146.6V222.8H148.1V220.1H149.5V217.4H151.0V214.7H152.5V212.0H154.0V209.3H155.4V206.6H156.9V203.9H158.3V201.2H159.8V198.5H161.2V195.8H162.8V193.1H164.2V190.4H165.7V187.7H167.1V185.0H168.6V182.3H170.0V179.6H171.6V176.9H173.0V174.2H174.5V171.5H175.9V168.8H177.4V166.1H178.8V163.4H180.4V160.7H181.7V158.0H183.1V155.3H184.5V152.6H185.8V149.9H187.2V147.2H188.5V144.5H189.9V141.8H191.3V139.1H192.7V136.4H194.1V133.7H195.4V131.0H196.8V128.3H198.1V125.6H199.5V122.9H200.9V120.2H202.2V117.5H203.6V114.8H204.9V112.1H206.3V109.4H207.6V106.7H209.0V104.0H210.4V101.3H211.7V98.6H213.1V95.9H214.4V93.2H215.8V90.5H217.1V87.8H218.5V85.1H219.9V82.4H221.2V79.7H222.6V77.0H223.9V74.3H225.3V71.6H226.6V68.9H228.0V66.2H229.4V63.5H230.7V60.8H232.1V58.1H233.4V55.4H234.8V52.7H236.2V50.0H236.2" fill="none" stroke="#4f8fd0" stroke-width="3" stroke-linejoin="round"/>
+<text x="243.23" y="73.2" text-anchor="start" fill="#4f8fd0">with trimming</text>
+</svg>

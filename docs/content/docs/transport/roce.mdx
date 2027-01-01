@@ -83,6 +83,14 @@ The receiver keeps every packet, in whatever order they arrive. Each ACK contain
 - **The flow gives up** at the expiry that follows `retry_limit` others in a row. With 8, this is after 511 times the first value. The other flows of the run continue.
 - **A NACK** comes only after [trimming](/docs/network/trimming). The packet it names is repeated at once.
 
+This is the difference between the two when one packet is lost:
+
+<Figure
+  src="/figures/roce-recovery.svg"
+  height={446}
+  alt="Packet 3 is lost on its way. With Go-back-N, the receiver throws packets 4, 5 and 6 away and returns a NACK, and the sender sends 3, 4, 5 and 6 again. With selective recovery, the receiver keeps packets 4 to 8, and after a timeout the sender sends only packet 3 again."
+/>
+
 The timeout decides how fast a loss is repaired. Set it a little above the longest round trip that you expect, with the time in the queues. With 30 µs instead of 100, the example ends after 0.68 ms.
 
 ### The window
