@@ -1055,7 +1055,7 @@ def one_round(E):
                 "The coordinator computes\nthe next safe horizon",
             )
             if not side
-            else ("A kernel delivers\nthe new events", "A kernel computes\nthe next safe horizon")
+            else ("The GPU delivers\nthe new events", "The GPU computes\nthe next safe horizon")
         )
         y = top + 118
         for s in words:
@@ -1160,7 +1160,7 @@ def compare_engines(E):
         ("Multicore", "multicore", "proof, and tests", 0, True),
         ("Metal", "metal", "1,610 comparisons", 1, False),
         ("CUDA", "cuda", "1,617 comparisons", 2, False),
-        ("ns.py", "plain", "64 scenarios", 3, False),
+        ("ns.py", "nspy", "64 scenarios", 3, False),
     )
     for name, role, words, i, proof in rows:
         y = 31 + i * 99
@@ -1196,7 +1196,7 @@ def verdicts(E):
         (166, 120, "Before", "flow1"),
         (308, 110, "Event", "plain"),
         (440, 116, "After", "flow1"),
-        (564, 116, "in millionths", "flow1"),
+        (564, 116, "finer unit", "flow1"),
     )
     rows = (
         ("earlier", "2,000", "ACK", "3,000", "3 × 10⁹"),
@@ -1261,19 +1261,20 @@ def protocol_parts(E):
     part(0, 0, 210, 1, "Specification\nin Lean", "flow3")
     part(0, 190, 210, 2, "Rules\nin Rust", "serial")
     part(0, 300, 210, 3, "Hosts, ports\nand packets", "serial")
-    part(250, 300, 190, 4, "Keys of\nthe scenario")
-    part(250, 190, 190, 5, "Validator")
-    part(480, 300, 200, 6, "Rules for\nthe GPU", "metal")
-    part(480, 190, 200, 7, "Tests")
+    part(480, 300, 200, 4, "Keys of\nthe scenario")
+    part(250, 300, 190, 5, "Validator")
+    part(480, 190, 200, 6, "Rules for\nthe GPU", "metal")
+    part(250, 190, 190, 7, "Tests")
     part(250, 95, 190, 8, "Proof", "serial")
     part(480, 0, 200, 9, "Checker\nand page")
     rule(E, 105, 68, 105, 186, INK, w=4)
     text(E, 117, 127, "proof", MUTED, "left")
     rule(E, 177, 127, 246, 127, MUTED)
     arrow(E, 105, 296, 105, 258)
-    arrow(E, 345, 296, 345, 258)
-    arrow(E, 246, 222, 214, 222)
-    rule(E, 580, 258, 580, 296, MUTED, dashed=True)
+    arrow(E, 476, 332, 444, 332)
+    arrow(E, 246, 332, 214, 332)
+    rule(E, 214, 222, 246, 222, MUTED, dashed=True)
+    rule(E, 444, 222, 476, 222, MUTED, dashed=True)
     arrow(E, 214, 32, 476, 32)
 
 
