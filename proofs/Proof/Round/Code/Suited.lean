@@ -25,7 +25,7 @@ theorem calls_image (call : Calls HPCC S F T k a l l' cs) : l'.image = l.image :
   | true => exact (Image.scalar.TransitionState.dispatch_swift_selected _ _ _ _ _ _ _ l.image rfl _ run).2.1
   | false => obtain ⟨o, run⟩ := run; exact (Image.scalar.TransitionState.dispatch_selected _ _ _ _ _ _ _ _ _ l.image rfl _ run).2.1
 
-theorem works_image (call : Works HPCC S F k a l l' cs fs) : l'.image = l.image := by
+theorem works_image (call : Works HPCC S F T k a l l' cs fs) : l'.image = l.image := by
   cases HPCC with
   | true => obtain ⟨rs, ⟨h, v, out, o, _, run, _⟩, _⟩ := call; exact (Image.scalar.TransitionState.dispatch_selected _ _ _ _ _ _ _ _ _ l.image rfl _ run).2.1
   | false => exact calls_image call.1
@@ -35,8 +35,8 @@ theorem hands_image {kept : Option event.PayloadId} {bs : List Raw} (H : Hands S
   | nil => rfl
   | cons _ _ _ ih => exact ih
 
-theorem takes_image (T : Takes n l fs l') : l'.image = l.image := by
-  induction T with
+theorem takes_image (take : Takes T n l fs l') : l'.image = l.image := by
+  induction take with
   | nil => rfl
   | keep _ _ _ ih => exact ih
   | take _ _ run _ ih => exact ih.trans (Image.scalar.sack.TransitionState.take_sack _ _ _ _ _ rfl _ run).2
@@ -47,13 +47,13 @@ theorem blocks_image {bs : List (event.PayloadId × image.SackReply)} (B : Block
   | cons one _ ih => exact ih.trans (Image.scalar.sack.TransitionState.put_sack _ _ _ _ _ rfl _ one).2
 
 /-- A turn does not change the image. -/
-theorem turn_image (turn : Turn m HPCC S W pin n a x y fs) : y.state.image = x.state.image := by
+theorem turn_image (turn : Turn m HPCC S W T pin n a x y fs) : y.state.image = x.state.image := by
   obtain ⟨l₁, l₂, l₃, kept, k, cs, _, call, back, hands, takes, _⟩ := turn
   refine ((takes_image takes).trans (hands_image hands)).trans (Eq.trans ?_ (works_image call))
   rcases back with ⟨_, _, _, _, _, rfl, _⟩ | ⟨_, _, rfl⟩ <;> rfl
 
 /-- The events of an LP stay events for it. -/
-theorem turn_mine (turn : Turn m HPCC S W pin n a x y fs) (mine : ∀ e ∈ x.events, e.target = n.id.val) : ∀ e ∈ y.events, e.target = n.id.val := by
+theorem turn_mine (turn : Turn m HPCC S W T pin n a x y fs) (mine : ∀ e ∈ x.events, e.target = n.id.val) : ∀ e ∈ y.events, e.target = n.id.val := by
   obtain ⟨l₁, l₂, l₃, kept, k, cs, _, _, _, _, _, events⟩ := turn
   intro e mem
   rw [events] at mem
@@ -62,12 +62,12 @@ theorem turn_mine (turn : Turn m HPCC S W pin n a x y fs) (mine : ∀ e ∈ x.ev
     exact congrArg UScalar.val (of_decide_eq_true (List.mem_filter.mp inside).2)
   · exact mine e (List.mem_of_mem_erase (withdraw_mem mem))
 
-theorem turns_image {h : Nat} (turns : Turns m HPCC S W h pin n x fs y) : y.state.image = x.state.image := by
+theorem turns_image {h : Nat} (turns : Turns m HPCC S W T h pin n x fs y) : y.state.image = x.state.image := by
   induction turns with
   | over => rfl
   | turn _ one _ ih => exact ih.trans (turn_image one)
 
-theorem turns_mine {h : Nat} (turns : Turns m HPCC S W h pin n x fs y) (mine : ∀ e ∈ x.events, e.target = n.id.val) : ∀ e ∈ y.events, e.target = n.id.val := by
+theorem turns_mine {h : Nat} (turns : Turns m HPCC S W T h pin n x fs y) (mine : ∀ e ∈ x.events, e.target = n.id.val) : ∀ e ∈ y.events, e.target = n.id.val := by
   induction turns with
   | over => exact mine
   | turn _ one _ ih => exact ih (turn_mine one mine)

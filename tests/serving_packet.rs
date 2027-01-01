@@ -170,7 +170,11 @@ fn fixed_grid_trace(path: &str, cfg: &Config, requests: &[Request]) -> Trace {
 
 #[test]
 fn dense_handoff_uses_exact_receiver_time_across_stops_and_backends() {
-    let requests = [request(7, 17, 20, 3), request(8, 48_999, 1, 1)];
+    let requests = [
+        request(6, 17, 1, 1),
+        request(7, 17, 20, 3),
+        request(8, 48_999, 1, 1),
+    ];
     let trace = fixed_grid_trace(MINI, &dense(), &requests);
     assert!(!trace.segments[1].pending_events.is_empty());
     assert!(trace.summary.received_bytes >= 180_000);
@@ -178,12 +182,14 @@ fn dense_handoff_uses_exact_receiver_time_across_stops_and_backends() {
     // Prefill ends at 5,117. Twenty 180 ns packets traverse four links
     // (500 ns propagation each) and the receiver marker takes another ns.
     let received = 5_117 + 20 * 180 + 3 * 180 + 4 * 500 + 1;
+    assert_eq!(trace.log.fragments[0].kv_markers, [(7, 2)]);
     assert_eq!(trace.log.fragments[1].start_ns, received + 5_000);
+    assert_eq!(trace.log.outcomes[0].token_times_ns, [5_117]);
     assert_eq!(
-        trace.log.outcomes[0].token_times_ns,
-        [16_308, 21_358, 26_408]
+        trace.log.outcomes[1].token_times_ns,
+        [5_117, 16_308, 21_358]
     );
-    assert!(trace.log.outcomes[1].token_times_ns.is_empty());
+    assert!(trace.log.outcomes[2].token_times_ns.is_empty());
     assert_eq!(trace.log.fragments.last().unwrap().start_ns, 53_999);
     assert!(trace.image.host_states[0].generators.iter().any(|g| {
         g.next_emission.status == GeneratorStatus::Stopped
@@ -293,9 +299,9 @@ fn colocated_kv_uses_a_declared_lane_between_replica_leaders() {
     cfg.decode.ranks = vec![vec![2, 3]];
     cfg.placement = rail_placement(&cfg);
     assert!(matches!(&cfg.placement, Placement::FewestHops(m) if m == &[[0]]));
-    let trace = grid(RAIL, &cfg, &[request(1, 17, 1, 1)], scalar);
+    let trace = grid(RAIL, &cfg, &[request(1, 17, 1, 2)], scalar);
     // On the same server a 9,000 B message takes 2*(25+25) ns.
-    assert_eq!(trace.log.outcomes[0].token_times_ns, [10_268]);
+    assert_eq!(trace.log.outcomes[0].token_times_ns, [5_117, 10_268]);
 }
 
 fn rail_placement(cfg: &Config) -> Placement {
@@ -316,7 +322,7 @@ fn rail_routes_and_placements_choose_the_actual_kv_packet_paths() {
     let requests = [
         request(1, 17, 12, 2),
         request(2, 17, 3, 4),
-        request(3, 8_400, 17, 1),
+        request(3, 8_400, 17, 2),
         request(4, 8_400, 2, 3),
         request(5, 8_400, 1, 4),
     ];
@@ -411,7 +417,7 @@ fn check_exchanges(image: &SimulationImage) {
 fn ep16_dispatch_and_combine_follow_live_batches_and_the_last_rank() {
     use days_executor::{RoutingSkew, StageRole};
     // The first delivery starts a step while the other sixteen queue at one NIC.
-    let requests: Vec<_> = (0..17).map(|i| request(i, 17, 1, 2)).collect();
+    let requests: Vec<_> = (0..17).map(|i| request(i, 17, 1, 3)).collect();
     for skew in [RoutingSkew::Uniform, RoutingSkew::Zipf1] {
         let cfg = ep16(skew);
         let trace = fixed_grid_trace(RAIL, &cfg, &requests);
@@ -425,7 +431,7 @@ fn ep16_dispatch_and_combine_follow_live_batches_and_the_last_rank() {
                 .log
                 .outcomes
                 .iter()
-                .all(|o| o.token_times_ns.len() == 2)
+                .all(|o| o.token_times_ns.len() == 3)
         );
         let image = &trace.image;
         assert_eq!(image.seeded_all_to_alls.len(), 12);
@@ -476,8 +482,14 @@ fn ep16_dispatch_and_combine_follow_live_batches_and_the_last_rank() {
         );
         assert_eq!(steps[1].start_ns, last[0] + cfg.decision_ns);
         assert_eq!(steps[2].start_ns, last[1] + cfg.decision_ns);
-        assert_eq!(trace.log.outcomes[0].token_times_ns, [last[0], last[1]]);
-        assert_eq!(trace.log.outcomes[16].token_times_ns, [last[1], last[2]]);
+        assert_eq!(
+            trace.log.outcomes[0].token_times_ns,
+            [5_117, last[0], last[1]]
+        );
+        assert_eq!(
+            trace.log.outcomes[16].token_times_ns,
+            [5_117, last[1], last[2]]
+        );
     }
 }
 
@@ -487,9 +499,9 @@ fn ep16_and_kv_can_use_separate_lossless_priorities_and_frame_sizes() {
     cfg.kv_transport.priority = 4;
     let ep = &mut cfg.moe.as_mut().unwrap().transport;
     ep.traffic = ep.traffic.replace("9000", "1500");
-    let trace = grid(RAIL, &cfg, &[request(0, 17, 1, 1)], scalar);
+    let trace = grid(RAIL, &cfg, &[request(0, 17, 1, 2)], scalar);
     let image = &trace.image;
-    assert_eq!(trace.log.outcomes[0].token_times_ns.len(), 1);
+    assert_eq!(trace.log.outcomes[0].token_times_ns.len(), 2);
     for priority in [3, 4] {
         assert!(image.switch_states.iter().all(|sw| {
             let pfc = sw.queues[0].pfc_state().unwrap();
@@ -564,13 +576,14 @@ fn dense_prefill_decode_scalar_window_on_128_gpus() {
     assert_eq!(kv_bytes, 20 * 2_048 * cfg.kv_bytes_per_token);
     assert_eq!(log.outcomes.len(), 20);
     assert!(log.outcomes.iter().all(|o| o.token_times_ns.len() == 4));
-    assert_eq!(log.fragments.len(), 100);
+    assert_eq!(log.fragments.len(), 80);
     let summary = fabric.summary();
     assert_eq!(summary.received_bytes, u128::from(kv_bytes));
     assert_eq!(summary.dropped_packets, 0);
     assert_eq!(stops, 2_000);
     println!(
-        "record=dense_prefill_decode_128 gpus=128 stops={stops} requests=20 fragments=100 kv_bytes={kv_bytes} wall_ns={} {summary:?}",
+        "record=dense_prefill_decode_128 gpus=128 stops={stops} requests=20 fragments={} kv_bytes={kv_bytes} wall_ns={} {summary:?}",
+        log.fragments.len(),
         elapsed.as_nanos()
     );
 }

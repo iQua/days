@@ -75,6 +75,68 @@ impl Fabric for Recording {
 }
 
 #[test]
+fn one_output_releases_the_prefill_page_and_decode_reservation() {
+    let mut cfg = config();
+    cfg.prefill.kv_blocks = 1;
+    cfg.decode.ranks.push(vec![2]);
+    let trace = [
+        request(0, 0, 16, 1),
+        request(1, 1, 1, 1),
+        request(2, 13, 16, 1),
+    ];
+    for (placement, targets) in [
+        (Placement::LeastTokens, [1, 1, 1]),
+        (Placement::LeastBlocks, [1, 2, 1]),
+    ] {
+        cfg.placement = placement;
+        let log = run(&cfg, &trace, &mut StubFabric::new(30, 0)).unwrap();
+        // Each request uses the only page. No transfer or decode may delay reuse.
+        assert_eq!(log.fragments.len(), 3);
+        for f in &log.fragments {
+            assert_eq!(f.instance, 0);
+            assert_eq!(f.workload.operations.len(), 1);
+            assert!(f.kv_markers.is_empty());
+        }
+        for (i, time) in [13, 26, 39].into_iter().enumerate() {
+            assert_eq!(log.outcomes[i].token_times_ns, [time]);
+            assert_eq!(log.outcomes[i].decode, targets[i]);
+        }
+    }
+}
+
+#[test]
+fn three_outputs_start_at_the_final_prefill_chunk_before_kv_arrives() {
+    let mut cfg = config();
+    cfg.prefill.max_num_batched_tokens = 4;
+    let trace = [request(0, 2, 6, 3)];
+    // The chunks end at 15 and 28. KV arrives at 36. Each decode adds 10 + 5 ns.
+    for (stop, times) in [(67, &[28, 51, 66][..]), (28, &[][..]), (29, &[28][..])] {
+        cfg.stop_ns = stop;
+        let log = run(&cfg, &trace, &mut StubFabric::new(7, 0)).unwrap();
+        assert_eq!(log.outcomes[0].token_times_ns, times);
+    }
+}
+
+#[test]
+fn decode_caches_each_previous_output_without_recomputation() {
+    let mut cfg = config();
+    cfg.decode.ranks.push(vec![2]);
+    cfg.placement = Placement::LeastTokens;
+    let trace = [request(0, 0, 16, 3), request(1, 44, 1, 1)];
+    let log = run(&cfg, &trace, &mut StubFabric::default()).unwrap();
+    let work: Vec<_> = log
+        .fragments
+        .iter()
+        .filter(|f| f.instance != 0)
+        .flat_map(|f| &f.batch)
+        .map(|w| (w.kind, w.context, w.tokens))
+        .collect();
+    assert_eq!(work, [(WorkKind::Decode, 16, 1), (WorkKind::Decode, 17, 1)]);
+    // Both decoders are idle when the next request arrives at the last step marker.
+    assert_eq!(log.outcomes[1].decode, 1);
+}
+
+#[test]
 fn stops_are_exclusive_decisions_keep_their_phase_and_kv_has_no_extra_decision() {
     let mut cfg = config();
     cfg.stop_ns = 65;
@@ -82,7 +144,7 @@ fn stops_are_exclusive_decisions_keep_their_phase_and_kv_has_no_extra_decision()
         stub: StubFabric::new(7, 0),
         ..Recording::default()
     };
-    let trace = [request(4, 7, 12, 3), request(0, 65, 1, 1)];
+    let trace = [request(4, 7, 12, 4), request(0, 65, 1, 1)];
     let run = run(&cfg, &trace, &mut fabric).unwrap();
     assert_eq!(fabric.stops, [10, 20, 30, 40, 50, 60, 65]);
     // Prefill [17,20], KV [20,27], 1 ns marker, then decode [38,43], [53,58].
@@ -91,7 +153,7 @@ fn stops_are_exclusive_decisions_keep_their_phase_and_kv_has_no_extra_decision()
         [17, 38, 53, 68]
     );
     assert_eq!(run.outcomes.len(), 1);
-    assert_eq!(run.outcomes[0].token_times_ns, [43, 58]);
+    assert_eq!(run.outcomes[0].token_times_ns, [20, 43, 58]);
     let f = &run.fragments[0];
     assert_eq!(f.step_marker, 0);
     assert_eq!(f.kv_markers, [(4, 2)]);
@@ -113,7 +175,7 @@ fn simultaneous_incast_is_canonical_and_compiles_as_independent_streams() {
     let mut cfg = config();
     cfg.prefill.max_num_seqs = 2;
     let mut trace = [
-        request(9, 0, 3, 1),
+        request(9, 0, 3, 2),
         request(7, 0, 2, 3),
         request(8, 0, 4, 2),
     ];
@@ -142,9 +204,9 @@ fn simultaneous_incast_is_canonical_and_compiles_as_independent_streams() {
         })
         .collect();
     assert_eq!(streams, [1, 2, 3]);
-    assert_eq!(a.outcomes[0].token_times_ns, [29, 44, 59]);
-    assert_eq!(a.outcomes[1].token_times_ns, [29, 44]);
-    assert_eq!(a.outcomes[2].token_times_ns, [44]);
+    assert_eq!(a.outcomes[0].token_times_ns, [13, 29, 44]);
+    assert_eq!(a.outcomes[1].token_times_ns, [13, 29]);
+    assert_eq!(a.outcomes[2].token_times_ns, [26, 44]);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fabric.toml");
     std::fs::write(&path, FIXTURE.split_once("[workload.template]").unwrap().0).unwrap();
@@ -159,7 +221,7 @@ fn chunked_prefill_consumes_the_token_budget_fcfs_and_uses_integer_tables() {
     assert_eq!(table.lookup(4, 4), 6);
     assert_eq!(table.lookup(0, 99), 6);
     cfg.prefill.times = table;
-    let trace = [request(1, 0, 6, 1), request(2, 1, 3, 1)];
+    let trace = [request(1, 0, 6, 2), request(2, 1, 3, 2)];
     let result = run(&cfg, &trace, &mut StubFabric::default()).unwrap();
     let prefill: Vec<_> = result
         .fragments
@@ -181,7 +243,8 @@ fn chunked_prefill_consumes_the_token_budget_fcfs_and_uses_integer_tables() {
     );
     assert_eq!(prefill[1].kv_markers, [(1, 2)]);
     assert_eq!(prefill[2].kv_markers, [(2, 2)]);
-    assert_eq!(result.outcomes[0].token_times_ns, [46]);
+    assert_eq!(result.outcomes[0].token_times_ns, [30, 46]);
+    assert_eq!(result.outcomes[1].token_times_ns, [43, 61]);
 }
 
 #[test]
@@ -189,10 +252,10 @@ fn full_pages_preempt_the_newest_and_recompute_without_repeating_outputs() {
     let mut cfg = config();
     cfg.decode.kv_blocks = 2;
     cfg.decode.max_num_batched_tokens = 8;
-    let trace = [request(1, 0, 15, 2), request(2, 0, 15, 2)];
+    let trace = [request(1, 0, 15, 3), request(2, 0, 14, 3)];
     let result = run(&cfg, &trace, &mut StubFabric::default()).unwrap();
-    assert_eq!(result.outcomes[0].token_times_ns, [29, 44]);
-    assert_eq!(result.outcomes[1].token_times_ns, [29, 89]);
+    assert_eq!(result.outcomes[0].token_times_ns, [13, 29, 44]);
+    assert_eq!(result.outcomes[1].token_times_ns, [13, 29, 89]);
     let recompute: Vec<_> = result
         .fragments
         .iter()
@@ -200,7 +263,8 @@ fn full_pages_preempt_the_newest_and_recompute_without_repeating_outputs() {
         .filter(|w| w.kind == WorkKind::Recompute)
         .map(|w| (w.request_id, w.tokens, w.context))
         .collect();
-    assert_eq!(recompute, [(2, 8, 0), (2, 8, 8)]);
+    // The evicted job has emitted two outputs. Only the first was cached.
+    assert_eq!(recompute, [(2, 8, 0), (2, 7, 8)]);
 }
 
 #[test]
@@ -209,7 +273,7 @@ fn a_prefill_page_is_pinned_until_delivery_and_released_on_the_marker() {
     cfg.prefill.kv_blocks = 1;
     let result = run(
         &cfg,
-        &[request(0, 0, 16, 1), request(1, 0, 1, 1)],
+        &[request(0, 0, 16, 2), request(1, 0, 1, 1)],
         &mut StubFabric::new(30, 0),
     )
     .unwrap();
@@ -229,7 +293,7 @@ fn routing_sees_outstanding_work_and_only_observed_inbound_bytes() {
     cfg.decode.ranks = vec![vec![1], vec![3]];
     cfg.routing = PrefillRouting::LeastTokens;
     let trace = [
-        request(0, 0, 17, 1),
+        request(0, 0, 17, 2),
         request(1, 0, 2, 5),
         request(2, 0, 1, 1),
     ];
@@ -254,7 +318,7 @@ fn routing_sees_outstanding_work_and_only_observed_inbound_bytes() {
     cfg.placement = Placement::LeastInboundBytes;
     assert_eq!(routes(&cfg, &trace), [(0, 2), (1, 3), (1, 3)]);
     let trace = [
-        request(0, 0, 17, 1),
+        request(0, 0, 17, 2),
         request(1, 13, 2, 5),
         request(2, 34, 1, 1),
     ];
@@ -323,10 +387,10 @@ fn moe_steps_follow_live_batches_on_the_routed_replica() {
         },
     });
     let trace: Vec<_> = (0..8)
-        .map(|id| request(id, 0, 2, if id < 2 { 2 } else { 1 }))
+        .map(|id| request(id, 0, 2, if id < 2 { 3 } else { 2 }))
         .collect();
     let result = run(&cfg, &trace, &mut StubFabric::new(0, 2)).unwrap();
-    assert_eq!(result.outcomes[0].token_times_ns, [37, 60]);
+    assert_eq!(result.outcomes[0].token_times_ns, [13, 37, 60]);
     let decode: Vec<_> = result
         .fragments
         .iter()
@@ -400,7 +464,7 @@ fn queued_arrivals_use_linear_decision_storage() {
             .iter()
             .map(|f| f.workload.operations.len())
             .sum::<usize>();
-        assert_eq!(work, 3 * n as usize);
+        assert_eq!(work, 2 * n as usize);
         (ops, result.fragments.len())
     };
     let (small, steps) = measure(64);
@@ -476,7 +540,7 @@ fn ep_image() -> days_executor::SimulationImage {
     });
     let result = run(
         &cfg,
-        &[request(1, 0, 2, 1), request(2, 0, 2, 1)],
+        &[request(1, 0, 2, 2), request(2, 0, 2, 2)],
         &mut StubFabric::default(),
     )
     .unwrap();
@@ -556,7 +620,7 @@ fn rejects_invalid_roce_traffic_before_the_first_stop() {
 fn chunk_size_also_uses_the_last_free_page_while_a_transfer_is_pending() {
     let mut cfg = config();
     cfg.prefill.kv_blocks = 2;
-    let trace = [request(1, 0, 1, 1), request(2, 0, 17, 1)];
+    let trace = [request(1, 0, 1, 2), request(2, 0, 17, 1)];
     let result = run(&cfg, &trace, &mut StubFabric::new(50, 0)).unwrap();
     let first = &result.fragments[0];
     assert_eq!(first.batch.len(), 2);

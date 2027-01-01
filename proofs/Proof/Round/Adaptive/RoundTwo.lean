@@ -31,11 +31,11 @@ theorem leaf_runs :
 
 theorem hosts₂ : lp2.transitions.hosts = lp2.transitions.hosts := rfl
 
-value round₁ := cpu.rounds.run_round false true heap timers ops wires took₂.2.1 201#u64 solo took₂.2.2 by
+value round₁ := cpu.rounds.run_round false true false heap timers ops wires took₂.2.1 201#u64 solo took₂.2.2 by
   round leaf_runs hosts₂ [took₂, mut_at, back₂, heap, timers, ops, wires, solo, lp2, openBatch, search,
     ran10, leafDone, copies₁, copies₂, copies₃, List.replicate]
 
-value early₁ := cpu.rounds.merge_early false true heap timers ops wires round₁.2.1 201#u64 solo round₁.2.2 by
+value early₁ := cpu.rounds.merge_early false true false heap timers ops wires round₁.2.1 201#u64 solo round₁.2.2 by
   outside [round₁, solo, heap, timers, ops, Accept.containers, wires, ThreadCase.wires, copies₁, copies₂, copies₃,
     List.replicate, Lists.storage]
 

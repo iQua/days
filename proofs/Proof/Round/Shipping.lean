@@ -7,8 +7,8 @@ import Proof.Local.HostRoute
 /-! # The run of the shipped serial engine, up to a horizon
 
 `whole_run` ([WholeRun.lean](../Dispatch/WholeRun.lean)) says what the shipped engine does with an accepted image, from the first event to the last. A
-round needs the states in between. `shipped_run` has the premises of `whole_run` and gives the parts from which it is proved: the arms (`Shipped`)
-and the first point of the run (`Point`). `Shipped.steps` goes from a point to the first one that is not before a horizon. -/
+round needs the states in between. `shipped_run` also takes the equation for the pool's port flag, proved in [Accepted.lean](Accepted.lean).
+It gives the arms (`Shipped`) and the first point of the run (`Point`). `Shipped.steps` goes from a point to the first one that is not before a horizon. -/
 
 namespace RoundProof
 
@@ -41,6 +41,7 @@ structure Shipped (r : Setting HeapT M A Y) (t : Tables r.d r.image) (SWIFT : Bo
   shared : Shared machine t
   proves : ∀ h, Guarded machine (HostArm.wakeChoice r.port) (ranBodies SWIFT r) h
   nodes : r.d.nodes = r.net.nodes.deref
+  ports : workerPorts r.net = ok r.TRIM
   ops : r.d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch r.HPCC r.SPRAY SWIFT r.TRIM
   /-- The packet of a timer that carries no packet for later is there from the start, and it goes nowhere. -/
   tokens : ∀ p, (r.image.packetIdentity p).kind = .rocePacingTimer → Spare r.image r.facts r.x₀ p ∧ r.course p = [] ∧
@@ -159,6 +160,7 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
     (start : Starts im mode x) {t : Tables d (first HPCC SPRAY TRIM c d sides im x log).setting.image}
     (o : Driven (first HPCC SPRAY TRIM c d sides im x log).setting t)
     (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM)
+    (ports : workerPorts im = ok TRIM)
     {T : Type} {n : Wiring.Notebook T} {notes : T}
     (ledger : Wiring.Used t.channels (n.limit notes) (n.needed notes)) (walks : Wiring.Walks n notes im)
     (options : Optioned TRIM im) (short : 0 < headerSize im → Wiring.Shortened n notes im (headerSize im))
@@ -188,7 +190,7 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
     have arms := p.arms start o ops ledger walks options short linking channels staging machine
     have handlers : ∀ h, Guarded machine (HostArm.wakeChoice r.port) (ranBodies false r) h :=
       fun h => .of_proves (arms.proves (prepared r.image (unused im)) h)
-    exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync, .inl (routed_start passed start inner.choices)⟩, machine, arms.toShared, handlers, o.nodes, ops,
+    exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync, .inl (routed_start passed start inner.choices)⟩, machine, arms.toShared, handlers, o.nodes, ports, ops,
       fun p kind => by
         obtain ⟨u, is, token⟩ := arms.tokens.all p kind
         have away := arms.mapped.away p kind
@@ -208,7 +210,7 @@ theorem shipped_run (p : Admissible HPCC SPRAY SWIFT im)
       (Passed.ported (l := first false SPRAY TRIM c d sides im x log) passed start inner first_whole options.choosing linking channels) (unused im) startup calls memory
     have arms := p.arms start o ops ledger walks options short linking channels staging machine
     have handlers := arms.proves (prepared r.image (unused im))
-    exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync, .inl (routed_start passed start inner.choices)⟩, machine, arms.toShared, handlers, o.nodes, ops,
+    exact ⟨_, init, ⟨⟨_, _, _, _, whole.calls, whole.start⟩, whole.memory, whole.sync, .inl (routed_start passed start inner.choices)⟩, machine, arms.toShared, handlers, o.nodes, ports, ops,
       fun p kind => by
         obtain ⟨u, is, token⟩ := arms.tokens p kind
         have away := arms.mapped.away p kind

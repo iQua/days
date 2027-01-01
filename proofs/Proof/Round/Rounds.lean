@@ -142,7 +142,7 @@ theorem Shipped.multicore (E : Shipped r t SWIFT) (clear : Clear r.HPCC a) (full
       have := over.mp rfl t there
       omega
     exact ⟨before, P, W⟩
-  | @round x y z w minima first horizon fs reports told turns merged rest ih =>
+  | @round x y z w minima ports first horizon fs reports told chosen turns merged rest ih =>
     obtain ⟨⟨_, _, _, _, _, start⟩, _, sync, _⟩ := id P
     have image := (still_of sync).image
     have settled := E.settled sync start.machine
@@ -164,7 +164,10 @@ theorem Shipped.multicore (E : Shipped r t SWIFT) (clear : Clear r.HPCC a) (full
     have image' := (still_of sync').image
     have apart := E.apart sync
     obtain ⟨V, B, F⟩ := clear.behind
-    obtain ⟨⟨k', ⟨V', R', B', _⟩, W'⟩, form'⟩ := W.round (E.agree pinned pairs) apart (List.Nodup.of_map _ (nodup_nodes E sync)) ⟨V, _, B, F _ _⟩ (by simp) (E.unsprayed sync) form (fun n mem q pins switch => E.unplanned sync (Bool.eq_false_iff.mpr fun on => by rw [pinned.hosts on n (image ▸ mem) q pins] at switch; cases switch)) serial course (image ▸ turns)
+    obtain ⟨⟨k', ⟨V', R', B', _⟩, W'⟩, form'⟩ := W.round (E.agree pinned pairs) apart (List.Nodup.of_map _ (nodup_nodes E sync)) ⟨V, _, B, F _ _⟩ (by simp) (E.unsprayed sync) form (fun n mem q pins switch => E.unplanned sync (Bool.eq_false_iff.mpr fun on => by rw [pinned.hosts on n (image ▸ mem) q pins] at switch; cases switch)) serial course (by
+      intro n mem
+      have equal := workerPorts_eq ((W.part n mem).net.trans image) (chosen n (image ▸ mem)) E.ports
+      exact equal ▸ turns n (image ▸ mem))
     rw [List.nil_append, image] at W' B'
     have A := B'.alike
     have steers : ∀ f ∈ r.net.nodes.val.flatMap fs, Decided a'.image a'.spray f.event.payload.val f.packet := fun f mem => by

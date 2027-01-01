@@ -165,11 +165,11 @@ theorem Twin.unstamped {node e} (T : Twin n A o g l) (here : packets g p.val = s
 
 /-! ## The handler -/
 
-variable {S : Bool} {parent : event.Event} {c c' : alloc.vec.Vec event.Event} {g' l' : State}
+variable {S C : Bool} {parent : event.Event} {c c' : alloc.vec.Vec event.Event} {g' l' : State}
 
 /-- What the dispatcher of a run with Swift does when the transmitter of a host is due. -/
-def Started (S : Bool) (x : State) (n : Node) (parent : event.Event) (y : State) (c : alloc.vec.Vec event.Event) : Prop :=
-  ∃ x₁, HostArm.step false S x n parent (alloc.vec.Vec.new _) = ok (.Ok (), x₁, c) ∧ scalar.host.TransitionState.stamp_swift_service x₁ n parent.key.time_ns = ok (.Ok (), y)
+def Started (S C : Bool) (x : State) (n : Node) (parent : event.Event) (y : State) (c : alloc.vec.Vec event.Event) : Prop :=
+  ∃ x₁, HostArm.step false S C x n parent (alloc.vec.Vec.new _) = ok (.Ok (), x₁, c) ∧ scalar.host.TransitionState.stamp_swift_service x₁ n parent.key.time_ns = ok (.Ok (), y)
 
 theorem dated_stamped {d : Packet} : departureStamp (stamped now d).kind = departureStamp d.kind := by
   obtain ⟨_, _, _, _, kind⟩ := d; cases kind <;> first | rfl | (simp only [stamped, HostArm.departedAt]; first | rfl | (split <;> rfl))
@@ -227,9 +227,16 @@ theorem Twin.service {r} (T : Twin n A o g l) (S : Serves l.hosts r) (R : Rowed 
     cases here; exact is
 
 /-- **The stamp of a packet that leaves goes the same way before the handover.** It does not change which packet brings blocks. -/
-theorem Handing.stamp {before : alloc.vec.Vec event.Event} {z y y' : State} {node p now} (whole : z.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf z.packets)
-    (H : Handing n parent before c z y) (run : scalar.host.TransitionState.stamp_swift_tx_ready y node p now = ok (.Ok (), y')) :
-    ∃ z', scalar.host.TransitionState.stamp_swift_tx_ready z node p now = ok (.Ok (), z') ∧ Handing n parent before c z' y' := by
+theorem HostHanding.stamp {before : alloc.vec.Vec event.Event} {z y y' : State} {node p now} (whole : z.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf z.packets)
+    (H : HostHanding C n parent before c z y) (run : scalar.host.TransitionState.stamp_swift_tx_ready y node p now = ok (.Ok (), y')) :
+    ∃ z', scalar.host.TransitionState.stamp_swift_tx_ready z node p now = ok (.Ok (), z') ∧ HostHanding C n parent before c z' y' := by
+  cases C with
+  | false =>
+    have same : y = z := H
+    subst y
+    exact ⟨_, run, rfl⟩
+  | true =>
+  simp only [HostHanding, ite_true] at H ⊢
   have R := (H.handed whole).rowed
   have table : y.packets = z.packets := by rw [R.rest]
   have left := stamp_left (table ▸ store) run
@@ -285,8 +292,8 @@ theorem Handing.stamp {before : alloc.vec.Vec event.Event} {z y y' : State} {nod
 theorem start_agree (P : Part n g l) (host : n.kind = .Host) (once : (waiting l).Nodup) (roots : Roots g.image n l.hosts) (ready : Ready n nothing (g, l))
     (dry : ∀ p, SwitchArm.saved g.packets p = 0#u32) (steered : S = true → DispatchProof.Completion.Steered g) {x₁ y₁ : State}
     (flags : x₁.local_node = none → StoreInv payloadOf x₁.packets → SameFlag n g l x₁)
-    (one : HostArm.step false S g n parent (alloc.vec.Vec.new _) = ok (.Ok (), x₁, c)) (two : HostArm.step false S l n parent (alloc.vec.Vec.new _) = ok (.Ok (), y₁, c')) :
-    c = c' ∧ ∃ z, Handing n parent (alloc.vec.Vec.new _) c z x₁ ∧ Twin n (.sends y₁) (g, l) z y₁ ∧ ∃ r, Serves y₁.hosts r ∧ ∀ p, r = some p → (p.val ∈ waiting l ∨ packets g p.val = none ∧ packets l p.val = none) ∧
+    (one : HostArm.step false S C g n parent (alloc.vec.Vec.new _) = ok (.Ok (), x₁, c)) (two : HostArm.step false S C l n parent (alloc.vec.Vec.new _) = ok (.Ok (), y₁, c')) :
+    c = c' ∧ ∃ z, HostHanding C n parent (alloc.vec.Vec.new _) c z x₁ ∧ Twin n (.sends y₁) (g, l) z y₁ ∧ ∃ r, Serves y₁.hosts r ∧ ∀ p, r = some p → (p.val ∈ waiting l ∨ packets g p.val = none ∧ packets l p.val = none) ∧
       ∃ x y, packets z p.val = some x ∧ packets y₁ p.val = some y ∧ x.descriptor = y.descriptor := by
   unfold HostArm.step at one two
   obtain ⟨⟨r, _, _, _⟩, one, eq⟩ := bound one; cases same eq
@@ -298,8 +305,8 @@ theorem start_agree (P : Part n g l) (host : n.kind = .Host) (once : (waiting l)
 theorem swift_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiting l).Nodup) (roots : Roots g.image n l.hosts) (ready : Ready n nothing (g, l))
     (dry : ∀ p, SwitchArm.saved g.packets p = 0#u32) (steered : S = true → DispatchProof.Completion.Steered g)
     (flags : SameFlag n g l g')
-    (serial : Started S g n parent g' c) (local' : Started S l n parent l' c') :
-    c = c' ∧ ∃ z, Handing n parent (alloc.vec.Vec.new _) c z g' ∧ Twin n (.sends l') (g, l) z l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧
+    (serial : Started S C g n parent g' c) (local' : Started S C l n parent l' c') :
+    c = c' ∧ ∃ z, HostHanding C n parent (alloc.vec.Vec.new _) c z g' ∧ Twin n (.sends l') (g, l) z l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧
       ∃ x y, packets z q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor := by
   obtain ⟨x₁, one, more⟩ := serial
   obtain ⟨y₁, two, more'⟩ := local'
@@ -327,8 +334,8 @@ theorem plain_start_same (P : Part n g l) (host : n.kind = .Host) (once : (waiti
     (dry : ∀ p, SwitchArm.saved g.packets p = 0#u32) (steered : S = true → DispatchProof.Completion.Steered g)
     (plain : ∀ s p, (HostArm.states g'.hosts)[(home n).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → departureStamp x.descriptor.kind = false)
     (flags : SameFlag n g l g')
-    (serial : Started S g n parent g' c) (local' : HostArm.step false S l n parent (alloc.vec.Vec.new _) = ok (.Ok (), l', c')) :
-    c = c' ∧ ∃ z, Handing n parent (alloc.vec.Vec.new _) c z g' ∧ Twin n (.sends l') (g, l) z l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧
+    (serial : Started S C g n parent g' c) (local' : HostArm.step false S C l n parent (alloc.vec.Vec.new _) = ok (.Ok (), l', c')) :
+    c = c' ∧ ∃ z, HostHanding C n parent (alloc.vec.Vec.new _) c z g' ∧ Twin n (.sends l') (g, l) z l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧
       ∃ x y, packets z q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor := by
   obtain ⟨x₁, one, more⟩ := serial
   obtain ⟨rfl, z, over, T, r, serves, leaves⟩ := start_agree P host once roots ready dry steered

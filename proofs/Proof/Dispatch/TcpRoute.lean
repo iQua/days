@@ -161,7 +161,7 @@ theorem tcp_data_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescr
     {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {header : image.TcpDataHeader}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (kind : e.descriptor.kind = .TcpData header)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     ∃ flow, scalar.image_flow x.image e.descriptor.flow = ok (.Ok flow) ∧
       ((scalar.sack.TransitionState.sack_endpoint x node e.descriptor.flow false = ok (.Ok true) ∧
         scalar.host.TransitionState.try_sack_arrival SPRAY x node a e.descriptor blank = ok (.Ok true, y, out)) ∨
@@ -177,7 +177,7 @@ theorem tcp_ack_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescri
     {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {header : image.TcpAckHeader}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (kind : e.descriptor.kind = .TcpAck header)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     ∃ flow, scalar.image_flow x.image e.descriptor.flow = ok (.Ok flow) ∧
       ((scalar.sack.TransitionState.sack_endpoint x node e.descriptor.flow true = ok (.Ok true) ∧
         scalar.host.TransitionState.try_sack_arrival SPRAY x node a e.descriptor blank = ok (.Ok true, y, out)) ∨
@@ -194,7 +194,7 @@ theorem tcp_sack_ack_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeD
     {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {header : image.TcpSackAckHeader}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (kind : e.descriptor.kind = .TcpSackAck header)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     ∃ flow, scalar.image_flow x.image e.descriptor.flow = ok (.Ok flow) ∧
       ((scalar.sack.TransitionState.sack_endpoint x node e.descriptor.flow true = ok (.Ok true) ∧
         scalar.host.TransitionState.try_sack_arrival SPRAY x node a e.descriptor blank = ok (.Ok true, y, out)) ∨

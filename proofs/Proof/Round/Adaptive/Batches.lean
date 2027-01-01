@@ -39,7 +39,7 @@ worker_call began := okay (cpu.rounds.open_worker heap timers ops 0#usize 1#usiz
 worker_call least := cpu.rounds.least_pending heap timers ops began using [began]
 noncomputable abbrev ready : cpu.rounds.Worker L L := { least.2 with counters := { least.2.counters with probes := 0#u64 } }
 
-worker_call took₀ := cpu.rounds.take false true heap timers ops wires ready go₀ solo
+worker_call took₀ := cpu.rounds.take false true false heap timers ops wires ready go₀ solo
     ⟨[.Batch toLeaf, go₁, .Batch toSpines, finish], [go₀], [], []⟩
   using [least, go₀]
 

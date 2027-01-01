@@ -113,7 +113,8 @@ The main theorem joins these parts:
 6. **The coordinator gets the right two numbers** (`least`, `ends`): the least delay of all channels between LPs, and the stop time plus one. The code computes each of
    them in one statement, which is read here and not extracted. The Rust tests fail for each of four planted changes there: the largest delay, a channel left out, and a
    stop time that is one too early or one too late.
-7. **The workers do what a round says** (`Rounds`). In each round, `next_horizon` gets the least pending times of the workers. Each worker handles all events of its LPs
+7. **The workers do what a round says** (`Rounds`). In each round, `next_horizon` gets the least pending times of the workers.
+   The LPs share the port flag of their image. Each worker handles all events of its LPs
    before the horizon, in the order of their keys, and returns without an error (`Turns`). Then each message is merged once, by the worker of its LP
    (`Merged`). `ThreadCode.threads`
    proves `Rounds` for a run of the threads, see [The loop of a worker, and the threads](#the-loop-of-a-worker-and-the-threads).
@@ -243,16 +244,18 @@ These premises are left. They are read from `place_static_ownership` ([cpu.rs](.
 | timeout | the worker has the packet of the queue pair's timers | premise 5 and `Whole.pins` |
 
 `k`, the serial state in these premises, is the state of all workers together. During a round it has no SACK blocks of a reply that is in a message (`During`). The serial call gives the same from `k` as from the serial
-state, because it reads none of these blocks (`Settled.undue`, `Shipped.agree_off`). After a start, `Passed` says which event takes the blocks of a reply along. If it says that none does, then no packet that leaves has blocks, or
-the switch has no table for them (`Lacks`).
+state, because it reads none of these blocks (`Settled.undue`, `Shipped.agree_off`). After a start, `Passed` says which event takes the blocks of a reply along.
+With the port flag off, no host hands over a row and no switch has a table for one (`Lacks`). With the flag on, the packet kind determines whether to take a row.
 
 The serial engine sets the selective flag when any host has a table. Each worker tests only its host. The flags agree on an NSCC ACK
 leaving a host. `AckEnds` in [Shipping.lean](Shipping.lean) uses the receiver of that flow, either from the packet check on a saved
 image or from the receiver row that produced the ACK. The validator checks the row's location with `senders::hears` (`ack_ends`).
 The first LP on the return route is that host. HPCC excludes selective tables at every host.
 
-A worker always runs the variant for ports that trim, mark at departure or carry SACK, and the serial engine runs it only if the image has such a port (`TRIM`). Without such a port both variants give the same (`Calls.lower`). That the
-image has none then is `Shipped.untuned`, and `Shipped.unsacked` for SACK, from the validator.
+The pool reads `scalar::port_options` from the shared image. Trimming, marking at departure, SACK and Falcon reply tables set that flag.
+If it is off, spraying with Swift also selects the enabled variant. [Whole.lean](Whole.lean) gives the pool's test (`workerPorts`).
+For every accepted image, [Accepted.lean](Accepted.lean) proves that the result is the serial flag `TRIM` (`worker_ports`, `Shipped.ports`).
+Each LP keeps the image across turns and merges, so its calls use that same flag (`workerPorts_eq`).
 
 A worker calls the Swift dispatcher only when its LP has a Swift table. The serial engine uses it throughout a run with Swift or Falcon. These are the additional premises of
 [Local/SwiftCall.lean](../Local/SwiftCall.lean), for the four handlers of a host that Swift changes:
@@ -294,6 +297,11 @@ call that returns `Ok`. That a call returns is not shown. In a run with HPCC, `r
 a telemetry record into the batch for the next LP, and it sends a batch only if it has an envelope. `Straight.of` ([Straight.lean](Straight.lean)) proves the first from the validator, and `Whole` contains the
 second. So `Shipped.threads` and `accepted_threads` do not have this premise.
 
+With port options off, `merge_batch` skips reply rows. For a worker with LPs, `MergeBatch` requires the batch's list of rows to be empty in this case.
+Every message from a plain turn has `option = none` (`Turns.no_options`). The batch contains precisely the rows of its messages
+(`Carries`), so `sent_one` and delivery give the empty list. For a worker with no LP, a successful merge has no envelopes, hence no rows either.
+This rules out a lost row without constraining a raw call on an arbitrary batch.
+
 ### Premises about the code around the loop
 
 - **`Pushes`**: a push on the binary heap of the standard library that returns has added its element. The contract of the heap that all proofs
@@ -317,8 +325,9 @@ read and assumed, for the default run (no partition, no viewer):
   message arrives at most once (`Arrived`). Nothing is assumed about time or about the order between senders.
 - **The calls of a worker on its channels** (`WorkerChannels`, `Hears`), and those of the coordinator (`CoordinatorChannels`, `Leads`).
 - **The thread of a worker** (`worker_thread`, `Worker.Thread`). It opens its processes with `build_owned_lps` and replaces the event list and the pinned packets of each process by a clone, which is the same value.
-  Then it calls `open_worker` and `least_pending`, sets one counter to zero, sends `Ready`, calls
-  `work`, and sends `Finished` with its processes.
+  Then it calls `open_worker` and `least_pending`, sets one counter to zero and sends `Ready`. It selects `work` once with the port flag supplied
+  by the pool and sends `Finished` with its processes when the call returns. `Worker.Thread` checks the flag against the image of every LP.
+  A worker with no LP can dispatch no event, so the proof allows either flag for that worker.
 - **The start of the coordinator** (`pool::coordinator`, `Coordinator.Thread`).
 - **The start of a run** (`Placed`, and the premises about `nodes` and `stop` in `Threads`). `run_end` refuses an end after the largest 64-bit time.
   `accepted_threads` ([Engine.lean](Engine.lean)) proves `Placed` from the loader and the two functions of the placement (`begun`, `dealt_placed`). What is read here is their caller,

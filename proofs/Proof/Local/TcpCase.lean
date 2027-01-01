@@ -45,7 +45,7 @@ def b₁ : scalar.TransitionState := { state .Full (some n₁) (.Local ⟨source
 
 def acks : event.Event := ⟨⟨5#u64, 0#u16, 3#u64, 4#u64⟩, 1#u64, .RemoteArrival, 7#u64⟩
 
-scoped notation "feedback" => scalar.host.TransitionState.host_remote_arrival false false
+scoped notation "feedback" => scalar.host.TransitionState.host_remote_arrival false false false
 
 theorem ack_local : ∃ l' c, feedback b₁ n₁ acks (vec []) = ok (.Ok (), l', c) := by
   exact ⟨_, _, by runs [tcp.TcpPhase.read_discriminant]⟩

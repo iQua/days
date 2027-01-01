@@ -59,7 +59,7 @@ private theorem data_whole {k : image.PacketKind} (data : kindOf k = .data) : Sa
 
 /-- **The call on the shipped state.** The premises after `run` say that the queue names no packet twice, and that no packet
     of the queue has an id from the host's counter on. -/
-theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank mid out : Children}
+theorem departs {HPCC SPRAY PORTS : Bool} {x x1 x2 y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank mid out : Children}
     {outbound : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)} {s : image.HostState} {place class' : Usize}
     {card' : image.HostPfcState} (real : Real (hostStorage sentBits) x)
     (ordinary : HPCC = true → Routing.adaptive x.image = false) (own : node.id = a.target) (idle : s.in_service = none)
@@ -69,7 +69,7 @@ theorem departs {HPCC SPRAY : Bool} {x x1 x2 y : Rust} {node : image.NodeDescrip
       some (.sender place.val))
     (port' : s.pfc = some card') (place' : ∃ k : CardSpec.Class, class'.val = k.val ∧ place.val ∈ (card card').waiting k)
     (frame : scalar.host.pair.TransitionState.host_frame SPRAY x1 node a place class' blank = ok (.Ok (), x2, mid))
-    (run : serve HPCC SPRAY x2 node a (UScalar.cast .Usize node.state_slot) 0#usize mid none = ok (.Ok (), y, out, outbound))
+    (run : serve HPCC SPRAY PORTS x2 node a (UScalar.cast .Usize node.state_slot) 0#usize mid none = ok (.Ok (), y, out, outbound))
     (once : (s.queue.contents.map (·.val)).Nodup) (small : a.target.val < x.image.nodes.val.length)
     (fresh : ∀ p, p % x.image.nodes.val.length = a.target.val → s.next_payload_seq.val ≤ p / x.image.nodes.val.length →
       p ∉ s.queue.contents.map (·.val))

@@ -791,7 +791,7 @@ impl TransitionState<'_> {
 
     /// The card is free. It serves whom [`card::sends`] names: a packet of the queue, or a sender,
     /// which builds its frame now.
-    pub(super) fn host_tx_ready<const HPCC: bool, const SPRAY: bool>(
+    pub(super) fn host_tx_ready<const HPCC: bool, const SPRAY: bool, const PORTS: bool>(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
@@ -829,7 +829,7 @@ impl TransitionState<'_> {
 
         // Service has the same completion-before-delivery order at both roles.
         let target = self.packet_remote_target_for_mode::<SPRAY>(packet, link.id);
-        if sack::carries_option(packet.kind) {
+        if PORTS && sack::carries_option(packet.kind) {
             self.forward_sack(node, &target, &packet)?;
         }
         self.send_host_int::<HPCC>(node, &target, packet, hpcc_outbound)?;
@@ -1127,7 +1127,7 @@ impl TransitionState<'_> {
         self.ask_card(node, parent, children)
     }
 
-    pub(super) fn host_remote_arrival<const HPCC: bool, const SPRAY: bool>(
+    pub(super) fn host_remote_arrival<const HPCC: bool, const SPRAY: bool, const PORTS: bool>(
         &mut self,
         node: NodeDescriptor,
         parent: Event,
@@ -1146,7 +1146,8 @@ impl TransitionState<'_> {
             return Ok(());
         }
         let flow = self.flow(packet.flow)?;
-        if self.sack_host(node)?
+        if PORTS
+            && self.sack_host(node)?
             && self.try_sack_arrival::<SPRAY>(node, parent, packet, children)?
         {
             return Ok(());

@@ -34,9 +34,9 @@ theorem packets₃ : starts₃.packets = .Small ⟨lit [⟨⟨12#u64, 0#u64, 100
 theorem hosts₃ : RoundCase.switch₃.hosts = .Empty := rfl
 
 value take₄ := take start₁ (.Command (.Run 13500#u64 0#u64)) ThreadCase.owners (after ⟨comes₁, [], [], []⟩ (.Command (.Run 13500#u64 0#u64))) by outside [least₁]
-value round₂ := cpu.rounds.run_round false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires take₄.2.1 13500#u64 ThreadCase.owners take₄.2.2 by
+value round₂ := cpu.rounds.run_round false false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires take₄.2.1 13500#u64 ThreadCase.owners take₄.2.2 by
   round ran₃' hosts₃ [take₄, ran₃, leaves₃, lands₃]
-value early₂ := cpu.rounds.merge_early false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires round₂.2.1 13500#u64 ThreadCase.owners round₂.2.2 by outside [round₂]
+value early₂ := cpu.rounds.merge_early false false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires round₂.2.1 13500#u64 ThreadCase.owners round₂.2.2 by outside [round₂]
 value take₅ := take early₂.2.1 (.Batch batch₀) ThreadCase.owners (after early₂.2.2 (.Batch batch₀)) by
   outside [early₂, packets₃, Lists.same, FelProof.Live.place, RoundCase.first, EventKey.lexLE, EventProof.key]
 
@@ -57,13 +57,13 @@ theorem ran₄' : cpu.rounds.run_process process ⟨2#usize, n₃, later₃, ⟨
     ⟨⟨lit [⟨0#u64, ⟨lit []⟩, none⟩, RoundCase.empty]⟩, ⟨lit []⟩, none, 1#u64⟩ = ok (ran₄.1, { ran₄.2.1 with transitions := ends₃ }, RoundCase.idle, ran₄.2.2.2) := ran₄_eq
 
 value take₆ := take take₅.2.1 (.Command (.Run 13600#u64 1#u64)) ThreadCase.owners (after take₅.2.2 (.Command (.Run 13600#u64 1#u64))) by outside [take₅]
-value round₃ := cpu.rounds.run_round false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires take₆.2.1 13600#u64 ThreadCase.owners take₆.2.2 by
+value round₃ := cpu.rounds.run_round false false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires take₆.2.1 13600#u64 ThreadCase.owners take₆.2.2 by
   round ran₄' hosts₃' [take₆, ran₄, lands₃]
-value early₃ := cpu.rounds.merge_early false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires round₃.2.1 13600#u64 ThreadCase.owners round₃.2.2 by outside [round₃]
+value early₃ := cpu.rounds.merge_early false false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires round₃.2.1 13600#u64 ThreadCase.owners round₃.2.2 by outside [round₃]
 value take₇ := take early₃.2.1 (.Command (.Finish 0#u64)) ThreadCase.owners (after early₃.2.2 (.Command (.Finish 0#u64))) by outside [early₃]
 
 /-- **Worker 1 runs**: it makes a round, takes the batch of worker 0, and makes another round. -/
-theorem runs₁ : cpu.rounds.work false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires start₁ ThreadCase.owners ⟨comes₁, [], [], []⟩ = ok (.Ok (), take₇.2.1, take₇.2.2) :=
+theorem runs₁ : cpu.rounds.work false false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires start₁ ThreadCase.owners ⟨comes₁, [], [], []⟩ = ok (.Ok (), take₇.2.1, take₇.2.2) :=
   takes rfl rfl take₄_eq (turns (by outside [take₄]) round₂_eq early₂_eq (takes rfl rfl take₅_eq (takes rfl rfl take₆_eq (turns (by outside [take₆]) round₃_eq early₃_eq
     (takes rfl rfl take₇_eq (stops (by outside [take₇])))))))
 

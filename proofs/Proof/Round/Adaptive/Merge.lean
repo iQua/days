@@ -26,13 +26,13 @@ theorem back₂ {A : Type} (a b c d e f x : A) :
   rw [lit_val _ rfl]
   rfl
 
-value took₁ := cpu.rounds.take false true heap timers ops wires early₀.2.1 (.Batch toLeaf) solo
+value took₁ := cpu.rounds.take false true false heap timers ops wires early₀.2.1 (.Batch toLeaf) solo
     (ThreadCase.after early₀.2.2 (.Batch toLeaf)) by
   outside [early₀, ThreadCase.after, toLeaf, six.event, eight.event, data₀, data₁, go₀, go₁, finish, comes,
     mut_at, back₂, solo, heap, timers, ops, Accept.containers, wires, ThreadCase.wires, copies₁, copies₂, copies₃,
     List.replicate, Lists.storage]
 
-value took₂ := cpu.rounds.take false true heap timers ops wires took₁.2.1 go₁ solo (ThreadCase.after took₁.2.2 go₁) by
+value took₂ := cpu.rounds.take false true false heap timers ops wires took₁.2.1 go₁ solo (ThreadCase.after took₁.2.2 go₁) by
   outside [took₁, ThreadCase.after, go₁, mut_at, back₂, solo, heap, timers, ops, Accept.containers, wires,
     ThreadCase.wires, copies₁, copies₂, copies₃, List.replicate, Lists.storage]
 

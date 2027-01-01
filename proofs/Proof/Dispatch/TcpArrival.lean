@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.TcpReply
 import Proof.Dispatch.AnswerFits
 import Proof.Dispatch.TcpRoute
@@ -69,7 +70,7 @@ theorem tcp_data_called {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescr
     {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {header : image.TcpDataHeader} (whole : x.local_node = none)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (kind : e.descriptor.kind = .TcpData header)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     ∃ flow SACK, scalar.image_flow x.image e.descriptor.flow = ok (.Ok flow) ∧
       (∀ s, (states x.hosts)[node.state_slot.val]? = some s → sacked s.tcp_receivers e.descriptor.flow false = SACK) ∧
       scalar.host.TransitionState.tcp_data_with SPRAY flow.dctcp SACK x node a e.descriptor header blank = ok (.Ok (), y, out) := by
@@ -105,7 +106,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (routes : ArrivalRoutes d HPCC SPRAY reached)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (begin' : Starting SPRAY image net course fix.identity reached) (aimed : Aimed image net) (segments : NonemptySegments net fits)
     (sized : ∀ t, fits t ↔ Edges.Fits net t)
@@ -124,7 +125,7 @@ theorem tcp_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bo
   have there := sync.valid.2.2.2.2.2.2.2.2.2
   have real := sync.valid.2.2.1
   have ran' := ran
-  obtain ⟨blank, empty, ran⟩ := routes ran
+  obtain ⟨blank, empty, ran⟩ := routes sync mem role ran
   obtain ⟨e, header, stored, kind'⟩ := case
   have still := run.still there
   have kindN : NodeKind.host = (descriptor n).kind := (Prod.mk.inj role).1

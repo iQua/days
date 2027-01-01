@@ -16,7 +16,7 @@ variable {HeapT M A Y : Type}
 
 /-- **What a host sends from its queue**, for every kind of link: the card has taken the queue, and the packet that leaves is
     the first one whose class is not paused. `LinkStep` says what becomes of the round and of the credits. No sender changes. An
-    acknowledgment or a NACK of HPCC carries its telemetry to the next LP. A SACK acknowledgment carries its blocks. -/
+    acknowledgment or a NACK of HPCC carries its telemetry to the next LP. With reply rows enabled a SACK acknowledgment carries its blocks. -/
 def HostSends (r : Setting HeapT M A Y) (port : Model.Port (Role HostArm.Kept)) (a : Raw) (seq : U64) (input : RoleState Rows .host)
     (res : TransitionResult Rows .host) : Prop :=
   let k := input.privateState.rest
@@ -27,7 +27,7 @@ def HostSends (r : Setting HeapT M A Y) (port : Model.Port (Role HostArm.Kept)) 
     Departs r.image port a seq input i (k.leave link (some (stamp, packet))) res ∧
     ∃ child ∈ res.children, child.kind = .remoteArrival ∧ res.nextState.committedService = [child.payload] ∧
       (r.HPCC = true → reply packet.kind = true → (r.values.carried child.payload child.target).1 = k.records child.payload) ∧
-      (SackTable.carries packet.kind = true → SackTable.Delivered (r.values.carried child.payload child.target) (k.replyAt packet.kind child.payload))
+      (r.TRIM = true → SackTable.carries packet.kind = true → SackTable.Delivered (r.values.carried child.payload child.target) (k.replyAt packet.kind child.payload))
 
 /-- **The steps of a host that do no protocol work.** -/
 inductive Rests (r : Setting HeapT M A Y) (a : Raw) (mark : Bool) (seq : U64) (input : RoleState Rows .host)

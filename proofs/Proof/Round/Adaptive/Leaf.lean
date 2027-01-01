@@ -16,11 +16,11 @@ set_option maxHeartbeats 8000000
 set_option maxRecDepth 20000
 
 worker_call next6 := cpu.rounds.next_event heap timers ops lp2 none 201#u64 using [lp2]
-worker_call ran6 := cpu.rounds.run_event false true false heap timers ops next6.2 six.event none₃ solo openBatch
+worker_call ran6 := cpu.rounds.run_event false true false false heap timers ops next6.2 six.event none₃ solo openBatch
   using [next6, six.event, openBatch]
 
 worker_call next7 := cpu.rounds.next_event heap timers ops ran6.2.1 none 201#u64 using [ran6]
-worker_call ran7 := cpu.rounds.run_event false true false heap timers ops next7.2 seven.event none₃ solo ran6.2.2.2
+worker_call ran7 := cpu.rounds.run_event false true false false heap timers ops next7.2 seven.event none₃ solo ran6.2.2.2
   using [next7, seven.event, ran6]
 
 end DispatchProof.Accept.Adaptive.Whole

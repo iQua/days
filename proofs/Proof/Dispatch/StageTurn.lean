@@ -699,6 +699,9 @@ theorem StageTicked.renewed (T : StageTicked SPRAY message x y z node a flow s i
         change Boarded c.senders.val (scores (rescored c.port.boards (withoutOptions s.tcp_receivers)))
         rw [← withoutOptions_rescored, scores_withoutOptions]
         exact T.agreed
+      sacks := by
+        simp only [tickPlan, state, Kept.after]
+        exact scores_rescored_isSome c.port.boards (withoutOptions s.tcp_receivers)
       tickers := by
         simp only [tickPlan, state, Kept.after]
         change tickersOf (scores (rescored c.port.boards (withoutOptions s.tcp_receivers))) = tickersOf (scores (withoutOptions s.tcp_receivers))

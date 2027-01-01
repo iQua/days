@@ -90,11 +90,32 @@ theorem placed₁ : Placed lists owners 1#usize (v lps₁) seats (fun _ _ => Fal
     exact ⟨by runs [owners, n₃], rfl, listed_is (by unfold Ordered; decide) (by simp [leaves₃, lands₃, project, wire, kind]), fun q => ⟨nofun, nofun⟩⟩
   · simp [lps₁] at at'
 
+section
+attribute [local congr] lazy
+
+private theorem plain_ports : workerPorts pairs = ok false := by
+  have ports : scalar.port_options pairs = ok false := by
+    compute [pairs, net, LocalCase.ticks, p₀, p₁, LocalCase.host, vec_val, slice_val', core.slice.Slice.first,
+      core.option.Option.Insts.CoreOpsTry_traitTry.branch, core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual,
+      core.option.Option.as_deref]
+  unfold workerPorts
+  rw [ports, bind_ok, spray_is]; rfl
+
+end
+
 theorem thread₀ : Worker.Thread lists owners false false wires (·.out) (·.said) (·.heard) 2#usize 0#usize (v lps₀) heard₀ take₃.2.1 :=
-  ⟨began₀, least₀.2, some 13000#u64, ⟨comes₀, [], [], []⟩, take₃.2.2, opened₀_eq, least₀_eq, rfl, rfl, rfl, runs₀, rfl⟩
+  ⟨false, began₀, least₀.2, some 13000#u64, ⟨comes₀, [], [], []⟩, take₃.2.2, by
+    rw [vlit _ rfl]
+    simp only [lps₀, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+    and_intros <;> exact plain_ports,
+    opened₀_eq, least₀_eq, rfl, rfl, rfl, runs₀, rfl⟩
 
 theorem thread₁ : Worker.Thread lists owners false false wires (·.out) (·.said) (·.heard) 2#usize 1#usize (v lps₁) heard₁ take₇.2.1 :=
-  ⟨began₁, least₁.2, some 13000#u64, ⟨comes₁, [], [], []⟩, take₇.2.2, opened₁_eq, least₁_eq, rfl, rfl, rfl, runs₁, rfl⟩
+  ⟨false, began₁, least₁.2, some 13000#u64, ⟨comes₁, [], [], []⟩, take₇.2.2, by
+    rw [vlit _ rfl]
+    simp only [lps₁, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+    exact plain_ports,
+    opened₁_eq, least₁_eq, rfl, rfl, rfl, runs₁, rfl⟩
 
 theorem thread₂ : Coordinator.Thread desk (·.told) (·.took) 2#usize (some 500#u64) 13600#u128 led done₁.2.1 :=
   ⟨leads, ⟨replies, [], []⟩, done₁.2.2, vlit _ rfl, vlit _ rfl, vlit _ rfl, rfl, vlit _ rfl, rfl, rfl, runs₂, rfl⟩
@@ -115,7 +136,9 @@ theorem threads_case : ∃ z : Node → Seat, Rounds lists.marks false false [n�
     pushes hears leading (by scalar_tac) (both placed₀ placed₁) (by
       refine List.Perm.of_eq ?_
       change _ = (v lps₀).val.map (·.node) ++ ((v lps₁).val.map (·.node) ++ [])
-      rw [vlit _ rfl, vlit _ rfl]; rfl) (fun no => nomatch no) (both thread₀ thread₁) thread₂ delivered
+      rw [vlit _ rfl, vlit _ rfl]; rfl) (fun no => nomatch no)
+    (PORTS := false) (by intro n _; unfold seats; split <;> first | exact plain_ports | split <;> exact plain_ports)
+    (both thread₀ thread₁) thread₂ delivered
   refine ⟨z, rounds, holds ⟨0, by decide⟩, holds ⟨1, by decide⟩, ?_, rfl, rfl, rfl⟩
   have : (List.finRange (2#usize : Usize).val).flatMap (fun w => (each take₃.2.1 take₇.2.1 w).lps.val) = take₃.2.1.lps.val ++ (take₇.2.1.lps.val ++ []) := rfl
   rw [this, List.append_nil] at all

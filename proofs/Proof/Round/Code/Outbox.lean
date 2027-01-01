@@ -134,7 +134,7 @@ theorem host_sent {y z z' : State} {t : core.result.Result event.NodeId scalar.E
     have ⟨e, mem, kind, at', _⟩ := emit_carries emit q d a' m.target (by rw [there])
     exact ⟨e, mem, kind, at'⟩
 
-theorem host_posts (T : Straight x.image) : Holds (scalar.host.TransitionState.host_tx_ready H false x n a children (some out)) fun v => v.1 = .Ok () → Posts out v.2.2.2 (Escorted n v.2.2.1) := by
+theorem host_posts {C : Bool} (T : Straight x.image) : Holds (scalar.host.TransitionState.host_tx_ready H false C x n a children (some out)) fun v => v.1 = .Ok () → Posts out v.2.2.2 (Escorted n v.2.2.1) := by
   unfold scalar.host.TransitionState.host_tx_ready
   unwind <;> first
     | (intro no; cases no; done)

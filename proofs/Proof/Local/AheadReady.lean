@@ -137,10 +137,11 @@ theorem start_follow {at' : event.NodeId} {p : event.PayloadId} (A : Ahead W g k
   unfold scalar.TransitionState.start_transmission
   walk <;> exact started_id store ‹_›
 
-theorem serve_follow_host {parent : event.Event} {position : Usize} {children : alloc.vec.Vec event.Event} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net)
+set_option maxHeartbeats 400000 in
+theorem serve_follow_host {C : Bool} {parent : event.Event} {position : Usize} {children : alloc.vec.Vec event.Event} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net)
     (store : StoreInv payloadOf g.packets) (I : Lies W n g.hosts) :
     Follow (Steps fun _ _ x y => x.2.1 = y.2.1 ∧ Mailed W net (x.1, x.2.2) (y.1, y.2.2) ∧ Announced y.2.2 y.2.1)
-      (HostArm.serve true false g n parent (home n) position children none) (HostArm.serve true false k n parent (home n) position children (some fresh)) := by
+      (HostArm.serve true false C g n parent (home n) position children none) (HostArm.serve true false C k n parent (home n) position children (some fresh)) := by
   unfold HostArm.serve
   have := @service_follow W
   have := @start_follow W
@@ -155,10 +156,10 @@ theorem serve_follow_host {parent : event.Event} {position : Usize} {children : 
 /-- **The start of a transmission at a host, on two serial states**: the state `g`, and `k`, which is `g` without the records that are on their way.
     The call on `g` installs the record of the packet at the next LP. The call on `k` puts it into the outbox. Everything else is the same, and `k'` is again
     `g'` without the records on their way, to which that record belongs now. -/
-@[agree] theorem host_ready_follow {parent : event.Event} {children : alloc.vec.Vec event.Event} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net)
+@[agree] theorem host_ready_follow {C : Bool} {parent : event.Event} {children : alloc.vec.Vec event.Event} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net)
     (store : StoreInv payloadOf g.packets) (own : Waited W n g) :
     Follow (Steps fun _ _ x y => x.2.1 = y.2.1 ∧ Mailed W net (x.1, x.2.2) (y.1, y.2.2) ∧ Announced y.2.2 y.2.1)
-      (scalar.host.TransitionState.host_tx_ready true false g n parent children none) (scalar.host.TransitionState.host_tx_ready true false k n parent children (some fresh)) := by
+      (scalar.host.TransitionState.host_tx_ready true false C g n parent children none) (scalar.host.TransitionState.host_tx_ready true false C k n parent children (some fresh)) := by
   rw [starts_as, starts_as]
   unfold startOf
   have I := own.idle

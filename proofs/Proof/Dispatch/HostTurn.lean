@@ -56,14 +56,14 @@ theorem token_fixed {g : RustTime.image.FlowGeneratorState} {token : event.Paylo
        simp only [tokenIn, fixedOf, kind])
 
 /-- **The arm `host_tx_ready` when the card takes a sender.** -/
-theorem sender_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
+theorem sender_handles {HPCC SPRAY PORTS : Bool} {A Y : Type} {d : Driver A Rust Y}
     {net : RustTime.image.SimulationImage} {good : SwitchArm.Kept → Prop} {course : Course}
     {reached : Reached Kept} {fits : SwitchArm.Facts → Prop} {body : Body (family (Role Kept))}
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (oracle : DescriptorOracleWellFormed image)
     (distinct : ∀ p, (course p).Nodup)
     (writes : HeaderWrites write) (ordinary : HPCC = true → Routing.adaptive net = false)
-    (routes : ReadyRoutes d (step HPCC SPRAY) write)
+    (routes : ReadyRoutes d (step HPCC SPRAY PORTS) write)
     (wired : Wired image net (pathsOf fix.chosen) course (Identified net fits fix.identity))
     (listed : Listed image fix.identity)
     (nodes : net.nodes.val.length = image.nodes.length) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
@@ -452,7 +452,7 @@ theorem Wakes.lawful {via : Paths} {port : Port (Role Kept)} (writes : HeaderWri
 
 /-- **The arm `host_tx_ready`** of every host, with and without PFC, credits, HPCC and spraying. `write` is what the
     dispatcher writes into the header of the packet that leaves. -/
-theorem wake_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {other : Port (Role Kept)}
+theorem wake_handles {HPCC SPRAY PORTS : Bool} {A Y : Type} {d : Driver A Rust Y} {other : Port (Role Kept)}
     {net : RustTime.image.SimulationImage} {good : SwitchArm.Kept → Prop} {course : Course}
     {reached : Reached Kept} {fits : SwitchArm.Facts → Prop}
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)}
@@ -460,7 +460,7 @@ theorem wake_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {oth
     (distinct : ∀ p, (course p).Nodup)
     (writes : HeaderWrites write) (ordinary : HPCC = true → Routing.adaptive net = false)
     (first : Lone image course fix.sent reached)
-    (routes : ReadyRoutes d (step HPCC SPRAY) write)
+    (routes : ReadyRoutes d (step HPCC SPRAY PORTS) write)
     (wired : Wired image net (pathsOf fix.chosen) course (Identified net fits fix.identity))
     (listed : Listed image fix.identity)
     (nodes : net.nodes.val.length = image.nodes.length) (small : ∀ m ∈ image.nodes, m.id < image.nodes.length)
@@ -470,13 +470,13 @@ theorem wake_handles {HPCC SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y} {oth
     {scope : MachineState (family (Role Kept)) → Prop}
     (supports : ∀ {s}, scope s → Supported image net fix.marks d.cut s)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostTxReady
-      (Wakes image write (pathsOf fix.chosen) (writing write (portOf net HPCC fix other))) reached)
+      (Wakes image write (pathsOf fix.chosen) (writing write (portOf net HPCC PORTS fix other))) reached)
     (buf : TimerBuffer d (view (hostStorage fix.sent) image
       (Inv fix.sent image (hosts fix.sent) good course payloads reached)))
     (held : buf.held = (hostStorage fix.sent).timers)
     (rest' : buf.rest = Rest (hostStorage fix.sent) image
       (Inv fix.sent image (hosts fix.sent) good course payloads reached)) :
-    HandlesFrom buf image (Wakes image write (pathsOf fix.chosen) (writing write (portOf net HPCC fix other))) fix.marks .HostTxReady scope := by
+    HandlesFrom buf image (Wakes image write (pathsOf fix.chosen) (writing write (portOf net HPCC PORTS fix other))) fix.marks .HostTxReady scope := by
   have known : ∀ p, Known reached p → Identified net fits fix.identity p := by
     rintro p ⟨x, s, there, held⟩
     obtain ⟨e, is⟩ := Option.ne_none_iff_exists'.mp held

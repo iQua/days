@@ -32,16 +32,19 @@ theorem SprayTable.permits (table : SprayTable im plan T x) (n : image.NodeDescr
     fun _ _ ⟨packet, there, tells, had, flow⟩ => ⟨packet, there, tells, table.reads had, flow⟩,
     fun _ _ => id, id⟩
 
-/-- The input of every real dispatch is whole and its packet map is sound.
-    These are consequences of the execution invariant. -/
-def LiveLog (d : Driver A Rust Y) (x : Rust) (log : List (Visit H M Rust)) : Prop :=
+/-- The input of each dispatch is whole and has a sound packet map.
+    With reply tables disabled no SACK lookup can return a hit. -/
+def LiveLog (TRIM : Bool) (d : Driver A Rust Y) (x : Rust) (log : List (Visit H M Rust)) : Prop :=
   ∀ i v z, log[i]? = some v → StartsAt d x log i z →
-    z.local_node = none ∧ StoreInv payloadOf z.packets
+    (z.local_node = none ∧ StoreInv payloadOf z.packets) ∧
+      (TRIM = false → ∀ n, scalar.sack.TransitionState.sack_host z n ≠ ok (.Ok true))
 
 theorem LiveLog.of_run {r : Setting H M A Y} {q last : Queue H M} {before after : MachineState Rows}
     {body : Body Rows} {y : Y} {final : Rust} {frames : List (Frame Rows)}
     (run : Execution c d r.image body r.shape q before x y last final log frames after)
-    (takes : Into.Takes d) : LiveLog d x log := by
+    (takes : Into.Takes d)
+    (plain : TRIM = false → ∀ h ∈ r.net.host_states.val, (HostArm.scores h.tcp_receivers).isSome = false) :
+    LiveLog TRIM d x log := by
   intro i v z at' start
   have view := congrArg (·[i]?) run.batches
   simp only [List.getElem?_map, at', Option.map_some] at view
@@ -57,10 +60,20 @@ theorem LiveLog.of_run {r : Setting H M A Y} {q last : Queue H M} {before after 
       rw [takes] at take take'
       exact (Into.take take).1.trans (Into.take take').1.symm
   subst z'
-  exact ⟨sync.valid.2.2.1.whole, sync.valid.2.2.1.store⟩
+  have whole := sync.valid.2.2.1.whole
+  refine ⟨⟨whole, sync.valid.2.2.1.store⟩, fun off n hit => ?_⟩
+  have read := hit
+  unfold scalar.sack.TransitionState.sack_host at read
+  obtain ⟨r, state, read⟩ := Completion.bound read
+  cases r with
+  | Err => cases Completion.same read
+  | Ok h =>
+    have slot := HostArm.state_read whole state
+    have miss := (during_of_sync sync).still.sack_host_off whole (plain off) slot
+    cases Completion.same (hit.symm.trans miss)
 
-theorem LiveLog.tail {v : Visit H M Rust} {ts next} (live : LiveLog d x (v :: log))
-    (take : d.ops.take_timers_into v.shown ts = ok (y, next)) : LiveLog d y log := by
+theorem LiveLog.tail {v : Visit H M Rust} {ts next} (live : LiveLog TRIM d x (v :: log))
+    (take : d.ops.take_timers_into v.shown ts = ok (y, next)) : LiveLog TRIM d y log := by
   intro i u z at' start
   apply live (i + 1) u z at'
   cases i with

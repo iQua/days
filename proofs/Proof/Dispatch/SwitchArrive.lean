@@ -33,7 +33,7 @@ theorem taken_touched (real : Real (hostStorage fix.sent) x) (empty : before.val
     (traced : Traced w z) (record : scalar.switch.TransitionState.record_admission TRIM z node.id a e.descriptor o = ok (.Ok (), z'))
     (stays : o.kept = true → scalar.switch.TransitionState.publish_switch_children z' slot a o.update.1 (.Wake o.token) before =
       ok (.Ok (), y, out))
-    (goes' : o.kept = false → ∃ z4, scalar.switch.TransitionState.drop_arrival HPCC SPRAY z' slot index e.descriptor = ok (.Ok (), z4) ∧
+    (goes' : o.kept = false → ∃ z4, scalar.switch.TransitionState.drop_arrival HPCC SPRAY TRIM z' slot index e.descriptor = ok (.Ok (), z4) ∧
       scalar.switch.TransitionState.publish_switch_children z4 slot a o.update.1 (.Wake o.token) before = ok (.Ok (), y, out)) :
     ∃ N l seq, TouchedAt image course fits fix.sent (fun kept => Bare kept ∧ Steady HPCC kept) x y
         ⟨a.target.val, .switch, node.state_slot.val⟩ a

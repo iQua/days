@@ -14,11 +14,11 @@ attribute [local congr] lazy
 set_option maxHeartbeats 8000000
 set_option maxRecDepth 20000
 
-evaluation second.shown := scalar.TransitionState.dispatch_selected false false true first.state two.node two.handler two.event (alloc.vec.Vec.new _) none
+evaluation second.shown := scalar.TransitionState.dispatch_selected false false false first.state two.node two.handler two.event (alloc.vec.Vec.new _) none
   using [first.state, two.node, two.handler, two.event]
 literal second.after := second.shown.2.1
 literal second.children := second.shown.2.2.1
-evaluation second.taken := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := false) (SPRAY := false) (SWIFT := false) (TRIM_OR_DEPARTURE := true) second.after start.requests
+evaluation second.taken := scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch.take_timers_into (HPCC := false) (SPRAY := false) (SWIFT := false) (TRIM_OR_DEPARTURE := false) second.after start.requests
   using [second.after, start.requests]
 literal second.state := second.taken.1
 evaluation second.handed := scalar.residency.hand_over StoreProof.shippedStore second.state.packets two.event.payload false using [second.state, two.event, StoreProof.shippedStore]

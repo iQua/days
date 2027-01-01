@@ -37,7 +37,7 @@ kept taken₂ := take early₃.2.1 (.Batch across) shares (after early₃.2.2 (.
 kept end₁ := take taken₂.2.1 (.Command (.Finish 1#u64)) shares (after taken₂.2.2 (.Command (.Finish 1#u64))) by acts [taken₂]
 
 /-- **Worker 1 runs**: it makes two rounds without an event, and then it takes the batch with the telemetry record. -/
-theorem runs₁ : cpu.rounds.work true false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires start₁ shares ⟨comes₁, [], [], []⟩ = ok (.Ok (), end₁.2.1, end₁.2.2) :=
+theorem runs₁ : cpu.rounds.work true false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires start₁ shares ⟨comes₁, [], [], []⟩ = ok (.Ok (), end₁.2.1, end₁.2.2) :=
   takes rfl rfl told₂_eq (turns (by acts [told₂]) round₂_eq early₂_eq (takes rfl rfl told₃_eq (turns (by acts [told₃]) round₃_eq early₃_eq (takes rfl rfl taken₂_eq
     (takes rfl rfl end₁_eq (stops (by acts [end₁])))))))
 

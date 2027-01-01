@@ -73,7 +73,7 @@ theorem hpcc_data_routed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescripto
     {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {header : hpcc.HpccDataHeader}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
     (data : e.descriptor.kind = .HpccData header)
-    (run : scalar.host.TransitionState.host_remote_arrival true SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival true SPRAY true x node a blank = ok (.Ok (), y, out)) :
     (∃ f, flowOf x.image e.descriptor.flow = some f ∧ node.id = f.target) ∧
       scalar.host.TransitionState.host_hpcc_data_arrival x node a e.descriptor header blank = ok (.Ok (), y, out) := by
   kind_lookup store stored (fun _ => unselected (by rw [data]; rfl)) data at run with flow look last
@@ -277,7 +277,7 @@ variable {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Ty
     `host_remote_arrival`, in every run with HPCC. Stages may wait for the bytes of the flow. -/
 theorem hpcc_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival true SPRAY)) (plain : SPRAY = false)
+    (routes : ArrivalRoutes d true SPRAY reached) (plain : SPRAY = false)
     (separate : Edges.Separate net)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (begin' : Starting SPRAY image net course fix.identity reached)
@@ -298,7 +298,7 @@ theorem hpcc_data
   have real := sync.valid.2.2.1
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have ran' := ran
-  obtain ⟨blank, empty, ran⟩ := routes ran
+  obtain ⟨blank, empty, ran⟩ := routes sync mem role ran
   obtain ⟨e, header, stored, data⟩ := case
   obtain ⟨⟨f, target, here⟩, ran⟩ := hpcc_data_routed real.store stored data ran
   obtain ⟨t, i, rs, position, receiver, r', count, step, total, next, sourced, wake, hops, pfc, stages, index, causes, w, x1, mid, slot,

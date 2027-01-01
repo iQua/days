@@ -145,7 +145,7 @@ theorem before_round (n : image.NodeDescriptor) : (Opening.seated m (canonicaliz
   · rw [ite_eq_right at', List.filter_cons_of_neg (by simp [FelProof.Live.project, EventProof.wire, one.event, Ne.symm at'])]; rfl
 
 /-- **The host with the sender handles its two events before the horizon**, and sends one message. -/
-theorem host_turns : Turns m false true false 101 (fun _ => False) one.node ⟨local0, [FelProof.Live.project m one.event]⟩ ([] ++ ([message] ++ [])) (sender m) := by
+theorem host_turns : Turns m false true false false 101 (fun _ => False) one.node ⟨local0, [FelProof.Live.project m one.event]⟩ ([] ++ ([message] ++ [])) (sender m) := by
   refine .turn (a := one.event) (y := ⟨first.state, [FelProof.Live.project m two.event, FelProof.Live.project m timer]⟩) (by decide)
     ⟨first.after, first.after, first.state, none, one.node, one.children.val, rfl,
       ⟨⟨one.handler, first.children, one.target_eq, ⟨_, first.shown_eq⟩, rfl⟩, fun _ h => absurd h List.not_mem_nil⟩,
@@ -176,7 +176,7 @@ theorem host_turns : Turns m false true false 101 (fun _ => False) one.node ⟨l
 
 /-- An LP without an event has nothing to do before the horizon. -/
 theorem quiet_turns {n : image.NodeDescriptor} (other : n.id.val ≠ 0) :
-    Turns m false true false 101 (fun _ => False) n (Opening.seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n) []
+    Turns m false true false false 101 (fun _ => False) n (Opening.seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n) []
       (Opening.seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n) := by
   refine .over fun e mem => ?_
   rw [before_round, ite_eq_right other] at mem; cases mem
@@ -221,7 +221,10 @@ theorem one_round : ∃ w, Rounds m false true compiled.nodes.val none' (some 10
   let z : image.NodeDescriptor → Seat := Function.update y port3 ⟨l', [FelProof.Live.project m arrival]⟩
   let fs : image.NodeDescriptor → List Mail := fun n => if n.id.val = 0 then [message] else []
   have mail : compiled.nodes.val.flatMap fs = [message] := by rw [all_nodes]; rfl
-  refine ⟨z, .round (y := y) (z := z) (fs := fs) (minima := lit [some 0#u64]) ⟨?_, ?_⟩ first_horizon (fun n mem => ?_) (mail ▸ ?_)
+  have selected (n) (_ : n ∈ compiled.nodes.val) : workerPorts (x n).state.image = ok false := by
+    rw [states, show (locals n).image = compiled by unfold locals; split <;> rfl]
+    exact worker_ports accepts
+  refine ⟨z, .round (y := y) (z := z) (fs := fs) (minima := lit [some 0#u64]) ⟨?_, ?_⟩ first_horizon selected (fun n mem => ?_) (mail ▸ ?_)
     (.over (minima := lit [some 1000#u64]) ⟨?_, ?_⟩ no_horizon)⟩
   · intro t mem
     rw [lit_val _ rfl] at mem

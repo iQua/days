@@ -334,9 +334,9 @@ set_option maxHeartbeats 1600000 in
     | exact .put rfl (by assumption) (int_queue (by assumption) _)
     | exact gone (by assumption) rfl out (by assumption) rfl (int_queue (by assumption) _)
 
-@[agree] theorem drop_agree {H S : Bool} {q p} (T : Twin n A o g l) (mine : A p.id.val) (kind : n.kind = .Switch) (out : p.id.val ∉ queued l) (on : S = o.1.spray.isSome) :
-    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.switch.TransitionState.drop_arrival H S g (home n) q p)
-      (scalar.switch.TransitionState.drop_arrival H S l 0#usize q p) := by
+@[agree] theorem drop_agree {H S C : Bool} {q p} (T : Twin n A o g l) (mine : A p.id.val) (kind : n.kind = .Switch) (out : p.id.val ∉ queued l) (on : S = o.1.spray.isSome) :
+    Agree (Step fun _ _ x y => Twin n A o x y) (scalar.switch.TransitionState.drop_arrival H S C g (home n) q p)
+      (scalar.switch.TransitionState.drop_arrival H S C l 0#usize q p) := by
   unfold scalar.switch.TransitionState.drop_arrival
   walk <;> first
     | (refine Lined.put (u := ?_) (c := ?_) (i := ?_) (u' := ?_) ?_ ?_ ?_

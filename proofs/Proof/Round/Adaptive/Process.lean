@@ -19,12 +19,12 @@ attribute [local congr] lazy
 set_option maxHeartbeats 8000000
 set_option maxRecDepth 20000
 
-abbrev lpProcess := cpu.CpuLp.Insts.Days_executorCpuRoundsProcess false true false heap timers ops
+abbrev lpProcess := cpu.CpuLp.Insts.Days_executorCpuRoundsProcess false true false false heap timers ops
 
 theorem turns {lp lp₁ lp₂ : cpu.CpuLp L L} {a : event.Event} {out out₁ : cpu.rounds.Outgoing}
     {h e e₁ k k₁ : U64} {prev cont : Option event.Event} {result}
     (next : cpu.rounds.next_event heap timers ops lp prev h = ok (.Ok (some a), lp₁))
-    (event : cpu.rounds.run_event false true false heap timers ops lp₁ a none₃ solo out = ok (.Ok cont, lp₂, none₃, out₁))
+    (event : cpu.rounds.run_event false true false false heap timers ops lp₁ a none₃ solo out = ok (.Ok cont, lp₂, none₃, out₁))
     (more : e + 1#u64 = ok e₁) (count : (if cont.isSome then k + 1#u64 else ok k) = ok k₁)
     (rest : cpu.rounds.run_process_loop lpProcess lp₂ h none₃ solo out₁ e₁ k₁ cont = ok result) :
     cpu.rounds.run_process_loop lpProcess lp h none₃ solo out e k prev = ok result := by

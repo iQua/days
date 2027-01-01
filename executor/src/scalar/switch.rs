@@ -91,7 +91,7 @@ impl TransitionState<'_> {
         }
         self.record_admission::<TRIM_OR_DEPARTURE>(node.id, parent, packet, &admission)?;
         if !admission.kept {
-            self.drop_arrival::<HPCC, SPRAY>(state_slot, queue_slot, packet)?;
+            self.drop_arrival::<HPCC, SPRAY, TRIM_OR_DEPARTURE>(state_slot, queue_slot, packet)?;
         }
 
         self.publish_switch_children(
@@ -286,13 +286,13 @@ impl TransitionState<'_> {
 
     /// A dropped packet leaves the network here, with its INT prefix under HPCC.
     #[inline(always)]
-    fn drop_arrival<const HPCC: bool, const SPRAY: bool>(
+    fn drop_arrival<const HPCC: bool, const SPRAY: bool, const PORTS: bool>(
         &mut self,
         state_slot: usize,
         queue_slot: usize,
         packet: PacketDescriptor,
     ) -> Result<(), ExecutionError> {
-        if sack::carries_option(packet.kind) {
+        if PORTS && sack::carries_option(packet.kind) {
             if let Some(SwitchLinkControl::Sack(port)) =
                 &mut self.switch_states[state_slot].queues[0].pfc
             {
@@ -360,7 +360,7 @@ impl TransitionState<'_> {
             admission.mark,
         )?;
         if !admission.kept {
-            self.drop_arrival::<HPCC, SPRAY>(state_slot, queue_slot, packet)?;
+            self.drop_arrival::<HPCC, SPRAY, true>(state_slot, queue_slot, packet)?;
         }
         match admission.wake {
             credit::Wake::None => {}

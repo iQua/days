@@ -9,7 +9,7 @@ namespace RoundCode
 open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live DispatchProof LocalProof RoundProof
 open DispatchProof.Completion (bound same)
 
-variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S : Bool} {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop}
+variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S PORTS : Bool} {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop}
 
 theorem to_iff {i : Usize} {f : Mail} : To p i.val f ↔ Belongs p f.event.target i := by
   constructor
@@ -46,7 +46,7 @@ theorem pending_is {o : Option U64} (run : cpu.rounds.least_pending c.store.heap
   | some f => rw [head] at run; cases same run; exact ⟨rfl, rfl⟩
 
 /-- **`run_round` is a round.** -/
-theorem run_round : RunRound (T := T) c p HPCC S := by
+theorem run_round : RunRound (T := T) c p HPCC S PORTS := by
   intro L out said w w' x pin horizon t t' push links holds suited run
   obtain ⟨X, buffers, clear⟩ := holds_iff.mp holds
   obtain ⟨first, _, run⟩ := bound run

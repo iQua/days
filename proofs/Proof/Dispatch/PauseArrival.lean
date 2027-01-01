@@ -61,7 +61,7 @@ theorem pause_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescript
     {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {header : image.PfcHeader}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (frame : e.descriptor.kind = .Pfc header)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     scalar.host.TransitionState.host_pfc_remote_arrival x node a header blank = ok (.Ok (), y, out) := by
   kind_lookup store stored (fun _ => unselected (by rw [frame]; rfl)) frame at run with flow look last
   exact last
@@ -162,7 +162,7 @@ theorem pause_frame {image : SimulationImage (family (Role Kept))} {HPCC SPRAY :
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (routes : ArrivalRoutes d HPCC SPRAY reached)
     (listed : Listed image fix.identity)
     (includes : ∀ {input a plan timer}, pauseReplies fix.content .host input a plan timer → replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival (Answers image replies) reached)
@@ -171,8 +171,9 @@ theorem pause_frame {image : SimulationImage (family (Role Kept))} {HPCC SPRAY :
     (held : buf.held = (hostStorage sentBits).timers)
     (rest' : buf.rest = Rest (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) :
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival Pauses := by
-  refine control_arrival owned ids distinct listed includes run given tokens pause_fair (fun real is own ran => ?_) buf held rest'
-  obtain ⟨blank, empty, ran⟩ := routes ran
+  refine control_arrival owned ids distinct listed includes run given tokens pause_fair (fun sync mem role is own ran => ?_) buf held rest'
+  have real := sync.valid.2.2.1
+  obtain ⟨blank, empty, ran⟩ := routes sync mem role ran
   obtain ⟨e, header, stored, kind⟩ := is
   obtain ⟨z, s, link, link', asks, C⟩ := pause_heard real.whole real.store own kind (pause_routed real.store stored kind ran)
   exact ⟨blank, e, z, s, link, link', asks, empty, stored, C⟩

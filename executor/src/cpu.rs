@@ -587,6 +587,7 @@ struct WorkerShard<'image> {
     image: &'image SimulationImage,
     observation_mode: ObservationMode,
     hpcc_enabled: bool,
+    port_options: bool,
     shares: Vec<(usize, start::Share)>,
 }
 
@@ -656,6 +657,10 @@ fn place_static_ownership(
     let placement = start::locate(&owned, image.nodes.len(), foreign_owner)?;
     // The same for all workers, also for one without processes.
     let hpcc_enabled = crate::scalar::image_has_hpcc(image);
+    // As in run_scalar_event_loop, Swift with a spray plan (PLB) always uses the
+    // extended port handlers. Only a spray plan needs the extra Swift lookup.
+    let port_options = crate::scalar::port_options(image)
+        || (image.spray.is_some() && crate::scalar::image_has_swift(image));
     let shards = owned
         .into_iter()
         .enumerate()
@@ -666,6 +671,7 @@ fn place_static_ownership(
             image,
             observation_mode,
             hpcc_enabled,
+            port_options,
             shares: slots
                 .into_iter()
                 .map(|(slot, _)| (slot, std::mem::take(&mut shares[slot])))
@@ -1240,6 +1246,11 @@ fn sprayed_flows_of_one_switch_pair_keep_their_own_host_links() {
     charge_sprayed_pairs(&image, &spray.fabric, &pairs, &mut loads);
     // Two paths: the shares are 3 and 5.
     assert_eq!(loads, [5, 9, 0, 0, 0, 0, 3, 5, 8, 8, 0, 0, 0, 8, 0, 8]);
+}
+
+#[test]
+fn remote_packet_transfer_stays_out_of_the_event_loop() {
+    assert!(include_str!("cpu/rounds.rs").contains("#[inline(never)]\nfn send_child<"));
 }
 
 /// Every LP carries one `CpuLp`; keep per-feature flags out of it so non-Swift runs stay at

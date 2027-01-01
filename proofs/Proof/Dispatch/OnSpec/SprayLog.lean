@@ -68,7 +68,7 @@ theorem calls_stepped {HPCC SWIFT TRIM : Bool} (ops : d.ops = scalar.ScalarRun.I
     (woven : Woven im plan) (has : im.spray = some plan)
     (checked : plan.config.mode = .Adaptive → AdaptiveProof.Initial.Passed im plan ∧ HPCC = false) {q last : Queue HeapT M} {x final : Rust} {y : Y} {old ts}
     {log : List (Visit HeapT M Rust)} (calls : Calls c d q x y old ts log last final) :
-    LiveLog d x log → RowsFit plan x → ∀ {T : Nat}, SprayTable im plan T x → (∀ v ∈ log, T ≤ v.parent.key.time_ns.val) →
+    LiveLog TRIM d x log → RowsFit plan x → ∀ {T : Nat}, SprayTable im plan T x → (∀ v ∈ log, T ≤ v.parent.key.time_ns.val) →
       log.Pairwise (fun v w => v.parent.key.time_ns.val ≤ w.parent.key.time_ns.val) →
       ∀ i visit, log[i]? = some visit → ∃ z node handler, StartsAt d x log i z ∧
         (∀ {S : StateFamily} (frame : Frame S), (frame.parent.payload = visit.parent.payload.val ∧ frame.parent.kind = EventProof.kind visit.parent.kind) →
@@ -82,7 +82,7 @@ theorem calls_stepped {HPCC SWIFT TRIM : Bool} (ops : d.ops = scalar.ScalarRun.I
     have dispatch' := dispatch
     have take' := take
     rw [ops] at dispatch' take'
-    obtain ⟨w, firstStep, moved⟩ := dispatch_prefix ops here fits has checked (live 0 _ _ rfl rfl) target dispatch
+    obtain ⟨w, firstStep, moved⟩ := dispatch_prefix ops here fits has checked (live 0 _ _ rfl rfl).1 target dispatch
     obtain ⟨midTable, midFits⟩ := firstStep.table here has fits
     obtain ⟨net, same'⟩ := taken_still take'
     obtain ⟨_, steps, made⟩ := moved.stepped midTable woven has
@@ -98,7 +98,8 @@ theorem calls_stepped {HPCC SWIFT TRIM : Bool} (ops : d.ops = scalar.ScalarRun.I
       · rintro rfl packet there data sprayed none'
         exact (dispatch_injects ((target_kind target).1 rfl) there data dispatch').draws here woven has sprayed none'
       · rintro rfl packet value there heeds had sprayed
-        exact (dispatch_hears (asks := Permits x node a.payload) trivial ((target_kind target).2 rfl) there heeds (here.reads_iff.mpr had) dispatch').hears here woven has sprayed
+        exact (dispatch_hears (asks := Permits x node a.payload) trivial ((target_kind target).2 rfl) there heeds (here.reads_iff.mpr had)
+          (fun off => (live 0 _ _ rfl rfl).2 off node) dispatch').hears here woven has sprayed
           ⟨packet, there, heeds.congested, had, rfl⟩
       · rintro rfl packet value there replies had
         have label : replyLabel x.image (choiceNow x packet.id) = some (replyRank im value) := by

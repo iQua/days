@@ -395,7 +395,7 @@ theorem metered_dropped
     (crossed : scalar.pfc.egress.record scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSink w o.update.2 = ok (full, w1))
     (traced : Traced w1 z2) (record : scalar.switch.TransitionState.record_admission TRIM z2 node.id a e.descriptor o = ok (.Ok (), z3))
     (hold : o.kept = false) {z4 : Rust}
-    (drop : scalar.switch.TransitionState.drop_arrival HPCC SPRAY z3 slot zero e.descriptor = ok (.Ok (), z4))
+    (drop : scalar.switch.TransitionState.drop_arrival HPCC SPRAY TRIM z3 slot zero e.descriptor = ok (.Ok (), z4))
     (run : scalar.switch.TransitionState.publish_switch_children z4 slot a o.update.1 (.Wake o.token) before = ok (.Ok (), y, out)) :
     ∃ N l seq, Touched image course fits fix.sent (Metered HPCC image x.image) x y
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧

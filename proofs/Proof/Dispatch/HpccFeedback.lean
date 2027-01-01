@@ -261,7 +261,7 @@ theorem hpcc_routed {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a
     {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {header : image.RoceAckHeader}
     {nack : Bool} (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (spoken : HpccSays e.descriptor.kind header nack)
-    (run : scalar.host.TransitionState.host_remote_arrival true SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival true SPRAY true x node a blank = ok (.Ok (), y, out)) :
     scalar.host.TransitionState.host_hpcc_feedback_arrival x node a e.descriptor header nack blank =
       ok (.Ok (), y, out) := by
   unfold HpccSays at spoken
@@ -425,7 +425,7 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival true SPRAY)) (plain : SPRAY = false)
+    (routes : ArrivalRoutes d true SPRAY reached) (plain : SPRAY = false)
     (includes : ∀ {input a plan timer}, pairReplies fix.content fix.carried hpccHears .host input a plan timer →
       replies .host input a plan timer)
     (once : ∀ {k input a plan plan' timer timer'}, replies k input a plan timer → replies k input a plan' timer' →
@@ -443,8 +443,9 @@ theorem hpcc_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
   subst plain
   refine pair_feedback (hears := hpccHears) owned ids distinct includes once listed armed run given begin' sized ?_
     (fun heard _ => hpcc_spared heard) buf held rest'
-  intro x y before n a old children _ real case own _ ran
-  obtain ⟨blank, empty, ran⟩ := routes ran
+  intro x y before n a old children sync mem case own role ran
+  have real := sync.valid.2.2.1
+  obtain ⟨blank, empty, ran⟩ := routes sync mem role ran
   obtain ⟨e, header, nack, stored, said⟩ := case
   exact ⟨_, blank, .inl rfl, empty, hpcc_heard (sentBits := sentBits) real own stored said (hpcc_routed real.store stored said ran)⟩
 

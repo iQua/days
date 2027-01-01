@@ -32,11 +32,11 @@ noncomputable abbrev gated (HPCC TRIM : Bool) (values : Values) (host : Port (Ro
 
 /-- **The transmit port of a run**, at its hosts and its switches. -/
 noncomputable def Setting.port (r : Setting HeapT M A Y) : Port (Role HostArm.Kept) :=
-  HostArm.portOf r.net r.HPCC r.values (gated r.HPCC r.TRIM r.values closed)
+  HostArm.portOf r.net r.HPCC r.TRIM r.values (gated r.HPCC r.TRIM r.values closed)
 
 /-- The same port, with its two parts in the other order. -/
 theorem Setting.port_eq (r : Setting HeapT M A Y) :
-    r.port = gated r.HPCC r.TRIM r.values (HostArm.portOf r.net r.HPCC r.values closed) := by
+    r.port = gated r.HPCC r.TRIM r.values (HostArm.portOf r.net r.HPCC r.TRIM r.values closed) := by
   unfold Setting.port gated switchPort HostArm.portOf HostArm.hostPort
   congr 1 <;> (funext k; cases k <;> rfl)
 
@@ -147,7 +147,7 @@ theorem switch_ready (m : Machine r) (s : MachineState Rows) (given : Accepted r
   obtain ⟨c, d, image, net, HPCC, SPRAY, TRIM, fits, good, course, x₀, events, log⟩ := r
   change good = Ported HPCC TRIM image net at ported
   subst ported
-  exact ported_arm (HostArm.portOf net HPCC _ closed) m.owned m.ids m.oracle m.distinct
+  exact ported_arm (HostArm.portOf net HPCC TRIM _ closed) m.owned m.ids m.oracle m.distinct
     o.sprayed o.alone o.uncontrolled calls wired listed
     controls run tuned filled moded w.buffer w.held w.rest
 

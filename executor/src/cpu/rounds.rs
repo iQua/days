@@ -311,6 +311,7 @@ fn call<
     const HPCC: bool,
     const SPRAY: bool,
     const SWIFT: bool,
+    const PORTS: bool,
     H: PendingHeap,
     M: TimerMap + TimerSearch,
 >(
@@ -320,14 +321,19 @@ fn call<
 ) -> Result<Option<PayloadId>, ExecutionError> {
     let kept = pinned(lp, parent)?;
     if HPCC {
-        lp.transitions.dispatch_inner::<HPCC, SPRAY, SWIFT>(
-            parent,
-            &mut buffers.children,
-            Some(&mut buffers.hpcc),
-        )?;
+        lp.transitions
+            .dispatch_with_ports::<HPCC, SPRAY, SWIFT, PORTS>(
+                parent,
+                &mut buffers.children,
+                Some(&mut buffers.hpcc),
+            )?;
     } else {
         lp.transitions
-            .dispatch_inner::<HPCC, SPRAY, SWIFT>(parent, &mut buffers.children, None)?;
+            .dispatch_with_ports::<HPCC, SPRAY, SWIFT, PORTS>(
+                parent,
+                &mut buffers.children,
+                None,
+            )?;
     }
     restore(lp, kept)
 }
@@ -365,8 +371,9 @@ fn continues<H: PendingHeap, M: TimerMap + TimerSearch>(
 /// Puts one event for another process into the batch of its owner. The packet goes with it, unless
 /// this process still transmits it. A packet that leaves without a transmission is the one of the
 /// parent or a new one, so only the one of the parent can be `pinned`.
-#[inline(always)]
-fn send_child<const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
+// Share the packet copy between the Swift and ordinary event loops.
+#[inline(never)]
+fn send_child<const SPRAY: bool, const PORTS: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
     lp: &mut CpuLp<'_, H, M>,
     child: Event,
     pinned: Option<PayloadId>,
@@ -379,7 +386,7 @@ fn send_child<const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
     };
     let packet = lp.transitions.hand_over(child.payload, kept)?;
     let (owner, _) = owner_of(placement, child.target)?;
-    if crate::scalar::sack::carries_option(packet.kind) {
+    if PORTS && crate::scalar::sack::carries_option(packet.kind) {
         let bitmap = matches!(packet.kind, crate::PacketKind::FalconExtendedAck(_));
         let row = lp.transitions.take_sack(lp.node, child.payload, bitmap)?;
         outgoing
@@ -408,7 +415,7 @@ fn send_child<const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
 
 /// Takes the children of one call. A trait for the same reason as `Process`: the loop over the
 /// children must not name the lifetime of the process.
-trait Children<const SPRAY: bool> {
+trait Children<const SPRAY: bool, const PORTS: bool> {
     fn place(
         &mut self,
         child: Event,
@@ -418,8 +425,8 @@ trait Children<const SPRAY: bool> {
     ) -> Result<(), ExecutionError>;
 }
 
-impl<const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch> Children<SPRAY>
-    for CpuLp<'_, H, M>
+impl<const SPRAY: bool, const PORTS: bool, H: PendingHeap, M: TimerMap + TimerSearch>
+    Children<SPRAY, PORTS> for CpuLp<'_, H, M>
 {
     /// Puts one child into this process's event list or into a batch.
     #[inline(always)]
@@ -433,14 +440,14 @@ impl<const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch> Children<SPRA
         if child.target == self.node.id {
             self.futures.insert(child)
         } else {
-            send_child::<SPRAY, _, _>(self, child, pinned, placement, outgoing)
+            send_child::<SPRAY, PORTS, _, _>(self, child, pinned, placement, outgoing)
         }
     }
 }
 
 /// Places the children of one call.
 #[inline(always)]
-fn place_children<const SPRAY: bool, P: Children<SPRAY>>(
+fn place_children<const SPRAY: bool, const PORTS: bool, P: Children<SPRAY, PORTS>>(
     process: &mut P,
     children: &mut Vec<Event>,
     pinned: Option<PayloadId>,
@@ -472,7 +479,7 @@ fn place_telemetry(
 /// Carries out what a handler asked for: its timers and its children. Returns the child that
 /// continues the event, if there is one.
 #[inline(always)]
-fn settle<const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
+fn settle<const SPRAY: bool, const PORTS: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
     lp: &mut CpuLp<'_, H, M>,
     parent: Event,
     pinned: Option<PayloadId>,
@@ -485,7 +492,7 @@ fn settle<const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
     if continuation.is_some() {
         buffers.children.clear();
     } else {
-        place_children::<SPRAY, _>(lp, &mut buffers.children, pinned, placement, outgoing)?;
+        place_children::<SPRAY, PORTS, _>(lp, &mut buffers.children, pinned, placement, outgoing)?;
     }
     Ok(continuation)
 }
@@ -496,6 +503,7 @@ fn run_event<
     const HPCC: bool,
     const SPRAY: bool,
     const SWIFT: bool,
+    const PORTS: bool,
     H: PendingHeap,
     M: TimerMap + TimerSearch,
 >(
@@ -505,13 +513,13 @@ fn run_event<
     placement: &StaticPlacement,
     outgoing: &mut Outgoing,
 ) -> Result<Option<Event>, ExecutionError> {
-    let pinned = call::<HPCC, SPRAY, SWIFT, _, _>(lp, parent, buffers)?;
-    settle::<SPRAY, _, _>(lp, parent, pinned, buffers, placement, outgoing)
+    let pinned = call::<HPCC, SPRAY, SWIFT, PORTS, _, _>(lp, parent, buffers)?;
+    settle::<SPRAY, PORTS, _, _>(lp, parent, pinned, buffers, placement, outgoing)
 }
 
 /// A process as its event loop sees it. Aeneas does not translate a loop that passes on a
 /// `&mut CpuLp<'_>` and gets a value back, so the loop is generic and never names the lifetime.
-trait Process<const HPCC: bool, const SPRAY: bool, const SWIFT: bool> {
+trait Process<const HPCC: bool, const SPRAY: bool, const SWIFT: bool, const PORTS: bool> {
     fn next(
         &mut self,
         continuation: Option<Event>,
@@ -530,9 +538,10 @@ impl<
     const HPCC: bool,
     const SPRAY: bool,
     const SWIFT: bool,
+    const PORTS: bool,
     H: PendingHeap,
     M: TimerMap + TimerSearch,
-> Process<HPCC, SPRAY, SWIFT> for CpuLp<'_, H, M>
+> Process<HPCC, SPRAY, SWIFT, PORTS> for CpuLp<'_, H, M>
 {
     #[inline(always)]
     fn next(
@@ -551,7 +560,7 @@ impl<
         placement: &StaticPlacement,
         outgoing: &mut Outgoing,
     ) -> Result<Option<Event>, ExecutionError> {
-        run_event::<HPCC, SPRAY, SWIFT, _, _>(self, parent, buffers, placement, outgoing)
+        run_event::<HPCC, SPRAY, SWIFT, PORTS, _, _>(self, parent, buffers, placement, outgoing)
     }
 }
 
@@ -560,7 +569,8 @@ fn run_process<
     const HPCC: bool,
     const SPRAY: bool,
     const SWIFT: bool,
-    P: Process<HPCC, SPRAY, SWIFT>,
+    const PORTS: bool,
+    P: Process<HPCC, SPRAY, SWIFT, PORTS>,
 >(
     process: &mut P,
     horizon_ns: u64,
@@ -807,7 +817,13 @@ fn merge_sack<H: PendingHeap, M: TimerMap + TimerSearch>(
 }
 
 /// Merges one batch of the round before and keeps its buffer.
-fn merge_batch<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
+fn merge_batch<
+    const HPCC: bool,
+    const SPRAY: bool,
+    const PORTS: bool,
+    H: PendingHeap,
+    M: TimerMap + TimerSearch,
+>(
     state: &mut Worker<'_, H, M>,
     mut batch: Batch,
     past_ns: u64,
@@ -822,8 +838,10 @@ fn merge_batch<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap 
         if SPRAY {
             merge_choices(state, &mut side.spray, placement)?;
         }
-        if let Feedback::WithSack(pair) = &mut side.feedback {
-            merge_sack(state, &mut pair.1, placement)?;
+        if PORTS {
+            if let Feedback::WithSack(pair) = &mut side.feedback {
+                merge_sack(state, &mut pair.1, placement)?;
+            }
         }
     }
     merge_envelopes(state, &batch.envelopes, past_ns, placement)?;
@@ -840,7 +858,13 @@ fn merge_batch<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap 
 /// Handles the due events of the process in `slot`, which is the first of the index. It keeps its
 /// place there while it runs and gets its new time once.
 #[inline(always)]
-fn run_first<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
+fn run_first<
+    const HPCC: bool,
+    const SPRAY: bool,
+    const PORTS: bool,
+    H: PendingHeap,
+    M: TimerMap + TimerSearch,
+>(
     state: &mut Worker<'_, H, M>,
     slot: usize,
     horizon_ns: u64,
@@ -852,7 +876,7 @@ fn run_first<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + 
     #[cfg(feature = "viz")]
     let lp = &mut viewer::Observed::open(lp, horizon_ns, links.tap());
     let (events, continuations) = if !HPCC && lp.transitions.has_swift() {
-        run_process::<false, SPRAY, true, _>(
+        run_process::<false, SPRAY, true, PORTS, _>(
             lp,
             horizon_ns,
             &mut state.buffers,
@@ -860,7 +884,7 @@ fn run_first<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + 
             &mut state.outgoing,
         )?
     } else {
-        run_process::<HPCC, SPRAY, false, _>(
+        run_process::<HPCC, SPRAY, false, PORTS, _>(
             lp,
             horizon_ns,
             &mut state.buffers,
@@ -902,14 +926,20 @@ fn first_due<H: PendingHeap, M: TimerMap + TimerSearch>(
 }
 
 /// Handles every process that is due, the least next time first.
-fn run_processes<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
+fn run_processes<
+    const HPCC: bool,
+    const SPRAY: bool,
+    const PORTS: bool,
+    H: PendingHeap,
+    M: TimerMap + TimerSearch,
+>(
     state: &mut Worker<'_, H, M>,
     horizon_ns: u64,
     placement: &StaticPlacement,
     links: &mut impl WorkerLinks,
 ) -> Result<(), ExecutionError> {
     while let Some(slot) = first_due(state, horizon_ns) {
-        run_first::<HPCC, SPRAY, _, _>(state, slot, horizon_ns, placement, links)?;
+        run_first::<HPCC, SPRAY, PORTS, _, _>(state, slot, horizon_ns, placement, links)?;
     }
     Ok(())
 }
@@ -953,7 +983,13 @@ fn send_batches<H: PendingHeap, M: TimerMap + TimerSearch>(
 }
 
 /// One round: run, send, reply.
-fn run_round<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
+fn run_round<
+    const HPCC: bool,
+    const SPRAY: bool,
+    const PORTS: bool,
+    H: PendingHeap,
+    M: TimerMap + TimerSearch,
+>(
     state: &mut Worker<'_, H, M>,
     horizon_ns: u64,
     placement: &StaticPlacement,
@@ -963,7 +999,7 @@ fn run_round<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + 
     let started = links.now();
     let (active, events) = (state.counters.active, state.counters.events);
     state.outgoing.open();
-    run_processes::<HPCC, SPRAY, _, _>(state, horizon_ns, placement, links)?;
+    run_processes::<HPCC, SPRAY, PORTS, _, _>(state, horizon_ns, placement, links)?;
     let least_ns = earlier(least_pending(state), state.outgoing.least_ns);
     if least_ns.is_some_and(|least_ns| least_ns < horizon_ns) {
         return Err(ExecutionError::WorkerFailed {
@@ -995,21 +1031,33 @@ fn run_round<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + 
 }
 
 /// Merges the batches that arrived before this worker finished the round they belong to.
-fn merge_early<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
+fn merge_early<
+    const HPCC: bool,
+    const SPRAY: bool,
+    const PORTS: bool,
+    H: PendingHeap,
+    M: TimerMap + TimerSearch,
+>(
     state: &mut Worker<'_, H, M>,
     past_ns: u64,
     placement: &StaticPlacement,
     links: &mut impl WorkerLinks,
 ) -> Result<(), ExecutionError> {
     while let Some(batch) = state.early.pop() {
-        merge_batch::<HPCC, SPRAY, _, _>(state, batch, past_ns, placement, links)?;
+        merge_batch::<HPCC, SPRAY, PORTS, _, _>(state, batch, past_ns, placement, links)?;
     }
     Ok(())
 }
 
 /// Takes one message. A batch belongs to the round before, or it is one round early.
 #[inline(always)]
-fn take<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + TimerSearch>(
+fn take<
+    const HPCC: bool,
+    const SPRAY: bool,
+    const PORTS: bool,
+    H: PendingHeap,
+    M: TimerMap + TimerSearch,
+>(
     state: &mut Worker<'_, H, M>,
     message: Inbound,
     placement: &StaticPlacement,
@@ -1021,7 +1069,7 @@ fn take<const HPCC: bool, const SPRAY: bool, H: PendingHeap, M: TimerMap + Timer
             Ok(())
         }
         (Inbound::Batch(batch), Some(past_ns)) if batch.round + 1 == state.round => {
-            merge_batch::<HPCC, SPRAY, _, _>(state, batch, past_ns, placement, links)
+            merge_batch::<HPCC, SPRAY, PORTS, _, _>(state, batch, past_ns, placement, links)
         }
         (Inbound::Batch(batch), _) if batch.round == state.round => {
             state.early.push(batch);
@@ -1062,6 +1110,7 @@ fn ready(command: Option<Command>, merged: u64) -> Result<Option<Command>, Execu
 pub(super) fn work<
     const HPCC: bool,
     const SPRAY: bool,
+    const PORTS: bool,
     H: PendingHeap,
     M: TimerMap + TimerSearch,
 >(
@@ -1072,12 +1121,14 @@ pub(super) fn work<
     loop {
         match ready(state.command, state.merged)? {
             Some(Command::Run { horizon_ns, .. }) => {
-                run_round::<HPCC, SPRAY, _, _>(state, horizon_ns, placement, links)?;
-                merge_early::<HPCC, SPRAY, _, _>(state, horizon_ns, placement, links)?;
+                run_round::<HPCC, SPRAY, PORTS, _, _>(state, horizon_ns, placement, links)?;
+                merge_early::<HPCC, SPRAY, PORTS, _, _>(state, horizon_ns, placement, links)?;
             }
             Some(Command::Finish { .. }) => return Ok(()),
             None => match links.next() {
-                Some(message) => take::<HPCC, SPRAY, _, _>(state, message, placement, links)?,
+                Some(message) => {
+                    take::<HPCC, SPRAY, PORTS, _, _>(state, message, placement, links)?
+                }
                 None => return Err(ExecutionError::WorkerChannelDisconnected),
             },
         }
@@ -1344,10 +1395,11 @@ mod viewer {
         const HPCC: bool,
         const SPRAY: bool,
         const SWIFT: bool,
+        const PORTS: bool,
         H: PendingHeap,
         M: TimerMap + TimerSearch,
         T: Drain,
-    > Process<HPCC, SPRAY, SWIFT> for Observed<'_, '_, H, M, T>
+    > Process<HPCC, SPRAY, SWIFT, PORTS> for Observed<'_, '_, H, M, T>
     {
         #[inline(always)]
         fn next(
@@ -1376,7 +1428,7 @@ mod viewer {
             )?;
             let pinned = restore(self.lp, kept)?;
             self.report(parent, &buffers.children)?;
-            settle::<SPRAY, _, _>(self.lp, parent, pinned, buffers, placement, outgoing)
+            settle::<SPRAY, PORTS, _, _>(self.lp, parent, pinned, buffers, placement, outgoing)
         }
     }
 }

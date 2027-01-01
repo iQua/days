@@ -67,7 +67,7 @@ theorem Awaiting.sent {on : Bool} {priv : HostArm.Kept} {target : SideRecords}
 def Departures (p : Pair) (awake : Prop) (run : Setting HeapT M A Y) (res : TransitionResult Rows .host) : Prop :=
   ∀ e ∈ res.children, e.kind = .remoteArrival → ∀ d, Carries run e d → AcrossLink p awake run e d
 
-theorem service (step : Crossing run m (hostFrame id slot a mark input res) u)
+theorem service (options : run.TRIM = true) (step : Crossing run m (hostFrame id slot a mark input res) u)
     (early : run.net.stop_time_ns.val ≤ SwiftSpec.maxSwiftTimeNs)
     (before : Outbox p awake m input.privateState.rest.bitmaps input.privateState.waiting)
     (call : Serves run.image (writing stamped run.port) arm (⟨id, .host, slot⟩ : NodeDescriptor)
@@ -109,7 +109,7 @@ theorem service (step : Crossing run m (hostFrame id slot a mark input res) u)
   have hand : SackTable.carries packet.kind = true →
       SackTable.Delivered (run.values.carried s.payload.val s.target.val) (priv.rest.replyAt packet.kind packet.id.val) := by
     rw [named]
-    exact (leaves.handed (stamp, packet) (by rw [there]; rfl)).2
+    exact (leaves.handed (stamp, packet) (by rw [there]; rfl)).2 options
   have onLink : res.nextState.privateState.serving =
       [some (stamp, stamped a.key.time_ns (nsccWrite (selectiveOn run.net) a.key.time_ns packet))] := by
     rw [eq]

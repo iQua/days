@@ -11,7 +11,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof
 open DispatchProof.Completion (bound same)
 open HorizonProof (Valid slots entries)
 
-variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S : Bool} {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop}
+variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S PORTS : Bool} {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop}
 
 /-! ## One LP -/
 
@@ -27,10 +27,10 @@ theorem Ran.trans {w₁ w₂ w₃ : cpu.rounds.Worker H M} (a : Ran w₁ w₂) (
   rw [b, a]
 
 /-- `run_first` after it chose the flag `W` for Swift. -/
-def one (HPCC S W : Bool) (c : Containers H M A) (p : cpu.StaticPlacement) (L : cpu.rounds.WorkerLinks T) (state : cpu.rounds.Worker H M) (slot : Usize) (horizon_ns : U64)
+def one (HPCC S W PORTS : Bool) (c : Containers H M A) (p : cpu.StaticPlacement) (L : cpu.rounds.WorkerLinks T) (state : cpu.rounds.Worker H M) (slot : Usize) (horizon_ns : U64)
     (links : T) (cl : cpu.CpuLp H M) (index_mut_back : cpu.CpuLp H M → alloc.vec.Vec (cpu.CpuLp H M)) :
     Result (core.result.Result Unit scalar.ExecutionError × cpu.rounds.Worker H M × T) := do
-  let (r, lp, b, o) ← cpu.rounds.run_process (cpu.CpuLp.Insts.Days_executorCpuRoundsProcess HPCC S W c.store.heap c.store.map c.search.ops) cl horizon_ns
+  let (r, lp, b, o) ← cpu.rounds.run_process (cpu.CpuLp.Insts.Days_executorCpuRoundsProcess HPCC S W PORTS c.store.heap c.store.map c.search.ops) cl horizon_ns
     state.buffers p state.outgoing
   let cf ← core.result.Result.Insts.CoreOpsTry.branch r
   match cf with
@@ -61,14 +61,14 @@ def one (HPCC S W : Bool) (c : Containers H M A) (p : cpu.StaticPlacement) (L : 
     ok (r1, { state with lps := v, buffers := b, outgoing := o }, links)
 
 /-- In a run with HPCC a turn does not depend on the flag for Swift. -/
-theorem flagless {W W' : Bool} {h : Nat} {q : Nat → Prop} {n : Node} {m : Mark} {x y : Seat} {fs} (on : HPCC = true) (t : Turns m HPCC S W h q n x fs y) : Turns m HPCC S W' h q n x fs y := by
+theorem flagless {W W' : Bool} {h : Nat} {q : Nat → Prop} {n : Node} {m : Mark} {x y : Seat} {fs} (on : HPCC = true) (t : Turns m HPCC S W PORTS h q n x fs y) : Turns m HPCC S W' PORTS h q n x fs y := by
   subst on
   induction t with
   | over late => exact .over late
   | turn early one _ ih => exact .turn early one ih
 
 /-- What an LP leaves for the next one. -/
-theorem suited_put {ns : List Node} {n : Node} {y : Seat} {W : Bool} {h : Nat} {q : Nat → Prop} {m : Mark} {fs} (s : Suited HPCC S ns x) (t : Turns m HPCC S W h q n (x n) fs y) :
+theorem suited_put {ns : List Node} {n : Node} {y : Seat} {W : Bool} {h : Nat} {q : Nat → Prop} {m : Mark} {fs} (s : Suited HPCC S ns x) (t : Turns m HPCC S W PORTS h q n (x n) fs y) :
     Suited HPCC S ns (put x n y) := fun on => by
   obtain ⟨off, all⟩ := s on
   refine ⟨off, fun k mem => ?_⟩
@@ -82,15 +82,15 @@ theorem suited_put {ns : List Node} {n : Node} {y : Seat} {W : Bool} {h : Nat} {
 theorem ran_first (push : Pushes c)
     {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L out said) {slot : Usize} {horizon : U64} {t t' : T} {gs : List Mail}
     (X : Seats c p w x pin) (empty : Empty w.buffers) (F : Filled p w.outgoing gs) (suited : Suited HPCC S (nodes w) x)
-    (run : cpu.rounds.run_first HPCC S c.store.heap c.store.map c.search.ops L w slot horizon p t = ok (.Ok (), w', t')) :
-    ∃ lp y fs, w.lps.val[slot.val]? = some lp ∧ Turns c.marks HPCC S (flag HPCC (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) fs y ∧
+    (run : cpu.rounds.run_first HPCC S PORTS c.store.heap c.store.map c.search.ops L w slot horizon p t = ok (.Ok (), w', t')) :
+    ∃ lp y fs, w.lps.val[slot.val]? = some lp ∧ Turns c.marks HPCC S (flag HPCC (x lp.node).state) PORTS horizon.val (pin lp.node) lp.node (x lp.node) fs y ∧
       Seats c p w' (put x lp.node y) pin ∧ Empty w'.buffers ∧ Filled p w'.outgoing (gs ++ fs) ∧ Ran w w' ∧ out t' = out t ∧ said t' = said t := by
   obtain ⟨⟨lp, back⟩, read, run⟩ := bound run
   obtain ⟨here, rfl⟩ := write_is read
   obtain ⟨_, state, lists, pins, _⟩ := X.lps slot lp here
   have start : x lp.node = ⟨lp.transitions, (x lp.node).events⟩ := by rw [← state]
-  have all {W : Bool} (is : W = flag HPCC (x lp.node).state) (run : one HPCC S W c p L w slot horizon t lp (w.lps.set slot) = ok (.Ok (), w', t')) :
-      ∃ lp y fs, w.lps.val[slot.val]? = some lp ∧ Turns c.marks HPCC S (flag HPCC (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) fs y ∧
+  have all {W : Bool} (is : W = flag HPCC (x lp.node).state) (run : one HPCC S W PORTS c p L w slot horizon t lp (w.lps.set slot) = ok (.Ok (), w', t')) :
+      ∃ lp y fs, w.lps.val[slot.val]? = some lp ∧ Turns c.marks HPCC S (flag HPCC (x lp.node).state) PORTS horizon.val (pin lp.node) lp.node (x lp.node) fs y ∧
         Seats c p w' (put x lp.node y) pin ∧ Empty w'.buffers ∧ Filled p w'.outgoing (gs ++ fs) ∧ Ran w w' ∧ out t' = out t ∧ said t' = said t := by
     obtain ⟨⟨r, lp₁, b, o⟩, process, run⟩ := bound run
     dsimp only at run
@@ -147,13 +147,13 @@ theorem ran_first (push : Pushes c)
 
 /-! ## All LPs -/
 
-theorem _root_.RoundProof.Turns.late {W : Bool} {h : Nat} {q : Nat → Prop} {n : Node} {m : Mark} {x y : Seat} {fs} (t : Turns m HPCC S W h q n x fs y) : ∀ e ∈ y.events, h ≤ e.key.timeNs := by
+theorem _root_.RoundProof.Turns.late {W : Bool} {h : Nat} {q : Nat → Prop} {n : Node} {m : Mark} {x y : Seat} {fs} (t : Turns m HPCC S W PORTS h q n x fs y) : ∀ e ∈ y.events, h ≤ e.key.timeNs := by
   induction t with
   | over stop => exact stop
   | turn _ _ _ ih => exact ih
 
 /-- An LP without a due event does nothing. -/
-theorem _root_.RoundProof.Turns.rest {W : Bool} {h : Nat} {q : Nat → Prop} {n : Node} {m : Mark} {x y : Seat} {fs} (t : Turns m HPCC S W h q n x fs y) (late : ∀ e ∈ x.events, h ≤ e.key.timeNs) :
+theorem _root_.RoundProof.Turns.rest {W : Bool} {h : Nat} {q : Nat → Prop} {n : Node} {m : Mark} {x y : Seat} {fs} (t : Turns m HPCC S W PORTS h q n x fs y) (late : ∀ e ∈ x.events, h ≤ e.key.timeNs) :
     fs = [] ∧ y = x := by
   cases t with
   | over => exact ⟨rfl, rfl⟩
@@ -252,20 +252,20 @@ section
 open Lean.Order
 
 /-- **All LPs of a worker up to the horizon.** The worker starts at `w`, and `v` is what the loop returns. -/
-def Emptied (HPCC S : Bool) (c : Containers H M A) (p : cpu.StaticPlacement) (pin : Node → Nat → Prop) (out : T → List (Usize × cpu.rounds.Batch))
+def Emptied (HPCC S PORTS : Bool) (c : Containers H M A) (p : cpu.StaticPlacement) (pin : Node → Nat → Prop) (out : T → List (Usize × cpu.rounds.Batch))
     (said : T → List cpu.rounds.RoundReply) (horizon : U64) (w : cpu.rounds.Worker H M) (t : T)
     (v : core.result.Result Unit scalar.ExecutionError × cpu.rounds.Worker H M × T) : Prop :=
   ∀ x gs, v.1 = .Ok () → Seats c p w x pin → Empty w.buffers → Filled p w.outgoing gs → Suited HPCC S (nodes w) x →
     ∃ (z : Node → Seat) (fs : Node → List Mail) (hs : List Mail),
-      (∀ n ∈ nodes w, Turns c.marks HPCC S (flag HPCC (x n).state) horizon.val (pin n) n (x n) (fs n) (z n)) ∧
+      (∀ n ∈ nodes w, Turns c.marks HPCC S (flag HPCC (x n).state) PORTS horizon.val (pin n) n (x n) (fs n) (z n)) ∧
       Seats c p v.2.1 z pin ∧ Empty v.2.1.buffers ∧ Filled p v.2.1.outgoing (gs ++ hs) ∧ hs.Perm ((nodes w).flatMap fs) ∧ Ran w v.2.1 ∧
       out v.2.2 = out t ∧ said v.2.2 = said t
 
 /-- **`run_processes` does all events before the horizon.** -/
 theorem ran_processes (push : Pushes c) {L : cpu.rounds.WorkerLinks T} {out said} (links : Links L out said) {horizon : U64} : ∀ (w : cpu.rounds.Worker H M) (t : T),
-    Says (Emptied HPCC S c p pin out said horizon w t) (cpu.rounds.run_processes_loop HPCC S c.store.heap c.store.map c.search.ops L horizon w p t) := by
-  refine cpu.rounds.run_processes_loop.fixpoint_induct HPCC S c.store.heap c.store.map c.search.ops L horizon p
-    (fun loop => ∀ (w : cpu.rounds.Worker H M) (t : T), Says (Emptied HPCC S c p pin out said horizon w t) (loop w t)) ?_ ?_
+    Says (Emptied HPCC S PORTS c p pin out said horizon w t) (cpu.rounds.run_processes_loop HPCC S PORTS c.store.heap c.store.map c.search.ops L horizon w p t) := by
+  refine cpu.rounds.run_processes_loop.fixpoint_induct HPCC S PORTS c.store.heap c.store.map c.search.ops L horizon p
+    (fun loop => ∀ (w : cpu.rounds.Worker H M) (t : T), Says (Emptied HPCC S PORTS c p pin out said horizon w t) (loop w t)) ?_ ?_
   · repeat' apply Aeneas.DspecInduction.curry_admissible
     repeat' (first | exact admissible_apply (fun _ => Says _) _ (limits _) | apply admissible_pi; intro)
   · intro loop ih w t v run x gs fine X empty F suited

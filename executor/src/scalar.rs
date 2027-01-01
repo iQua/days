@@ -1127,9 +1127,17 @@ pub(crate) fn handlers(image: &SimulationImage) -> Handlers {
     }
 }
 
+#[cfg(all(test, not(feature = "viz")))]
+std::thread_local! {
+    /// Total dispatches and those compiled with optional port operations, on this worker.
+    pub(crate) static PORT_DISPATCHES: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+    /// Tests of the packet kind or host for a possible reply row.
+    pub(crate) static REPLY_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The same specialization enables trim, departure marking and reply rows. Other runs keep their
 /// ordinary arrival and service paths. HPCC excludes selective pairs.
-fn port_options(network: &SimulationImage) -> bool {
+pub(crate) fn port_options(network: &SimulationImage) -> bool {
     network.trim_config().is_some() || network.marks_at_departure() || network.has_reply_rows()
 }
 
@@ -2971,11 +2979,25 @@ impl<'image> TransitionState<'image> {
         children: &mut Vec<Event>,
         hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
+        self.dispatch_with_ports::<HPCC, SPRAY, SWIFT, true>(parent, children, hpcc_outbound)
+    }
+
+    pub(crate) fn dispatch_with_ports<
+        const HPCC: bool,
+        const SPRAY: bool,
+        const SWIFT: bool,
+        const PORTS: bool,
+    >(
+        &mut self,
+        parent: Event,
+        children: &mut Vec<Event>,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
+    ) -> Result<(), ExecutionError> {
         let (node, handler) = dispatch_target(&self.image.nodes, parent)?;
         if SWIFT {
-            self.dispatch_swift_selected::<SPRAY, true>(node, handler, parent, children)
+            self.dispatch_swift_selected::<SPRAY, PORTS>(node, handler, parent, children)
         } else {
-            self.dispatch_selected::<HPCC, SPRAY, true>(
+            self.dispatch_selected::<HPCC, SPRAY, PORTS>(
                 node,
                 handler,
                 parent,
@@ -2993,20 +3015,28 @@ impl<'image> TransitionState<'image> {
         children: &mut Vec<Event>,
         hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
     ) -> Result<(), ExecutionError> {
+        #[cfg(all(test, not(feature = "viz")))]
+        {
+            let (total, enabled) = PORT_DISPATCHES.get();
+            PORT_DISPATCHES.set((total + 1, enabled + u64::from(TRIM_OR_DEPARTURE)));
+        }
         self.stage_probe.note_dispatch();
         match handler {
             TransitionHandler::HostPacketArrival => {
                 self.host_packet_arrival::<SPRAY>(node, parent, children)
             }
-            TransitionHandler::HostTxReady => {
-                self.host_tx_ready::<HPCC, SPRAY>(node, parent, children, hpcc_outbound)
-            }
+            TransitionHandler::HostTxReady => self.host_tx_ready::<HPCC, SPRAY, TRIM_OR_DEPARTURE>(
+                node,
+                parent,
+                children,
+                hpcc_outbound,
+            ),
             TransitionHandler::HostTxComplete => {
                 self.host_tx_complete::<SPRAY>(node, parent, children)
             }
             #[rustfmt::skip]
             TransitionHandler::HostRemoteArrival =>
-                self.host_remote_arrival::<HPCC, SPRAY>(node, parent, children, #[cfg(feature = "viz")] &mut ()),
+                self.host_remote_arrival::<HPCC, SPRAY, TRIM_OR_DEPARTURE>(node, parent, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::SwitchTxReady => {
                 self.switch_tx_ready_with::<HPCC, SPRAY, TRIM_OR_DEPARTURE>(
                     node,
@@ -3048,7 +3078,7 @@ impl<'image> TransitionState<'image> {
         if node.kind == NodeKind::Host {
             match parent.kind {
                 EventKind::TxReady => {
-                    self.dispatch_selected::<false, SPRAY, false>(
+                    self.dispatch_selected::<false, SPRAY, TRIM_OR_DEPARTURE>(
                         node, handler, parent, children, None,
                     )?;
                     return self.stamp_swift_service(node, parent.key.time_ns);
@@ -3896,16 +3926,18 @@ impl<'image> TransitionState<'image> {
         }
     }
 
-    #[cfg_attr(feature = "viz", inline(always))]
+    #[inline(always)]
     fn link(&self, id: LinkId) -> Result<&'image crate::LinkDescriptor, ExecutionError> {
         indexed_lookup(&self.image.links, id.0, |link| link.id == id)
             .ok_or(ExecutionError::UnknownLink(id))
     }
 
+    #[inline(always)]
     fn packet(&self, id: PayloadId) -> Result<PacketDescriptor, ExecutionError> {
         resident_packet(&self.packets, id)
     }
 
+    #[inline(always)]
     fn flow(&self, id: FlowId) -> Result<&'image crate::FlowDescriptor, ExecutionError> {
         image_flow(self.image, id)
     }
@@ -4086,6 +4118,7 @@ impl<'image> TransitionState<'image> {
         Ok(packet.descriptor)
     }
 
+    #[inline(always)]
     fn start_transmission(
         &mut self,
         node: NodeId,
@@ -4094,6 +4127,7 @@ impl<'image> TransitionState<'image> {
         residency::start(&mut self.packets, node, payload)
     }
 
+    #[inline(always)]
     fn finish_transmission(
         &mut self,
         node: NodeId,
@@ -4140,6 +4174,7 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
+    #[inline(always)]
     fn mark_terminal(&mut self, payload: PayloadId) -> Result<(), ExecutionError> {
         residency::terminal(&mut self.packets, payload)
     }
@@ -4647,6 +4682,7 @@ fn route_delay_ns(
     Ok(total)
 }
 
+#[inline(always)]
 fn resident_packet(
     packets: &PacketStore<ResidentPacket>,
     id: PayloadId,
@@ -4657,6 +4693,7 @@ fn resident_packet(
         .ok_or(ExecutionError::UnknownPacket(id))
 }
 
+#[inline(always)]
 fn image_flow(
     network: &SimulationImage,
     flow: FlowId,
@@ -5046,6 +5083,28 @@ mod tests {
         assert!(source.contains("#[inline(always)]\nfn insert_children<"));
     }
 
+    /// On a validated image these lookups reduce to a checked index. Keep their
+    /// `Result` local to the caller on the success path.
+    #[test]
+    fn event_lookups_stay_inline() {
+        let source = include_str!("scalar.rs");
+        for signature in [
+            "    fn link(&self,",
+            "    fn flow(&self,",
+            "fn image_flow(",
+            "    fn packet(&self,",
+            "fn resident_packet(",
+            "    fn start_transmission(",
+            "    fn finish_transmission(",
+            "    fn mark_terminal(",
+        ] {
+            assert!(
+                source.contains(&format!("#[inline(always)]\n{signature}")),
+                "{signature} must stay #[inline(always)]"
+            );
+        }
+    }
+
     /// TCP and RoCE both call `record_inbound_progress`. Force it inline so a TCP data arrival at a
     /// host without stages can return immediately without paying for a call.
     #[test]
@@ -5185,7 +5244,7 @@ impl TransitionState<'_> {
                     self.host_swift_remote_arrival_observed(node, event, children, tap)
                 }
                 NodeKind::Host => {
-                    self.host_remote_arrival::<HPCC, SPRAY>(node, event, children, tap)
+                    self.host_remote_arrival::<HPCC, SPRAY, true>(node, event, children, tap)
                 }
                 NodeKind::Switch => {
                     self.switch_remote_arrival::<HPCC, SPRAY, false>(node, event, children, tap)
@@ -5244,7 +5303,7 @@ impl TransitionState<'_> {
                 header,
                 children,
             ),
-            _ => self.host_remote_arrival::<false, false>(node, event, children, tap),
+            _ => self.host_remote_arrival::<false, false, true>(node, event, children, tap),
         }
     }
 }

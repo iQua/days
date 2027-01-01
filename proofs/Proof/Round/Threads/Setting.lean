@@ -105,7 +105,7 @@ def comes₀ : List cpu.rounds.Inbound := [.Batch batch₁, .Command (.Run 13500
 def comes₁ : List cpu.rounds.Inbound := [.Command (.Run 13500#u64 0#u64), .Batch batch₀, .Command (.Run 13600#u64 1#u64), .Command (.Finish 0#u64)]
 
 
-scoped notation "process" => cpu.CpuLp.Insts.Days_executorCpuRoundsProcess false false false lists.store.heap lists.store.map lists.search.ops
+scoped notation "process" => cpu.CpuLp.Insts.Days_executorCpuRoundsProcess false false false false lists.store.heap lists.store.map lists.search.ops
 
 scoped macro "steps" "[" more:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| runs [$more,*, lists, wires, owners, follows, port, flying, crossing, behind,
     Accept.containers, Lists.store, Lists.heap, Lists.timers, Lists.search, Lists.drain, Lists.same, FelProof.Live.place, RoundCase.first, EventKey.lexLE, EventProof.key,
@@ -173,12 +173,12 @@ macro_rules
 /-! ## The loop of a worker, one turn at a time -/
 
 section
-variable {HPCC S : Bool} {w w₁ w₂ last : cpu.rounds.Worker Lists.L Lists.L} {t t₁ t₂ t' : Wire} {p : cpu.StaticPlacement} {n : U64} {a : cpu.rounds.Inbound} {l : List cpu.rounds.Inbound}
-local notation "loop" => cpu.rounds.work_loop HPCC S lists.store.heap lists.store.map lists.search.ops wires
+variable {HPCC S PORTS : Bool} {w w₁ w₂ last : cpu.rounds.Worker Lists.L Lists.L} {t t₁ t₂ t' : Wire} {p : cpu.StaticPlacement} {n : U64} {a : cpu.rounds.Inbound} {l : List cpu.rounds.Inbound}
+local notation "loop" => cpu.rounds.work_loop HPCC S PORTS lists.store.heap lists.store.map lists.search.ops wires
 
 /-- The worker takes a message. -/
 theorem takes (quiet : cpu.rounds.ready w.command w.merged = ok (.Ok none)) (next : t.comes = a :: l)
-    (run : cpu.rounds.take HPCC S lists.store.heap lists.store.map lists.search.ops wires w a p { t with comes := l, heard := t.heard ++ [a] } = ok (.Ok (), w₁, t₁))
+    (run : cpu.rounds.take HPCC S PORTS lists.store.heap lists.store.map lists.search.ops wires w a p { t with comes := l, heard := t.heard ++ [a] } = ok (.Ok (), w₁, t₁))
     (rest : loop w₁ p t₁ = ok (.Ok (), last, t')) : loop w p t = ok (.Ok (), last, t') := by
   rw [cpu.rounds.work_loop.eq_def]
   apply run_bind quiet
@@ -190,8 +190,8 @@ theorem takes (quiet : cpu.rounds.ready w.command w.merged = ok (.Ok none)) (nex
 
 /-- The worker runs a round. -/
 theorem turns {h : U64} (due : cpu.rounds.ready w.command w.merged = ok (.Ok (some (.Run h n))))
-    (run : cpu.rounds.run_round HPCC S lists.store.heap lists.store.map lists.search.ops wires w h p t = ok (.Ok (), w₁, t₁))
-    (early : cpu.rounds.merge_early HPCC S lists.store.heap lists.store.map lists.search.ops wires w₁ h p t₁ = ok (.Ok (), w₂, t₂))
+    (run : cpu.rounds.run_round HPCC S PORTS lists.store.heap lists.store.map lists.search.ops wires w h p t = ok (.Ok (), w₁, t₁))
+    (early : cpu.rounds.merge_early HPCC S PORTS lists.store.heap lists.store.map lists.search.ops wires w₁ h p t₁ = ok (.Ok (), w₂, t₂))
     (rest : loop w₂ p t₂ = ok (.Ok (), last, t')) : loop w p t = ok (.Ok (), last, t') := by
   rw [cpu.rounds.work_loop.eq_def]
   apply run_bind due
@@ -209,7 +209,7 @@ theorem stops (due : cpu.rounds.ready w.command w.merged = ok (.Ok (some (.Finis
   exact run_bind (a := .Continue (some (.Finish n))) rfl rfl
 end
 
-scoped notation "take" => cpu.rounds.take false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires
+scoped notation "take" => cpu.rounds.take false false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires
 /-- The wire after the worker received this message. -/
 abbrev after (t : Wire) (a : cpu.rounds.Inbound) : Wire := { t with comes := t.comes.tail, heard := t.heard ++ [a] }
 

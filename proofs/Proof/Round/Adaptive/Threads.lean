@@ -1,4 +1,5 @@
 import Proof.Round.Adaptive.Coordinator
+import Proof.Round.Adaptive.Checks
 import Proof.Round.End.CaseSame
 
 /-! # The two threads and their messages
@@ -21,7 +22,10 @@ theorem thread₀ {marks} (w : Fin (1#usize : Usize).val) :
     Worker.Thread (Accept.containers marks) solo false true wires (·.out) (·.said) (·.heard) 1#usize
       (number w) lps heard took₄.2.1 := by
   rw [sole w]
-  exact ⟨began, least.2, some 0#u64, ⟨comes, [], [], []⟩, took₄.2.2, okay_is began_eq, least_eq, rfl, rfl, rfl, works, rfl⟩
+  exact ⟨false, began, least.2, some 0#u64, ⟨comes, [], [], []⟩, took₄.2.2, by
+    rw [show lps.val = _ from vec_lit _ rfl]
+    simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+    and_intros <;> exact worker_ports accepts, okay_is began_eq, least_eq, rfl, rfl, rfl, works, rfl⟩
 
 theorem thread₁ : Coordinator.Thread desk (·.told) (·.took) 1#usize (some 101#u64) 201#u128 led done₁.2.1 :=
   ⟨leads, ⟨replies, [], []⟩, done₁.2.2, lit_val _ rfl, lit_val _ rfl, lit_val _ rfl, rfl, lit_val _ rfl, rfl, rfl, leads_run, rfl⟩

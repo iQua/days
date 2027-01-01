@@ -77,8 +77,8 @@ structure Approved (HPCC SPRAY : Bool) (im : Image) : Prop extends Screened HPCC
   plainPackets : ∀ d ∈ im.initial_packets.val, SwitchArm.falconPacket d.kind = false
   ticks : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → HostArm.Token HPCC d.kind ∨ d.kind = .TcpPacingTimer
 
-/-- **What the validator checked of the options of the ports**: trimming, the mark at departure and SACK. `TRIM` is the flag
-    that the driver takes from the image. `cutting` is about the packets that a port has cut before the start, and `pairs` and `given`
+/-- **The validator checks the port options** for trimming, marking at departure and SACK on switches and hosts.
+    The driver chooses `TRIM` from the image. `cutting` is about the packets that a port has cut before the start, and `pairs` and `given`
     say that each data packet of a RoCE pair is a whole attempt of its sender, so a switch need not keep its size. -/
 structure Optioned (TRIM : Bool) (im : Image) : Prop where
   choosing : Choosing TRIM im
@@ -206,7 +206,7 @@ theorem Screened.shared (p : Screened HPCC SPRAY im)
     accepted := Passed.accepted (l := first HPCC SPRAY TRIM c d sides im x log) p.toPassed start first_whole p.toPassed.single
     staffed := staging.staffed
     packetArrival := ⟨sprayer, p.toPassed.nonempty p.toPassed.single p.bound options.cutting, fun _ fits => fits⟩
-    remoteArrival := ⟨p.finite, p.alone, fun _ => p.spraying.selecting, sprayer, runImage_armed,
+    remoteArrival := ⟨options.choosing.hosts, p.finite, p.alone, fun _ => p.spraying.selecting, sprayer, runImage_armed,
       HostArm.timer_owners runImage_ticks p.once p.separatePackets, p.bound.controlled, p.bound.aims rfl,
       p.bound.segments_positive (p.toPassed.nonempty p.toPassed.single p.bound options.cutting), p.bound.positive, fun trims => options.selecting (Nat.pos_of_ne_zero fun none' => trims (if_pos none')), p.toPassed.pinned (l := first HPCC SPRAY TRIM c d sides im x log), p.separate, staging.timers,
       fun _ => Iff.rfl⟩

@@ -304,7 +304,8 @@ theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.H
     (boarded : Boarded s.generators.val (scores s.tcp_receivers) → Boarded s'.generators.val (scores s'.tcp_receivers))
     (stages : Progress s.stages.val s'.stages.val := by rfl) (finds : tableAt indices' slot = tableAt indices slot := by rfl)
     (indexed : Agreeing (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by exact .still rfl rfl)
-    (tickers : tickersOf (scores s'.tcp_receivers) = tickersOf (scores s.tcp_receivers) := by rfl) :
+    (tickers : tickersOf (scores s'.tcp_receivers) = tickersOf (scores s.tcp_receivers) := by rfl)
+    (sacks : (scores s'.tcp_receivers).isSome = (scores s.tcp_receivers).isSome := by rfl) :
     Renewed (row sentBits indices ledger net slot s).rest (row sentBits indices' ledger' net' slot s').rest := by
   have list : s'.generators.val = s.generators.val.set position.val g' := by rw [write]; simp
   obtain ⟨inside, here⟩ := List.getElem?_eq_some_iff.mp at'
@@ -312,6 +313,7 @@ theorem renewed_one {sentBits : SentBits} {indices indices' : List stage_index.H
     (by change receiversOf (erase s') = receiversOf (erase s); rw [receivers_erased, receivers_erased, receivers])
     (fun i g0 g1 old now tcp => ?_) card (by simpa only [row, erase, scores_withoutOptions] using boarded) stages indexed
     (by simpa only [row, erase, scores_withoutOptions] using tickers)
+    (by simpa only [row, erase, scores_withoutOptions] using sacks)
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
     rw [list]
@@ -429,6 +431,9 @@ theorem Reception.renewed {sentBits : SentBits} {indices indices' : List stage_i
   fixed := congrArg (·.val.map fixedOf) own.senders
   records := congrArg Prod.snd own.selective
   planned := own.stages.planned
+  sacks := by
+    change (scores (withoutOptions s'.tcp_receivers)).isSome = (scores (withoutOptions s.tcp_receivers)).isSome
+    rw [scores_withoutOptions, scores_withoutOptions, own.boards]
   tickers := by
     change tickersOf (scores (withoutOptions s'.tcp_receivers)) = tickersOf (scores (withoutOptions s.tcp_receivers))
     rw [scores_withoutOptions, scores_withoutOptions, own.boards]

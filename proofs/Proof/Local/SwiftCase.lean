@@ -168,9 +168,9 @@ theorem start_case : ∃ g' l' c, Handles true false false (z queues) n₀ .Host
   obtain ⟨g', c, serial, told, plain⟩ := start_serial
   obtain ⟨l', c', local', _, sends⟩ := start_local
   have P := part₀ queues line₁
-  obtain ⟨rfl, y, moved, T, leaves⟩ := swift_ready_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl (by decide) (roots₀ _ own₀.1) (needless rfl) uncut nofun nofun (fun _ => rfl) serial local'
+  obtain ⟨rfl, y, moved, T, leaves⟩ := swift_ready_same (F := true) (S := false) (D := false) P rfl rfl (by decide) (roots₀ _ own₀.1) (needless rfl) uncut nofun nofun (fun _ => rfl) serial local'
   cases (moved.handed T.whole).bare plain
-  obtain ⟨y, moved, Q⟩ := swift_ready_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) (fun q h => by rw [(serving sends q).mp h]; rfl) rfl rfl (by decide) (roots₀ _ own₀.1) (needless rfl) uncut nofun nofun (fun _ => rfl) serial local'
+  obtain ⟨y, moved, Q⟩ := swift_ready_elsewhere (F := true) (S := false) (D := false) (part₁ _) P apart₀ (share _) (fun q h => by rw [(serving sends q).mp h]; rfl) rfl rfl (by decide) (roots₀ _ own₀.1) (needless rfl) uncut nofun nofun (fun _ => rfl) serial local'
   cases (moved.handed Q.whole).bare plain
   exact ⟨g', l', c, serial, local', by rw [told]; simp, (leaves 9 ((serving sends _).mpr rfl)).2, T.part, Q⟩
 
@@ -180,9 +180,9 @@ theorem frame_case : ∃ g' l' c, Handles true false false (z turns) n₀ .HostT
   obtain ⟨g', c, serial, told, plain⟩ := frame_serial
   obtain ⟨l', c', local', _, sends⟩ := frame_local
   have P := part₀ turns (line₀ (.inr rfl))
-  obtain ⟨rfl, y, moved, T, leaves⟩ := swift_ready_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl (by decide) (roots₀ _ own₀.2) (needless rfl) uncut nofun nofun (fun _ => rfl) serial local'
+  obtain ⟨rfl, y, moved, T, leaves⟩ := swift_ready_same (F := true) (S := false) (D := false) P rfl rfl (by decide) (roots₀ _ own₀.2) (needless rfl) uncut nofun nofun (fun _ => rfl) serial local'
   cases (moved.handed T.whole).bare plain
-  obtain ⟨y, moved, Q⟩ := swift_ready_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) (fun q h => by rw [(serving sends q).mp h]; rfl) rfl rfl (by decide) (roots₀ _ own₀.2) (needless rfl) uncut nofun nofun (fun _ => rfl) serial local'
+  obtain ⟨y, moved, Q⟩ := swift_ready_elsewhere (F := true) (S := false) (D := false) (part₁ _) P apart₀ (share _) (fun q h => by rw [(serving sends q).mp h]; rfl) rfl rfl (by decide) (roots₀ _ own₀.2) (needless rfl) uncut nofun nofun (fun _ => rfl) serial local'
   cases (moved.handed Q.whole).bare plain
   exact ⟨g', l', c, serial, local', by rw [told]; simp, (leaves 12 ((serving sends _).mpr rfl)).2, T.part, Q⟩
 
@@ -191,24 +191,24 @@ theorem data_case : ∃ g' l' c, Handles true false false (z ticks) n₀ .HostRe
   obtain ⟨g', c, serial, told⟩ := data_serial
   obtain ⟨l', c', local', _⟩ := data_local
   have P := part₀ ticks (line₀ (.inl rfl))
-  obtain ⟨rfl, T⟩ := swift_arrival_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl rfl (unpicked rfl) nofun nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, swift_arrival_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) (fun _ h => by cases h) rfl rfl rfl (unpicked rfl) nofun (lone uncut) nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'⟩
+  obtain ⟨rfl, T⟩ := swift_arrival_same (F := true) (S := false) (D := false) P rfl rfl rfl (unpicked rfl) nofun nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, swift_arrival_elsewhere (F := true) (S := false) (D := false) (part₁ _) P apart₀ (share _) (fun _ h => by cases h) rfl rfl rfl (unpicked rfl) nofun (lone uncut) nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'⟩
 
 /-- An acknowledgment arrives, and the sender of host 0 changes its windows and its deadline. -/
 theorem ack_case : ∃ g' l' c, Handles true false false (z ticks) n₀ .HostRemoteArrival replies g' c ∧ Handles true false false (z₀ ticks) n₀ .HostRemoteArrival replies l' c ∧ told c ≠ [] ∧ Part n₀ g' l' ∧ Part n₁ g' z₁ := by
   obtain ⟨g', c, serial, told⟩ := ack_serial
   obtain ⟨l', c', local', _⟩ := ack_local
   have P := part₀ ticks (line₀ (.inl rfl))
-  obtain ⟨rfl, T⟩ := swift_arrival_same (F := true) (S := false) (D := false) (D' := false) P rfl rfl rfl (unpicked rfl) nofun nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'
-  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, swift_arrival_elsewhere (F := true) (S := false) (D := false) (D' := false) (part₁ _) P apart₀ (share _) (fun _ h => by cases h) rfl rfl rfl (unpicked rfl) nofun (lone uncut) nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'⟩
+  obtain ⟨rfl, T⟩ := swift_arrival_same (F := true) (S := false) (D := false) P rfl rfl rfl (unpicked rfl) nofun nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'
+  exact ⟨g', l', c, serial, local', by rw [told]; simp, T.part, swift_arrival_elsewhere (F := true) (S := false) (D := false) (part₁ _) P apart₀ (share _) (fun _ h => by cases h) rfl rfl rfl (unpicked rfl) nofun (lone uncut) nofun (chosen₀ _ rfl) (idle₀ _ _) (by decide) serial local'⟩
 
 /-- A packet without a transport arrives at host 1. The serial engine uses the dispatcher of Swift, and the worker the common one. -/
 theorem plain_case : ∃ g' l' c, Handles true false false (z ticks) n₁ .HostRemoteArrival reaches g' c ∧ Handles false false false z₁ n₁ .HostRemoteArrival reaches l' c ∧ Part n₁ g' l' ∧ Part n₀ g' (z₀ ticks) := by
   obtain ⟨g', c, serial, _⟩ := plain_serial
   obtain ⟨l', c', local', _⟩ := plain_local
   have fresh : ∀ y, packets z₁ reaches.payload.val = some y → y.resident.transmitters = 0 := fun _ h => by cases h; rfl
-  obtain ⟨rfl, T⟩ := swift_arrival_same (F := false) (S := false) (D := false) (D' := false) (part₁ _) rfl rfl rfl (unpicked rfl) nofun (fun _ => without₁ _) (chosen₁ _) fresh (by decide) serial local'
-  exact ⟨g', l', c, serial, local', T.part, swift_arrival_elsewhere (F := false) (S := false) (D := false) (D' := false) (part₀ _ (line₀ (.inl rfl))) (part₁ _) apart₁ (fun p => Nat.add_comm _ _ ▸ share _ p) (fun _ h => by cases h) rfl rfl rfl
+  obtain ⟨rfl, T⟩ := swift_arrival_same (F := false) (S := false) (D := false) (part₁ _) rfl rfl rfl (unpicked rfl) nofun (fun _ => without₁ _) (chosen₁ _) fresh (by decide) serial local'
+  exact ⟨g', l', c, serial, local', T.part, swift_arrival_elsewhere (F := false) (S := false) (D := false) (part₀ _ (line₀ (.inl rfl))) (part₁ _) apart₁ (fun p => Nat.add_comm _ _ ▸ share _ p) (fun _ h => by cases h) rfl rfl rfl
     (unpicked rfl) nofun (lone uncut) (fun _ => without₁ _) (chosen₁ _) fresh (by decide) serial local'⟩
 
 end LocalCase.Swift

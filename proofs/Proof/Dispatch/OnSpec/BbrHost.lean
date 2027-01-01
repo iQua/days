@@ -298,14 +298,14 @@ theorem away (off : (⟨id, .host, slot⟩ : NodeDescriptor) ≠ p.source) : Els
 include branch
 
 theorem common {t : DispatchProof.Tables run.d run.image} (machine : Machine run) (mapped : Mapped run t)
-    (covers : AllFound input.privateState.rest)
+    (options : run.TRIM = true) (covers : AllFound input.privateState.rest)
     (call : bodies run arm arm (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Handled run p u b id slot a mark input res := by
   have is : ∀ {k : event.EventKind}, handler arm = (NodeKind.host, EventProof.kind k) → a.kind = k := fun known =>
     kind_injective ((congrArg Prod.snd branch).symm.trans (congrArg Prod.snd known))
   cases arm with
   | HostTxReady =>
-    exact c.wakes unwritten spares_plain (.idle (.inl (is rfl))) (by rw [writing_none]; exact call)
+    exact c.wakes options unwritten spares_plain (.idle (.inl (is rfl))) (by rw [writing_none]; exact call)
   | HostTxComplete => exact c.completes (.idle (.inr (is rfl))) call
   | HostPacketArrival =>
     obtain ⟨pr, q, busy, marks, _, _, plan, call⟩ := call
@@ -335,13 +335,13 @@ theorem common {t : DispatchProof.Tables run.d run.image} (machine : Machine run
   | _ => cases congrArg Prod.fst branch
 
 theorem swift {t : DispatchProof.Tables run.d run.image} (machine : Machine run) (mapped : Mapped run t)
-    (covers : AllFound input.privateState.rest)
+    (options : run.TRIM = true) (covers : AllFound input.privateState.rest)
     (call : swiftBodies run arm arm (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Handled run p u b id slot a mark input res := by
   have is : ∀ {k : event.EventKind}, handler arm = (NodeKind.host, EventProof.kind k) → a.kind = k := fun known =>
     kind_injective ((congrArg Prod.snd branch).symm.trans (congrArg Prod.snd known))
   cases arm with
-  | HostTxReady => exact c.wakes stamped_writes spares_stamped (.idle (.inl (is rfl))) call
+  | HostTxReady => exact c.wakes options stamped_writes spares_stamped (.idle (.inl (is rfl))) call
   | HostRetransmissionTimeout =>
     have alarm : a.kind = .RetransmissionTimeout := is rfl
     rcases call with ⟨falcon, call⟩ | ⟨_, call⟩
@@ -375,8 +375,8 @@ theorem swift {t : DispatchProof.Tables run.d run.image} (machine : Machine run)
         obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := does
         exact c.beside (ids := []) (ds := []) other (fun _ => .refl) (fun _ => .refl) rfl rfl (fun _ _ _ => rfl) rfl (by simp)
           fun _ => calm_drain (c.foreignToken off)
-  | HostTxComplete => exact c.common (arm := .HostTxComplete) branch machine mapped covers call
-  | HostPacketArrival => exact c.common (arm := .HostPacketArrival) branch machine mapped covers call
+  | HostTxComplete => exact c.common (arm := .HostTxComplete) branch machine mapped options covers call
+  | HostPacketArrival => exact c.common (arm := .HostPacketArrival) branch machine mapped options covers call
   | _ => cases congrArg Prod.fst branch
 
 end AtCall

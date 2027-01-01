@@ -63,14 +63,14 @@ theorem replies (no : NoTraffic run res) (remote : a.kind = .RemoteArrival)
       (put.changed.2.receivers _)
   · exact c.waiting.subset kept
 
-theorem handles (step : Interaction run id slot a mark seq input res) :
+theorem handles (options : run.TRIM = true) (step : Interaction run id slot a mark seq input res) :
     Handled run p u b id slot a mark input res := by
   cases step with
   | beside off no effect =>
     exact c.unchanged (.plain off) (c.silent no) effect.1
       (by rw [effect.2]; exact c.waiting.subset effect.1.queue)
   | source no kind does call => exact c.source no kind does call
-  | wake does => exact c.wake does
+  | wake does => exact c.wake options does
   | endpoint no step =>
     cases step with
     | ack _ _ does call => exact c.pulse no does call

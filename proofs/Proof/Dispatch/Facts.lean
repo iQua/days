@@ -559,6 +559,8 @@ structure Still (net : image.SimulationImage) (x : Rust) : Prop where
   planned : (others x).map (HostArm.planned ·.stages) = net.host_states.val.map fun s => HostArm.planned s.stages.val
   /-- The senders with BBR and the packets of their departure events. -/
   tickers : (others x).map (tickersOf ·.boards) = net.host_states.val.map fun s => tickersOf (scores s.tcp_receivers)
+  /-- A plain host never acquires a SACK table, even when a sender or receiver changes. -/
+  sacks : (others x).map (·.boards.isSome) = net.host_states.val.map fun s => (scores s.tcp_receivers).isSome
   unreleased : Each (fun l o => Unreleased o.boards l o.stages) x
   finds : Each (fun l o => Finds l o.table) x
   /-- The stage index of each host agrees with its stage records. -/
@@ -840,6 +842,7 @@ structure Renewed (before after : Kept) : Prop where
   planned : HostArm.planned after.state.stages.val = HostArm.planned before.state.stages.val
   /-- The senders with BBR and their departure events stay. -/
   tickers : tickersOf (scores after.state.tcp_receivers) = tickersOf (scores before.state.tcp_receivers)
+  sacks : (scores after.state.tcp_receivers).isSome = (scores before.state.tcp_receivers).isSome
   unreleased : Unreleased (scores before.state.tcp_receivers) before.state.generators.val before.state.stages.val →
     Unreleased (scores after.state.tcp_receivers) after.state.generators.val after.state.stages.val
   /-- The set of stages that wait for a release may change, the table of the senders not. -/
@@ -871,8 +874,9 @@ theorem Renewed.sends {before after : Kept} (rests : Rests before after)
       Boarded after.state.generators.val (scores after.state.tcp_receivers))
     (stages : Progress before.state.stages.val after.state.stages.val := by rfl)
     (indexed : Agreeing before after := by exact .still rfl rfl)
-    (tickers : tickersOf (scores after.state.tcp_receivers) = tickersOf (scores before.state.tcp_receivers) := by rfl) : Renewed before after :=
-  ⟨rests, counted, fixed, records, stages.planned, tickers, fun old => ((old.waits fixed keeps.waits).progress stages).tickers tickers, index, indexed, by rw [same]; exact id, by rw [same],
+    (tickers : tickersOf (scores after.state.tcp_receivers) = tickersOf (scores before.state.tcp_receivers) := by rfl)
+    (sacks : (scores after.state.tcp_receivers).isSome = (scores before.state.tcp_receivers).isSome := by rfl) : Renewed before after :=
+  ⟨rests, counted, fixed, records, stages.planned, tickers, sacks, fun old => ((old.waits fixed keeps.waits).progress stages).tickers tickers, index, indexed, by rw [same]; exact id, by rw [same],
     keeps.issued fixed, card, boarded⟩
 
 /-- A call that writes no sender owes the last two. -/
@@ -891,6 +895,7 @@ theorem Renewed.receives {before after : Kept} (senders : after.state.generators
   records := by rw [selective]
   planned := stages.planned
   tickers := by rw [boards]
+  sacks := by rw [boards]
   unreleased := by rw [senders, boards]; exact fun old => old.progress stages
   table := index
   indexed := indexed
@@ -947,6 +952,9 @@ theorem Still.set {net : image.SimulationImage} {bits : SentBits} {x y : Rust} {
   tickers := by
     rw [← still.tickers, others_rows bits, others_rows bits, own, List.map_map, List.map_map]
     exact set_view old _ renewed.tickers
+  sacks := by
+    rw [← still.sacks, others_rows bits, others_rows bits, own, List.map_map, List.map_map]
+    exact set_view old _ renewed.sacks
   unreleased := still.unreleased.set own (renewed.unreleased (still.unreleased.row old))
   finds := still.finds.set own (by rw [renewed.table]; exact Finds.kept (still.finds.row old) renewed.fixed)
   heard := still.heard.set own (by
@@ -987,6 +995,7 @@ theorem Still.quiet {net : image.SimulationImage} {x y : Rust} (still : Still ne
   fixed := quiet.senders ▸ still.fixed
   records := quiet.others ▸ still.records
   tickers := quiet.others ▸ still.tickers
+  sacks := quiet.others ▸ still.sacks
   received := ⟨fun at' other => still.received.at' (quiet.senders ▸ at') (quiet.others ▸ other)⟩
   replies := quiet.others ▸ still.replies
   planned := quiet.others ▸ still.planned
@@ -1112,6 +1121,19 @@ theorem held_switch {x y : Rust} {slot : Nat} {t t' : image.SwitchState} {n : No
 def nsccAck (on : Bool) : image.PacketKind → Bool
   | .RoceNsccAck _ => on
   | _ => false
+
+@[simp] theorem scores_rescored_isSome (o : Scores) (table : image.TcpReceivers) :
+    (scores (rescored o table)).isSome = (scores table).isSome := by cases table <;> rfl
+
+/-- A dispatch cannot introduce a SACK table on the path that bypasses endpoint lookup. -/
+theorem Still.plain_host {net : image.SimulationImage} {x : Rust} (still : Still net x)
+    (off : ∀ h ∈ net.host_states.val, (scores h.tcp_receivers).isSome = false)
+    {s : image.HostState} (host : s ∈ states x.hosts) : (scores s.tcp_receivers).isSome = false := by
+  obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp host
+  have here := congrArg (·[i]?) still.sacks
+  simp only [others, List.getElem?_map, List.getElem?_mapIdx, at', Option.map_some] at here
+  obtain ⟨h, there, eq⟩ := Option.map_eq_some_iff.mp here.symm
+  exact eq.symm.trans (off h (List.mem_of_getElem? there))
 
 end DispatchProof.HostArm
 

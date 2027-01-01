@@ -34,17 +34,17 @@ theorem packets₁ : RoundCase.host₁.packets = .Small (vec [⟨⟨8#u64, 1#u64
 
 value take₀ := take start₀ (.Batch batch₁) ThreadCase.owners ⟨comes₀.tail, [.Batch batch₁], [], []⟩ by outside [least₀]
 value take₁ := take take₀.2.1 (.Command (.Run 13500#u64 0#u64)) ThreadCase.owners (after take₀.2.2 (.Command (.Run 13500#u64 0#u64))) by outside [take₀]
-value round₀ := cpu.rounds.run_round false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires take₁.2.1 13500#u64 ThreadCase.owners take₁.2.2 by
+value round₀ := cpu.rounds.run_round false false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires take₁.2.1 13500#u64 ThreadCase.owners take₁.2.2 by
   round ran₂' hosts₂ [take₁, ran₂]
-value early₀ := cpu.rounds.merge_early false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires round₀.2.1 13500#u64 ThreadCase.owners round₀.2.2 by
+value early₀ := cpu.rounds.merge_early false false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires round₀.2.1 13500#u64 ThreadCase.owners round₀.2.2 by
   outside [round₀, packets₁, Lists.same, FelProof.Live.place, RoundCase.first, EventKey.lexLE, EventProof.key]
 value take₂ := take early₀.2.1 (.Command (.Run 13600#u64 1#u64)) ThreadCase.owners (after early₀.2.2 (.Command (.Run 13600#u64 1#u64))) by outside [early₀]
-value round₁ := cpu.rounds.run_round false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires take₂.2.1 13600#u64 ThreadCase.owners take₂.2.2 by outside [take₂]
-value early₁ := cpu.rounds.merge_early false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires round₁.2.1 13600#u64 ThreadCase.owners round₁.2.2 by outside [round₁]
+value round₁ := cpu.rounds.run_round false false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires take₂.2.1 13600#u64 ThreadCase.owners take₂.2.2 by outside [take₂]
+value early₁ := cpu.rounds.merge_early false false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires round₁.2.1 13600#u64 ThreadCase.owners round₁.2.2 by outside [round₁]
 value take₃ := take early₁.2.1 (.Command (.Finish 0#u64)) ThreadCase.owners (after early₁.2.2 (.Command (.Finish 0#u64))) by outside [early₁]
 
 /-- **Worker 0 runs**: it takes the batch of worker 1 early, and makes two rounds. -/
-theorem runs₀ : cpu.rounds.work false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires start₀ ThreadCase.owners ⟨comes₀, [], [], []⟩ = ok (.Ok (), take₃.2.1, take₃.2.2) :=
+theorem runs₀ : cpu.rounds.work false false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires start₀ ThreadCase.owners ⟨comes₀, [], [], []⟩ = ok (.Ok (), take₃.2.1, take₃.2.2) :=
   takes rfl rfl take₀_eq (takes rfl rfl take₁_eq (turns (by outside [take₁]) round₀_eq early₀_eq (takes rfl rfl take₂_eq (turns (by outside [take₂]) round₁_eq early₁_eq (takes rfl rfl take₃_eq (stops (by outside [take₃])))))))
 
 -- What worker 0 tells the coordinator after each round, and at the end.

@@ -30,9 +30,10 @@ inductive Merged : List Mail → (Node → Seat) → (Node → Seat) → Prop
 inductive Rounds (pin : Node → Nat → Prop) (delay : Option U64) (stop : U128) : (Node → Seat) → (Node → Seat) → Prop
   | over {x} {minima : Slice (Option U64)} (reports : Reports minima.val (nodes.flatMap fun n => (x n).events)) (told : cpu.next_horizon minima delay stop = ok none) :
       Rounds pin delay stop x x
-  | round {x y z w} {minima : Slice (Option U64)} {first : U64} {horizon : U128} {fs : Node → List Mail}
+  | round {x y z w} {minima : Slice (Option U64)} {PORTS : Bool} {first : U64} {horizon : U128} {fs : Node → List Mail}
       (reports : Reports minima.val (nodes.flatMap fun n => (x n).events)) (told : cpu.next_horizon minima delay stop = ok (some (first, horizon)))
-      (turns : ∀ n ∈ nodes, Turns m HPCC S (flag HPCC (x n).state) horizon.val (pin n) n (x n) (fs n) (y n)) (merged : Merged m nodes (nodes.flatMap fs) y z)
+      (chosen : ∀ n ∈ nodes, workerPorts (x n).state.image = ok PORTS)
+      (turns : ∀ n ∈ nodes, Turns m HPCC S (flag HPCC (x n).state) PORTS horizon.val (pin n) n (x n) (fs n) (y n)) (merged : Merged m nodes (nodes.flatMap fs) y z)
       (rest : Rounds pin delay stop z w) : Rounds pin delay stop x w
 
 end

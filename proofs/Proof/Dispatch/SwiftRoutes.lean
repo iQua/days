@@ -276,11 +276,11 @@ variable {arm : model.TransitionHandler} {x y : Rust} {n : image.NodeDescriptor}
   {old out : alloc.vec.Vec event.Event} {e : StoreSpec.Entry image.PacketDescriptor}
 
 private theorem ready_call {blank r probe}
-    (run : scalar.TransitionState.dispatch_selected false SPRAY false x n .HostTxReady a blank none = ok (r, y, out, probe)) :
-    HostArm.step false SPRAY x n a blank = ok (r, y, out) := by
+    (run : scalar.TransitionState.dispatch_selected false SPRAY TRIM x n .HostTxReady a blank none = ok (r, y, out, probe)) :
+    HostArm.step false SPRAY TRIM x n a blank = ok (r, y, out) := by
   simp only [scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, bind_ok] at run
   unfold HostArm.step
-  change scalar.host.TransitionState.host_tx_ready false SPRAY x n a blank none = _ at run
+  change scalar.host.TransitionState.host_tx_ready false SPRAY TRIM x n a blank none = _ at run
   rw [run, bind_ok]; rfl
 
 /-- The read of the packet of an event. -/
@@ -434,7 +434,7 @@ theorem falcon_timeout (enters : Enters d (swiftly SPRAY TRIM)) (host : n.kind =
     that leaves, if it is a Swift packet. -/
 theorem swift_ready (enters : Enters d (swiftly SPRAY TRIM)) (host : n.kind = .Host) (due : a.kind = .TxReady)
     (run : d.ops.dispatch_into x n .HostTxReady a old = ok (.Ok (), y, out)) :
-    ∃ x1, HostArm.step false SPRAY x n a (alloc.vec.Vec.new _) = ok (.Ok (), x1, out) ∧
+    ∃ x1, HostArm.step false SPRAY TRIM x n a (alloc.vec.Vec.new _) = ok (.Ok (), x1, out) ∧
       scalar.host.TransitionState.stamp_swift_service x1 n a.key.time_ns = ok (.Ok (), y) := by
   rw [enters] at run
   unfold swiftly scalar.TransitionState.dispatch_swift_selected at run

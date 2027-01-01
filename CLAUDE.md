@@ -91,10 +91,12 @@ Many small PRs, merged into `main` often (user rule, Dec 15, 2026: aim for
 about 10-40 merged PRs a day, not 1-2). Each lane works on `<phase>/<lane>` in
 its own worktree and commits in small, self-contained increments. Every
 verified increment (a lane milestone, a fix round, a docs change) becomes its
-own PR to `main`, squash-merged on green (user rule, Dec 15, 2026). Keep the
-lane branch after the merge, and cite branch commits in days-gpu evidence: they
-stay reachable through the kept branch and GitHub's `refs/pull/<n>/head`. A
-lane that continues after a squash merge puts its NEW commits on a fresh branch
+own PR to `main`, squash-merged on green (user rule, Dec 15, 2026). Delete
+merged branches (user rule, Jan 1, 2027): GitHub removes the branch of a merged
+PR itself, and the orchestrator removes the local ones. Evidence in days-gpu may
+still cite branch commits: they stay reachable through GitHub's
+`refs/pull/<n>/head`, and commits that no PR holds are first saved there as a
+git bundle. A lane that continues after a squash merge puts its NEW commits on a fresh branch
 from `origin/main` (`git cherry-pick` of only the commits after the merged PR):
 `main` already holds the earlier content, so each pick applies exactly. Merging
 `origin/main` into the old branch instead raises add/add conflicts whenever a

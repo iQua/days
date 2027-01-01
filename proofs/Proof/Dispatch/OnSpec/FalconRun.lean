@@ -68,7 +68,7 @@ theorem follow (pr : Premises run) (boot : Boot run.net)
     have c : AtCall run p m u book id slot a mark input res :=
       ⟨step, old, pos, pr, boot, small _ step.member, facts⟩
     have law := interaction pr facts branch call
-    exact ⟨c.handles law, _, number, c.actions law⟩
+    exact ⟨c.handles options law, _, number, c.actions law⟩
   | switch =>
     obtain ⟨port, links⟩ := AtPort.step (p := p) (awake := book.source.awake) step (old.input step)
       old.links pr.listed options (swift_at_switch call)

@@ -68,28 +68,15 @@ theorem thin_compatible {c : Option image.SwitchLinkControl} (F : Moving) (ok' :
   rcases c with _ | (_ | _ | _ | _ | _ | _ | p) <;> try trivial
   exact fun trim => ⟨(ok' trim).1, by simp [(ok' trim).2]⟩
 
-theorem thin_trims (F : Moving) (c : Option image.SwitchLinkControl) : trimOf (thinControl F c) = trimOf c := by
-  rcases c with _ | (_ | _ | _ | _ | _ | _ | _) <;> rfl
-
 /-- Neither the SACK rows nor the telemetry in messages change which controls can act at a worker. -/
 theorem Shipped.hpcc_ports (E : Shipped r t false) (T : Taken r false s before b f) (member : n ∈ s.before.image.nodes.val)
     (R : Rowed s.before g) (X : Ahead V g k) (P : Part n k l) :
-    (n.kind = .Switch → Sole l) ∧ (r.TRIM = false → Untuned l) := by
-  have port : ∀ a, l.switch_states.val[0]? = some a → ∀ u ∈ a.queues.val, (n.kind = .Switch → Compatible u.pfc) ∧ (r.TRIM = false → Plainly u) := by
-    intro a here u inside
-    obtain ⟨a₁, u₁, F, here₁, mem, rfl⟩ := X.port (P.switches a here) inside
-    obtain ⟨q, at'⟩ := List.mem_iff_getElem?.mp mem
-    obtain ⟨a₀, u₀, there, at₀, mark, linked⟩ := R.port here₁ at'
-    have atPort := List.mem_of_getElem? at₀
-    constructor
-    · exact fun sw => thin_compatible F (relinked_compatible linked (compatible_at T.sync (E.declared T.sync member) sw there u₀ atPort))
-    · intro off
-      obtain ⟨ws, listed, own⟩ := wired_at T.sync there atPort
-      obtain ⟨departs, trims⟩ := E.shared.switchReady.tuned.plain off ws listed _ own
-      simp only [tuningOf, Option.isSome_eq_false_iff, Option.isNone_iff_eq_none] at departs trims
-      exact ⟨mark ▸ departs, (thin_trims F _).trans ((relinked_trims linked).trans (by simp only [trims]))⟩
-  exact ⟨fun sw a here u inside => (port a here u inside).1 sw,
-    fun off => ⟨by rw [P.mine]; nofun, fun a here u inside => (port a here u inside).2 off⟩⟩
+    n.kind = .Switch → Sole l := by
+  intro sw a here u inside
+  obtain ⟨a₁, u₁, F, here₁, mem, rfl⟩ := X.port (P.switches a here) inside
+  obtain ⟨q, at'⟩ := List.mem_iff_getElem?.mp mem
+  obtain ⟨a₀, u₀, there, at₀, _, linked⟩ := R.port here₁ at'
+  exact thin_compatible F (relinked_compatible linked (compatible_at T.sync (E.declared T.sync member) sw there u₀ (List.mem_of_getElem? at₀)))
 
 theorem Lacks.ahead (L : Lacks n g) (X : Ahead V g k) : Lacks n k := by
   refine ⟨L.1, fun s here u inside p is => ?_⟩
@@ -295,24 +282,28 @@ theorem Shipped.passed_hpcc {g₁ y₁ : State} {V' : Way} {R : Owed} (E : Shipp
     (O : Owing R s.before g₁) (X : Ahead V g₁ k) (O' : Owing R s.called y₁) (X' : Ahead V' y₁ y)
     {h : model.TransitionHandler} (branch : handler h = (EventProof.role n.kind, EventProof.kind s.parent.kind))
     {c : alloc.vec.Vec event.Event} (kids : s.children = c.val) (whole : z.local_node = none)
-    (W : LocalProof.Hands r.TRIM h n s.parent k (alloc.vec.Vec.new _) c z y) : Passed n c.val z y := by
+    (W : LocalProof.Hands r.TRIM h n s.parent k (alloc.vec.Vec.new _) c z y) : Passed r.TRIM n c.val z y := by
   have table : packets z = packets s.called := (W.rowed whole).table.symm.trans (X'.alike.packets.trans O'.rowed.table)
   have event : (project r.c.marks s.parent).kind = (handler h).2 := by rw [branch]; rfl
-  have quiet (other : (handler h).2 ≠ .txReady) (eq : y = z) : Passed n c.val z y := by
+  have quiet (other : (handler h).2 ≠ .txReady) (eq : y = z) : Passed r.TRIM n c.val z y := by
     have notReady : s.parent.kind ≠ .TxReady := fun is => other (event.symm.trans (congrArg kind is))
-    refine .inl ⟨eq, .inl fun e mem away x here => ?_⟩
+    refine .quiet eq fun e mem away x here => ?_
     exact E.quietly T member owner (.refl _) notReady e (kids ▸ mem) away x (table ▸ here)
-  have start (ready : s.parent.kind = .TxReady) (H : Handing n s.parent (alloc.vec.Vec.new _) c z y) : Passed n c.val z y := by
+  have start (ready : s.parent.kind = .TxReady) (H : Handing n s.parent (alloc.vec.Vec.new _) c z y) : Passed true n c.val z y := by
     refine (H.passed rfl whole owner.symm fun e mem is bears => E.away T member owner ready (kids ▸ mem) is ?_).imp_left (And.imp_right .inl)
     obtain ⟨x, here, carries⟩ := bears
     exact ⟨x, table ▸ here, carries⟩
   cases h <;> simp only [handler] at event
-  case HostTxReady => exact start (kind_injective event) W
+  case HostTxReady =>
+    cases on : r.TRIM <;> rw [on] at W
+    · exact .inl ⟨W, .inl fun _ _ _ _ _ => rfl⟩
+    · exact start (kind_injective event) W
   case SwitchTxReady =>
     have sw := (host_kind branch rfl).2 rfl
     have lacks (L : Lacks n s.called) : Lacks n y := by
       obtain ⟨_, A, B⟩ := O'.last X'
       exact (L.ahead A).back B.rowed
+    apply Passed.for_switch whole fun off => (lacks (E.lacks (g := s.after) T.after sw off)).moved (W.rowed whole)
     rcases W with H | ⟨eq, off | credit⟩
     · exact start (kind_injective event) H
     · exact .inl ⟨eq, .inr (eq ▸ lacks (E.lacks (g := s.after) T.after sw off))⟩
@@ -363,20 +354,16 @@ theorem Shipped.agree_hpcc (E : Shipped r t false) (on : r.HPCC = true) (pinned 
       obtain ⟨u, there, rfl⟩ := Option.map_eq_some_iff.mp here
       obtain ⟨v, _, was, rfl⟩ := O.rowed.rows _ _ there
       exact ⟨v, was, rfl⟩
-  obtain ⟨sole, untuned⟩ := E.hpcc_ports T member O.rowed X P
+  have sole := E.hpcc_ports T member O.rowed X P
   obtain ⟨B, fits, owns⟩ := E.fits alone T pinned A P member idle keeps branch sole which roots run
   have serves : Serves n (project r.c.marks s.parent) h := serves_of branch
   have rows : Undue R n s.before s.parent.payload h := settled.undue C flying member (Backed.due T) early serves rfl
   obtain ⟨y₁, serial, O'⟩ := dispatch_rows O O.whole T.sync.valid.2.2.1.store rows run
   have own : Unsent V n g₁ s.parent.payload h :=
     (O.rowed.alike.settled settled).unsent (O.image ▸ F) (O.image ▸ member) (Backed.due T) early serves rfl
-  have worker : scalar.TransitionState.dispatch_selected true false r.TRIM l n h s.parent (alloc.vec.Vec.new _) (some out) = ok (.Ok (), l', c', some o') := by
-    cases trim : r.TRIM with
-    | true => exact run'
-    | false => exact selected_lower (untuned trim) _ run'
   have alone' : g₁.has_selective_roce = false := by rw [O.rest]; exact alone
   obtain ⟨rfl, V', y, z, ms, X', hands, twin, mails, posted, told⟩ :=
-    call_hpcc X P (O.rowed.alike.spray.trans off) (O.image ▸ plain) alone' own fits serial worker
+    call_hpcc X P (O.rowed.alike.spray.trans off) (O.image ▸ plain) alone' own fits serial run'
   have pass := E.passed_hpcc T member owner O X O' X' branch kids twin.whole hands
   have image : s.called.image = s.before.image := (still_of T.after).image.trans (still_of T.sync).image.symm
   have all := posted_added posted added

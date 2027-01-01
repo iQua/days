@@ -52,7 +52,7 @@ impl Driver<'_> {
         };
         p[prefill].outstanding_tokens += u128::from(request.prompt_tokens);
         p[prefill].waiting.push_back(Job { index, cached: 0 });
-        d[replica].outstanding_tokens += u128::from(request.output_tokens);
+        d[replica].outstanding_tokens += u128::from(request.output_tokens - 1);
         d[replica].outstanding_blocks += footprint(request);
         self.by_id.insert(request.id, index);
         self.log.outcomes.push(Outcome {
@@ -66,7 +66,11 @@ impl Driver<'_> {
 
     fn finish_step(&mut self, id: usize, time: u64) -> Result<(), String> {
         let f = &self.log.fragments[id];
-        let instance = &mut self.instances[f.instance];
+        // Decode instances follow all prefill instances. A prefill can release
+        // a one-token request's reservation on its decoder here.
+        let next = f.instance + 1;
+        let (instances, later) = self.instances.split_at_mut(next);
+        let instance = &mut instances[f.instance];
         if instance.busy != Some(id) || time.saturating_sub(f.start_ns) < f.compute_ns {
             return Err(format!("unexpected step completion for fragment {id}"));
         }
@@ -84,7 +88,12 @@ impl Driver<'_> {
                 WorkKind::Prefill => {
                     instance.outstanding_tokens -= u128::from(w.tokens);
                     if job.cached == r.prompt_tokens {
-                        instance.pinned += job.cached.div_ceil(BLOCK_TOKENS);
+                        outcome.token_times_ns.push(time);
+                        if r.output_tokens == 1 {
+                            later[outcome.decode - next].outstanding_blocks -= footprint(r);
+                        } else {
+                            instance.pinned += job.cached.div_ceil(BLOCK_TOKENS);
+                        }
                         return false;
                     }
                 }
@@ -155,7 +164,7 @@ impl Driver<'_> {
                 let o = &self.log.outcomes[job.index];
                 let prompt = o.request.prompt_tokens;
                 let w = &f.batch[i];
-                if job.cached + w.tokens == prompt {
+                if o.request.output_tokens > 1 && job.cached + w.tokens == prompt {
                     self.emitter.transfer(
                         self.cfg,
                         &mut f,

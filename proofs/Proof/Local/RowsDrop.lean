@@ -25,19 +25,22 @@ theorem drop_rest (O : Owing R g k) :
 
 set_option maxHeartbeats 900000 in
 /-- The first queue stores the live map even when the packet arrives at another queue. -/
-@[agree] theorem drop (O : Owing R g k) (own : R.port i.val p.id.val = none) :
+@[agree] theorem drop {C : Bool} (O : Owing R g k) (own : R.port i.val p.id.val = none) :
     Follow (Steps fun _ _ x y => Owing R x y)
-      (drop_arrival HPCC S g i c p) (drop_arrival HPCC S k i c p) := by
+      (drop_arrival HPCC S C g i c p) (drop_arrival HPCC S C k i c p) := by
   rintro ⟨_, x⟩ run ⟨⟨⟩, rfl⟩
   unfold drop_arrival at run ⊢
-  obtain ⟨acks, copied, run⟩ := bound run
-  rw [copied, bind_ok]
   have next {u v : State} (E : Owing R u v) (go : dropRest HPCC S u i c p = ok (.Ok (), x)) :=
     drop_rest (HPCC := HPCC) (S := S) (i := i) (c := c) (p := p) E _ go ⟨(), rfl⟩
+  cases C
+  · exact next O run
+  rw [ite_eq_left rfl] at run ⊢
+  obtain ⟨acks, copied, run⟩ := bound run
+  rw [copied, bind_ok]
   cases acks with
   | false => exact next O run
   | true =>
-    simp only [uncurry, ite_true] at run ⊢
+    simp only [ite_true] at run ⊢
     obtain ⟨⟨s, back⟩, loan, run⟩ := bound run
     obtain ⟨_, entry, _, v, _, b, eq, rfl, site, S', Q⟩ := switch_mut O.filterSwitches _ loan trivial
     cases eq

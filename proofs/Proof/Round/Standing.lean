@@ -55,7 +55,7 @@ theorem send_out {target d} : Holds (scalar.host.TransitionState.send_host_int f
   unfold scalar.host.TransitionState.send_host_int
   unwind; rfl
 
-theorem host_out : Holds (scalar.host.TransitionState.host_tx_ready false S x n parent children none) fun v => v.2.2.2 = none := by
+theorem host_out : Holds (scalar.host.TransitionState.host_tx_ready false S D x n parent children none) fun v => v.2.2.2 = none := by
   unfold scalar.host.TransitionState.host_tx_ready
   dsimp only
   unwind <;> first | rfl | exact send_out _ ‹_›
@@ -71,18 +71,29 @@ def AgreeOff (m : Mark) (S F T : Bool) (left : Nat → Prop) (pin : Node → Nat
     (s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) →
     (∀ q, sent (packets l q) = serves k n q) → (s.parent.kind = .TxReady → CaughtUp (k, l)) →
     (∀ q, pin n q → packets l q ≠ none) → Calls false S F T n s.parent s.before s.called s.children → Calls false S F T n s.parent k y s.children →
-    Calls false S (flag false l) T n s.parent l l' cs → cs = s.children ∧ ∃ z, Passed n cs z y ∧ Handled F left n (project m s.parent) k l z l'
+    Calls false S (flag false l) T n s.parent l l' cs → cs = s.children ∧ ∃ z, Passed T n cs z y ∧ Handled F left n (project m s.parent) k l z l'
 
 /-- A call that moves no SACK blocks. -/
-theorem handled {F : Bool} {A : Owned} {left : Nat → Prop} {a : Event} {c c' : alloc.vec.Vec event.Event} (both : c = c' ∧ Twin n A (k, l) y l')
+theorem handled {F PORTS : Bool} {A : Owned} {left : Nat → Prop} {a : Event} {c c' : alloc.vec.Vec event.Event} (both : c = c' ∧ Twin n A (k, l) y l')
     (plain : ∀ e ∈ c.val, e.target ≠ n.id → ∀ x, packets y e.payload.val = some x → HostArm.SackTable.carries x.descriptor.kind = false)
     (busy : ∀ q, ¬A.busy q) (has : ∀ q, A q ↔ Brings left a ∧ q = a.payload) (first : ∀ q, A.first q → A q ∧ a.kind ≠ .remoteArrival)
-    (ends : ∀ q, A.ends q → a.kind = .txComplete ∧ q = a.payload) (stamped : ∀ q, ¬A.stamped q) : c'.val = c.val ∧ ∃ z, Passed n c'.val z y ∧ Handled F left n a k l z l' := by
+    (ends : ∀ q, A.ends q → a.kind = .txComplete ∧ q = a.payload) (stamped : ∀ q, ¬A.stamped q) : c'.val = c.val ∧ ∃ z, Passed PORTS n c'.val z y ∧ Handled F left n a k l z l' := by
   obtain ⟨rfl, T⟩ := both
-  exact ⟨rfl, y, .inl ⟨rfl, .inl plain⟩, A, T, busy, has, first, ends, fun q no => absurd no (stamped q)⟩
+  exact ⟨rfl, y, .quiet rfl plain, A, T, busy, has, first, ends, fun q no => absurd no (stamped q)⟩
 
 theorem _root_.LocalProof.Rowed.table (R : Rowed x y) : packets y = packets x := by rw [R.rest]
 theorem _root_.LocalProof.Rowed.saves (R : Rowed x y) (p : Nat) : saved y.packets p = saved x.packets p := by rw [R.rest]
+
+/-- With the port flag off, no queue of this switch has a reply table.
+    Even the enabled handover relation cannot move a row there. -/
+theorem Passed.for_switch {PORTS : Bool} {cs : List Raw} (whole : z.local_node = none)
+    (missing : PORTS = false → Lacks n z) (pass : Passed true n cs z y) : Passed PORTS n cs z y := by
+  cases PORTS with
+  | true => exact pass
+  | false =>
+    rcases pass with ⟨eq, _⟩ | ⟨_, _, _, _, _, _, _, _, _, _, _, take, _⟩
+    · exact .inl ⟨eq, .inr (missing rfl)⟩
+    · exact absurd take ((missing rfl).refuses whole)
 
 section
 variable (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f) (member : n ∈ s.before.image.nodes.val) (owner : n.id = s.parent.target)
@@ -105,9 +116,16 @@ theorem Shipped.quietly (R' : Rowed s.called y) (other : s.parent.kind ≠ .TxRe
   have : (project r.c.marks c).payload ∈ carried r.image .remoteArrival f.result.children := List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨inside, decide_eq_true ⟨remote, lane⟩⟩, rfl⟩
   rw [none'] at this; cases this
 
-/-- **A start at a host hands over what `Handing` says.** -/
+/-- **A host hands over reply rows only with the port flag on.** -/
 theorem Shipped.handing (R' : Rowed s.called y) (ready : s.parent.kind = .TxReady) {c : alloc.vec.Vec event.Event} (kids : s.children = c.val) (whole : z.local_node = none)
-    (W : Handing n s.parent (alloc.vec.Vec.new _) c z y) : Passed n c.val z y := by
+    (W : HostHanding r.TRIM n s.parent (alloc.vec.Vec.new _) c z y) : Passed r.TRIM n c.val z y := by
+  cases on : r.TRIM with
+  | false =>
+    rw [on] at W
+    exact .inl ⟨W, .inl fun _ _ _ _ _ => rfl⟩
+  | true =>
+  rw [on] at W
+  change Handing n s.parent _ c z y at W
   have table := (W.handed whole).rowed.table
   refine (W.passed rfl whole owner.symm fun e mem kind' bears => E.away T member owner ready (kids ▸ mem) kind' ?_).imp_left (And.imp_right .inl)
   obtain ⟨x, here, is⟩ := bears
@@ -115,14 +133,15 @@ theorem Shipped.handing (R' : Rowed s.called y) (ready : s.parent.kind = .TxRead
 
 /-- **A start at a switch hands over what `Switched` says.** If it moves nothing, then the switch has no table for SACK blocks. -/
 theorem Shipped.switched (R : Rowed s.before k) (R' : Rowed s.called y) (ready : s.parent.kind = .TxReady) (switch : n.kind = .Switch) {c : alloc.vec.Vec event.Event} (kids : s.children = c.val)
-    (whole : z.local_node = none) (W : Switched false r.TRIM n s.parent k (alloc.vec.Vec.new _) c z y) : Passed n c.val z y := by
+    (whole : z.local_node = none) (W : Switched false r.TRIM n s.parent k (alloc.vec.Vec.new _) c z y) : Passed r.TRIM n c.val z y := by
   have back := (W.handed whole).rowed
+  have missing (off : r.TRIM = false) : Lacks n s.called := E.lacks (g := s.after) T.after switch off
+  apply Passed.for_switch whole fun off => ((missing off).back R').moved back
   rcases W.passed rfl whole owner.symm fun e mem kind' bears => E.away T member owner ready (kids ▸ mem) kind' (by
       obtain ⟨x, here, is⟩ := bears
       exact ⟨x, R'.table ▸ back.table ▸ here, is⟩) with ⟨eq, plain | off | credited⟩ | moved
   · exact .inl ⟨eq, .inl plain⟩
-  · have now : Lacks n s.called := E.lacks (g := s.after) T.after switch off
-    exact .inl ⟨eq, .inr ((now.back R').moved back)⟩
+  · exact .inl ⟨eq, .inr (((missing off).back R').moved back)⟩
   · have here : Lacks n s.before := (lacks_credited E T.sync R switch credited).moved R
     have now : Lacks n s.called := lacks_along (g' := s.after) T.sync T.after here
     exact .inl ⟨eq, .inr ((now.back R').moved back)⟩
@@ -206,7 +225,7 @@ theorem Shipped.usual (E : Shipped r t SWIFT) (T : Taken r SWIFT s before b f) (
     (run : scalar.TransitionState.dispatch_selected false r.SPRAY r.TRIM k n h s.parent (alloc.vec.Vec.new _) none = ok (.Ok (), y, c, none))
     (run' : scalar.TransitionState.dispatch_selected false r.SPRAY r.TRIM l n h s.parent (alloc.vec.Vec.new _) none = ok (.Ok (), l', c', none))
     (which : n.kind = .Switch ∨ s.parent.kind = .TxComplete ∨ s.parent.kind = .PacketArrival) :
-    c'.val = c.val ∧ ∃ z, Passed n c'.val z y ∧ Handled SWIFT (Left r) n (project r.c.marks s.parent) k l z l' := by
+    c'.val = c.val ∧ ∃ z, Passed r.TRIM n c'.val z y ∧ Handled SWIFT (Left r) n (project r.c.marks s.parent) k l z l' := by
   have on : r.SPRAY = k.spray.isSome := by rw [R.alike.spray]; exact E.sprayer T
   have settled := E.settled' T
   have once := waits_once R P (E.once T member)
@@ -383,7 +402,7 @@ theorem serves_of {h : model.TransitionHandler} {a : Raw} {m : Mark} (branch : h
   cases h <;> simp only [handler] at role event <;> first | trivial | exact role.1 trivial | exact role.2 trivial | exact ⟨role.1 trivial, event⟩ | exact ⟨role.2 trivial, event⟩
 
 /-- **In a run without HPCC the theorems about the handlers give `Agree`.** The serial call reads no SACK blocks that are on their way (`Settled.undue`), so it does the
-    same from the state of the workers. A worker always has the third flag, and without such ports the flag changes nothing (`Calls.lower`). -/
+    same from the state of the workers. The worker uses the same port flag as the serial loop. -/
 theorem Shipped.agree_off (E : Shipped r t SWIFT) {pin : Node → Nat → Prop} {horizon : Nat} (agree : AgreeOff r.c.marks r.SPRAY SWIFT r.TRIM (Left r) pin (Stands r SWIFT)) :
     Agree r.c.marks false r.SPRAY SWIFT r.TRIM (Left r) pin horizon (Stands r SWIFT) := by
   intro n s k l l' cs flight fs D flying near P form stands owner idle count clear keeps _ call works
@@ -404,11 +423,7 @@ theorem Shipped.agree_off (E : Shipped r t SWIFT) {pin : Node → Nat → Prop} 
       obtain ⟨o, run⟩ := run
       obtain ⟨y, run', O'⟩ := dispatch_rows O whole store own run
       exact ⟨y, ⟨h, c, look, ⟨o, run'⟩, kids⟩, O'⟩
-  have works' : Calls false r.SPRAY (flag false l) r.TRIM n s.parent l l' cs := by
-    cases on : r.TRIM with
-    | true => exact works.1
-    | false => exact works.1.lower (E.untuned T.sync O.rowed P on)
-  obtain ⟨same, z, passed, handled⟩ := agree O.rowed O'.rowed P form stands owner idle count clear keeps call call' works'
+  obtain ⟨same, z, passed, handled⟩ := agree O.rowed O'.rowed P form stands owner idle count clear keeps call call' works.1
   have image : s.called.image = s.before.image := (still_of T.after).image.trans (still_of T.sync).image.symm
   exact ⟨same, z, y, passed, ⟨V.still, W, ⟨y, O', image ▸ C, rfl, fun f mem => (List.mem_append.mp mem).elim (none' f) (works.2 f)⟩, .still⟩, handled⟩
 

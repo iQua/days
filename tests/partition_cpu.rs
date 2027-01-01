@@ -24,7 +24,7 @@ use days_executor::{
 /// Small fixtures over the mechanisms the codec must carry: the CUDA identity fixture (UDP on a
 /// k = 4 fat tree), TCP Reno with losses and timeouts, PFC pause frames, RoCE queue pairs with and
 /// without congestion control and with Go-back-N recovery, and the rail fabric's collectives with
-/// same-server stage notifies.
+/// same-server stage notifies. The last one is a collective that waits for clear-to-send.
 const FIXTURES: &[&str] = &[
     "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
     "configs/leanguard/tcp_reno.toml",
@@ -33,6 +33,7 @@ const FIXTURES: &[&str] = &[
     "configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml",
     "configs/rail/rail_mini_roce.toml",
     "configs/rail/rail_mini_tcp_allgather.toml",
+    "configs/collective_rendezvous.toml",
 ];
 
 const MAPS: &[PartitionPolicy] = &[

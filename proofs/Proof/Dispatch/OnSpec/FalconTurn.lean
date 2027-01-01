@@ -82,13 +82,13 @@ theorem turn (row : HostTurns run stamped a seq input res) :
   rw [written] at trip
   exact trip.transmitted
 
-theorem wake {arm rows req}
+theorem wake {arm rows req} (options : run.TRIM = true)
     (does : Wakes run.image stamped (pathsOf run.values.chosen) (writing stamped run.port) arm
       (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Handled run p u b id slot a mark input res := by
   rcases does with ⟨_, call⟩ | ⟨_, call⟩
   · exact c.turn (turns_of stamped_writes c.localFacts.now (fun pos => c.localFacts.stands.senders.waits pos) call)
-  obtain ⟨ready, same, queue, sent⟩ := service c.step c.initial.limit c.old.queue call
+  obtain ⟨ready, same, queue, sent⟩ := service options c.step c.initial.limit c.old.queue call
   exact c.unchanged (.notPacing (by change EventProof.kind a.kind ≠ _; rw [ready]; decide)) sent same queue
 
 end AtCall

@@ -29,7 +29,10 @@ theorem opens_run : cpu.rounds.open_worker heap timers ops 0#usize 1#usize lps =
 
 theorem thread₀ {marks} (w : Fin (1#usize : Usize).val) : Worker.Thread (Accept.containers marks) solo false false wires (·.out) (·.said) (·.heard) 1#usize (number w) lps heard₀ took₂.2.1 := by
   rw [sole w]
-  exact ⟨began, least.2, some 0#u64, ⟨comes, [], [], []⟩, took₂.2.2, opens_run, least_eq, rfl, rfl, rfl, works, rfl⟩
+  exact ⟨false, began, least.2, some 0#u64, ⟨comes, [], [], []⟩, took₂.2.2, by
+    intro lp mem
+    rw [← loaded_states lp mem, show (locals lp.node).image = compiled by unfold locals; split <;> rfl]
+    exact worker_ports accepts, opens_run, least_eq, rfl, rfl, rfl, works, rfl⟩
 
 theorem thread₁ : Coordinator.Thread desk (·.told) (·.took) 1#usize (some 1#u64) 500#u128 led done₁.2.1 :=
   ⟨leads, ⟨replies, [], []⟩, done₁.2.2, lit_val _ rfl, lit_val _ rfl, lit_val _ rfl, rfl, lit_val _ rfl, rfl, rfl, leads_run, rfl⟩

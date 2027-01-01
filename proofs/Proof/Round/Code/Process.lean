@@ -21,7 +21,7 @@ namespace RoundCode
 open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live DispatchProof LocalProof RoundProof
 open DispatchProof.Completion (bound same)
 
-variable {H M A : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S : Bool} {s s' : fel.FutureEvents H M} {es : List Event}
+variable {H M A : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S PORTS : Bool} {s s' : fel.FutureEvents H M} {es : List Event}
 
 /-! ## The event list -/
 
@@ -179,13 +179,22 @@ private theorem send_path {o o₁ o₂ o' : cpu.rounds.Outgoing} {i slot : Usize
       rw [push_is push, spray, ← choices]; rfl
     · rw [now, batches, List.set_set]
 
-/-- `send_child` hands over the packet and takes precisely the row of an ACK with blocks. -/
+/-- The worker reads the packet kind only on the path with port options. -/
+private theorem test_row {α : Type} (ports : Bool) (kind : image.PacketKind) (yes no : Result α) :
+    (if ports then do
+       let carries ← scalar.sack.carries_option kind
+       if carries then yes else no
+     else no) = (if ports && HostArm.SackTable.carries kind then yes else no) := by
+  rw [HostArm.SackTable.carries_eq]
+  cases ports <;> simp [bind_ok]
+
+/-- `send_child` hands over the packet. Only the enabled path takes a reply row. -/
 theorem sent {lp lp' : cpu.CpuLp H M} {b : event.Event} {kept : Option event.PayloadId} {o o' : cpu.rounds.Outgoing} {fs : List Mail} (F : Filled p o fs)
-    (run : cpu.rounds.send_child S c.store.heap c.store.map c.search.ops lp b kept p o = ok (.Ok (), lp', o')) :
+    (run : cpu.rounds.send_child S PORTS c.store.heap c.store.map c.search.ops lp b kept p o = ok (.Ok (), lp', o')) :
     ∃ d ps e row l, scalar.residency.hand_over StoreProof.shippedStore lp.transitions.packets b.payload (kept = some b.payload) = ok (.Ok d, ps) ∧
       lp' = { lp with transitions := l } ∧
       (if S then Listed lp.transitions → e = picked lp.transitions.spray b.payload.val else e = none) ∧
-      Takes lp.node { lp.transitions with packets := ps } [⟨b, d, e, none, row⟩] l ∧
+      Takes PORTS lp.node { lp.transitions with packets := ps } [⟨b, d, e, none, row⟩] l ∧
       Filled p o' (fs ++ [⟨b, d, e, none, row⟩]) ∧ o'.batches.val.length = o.batches.val.length := by
   obtain ⟨⟨b', keep'⟩, keep, run⟩ := bound run
   have is : b' = b ∧ keep' = decide (kept = some b.payload) := by
@@ -212,24 +221,23 @@ theorem sent {lp lp' : cpu.CpuLp H M} {b : event.Event} {kept : Option event.Pay
   | Ok v =>
   obtain ⟨i, slot⟩ := v
   cases same branch
-  dsimp only at run
-  obtain ⟨yes, test, run⟩ := bound run
-  have testKind := same (test.symm.trans (HostArm.SackTable.carries_eq d.kind))
+  simp only [uncurry, test_row] at run
   -- Both branches end by adding the optional choice and then the envelope.
   obtain ⟨l, row, o₁, o₂, v, rfl, take, added, get, side, put⟩ :
       ∃ l row o₁ o₂ v, lp' = { lp with transitions := l } ∧
-        (∀ e, Takes lp.node { lp.transitions with packets := ps } [⟨b', d, e, none, row⟩] l) ∧
+        (∀ e, Takes PORTS lp.node { lp.transitions with packets := ps } [⟨b', d, e, none, row⟩] l) ∧
         WithBlocks o o₁ i b' row ∧
         (if S then scalar.TransitionState.spray_packet_choice lp.transitions b'.payload = ok v else v = none) ∧
         addPath o₁ i b' v = ok o₂ ∧ cpu.rounds.Outgoing.put o₂ i ⟨b', d⟩ = ok o' := by
-    cases yes with
+    cases testKind : (PORTS && HostArm.SackTable.carries d.kind) with
     | false =>
+      rw [testKind] at run
       obtain ⟨⟨ts, o₂⟩, choice, run⟩ := bound run
       obtain ⟨_, put, run⟩ := bound run
       cases same run
       have added : WithBlocks o o i b' none := fun a h => ⟨a, h, rfl, rfl, rfl, (List.append_nil _).symm, (set_same h).symm, rfl, rfl⟩
-      have take (e) : Takes lp.node { lp.transitions with packets := ps } [⟨b', d, e, none, none⟩] { lp.transitions with packets := ps } :=
-        .keep testKind.symm rfl (.nil _)
+      have take (e) : Takes PORTS lp.node { lp.transitions with packets := ps } [⟨b', d, e, none, none⟩] { lp.transitions with packets := ps } :=
+        .keep testKind rfl (.nil _)
       cases S with
       | false =>
         cases same choice
@@ -241,6 +249,7 @@ theorem sent {lp lp' : cpu.CpuLp H M} {b : event.Event} {kept : Option event.Pay
         cases same choice
         exact ⟨_, none, o, _, v, rfl, take, added, get, side, put⟩
     | true =>
+      rw [testKind] at run
       obtain ⟨⟨kind, bit⟩, check, run⟩ := bound run
       have pair : kind = d.kind ∧ bit = HostArm.SackTable.bitmap d.kind := by
         cases h : d.kind <;> rw [h] at check <;> cases same check <;> exact ⟨rfl, rfl⟩
@@ -265,8 +274,8 @@ theorem sent {lp lp' : cpu.CpuLp H M} {b : event.Event} {kept : Option event.Pay
         rw [show o₁.batches.val = _ from batches, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1] at now
         cases now
         exact ⟨a, here, rfl, calm, spray, blocks, batches, spare, least⟩
-      have own (e) : Takes lp.node { lp.transitions with packets := ps } [⟨b', d, e, none, some row⟩] l :=
-        .take testKind.symm rfl take (.nil _)
+      have own (e) : Takes PORTS lp.node { lp.transitions with packets := ps } [⟨b', d, e, none, some row⟩] l :=
+        .take testKind rfl take (.nil _)
       cases S with
       | false =>
         cases same choice
@@ -304,8 +313,8 @@ theorem hands_before_take {kept : Option event.PayloadId} {n : Node} {q bit row}
     exact ⟨z, .cons hand choice rest, last⟩
 
 private theorem place_first {kept : Option event.PayloadId} {n : Node} {l₀ l₁ l₂ l : State} {bs f fs}
-    (first : Takes n l₀ [f] l₁) (hands : Hands S kept l₁ bs fs l₂) (takes : Takes n l₂ fs l) :
-    ∃ z, Hands S kept l₀ bs fs z ∧ Takes n z (f :: fs) l := by
+    (first : Takes PORTS n l₀ [f] l₁) (hands : Hands S kept l₁ bs fs l₂) (takes : Takes PORTS n l₂ fs l) :
+    ∃ z, Hands S kept l₀ bs fs z ∧ Takes PORTS n z (f :: fs) l := by
   cases first with
   | keep other empty rest =>
     cases rest
@@ -318,10 +327,10 @@ private theorem place_first {kept : Option event.PayloadId} {n : Node} {l₀ l�
 /-- **`place_children` puts the children into the event list or into messages.** The messages have no records yet. -/
 theorem placed (push : Pushes c) {children v' : alloc.vec.Vec event.Event} {kept : Option event.PayloadId} :
     ∀ {lp lp' : cpu.CpuLp H M} {es o o' gs read}, Lists c lp.futures es → Filled p o gs →
-    cpu.rounds.place_children_loop (cpu.CpuLp.Insts.Days_executorCpuRoundsChildren S c.store.heap c.store.map c.search.ops) lp children kept p o read =
+    cpu.rounds.place_children_loop (cpu.CpuLp.Insts.Days_executorCpuRoundsChildren S PORTS c.store.heap c.store.map c.search.ops) lp children kept p o read =
       ok (.Ok (), lp', v', o') →
     ∃ fs l, Hands S kept lp.transitions ((children.val.drop read.val).filter fun b => b.target ≠ lp.node.id) fs l ∧
-      Takes lp.node l fs lp'.transitions ∧
+      Takes PORTS lp.node l fs lp'.transitions ∧
       Lists c lp'.futures (insertEvents (((children.val.drop read.val).filter fun b => b.target = lp.node.id).map (project c.marks)) es) ∧
       Filled p o' (gs ++ fs) ∧ o'.batches.val.length = o.batches.val.length ∧ v'.val = [] ∧ (∀ f ∈ fs, f.record = none) ∧ Stay lp lp' := by
   intro lp lp' es o o' gs read
@@ -392,7 +401,7 @@ theorem hands_bare {kept : Option event.PayloadId} : ∀ {fs : List Mail} {l l' 
   | ⟨_, _, _, _, _⟩ :: _, _, _, _, H => by cases H with | cons run choice rest => exact .cons run choice (hands_bare rest)
 
 /-- Attaching the HPCC records keeps all SACK blocks with their events. -/
-theorem takes_bare {n : Node} : ∀ {fs : List Mail} {l l' : State}, Takes n l (fs.map bare) l' → Takes n l fs l'
+theorem takes_bare {n : Node} : ∀ {fs : List Mail} {l l' : State}, Takes PORTS n l (fs.map bare) l' → Takes PORTS n l fs l'
   | [], _, _, T => by cases T; exact .nil _
   | _ :: _, _, _, T => by
     cases T with
@@ -484,16 +493,16 @@ def Empty (b : cpu.rounds.Buffers) : Prop := b.children.val = [] ∧ b.supersede
 
 /-- The call of a worker, with the records `rs` that it adds to the outbox. With HPCC the call puts at most one record there, and an arrival at the LP of
     this record is among the events. -/
-def Runs (HPCC S W : Bool) (k : Node) (a : Raw) (l l' : State) (cs : alloc.vec.Vec event.Event) (rs : List scalar.hpcc.OutboundHpccInt) : Prop :=
-  if HPCC then Posting S k a l l' cs.val rs ∧ (rs = [] ∨ ∃ r, rs = [r] ∧ Escorted k cs r) else Calls false S W true k a l l' cs.val ∧ rs = []
+def Runs (HPCC S W PORTS : Bool) (k : Node) (a : Raw) (l l' : State) (cs : alloc.vec.Vec event.Event) (rs : List scalar.hpcc.OutboundHpccInt) : Prop :=
+  if HPCC then Posting S PORTS k a l l' cs.val rs ∧ (rs = [] ∨ ∃ r, rs = [r] ∧ Escorted k cs r) else Calls false S W PORTS k a l l' cs.val ∧ rs = []
 
 /-- What `Suited` says about one LP. The flag for Swift is not set in a run with HPCC. -/
 def Fine (HPCC S W : Bool) (l : State) : Prop := HPCC = true → S = false ∧ W = false ∧ Straight l.image
 
 /-- `call` runs the handler and puts a pinned packet back. -/
 theorem called {W : Bool} {lp lp' : cpu.CpuLp H M} {a : Raw} {b b' : cpu.rounds.Buffers} {kept : Option event.PayloadId} (empty : b.children.val = [] ∧ b.superseded.val = [])
-    (fine : Fine HPCC S W lp.transitions) (run : cpu.rounds.call HPCC S W c.store.heap c.store.map c.search.ops lp a b = ok (.Ok kept, lp', b')) :
-    ∃ l₁ k rs, Runs HPCC S W k a lp.transitions l₁ b'.children rs ∧ b'.hpcc.val = b.hpcc.val ++ rs ∧
+    (fine : Fine HPCC S W lp.transitions) (run : cpu.rounds.call HPCC S W PORTS c.store.heap c.store.map c.search.ops lp a b = ok (.Ok kept, lp', b')) :
+    ∃ l₁ k rs, Runs HPCC S W PORTS k a lp.transitions l₁ b'.children rs ∧ b'.hpcc.val = b.hpcc.val ++ rs ∧
       (a.payload ∈ lp.pinned_packets.entries ∧ (∃ d, kept = some d.id ∧
           (Stored lp.transitions → ∃ y, DispatchProof.SwitchArm.packets lp.transitions a.payload.val = some y ∧ y.descriptor = d) ∧ Puts l₁ lp'.transitions d) ∨
         a.payload ∉ lp.pinned_packets.entries ∧ kept = none ∧ lp'.transitions = l₁) ∧
@@ -506,7 +515,7 @@ theorem called {W : Bool} {lp lp' : cpu.CpuLp H M} {a : Raw} {b b' : cpu.rounds.
   cases same branch
   have none' : b.children = alloc.vec.Vec.new _ := vec_eq empty.1
   -- the handler
-  obtain ⟨ts, rs, b₁, lp₁, k, r, calls, out, sup, restore, eq⟩ : ∃ ts rs b₁ lp₁ k r, Runs HPCC S W k a lp.transitions ts b₁.children rs ∧ b₁.hpcc.val = b.hpcc.val ++ rs ∧
+  obtain ⟨ts, rs, b₁, lp₁, k, r, calls, out, sup, restore, eq⟩ : ∃ ts rs b₁ lp₁ k r, Runs HPCC S W PORTS k a lp.transitions ts b₁.children rs ∧ b₁.hpcc.val = b.hpcc.val ++ rs ∧
       b₁.superseded = b.superseded ∧ cpu.rounds.restore c.store.heap c.store.map c.search.ops { lp with transitions := ts } d = ok (r, lp₁) ∧ (r, lp₁, b₁) = (.Ok kept, lp', b') := by
     cases HPCC with
     | true =>
@@ -643,9 +652,9 @@ theorem continued {lp : cpu.CpuLp H M} {a : Raw} {children : alloc.vec.Vec event
       rw [project_key, ← head]; exact EventKey.lt_implies_le before
 
 /-- **The records that a call puts into the outbox leave with its messages.** -/
-theorem works_of {W : Bool} {k n : Node} {a : Raw} {l l' : State} {cs : alloc.vec.Vec event.Event} {rs : List scalar.hpcc.OutboundHpccInt} {fs : List Mail} (runs : Runs HPCC S W k a l l' cs rs)
+theorem works_of {W : Bool} {k n : Node} {a : Raw} {l l' : State} {cs : alloc.vec.Vec event.Event} {rs : List scalar.hpcc.OutboundHpccInt} {fs : List Mail} (runs : Runs HPCC S W PORTS k a l l' cs rs)
     (own : HPCC = true → a.target = n.id) (events : fs.map Mail.event = cs.val.filter fun b => b.target ≠ n.id) (none' : ∀ f ∈ fs, f.record = none) :
-    ∃ hs, hs.map bare = fs ∧ Works HPCC S W k a l l' cs.val hs ∧ rs.Perm (hs.filterMap Mail.record) ∧ ∀ f ∈ hs, f.Addressed := by
+    ∃ hs, hs.map bare = fs ∧ Works HPCC S W PORTS k a l l' cs.val hs ∧ rs.Perm (hs.filterMap Mail.record) ∧ ∀ f ∈ hs, f.Addressed := by
   have fit : ∀ f ∈ fs, f.Addressed := fun f mem r is => by rw [none' f mem] at is; cases is
   cases HPCC with
   | false =>
@@ -667,8 +676,8 @@ theorem works_of {W : Bool} {k n : Node} {a : Raw} {l l' : State} {cs : alloc.ve
 theorem turned (push : Pushes c) {W : Bool} {pin : Nat → Prop} {lp lp' : cpu.CpuLp H M} {a : Raw} {b b' : cpu.rounds.Buffers} {o o' : cpu.rounds.Outgoing} {k : Option Raw} {gs : List Mail}
     (K : Lists c lp.futures es) (pins : ∀ q : event.PayloadId, pin q.val ↔ q ∈ lp.pinned_packets.entries) (empty : b.children.val = [] ∧ b.superseded.val = []) (F : Filled p o gs)
     (fine : Fine HPCC S W lp.transitions) (own : HPCC = true → a.target = lp.node.id)
-    (run : cpu.rounds.run_event HPCC S W c.store.heap c.store.map c.search.ops lp a b p o = ok (.Ok k, lp', b', o')) :
-    ∃ es' fs rs, Turn c.marks HPCC S W pin lp.node a ⟨lp.transitions, project c.marks a :: es⟩ ⟨lp'.transitions, (k.map (project c.marks)).toList ++ es'⟩ fs ∧
+    (run : cpu.rounds.run_event HPCC S W PORTS c.store.heap c.store.map c.search.ops lp a b p o = ok (.Ok k, lp', b', o')) :
+    ∃ es' fs rs, Turn c.marks HPCC S W PORTS pin lp.node a ⟨lp.transitions, project c.marks a :: es⟩ ⟨lp'.transitions, (k.map (project c.marks)).toList ++ es'⟩ fs ∧
       Lists c lp'.futures es' ∧ (∀ a', k = some a' → a'.key.time_ns = a.key.time_ns) ∧ Filled p o' (gs ++ fs.map bare) ∧
       o'.batches.val.length = o.batches.val.length ∧ (b'.children.val = [] ∧ b'.superseded.val = []) ∧ Stay lp lp' ∧
       (b'.hpcc.val = b.hpcc.val ++ rs ∧ (HPCC = false → rs = [])) ∧ rs.Perm (fs.filterMap Mail.record) ∧ ∀ f ∈ fs, f.Addressed := by
@@ -712,10 +721,10 @@ theorem turned (push : Pushes c) {W : Bool} {pin : Nat → Prop} {lp lp' : cpu.C
         (Stored lp.transitions → ∃ y, DispatchProof.SwitchArm.packets lp.transitions a.payload.val = some y ∧ y.descriptor = d) ∧ Puts l₁ lp₁.transitions d) ∨
       ¬pin a.payload.val ∧ kept = none ∧ lp₁.transitions = l₁ := by rw [pins]; exact put
   have turn {l₃ l es'} {fs : List Mail} (none' : ∀ f ∈ fs, f.record = none) (hands : Hands S kept (untimed lp₁.transitions) (b₁.children.val.filter fun b => b.target ≠ lp.node.id) fs l₃)
-      (takes : Takes lp.node l₃ fs l)
+      (takes : Takes PORTS lp.node l₃ fs l)
       (is : es' = insertEvents ((b₁.children.val.filter fun b => b.target = lp.node.id).map (project c.marks))
         (lp₁.transitions.superseded_timers.val.foldr withdraw es)) :
-      ∃ hs, hs.map bare = fs ∧ Turn c.marks HPCC S W pin lp.node a ⟨lp.transitions, project c.marks a :: es⟩ ⟨l, es'⟩ hs ∧ rs.Perm (hs.filterMap Mail.record) ∧
+      ∃ hs, hs.map bare = fs ∧ Turn c.marks HPCC S W PORTS pin lp.node a ⟨lp.transitions, project c.marks a :: es⟩ ⟨l, es'⟩ hs ∧ rs.Perm (hs.filterMap Mail.record) ∧
         ∀ f ∈ hs, f.Addressed := by
     obtain ⟨hs, same', works, perm, fit⟩ := works_of runs own (hands_events hands) none'
     exact ⟨hs, same', ⟨l₁, lp₁.transitions, l₃, kept, n, b₁.children.val, rfl, works, put',
@@ -811,21 +820,21 @@ end
 
 /-- **All turns of an LP before the horizon.** The LP starts at `lp` with the child `k` that continues, and `v` is what the loop returns. The messages `gs` have
     their records. The records of the messages `hs` are in the outbox, until the last pass puts them into the batches. -/
-def Turned (HPCC S W : Bool) (c : Containers H M A) (p : cpu.StaticPlacement) (pin : Nat → Prop) (horizon : U64) (lp : cpu.CpuLp H M) (b : cpu.rounds.Buffers)
+def Turned (HPCC S W PORTS : Bool) (c : Containers H M A) (p : cpu.StaticPlacement) (pin : Nat → Prop) (horizon : U64) (lp : cpu.CpuLp H M) (b : cpu.rounds.Buffers)
     (o : cpu.rounds.Outgoing) (k : Option Raw)
     (v : core.result.Result (U64 × U64) scalar.ExecutionError × cpu.CpuLp H M × cpu.rounds.Buffers × cpu.rounds.Outgoing) : Prop :=
   ∀ es gs hs n, v.1 = .Ok n → Lists c lp.futures es → (∀ q : event.PayloadId, pin q.val ↔ q ∈ lp.pinned_packets.entries) → b.children.val = [] ∧ b.superseded.val = [] →
     Filled p o (gs ++ hs.map bare) → b.hpcc.val.Perm (hs.filterMap Mail.record) ∧ (∀ f ∈ hs, f.Addressed) ∧ (HPCC = false → b.hpcc.val = []) →
     (∀ a, k = some a → a.key.time_ns.val < horizon.val) → Fine HPCC S W lp.transitions ∧ (HPCC = true → ∀ e ∈ (k.map (project c.marks)).toList ++ es, e.target = lp.node.id.val) →
-    ∃ es' fs, Turns c.marks HPCC S W horizon.val pin lp.node ⟨lp.transitions, (k.map (project c.marks)).toList ++ es⟩ fs ⟨v.2.1.transitions, es'⟩ ∧
+    ∃ es' fs, Turns c.marks HPCC S W PORTS horizon.val pin lp.node ⟨lp.transitions, (k.map (project c.marks)).toList ++ es⟩ fs ⟨v.2.1.transitions, es'⟩ ∧
       Lists c v.2.1.futures es' ∧ Filled p v.2.2.2 (gs ++ (hs ++ fs)) ∧ v.2.2.2.batches.val.length = o.batches.val.length ∧ Empty v.2.2.1 ∧ Stay lp v.2.1
 
 /-- **`run_process` does all turns before the horizon.** -/
 theorem processed (push : Pushes c) {W : Bool} {pin : Nat → Prop} {horizon : U64} : ∀ (lp : cpu.CpuLp H M) (b : cpu.rounds.Buffers) (o : cpu.rounds.Outgoing)
-    (i j : U64) (k : Option Raw), Says (Turned HPCC S W c p pin horizon lp b o k)
-      (cpu.rounds.run_process_loop (cpu.CpuLp.Insts.Days_executorCpuRoundsProcess HPCC S W c.store.heap c.store.map c.search.ops) lp horizon b p o i j k) := by
-  refine cpu.rounds.run_process_loop.fixpoint_induct (cpu.CpuLp.Insts.Days_executorCpuRoundsProcess HPCC S W c.store.heap c.store.map c.search.ops) horizon p
-    (fun loop => ∀ (lp : cpu.CpuLp H M) (b : cpu.rounds.Buffers) (o : cpu.rounds.Outgoing) (i j : U64) (k : Option Raw), Says (Turned HPCC S W c p pin horizon lp b o k) (loop lp b o i j k)) ?_ ?_
+    (i j : U64) (k : Option Raw), Says (Turned HPCC S W PORTS c p pin horizon lp b o k)
+      (cpu.rounds.run_process_loop (cpu.CpuLp.Insts.Days_executorCpuRoundsProcess HPCC S W PORTS c.store.heap c.store.map c.search.ops) lp horizon b p o i j k) := by
+  refine cpu.rounds.run_process_loop.fixpoint_induct (cpu.CpuLp.Insts.Days_executorCpuRoundsProcess HPCC S W PORTS c.store.heap c.store.map c.search.ops) horizon p
+    (fun loop => ∀ (lp : cpu.CpuLp H M) (b : cpu.rounds.Buffers) (o : cpu.rounds.Outgoing) (i j : U64) (k : Option Raw), Says (Turned HPCC S W PORTS c p pin horizon lp b o k) (loop lp b o i j k)) ?_ ?_
   · repeat' apply Aeneas.DspecInduction.curry_admissible
     repeat' (first | exact admissible_apply (fun _ => Says _) _ (limits _) | apply admissible_pi; intro)
   · intro loop ih lp b o i j k v run es gs hs n good K pins empty F box soon ⟨fine, mine⟩

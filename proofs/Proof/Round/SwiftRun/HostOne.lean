@@ -15,7 +15,7 @@ attribute [local congr] lazy
 set_option maxHeartbeats 8000000
 set_option maxRecDepth 20000
 
-evaluation first.shown := scalar.TransitionState.dispatch_swift_selected false true local0 one.node one.handler one.event (alloc.vec.Vec.new _)
+evaluation first.shown := scalar.TransitionState.dispatch_swift_selected false false local0 one.node one.handler one.event (alloc.vec.Vec.new _)
   using [local0, one.node, one.handler, one.event]
 literal first.after := first.shown.2.1
 literal first.children := first.shown.2.2

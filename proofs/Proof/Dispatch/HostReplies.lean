@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.ArrivalLaws
 import Proof.Bisect
 import Proof.Dispatch.CreditLaws
@@ -340,7 +341,7 @@ theorem Kind.case_of {i : Kind} {x : Rust} {n : RustTime.image.NodeDescriptor} {
 /-- A successful arrival finds its packet. -/
 theorem arrival_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {a : Raw} {blank out : Children}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     ∃ e, packets x a.payload.val = some e := by
   unfold scalar.host.TransitionState.host_remote_arrival at run
   obtain ⟨r, read, run⟩ := bound run
@@ -351,7 +352,7 @@ theorem arrival_stored {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor}
 /-- **The arm from its cases.** `tokens` says that the token of a timer goes nowhere. -/
 theorem arrivals {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {A Y : Type} {d : Driver A Rust Y}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept} {marks : Mark} {body : Body (family (Role Kept))}
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (routes : ArrivalRoutes d HPCC SPRAY reached)
     (buf : TimerBuffer d (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)))
     (each : ∀ i : Kind, HandlesCase buf image body marks .HostRemoteArrival (i.case HPCC))
     (common : ∀ {x s n a old y out} {e : StoreSpec.Entry RustTime.image.PacketDescriptor}, reached x s →
@@ -363,23 +364,9 @@ theorem arrivals {image : SimulationImage (family (Role Kept))} {SPRAY : Bool} {
     HandlesAt buf image body marks .HostRemoteArrival := by
   intro x shown before n h a old children slot this sync wf live mem owner role call read ran
   subst this
-  obtain ⟨blank, _, run⟩ := routes ran
+  obtain ⟨blank, _, run⟩ := routes sync mem role ran
   obtain ⟨e, stored⟩ := arrival_stored sync.valid.2.2.1.store run
-  have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
-  have row := sync.arena _ mem
-  have some' : (((hostStorage sentBits).rows x (descriptor n).kind).map
-      (decode (R := Role Kept) ((hostStorage sentBits).table x)))[n.state_slot.val]? ≠ none := fun none' => by
-    rw [show (((hostStorage sentBits).rows x (descriptor n).kind).map
-      (decode (R := Role Kept) ((hostStorage sentBits).table x)))[n.state_slot.val]? = some _ from row] at none'
-    cases none'
-  rw [kindN] at some'
-  change ((hosts sentBits x).map _)[n.state_slot.val]? ≠ none at some'
-  obtain ⟨s, host⟩ : ∃ s, (states x.hosts)[n.state_slot.val]? = some s := by
-    cases here : (states x.hosts)[n.state_slot.val]? with
-    | some s => exact ⟨s, rfl⟩
-    | none =>
-      have gone : (hosts sentBits x)[n.state_slot.val]? = none := by rw [hosts, List.getElem?_mapIdx, here]; rfl
-      exact absurd ((List.getElem?_map ..).trans (congrArg (Option.map _) gone)) some'
+  obtain ⟨s, host⟩ := arrival_slot (a := a) sync mem role
   have there := sync.valid.2.2.2.2.2.2.2.2.2
   rcases Kind.every HPCC e.descriptor s (common there role ran stored) with ⟨i, takes⟩ | token
   · exact each i rfl (Kind.case_of stored host takes) sync wf live mem owner role call read ran

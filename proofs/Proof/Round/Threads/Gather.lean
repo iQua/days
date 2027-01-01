@@ -10,7 +10,7 @@ namespace ThreadCode
 open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof.Live DispatchProof LocalProof RoundProof RoundCode
 open DispatchProof.Completion (bound same)
 
-variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S : Bool} {w w' : cpu.rounds.Worker H M} {x y z : Node → Seat} {pin : Node → Nat → Prop}
+variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S PORTS : Bool} {w w' : cpu.rounds.Worker H M} {x y z : Node → Seat} {pin : Node → Nat → Prop}
   {L : cpu.rounds.WorkerLinks T} {out : T → List (Usize × cpu.rounds.Batch)} {said : T → List cpu.rounds.RoundReply} {all : List Node} {m : Mark}
 
 /-! ## The state of a worker -/
@@ -127,7 +127,7 @@ theorem Merged.events {flight : List Mail} (one : Merged m all flight x y) (e : 
 theorem _root_.RoundProof.Suited.sub {ns ks : List Node} (s : Suited HPCC S ns x) (part : ∀ k ∈ ks, k ∈ ns) : Suited HPCC S ks x := fun on => ⟨(s on).1, fun k mem => (s on).2 k (part k mem)⟩
 
 theorem _root_.RoundProof.Suited.turned {W : Node → Bool} {h : Nat} {pin : Node → Nat → Prop} {fs : Node → List Mail} (s : Suited HPCC S all x)
-    (turns : ∀ k ∈ all, Turns m HPCC S (W k) h (pin k) k (x k) (fs k) (y k)) : Suited HPCC S all y := fun on =>
+    (turns : ∀ k ∈ all, Turns m HPCC S (W k) PORTS h (pin k) k (x k) (fs k) (y k)) : Suited HPCC S all y := fun on =>
   ⟨(s on).1, fun k mem => by rw [turns_image (turns k mem)]; exact ⟨((s on).2 k mem).1, turns_mine (turns k mem) ((s on).2 k mem).2⟩⟩
 
 theorem _root_.RoundProof.Suited.merged {flight : List Mail} (one : Merged m all flight x y) (s : Suited HPCC S all x) : Suited HPCC S all y := by
@@ -140,6 +140,17 @@ theorem _root_.RoundProof.Suited.merged {flight : List Mail} (one : Merged m all
     by_cases eq : k = n
     · subst eq; rw [Function.update_self, merge_image merge]; exact ⟨(each k mem).1, merge_mine merge own (each k mem).2⟩
     · rw [Function.update_of_ne eq]; exact each k mem
+
+/-- Merging changes queues and side tables but preserves the shared image of every LP. -/
+theorem _root_.RoundProof.Merged.image {flight : List Mail} (one : Merged m all flight x y) (k : Node) :
+    (y k).state.image = (x k).state.image := by
+  induction one with
+  | done => rfl
+  | @more flight fs rest n x y z _ _ _ merge _ ih =>
+    rw [ih]
+    by_cases eq : k = n
+    · subst eq; rw [Function.update_self, merge_image merge]
+    · rw [Function.update_of_ne eq]
 
 /-! ## A worker -/
 
@@ -182,34 +193,38 @@ theorem merged_nodes : ∀ {l : List Node} {fs : List Mail} {x : Node → Seat},
       · simp [is] at no
       · exact ⟨k, at', is⟩
 
-/-- The batch carries these messages. It has no path choice in a run without spraying, and no record in a run without HPCC. -/
-def Good (HPCC S : Bool) (b : cpu.rounds.Batch) (fs : List Mail) : Prop := Carries b fs ∧ (S = false → sprayed b = []) ∧ (HPCC = false → telemetry b = [])
+/-- The batch carries these messages. It has no path choice in a run without spraying, no record without HPCC and no reply row with port options off. -/
+def Good (HPCC S PORTS : Bool) (b : cpu.rounds.Batch) (fs : List Mail) : Prop := Carries b fs ∧ (S = false → sprayed b = []) ∧ (HPCC = false → telemetry b = []) ∧
+  (PORTS = false → RoundProof.options b = [])
 
 /-- **One worker merges its batches.** -/
-theorem merged_worker (push : Pushes c) (links : Links L out said) {bs : List cpu.rounds.Batch} (merging : Merging c p HPCC S L w bs w') : ∀ {x : Node → Seat} {gss : List (List Mail)},
-    Holds c p w x pin → List.Forall₂ (Good HPCC S) bs gss → (∀ n ∈ nodes w, n ∈ all) →
+theorem merged_worker (push : Pushes c) (links : Links L out said) {bs : List cpu.rounds.Batch} {B : Bool} (merging : Merging c p HPCC S B L w bs w')
+    (mode : nodes w ≠ [] → B = PORTS) : ∀ {x : Node → Seat} {gss : List (List Mail)},
+    Holds c p w x pin → List.Forall₂ (Good HPCC S PORTS) bs gss → (∀ n ∈ nodes w, n ∈ all) →
     ∃ z, Merged c.marks all gss.flatten x z ∧ Holds c p w' z pin ∧ (∀ n, n ∉ nodes w → z n = x n) ∧ nodes w' = nodes w := by
   classical
   induction merging with
   | done => intro x gss X good _; cases good; exact ⟨x, .done, X, fun _ _ => rfl, rfl⟩
-  | aside _ _ _ ih => intro x gss X good inside; exact ih (x := x) ⟨X.lps, X.index, X.buffers, X.outgoing⟩ good inside
+  | aside _ _ _ ih => intro x gss X good inside; exact ih mode (x := x) ⟨X.lps, X.index, X.buffers, X.outgoing⟩ good inside
   | @batch w w₁ w' b bs past t t₁ _ run _ ih =>
     intro x gss X good inside
     cases good with
     | cons one good =>
-    obtain ⟨y, merges, Y, _, _, every, stays, _⟩ := RoundCode.merge_batch L out said push links X one.1 one.2.1 one.2.2 run
+    obtain ⟨y, merges, Y, _, _, every, stays, _⟩ := RoundCode.merge_batch L out said push links X one.1 one.2.1 one.2.2.1
+      (fun off busy => one.2.2.2 ((mode (by simpa [nodes] using busy)).symm.trans off)) run
     have nodes₁ : nodes w₁ = nodes w := stays.2.1
     have merged := merged_nodes (y := y) (Holds.ids X) (fun n mem => ⟨inside n mem, by
       obtain ⟨lp, mem', rfl⟩ := List.mem_map.mp mem; exact merges lp mem'⟩) fun f mem => by
         obtain ⟨lp, mem', is⟩ := every f mem; exact ⟨_, List.mem_map_of_mem mem', is⟩
-    obtain ⟨z, rest, Z, same', nodes₂⟩ := ih (x := fun n => if n ∈ nodes w then y n else x n)
+    obtain ⟨z, rest, Z, same', nodes₂⟩ := ih (fun active => mode (nodes₁ ▸ active)) (x := fun n => if n ∈ nodes w then y n else x n)
       (Holds.congr Y fun n mem => by rw [nodes₁] at mem; simp [mem]) good fun n mem => inside n (nodes₁ ▸ mem)
     refine ⟨z, Merged.trans merged rest, Z, fun n no => ?_, nodes₂.trans nodes₁⟩
     rw [same' n (by rw [nodes₁]; exact no)]; simp [no]
 
 /-- **All workers merge their batches.** -/
 theorem merged_workers {k : Nat} (push : Pushes c) (links : Links L out said) {W W' : Fin k → cpu.rounds.Worker H M} {bs : Fin k → List cpu.rounds.Batch}
-    {gss : Fin k → List (List Mail)} (merging : ∀ v, Merging c p HPCC S L (W v) (bs v) (W' v)) (good : ∀ v, List.Forall₂ (Good HPCC S) (bs v) (gss v))
+    {gss : Fin k → List (List Mail)} {B : Fin k → Bool} (merging : ∀ v, Merging c p HPCC S (B v) L (W v) (bs v) (W' v)) (mode : ∀ v, nodes (W v) ≠ [] → B v = PORTS)
+    (good : ∀ v, List.Forall₂ (Good HPCC S PORTS) (bs v) (gss v))
     (inside : ∀ v, ∀ n ∈ nodes (W v), n ∈ all) (apart : ∀ v u, ∀ n, n ∈ nodes (W v) → n ∈ nodes (W u) → v = u) : ∀ {l : List (Fin k)} {x : Node → Seat}, l.Nodup →
     (∀ v ∈ l, Holds c p (W v) x pin) → ∃ z, Merged c.marks all (l.flatMap fun v => (gss v).flatten) x z ∧ (∀ v ∈ l, Holds c p (W' v) z pin ∧ nodes (W' v) = nodes (W v)) ∧
       ∀ n, (∀ v ∈ l, n ∉ nodes (W v)) → z n = x n := by
@@ -219,7 +234,7 @@ theorem merged_workers {k : Nat} (push : Pushes c) (links : Links L out said) {W
   | cons v l ih =>
     intro x once holds
     obtain ⟨new, once⟩ := List.nodup_cons.mp once
-    obtain ⟨y, one, Y, same', nodes'⟩ := merged_worker push links (merging v) (holds v List.mem_cons_self) (good v) (inside v)
+    obtain ⟨y, one, Y, same', nodes'⟩ := merged_worker push links (merging v) (mode v) (holds v List.mem_cons_self) (good v) (inside v)
     have ne {u : Fin k} (mem : u ∈ l) : v ≠ u := fun eq => new (eq ▸ mem)
     obtain ⟨z, rest, all', same₂⟩ := ih (x := y) once fun u mem => Holds.congr (holds u (List.mem_cons_of_mem _ mem)) fun n here =>
       same' n fun there => ne mem (apart v u n there here)

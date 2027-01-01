@@ -79,7 +79,7 @@ def told (c : alloc.vec.Vec event.Event) : List (event.EventKind × ℕ × ℕ) 
 
 scoped notation "pacing" => scalar.host.TransitionState.dispatch_host_pacing_timer false
 scoped notation "timeout" => scalar.host.timeout.TransitionState.dispatch_host_retransmission_timeout false false
-scoped notation "service" => scalar.host.TransitionState.host_tx_ready false false
+scoped notation "service" => scalar.host.TransitionState.host_tx_ready false false false
 scoped notation "source_start" => scalar.host.TransitionState.host_packet_arrival false
 
 set_option maxHeartbeats 1000000 in

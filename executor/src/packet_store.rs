@@ -126,7 +126,7 @@ impl<V: Resident + Copy> Assoc<V> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn get_mut(&mut self, payload: u64) -> Option<&mut V> {
         match self.position(payload) {
             Some(index) => Some(&mut self.0[index]),
@@ -343,7 +343,7 @@ impl<V: Resident + Copy> PacketStore<V> {
         Self::default()
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn get(&self, payload: &PayloadId) -> Option<&V> {
         match &self.0 {
             Repr::Small(list) => list.get(payload.0),
@@ -357,7 +357,7 @@ impl<V: Resident + Copy> PacketStore<V> {
         matches!(self.0, Repr::Large(_))
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn get_mut(&mut self, payload: &PayloadId) -> Option<&mut V> {
         match &mut self.0 {
             Repr::Small(list) => list.get_mut(payload.0),
@@ -460,6 +460,19 @@ mod tests {
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;
             self.0
+        }
+    }
+
+    #[test]
+    fn packet_lookups_stay_inline() {
+        let source = include_str!("packet_store.rs");
+        let small = source.split("impl<V: Copy> Slab<V>").next().unwrap();
+        assert!(small.contains("#[inline(always)]\n    fn get_mut("));
+        for name in ["get", "get_mut"] {
+            assert!(
+                source.contains(&format!("#[inline(always)]\n    pub(crate) fn {name}(")),
+                "{name} must stay #[inline(always)]"
+            );
         }
     }
 

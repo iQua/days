@@ -97,12 +97,14 @@ structure Linking (HPCC : Bool) (im : Image) (claimed : List (Nat × Nat × Nat)
   homed : ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
     ∀ q ∈ s.queues.val, ∃ egress l, q.egress_link = some egress ∧ HostArm.linkOf im egress = some l ∧ l.source = n.id
 
-/-- **What the validator checks of the options of the switch ports**: trimming, the mark at departure and SACK.
+/-- **What the validator checks of the port options**: trimming, marking at departure and SACK on switches and hosts.
     `TRIM` is the flag that the driver takes from the image (`scalar::port_options`). -/
 structure Choosing (TRIM : Bool) (im : Image) : Prop where
   /-- Without the flag no port trims, none marks at departure and none has SACK. -/
   plain : TRIM = false → ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, atDeparture q.drop_mark = none ∧ trimOf q.pfc = none ∧
     (tuningOf q).sacks = false
+  /-- The host arrival path can bypass the lookup of SACK endpoints. -/
+  hosts : TRIM = false → ∀ h ∈ im.host_states.val, (HostArm.scores h.tcp_receivers).isSome = false
   /-- All ports trim to one size, or none trims (`validate::trim::alike`). -/
   alike : ∃ size : Option U64, ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, (trimOf q.pfc).map (·.config.size_bytes) = size
   /-- The size is positive (`validate::trim::allow`). -/

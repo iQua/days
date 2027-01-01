@@ -167,6 +167,8 @@ pub(super) fn expired(state: &HostState, parent: Event) -> Option<FlowId> {
 /// Only a nonempty SACK reply and an extended ACK of Falcon own a side-table row.
 #[inline(always)]
 pub(crate) fn carries_option(kind: PacketKind) -> bool {
+    #[cfg(all(test, not(feature = "viz")))]
+    super::REPLY_CHECKS.set(super::REPLY_CHECKS.get() + 1);
     matches!(
         kind,
         PacketKind::TcpSackAck(_) | PacketKind::FalconExtendedAck(_)
@@ -177,6 +179,8 @@ impl TransitionState<'_> {
     /// Index only the endpoint's side tables. No stage or generator scan.
     #[inline(always)]
     pub(super) fn sack_host(&self, node: NodeDescriptor) -> Result<bool, ExecutionError> {
+        #[cfg(all(test, not(feature = "viz")))]
+        super::REPLY_CHECKS.set(super::REPLY_CHECKS.get() + 1);
         match self.host_state(node) {
             Ok(host) => Ok(host.tcp_receivers.sack().is_some()),
             Err(error) => Err(error),

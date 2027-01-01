@@ -42,6 +42,8 @@ pub struct Metrics {
     pub end_to_end_ns: Option<Percentiles>,
 }
 
+/// TTFT ends when prefill returns the first token. The first interval in TPOT
+/// includes KV transfer and any wait for decode admission.
 /// Count unfinished requests as misses, retaining any observed time to first token.
 /// Only complete responses supply end-to-end latency and mean time per output token
 /// after the first. Rounding TPOT up preserves exact comparisons to integer limits.
