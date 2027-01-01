@@ -1,0 +1,25 @@
+load,program,role,seconds,factor
+1,OMNeT++,other,7697.39,
+1,ns-3,other,1985.0661,
+1,"ns-3, parallel",other,121.250661,
+1,Unison,other,145.844759,
+1,"Days, multicore",cpu,6.973406,17.388
+1,"Days, CUDA",gpu,4.122021,29.415
+10,OMNeT++,other,18216.3,
+10,ns-3,other,4642.5894,
+10,"ns-3, parallel",other,275.090876,
+10,Unison,other,207.378706,
+10,"Days, multicore",cpu,10.60686,19.551
+10,"Days, CUDA",gpu,4.716134,43.972
+30,OMNeT++,other,12033.8,
+30,ns-3,other,3016.2136,
+30,"ns-3, parallel",other,178.743104,
+30,Unison,other,128.946738,
+30,"Days, multicore",cpu,7.171993,17.979
+30,"Days, CUDA",gpu,2.626251,49.099
+60,OMNeT++,other,10635.7,
+60,ns-3,other,2492.6928,
+60,"ns-3, parallel",other,142.28454,
+60,Unison,other,110.133203,
+60,"Days, multicore",cpu,6.754217,16.306
+60,"Days, CUDA",gpu,2.43195,45.286

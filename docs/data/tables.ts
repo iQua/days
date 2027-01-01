@@ -188,6 +188,15 @@ export const tables: Record<string, string> = {
       V.factor(r).toFixed(3),
     ]),
   ),
+  /** The line of the formula on speed/why and run/engine: the time of a round against its events. */
+  "gpu-round": table(
+    ["events", "fixed", "us"],
+    [0, 3000, 100_000, 200_000].map((n) => [
+      n,
+      (V.cost.perRoundMs * 1000).toFixed(2),
+      (V.cost.perRoundMs * 1000 + (V.cost.perEventNs * n) / 1000).toFixed(2),
+    ]),
+  ),
   "why-delay": table(
     ["us", "program", "role", "seconds"],
     V.delay.flatMap((d) => [

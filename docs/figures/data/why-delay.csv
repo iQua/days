@@ -1,0 +1,9 @@
+us,program,role,seconds
+1,GeDES,other,18.7117
+1,"Days, CUDA",gpu,3.26353124
+2.5,GeDES,other,18.711
+2.5,"Days, CUDA",gpu,2.40938257
+5,GeDES,other,18.7001
+5,"Days, CUDA",gpu,1.63139122
+10,GeDES,other,18.7208
+10,"Days, CUDA",gpu,1.18422062

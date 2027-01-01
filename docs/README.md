@@ -61,8 +61,7 @@ The table comes from one of two programs:
 
 - Measured times: `bun run numbers`, from `data/numbers.json`.
 - A run that a page describes: [`figures/plots.py`](figures/plots.py). It takes the scenario
-  from the page itself, runs `days` with `--observe full`, and writes the table. Some plots are
-  still drawn by this program itself.
+  from the page itself, runs `days` with `--observe full`, and writes the table.
 
 ```bash
 cargo build --release --bin days
@@ -71,6 +70,9 @@ python3 docs/figures/plots.py             # all, or the names of some
 
 `DAYS` names another program, and `RUNS` the folder in which the results are kept. To start
 afresh, delete that folder.
+
+`plots.py` also draws five figures itself, because they need a run but have no curves:
+`transfers`, `routing`, `spraying-paths`, `credits` and `pairing`.
 
 **Drawings** are made by [`figures/figures.py`](figures/figures.py) with the
 [Excalidraw skill](https://github.com/baochunli/excalidraw):
@@ -85,4 +87,4 @@ This also writes an `.excalidraw` file for each drawing. You can open it on
 which draws the files as they are.
 
 `figures/colours.py` says what each colour means: a flow, a queue, a marked packet, an
-engine. It, `style.py` and `plot.py` are the same files in Days and in ns.py.
+engine. It and `style.py` are the same files in Days and in ns.py.

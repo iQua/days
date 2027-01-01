@@ -1,0 +1,28 @@
+panel,sim,setting,workload,role,seconds,factor
+1,SimAI,one thread,"all-to-all, 128 GPUs",other,18.15,
+1,SimAI,one thread,"all-to-all, 128 GPUs",cpu,0.71017,25.557
+1,SimAI,one thread,"all-to-all, 128 GPUs",gpu,1.3743,
+1,SimAI,one thread,"reduce-scatter, 128 GPUs",other,10.81,
+1,SimAI,one thread,"reduce-scatter, 128 GPUs",cpu,0.3875,27.897
+1,SimAI,one thread,"reduce-scatter, 128 GPUs",gpu,0.73148,
+1,SimAI,16 threads,"training iteration, dense model, 128 GPUs",other,271.01,
+1,SimAI,16 threads,"training iteration, dense model, 128 GPUs",cpu,18.527,14.628
+1,SimAI,16 threads,"training iteration, dense model, 128 GPUs",gpu,20.988,
+2,HPCC simulator,one thread,"DCQCN, all-to-all, 128 GPUs",other,14.09,
+2,HPCC simulator,one thread,"DCQCN, all-to-all, 128 GPUs",cpu,1.0992,12.818
+2,HPCC simulator,one thread,"DCQCN, all-to-all, 128 GPUs",gpu,2.7835,
+2,HPCC simulator,one thread,"DCQCN, training iteration, dense model, 128 GPUs",other,356.63,
+2,HPCC simulator,one thread,"DCQCN, training iteration, dense model, 128 GPUs",cpu,18.003,19.809
+2,HPCC simulator,one thread,"DCQCN, training iteration, dense model, 128 GPUs",gpu,20.465,
+2,HPCC simulator,one thread,"DCQCN, training iteration, MoE model, 128 GPUs",other,832.11,
+2,HPCC simulator,one thread,"DCQCN, training iteration, MoE model, 128 GPUs",cpu,71.393,11.655
+2,HPCC simulator,one thread,"DCQCN, training iteration, MoE model, 128 GPUs",gpu,160.59,
+3,HPCC simulator,one thread,"HPCC, all-to-all, 128 GPUs",other,16.34,
+3,HPCC simulator,one thread,"HPCC, all-to-all, 128 GPUs",cpu,1.55,10.542
+3,HPCC simulator,one thread,"HPCC, all-to-all, 128 GPUs",gpu,7.3755,
+3,HPCC simulator,one thread,"HPCC, training iteration, MoE model, 128 GPUs",other,1249,
+3,HPCC simulator,one thread,"HPCC, training iteration, MoE model, 128 GPUs",cpu,184.56,6.767
+3,HPCC simulator,one thread,"HPCC, training iteration, MoE model, 128 GPUs",gpu,453.81,
+3,HPCC simulator,one thread,"HPCC, 64 senders to one receiver",other,1.08,
+3,HPCC simulator,one thread,"HPCC, 64 senders to one receiver",cpu,0.69079,1.563
+3,HPCC simulator,one thread,"HPCC, 64 senders to one receiver",gpu,3.3512,

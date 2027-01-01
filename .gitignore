@@ -15,6 +15,8 @@
 # The GeDES generator reads this seed-41 flow table. Its MD5 is checked in
 # tests/gedes_native_fixtures.rs.
 !/configs/benchmarks/evaluation/gedes_k32_seed41_flows.csv
+# The tables that docs/figures/plots.R draws.
+!/docs/figures/data/*.csv
 **/logs/**
 
 # RepoPrompt

@@ -1,0 +1,11 @@
+traffic,program,role,seconds,factor
+"TCP Reno, 8,192 flows",ns-3,other,555.446308,
+"TCP Reno, 8,192 flows","ns-3, parallel",other,28.082257,
+"TCP Reno, 8,192 flows",Unison,other,26.98611,
+"TCP Reno, 8,192 flows","Days, multicore",cpu,1.567306,17.218
+"TCP Reno, 8,192 flows","Days, CUDA",gpu,0.8792776,30.691
+"TCP DCTCP, 8,192 flows",ns-3,other,842.066339,
+"TCP DCTCP, 8,192 flows","ns-3, parallel",other,42.599651,
+"TCP DCTCP, 8,192 flows",Unison,other,37.260682,
+"TCP DCTCP, 8,192 flows","Days, multicore",cpu,1.604037,23.229
+"TCP DCTCP, 8,192 flows","Days, CUDA",gpu,,

@@ -53,12 +53,20 @@ days spraying.toml --engine serial --observe full --output with-spraying
 
 One flow alone needs 80 µs to send its 1 MB, plus a few microseconds of delay. With spraying, all 16 flows finish almost as fast as that, because every link carries the same load. The column `route` in `with-spraying/packets.csv` shows the path of each packet.
 
-The figure shows what this means for the order. Its dots are the first 32 packets of flow 0 in the run above:
+Flow 0 goes from host 0 to host 4, and its packets take four paths, one over each core switch:
+
+<Figure
+  src="/figures/spraying-paths.svg"
+  height={246}
+  alt="The fat tree with the four paths from host 0 to host 4 in four colours, one over each core switch."
+/>
+
+The next figure shows when the first 32 packets of this flow arrive, each in the colour of its path. They do not arrive in the order in which they were sent:
 
 <Figure
   src="/figures/spraying-order.svg"
-  height={654}
-  alt="Above, the fat tree with the four paths from host 0 to host 4 in four colours, one over each core switch. Below, the number of each packet against the time of its arrival, in the colour of its path. The dots rise, but not evenly: packet 5 arrives after packet 6, and others are overtaken too."
+  height={420}
+  alt="The number of each packet against the time of its arrival, in the colour of its path. The dots rise, but not evenly: packet 5 arrives after packet 6, and others are overtaken too."
 />
 
 ## Step by step

@@ -33,7 +33,7 @@ COLOURS <- list(
   flow4 = c("#38a3ab", "#93e6e8"), flow4_fill = c("#8fe8ea", "#04707a"),
   queue = c("#7d6fd6", "#8f80f5"), queue_fill = c("#c9bff9", "#42377a"),
   marked = c("#dd6a10", "#f79a4b"), marked_fill = c("#ffb066", "#a85208"),
-  dropped = c("#a40000", "#f43d34"), paused = c("#7a5230", "#cfa27c"), paused_fill = c("#dcc3a8", "#5b4026"),
+  dropped = c("#a40000", "#f43d34"), quiet_fill = c("#c9cfcd", "#3d4a4c"), paused = c("#7a5230", "#cfa27c"), paused_fill = c("#dcc3a8", "#5b4026"),
   host = c("#a5625f", "#e08a98"), host_fill = c("#ffb4b0", "#a5334d")
 )
 C <- lapply(COLOURS, `[`, 1)  # those of the theme that is being drawn
@@ -53,7 +53,7 @@ look <- function() {
       panel.background = element_rect(fill = C$panel, colour = NA),
       plot.background = element_blank(),
       plot.title = merge_element(element_text(hjust = 0, margin = margin(b = 8)), bold),
-      plot.margin = margin(6, 6, 6, 2),
+      plot.margin = margin(8, 6, 6, 2),
       legend.position = "top", legend.justification = "left", legend.title = element_blank(),
       legend.background = element_blank(), legend.key = element_blank(),
       legend.key.size = unit(20, "pt"), legend.key.width = unit(34, "pt"),
@@ -86,6 +86,12 @@ boxes <- function(data, mapping, ...) {
     family = "Helvetica", lineheight = 0.95, show.legend = FALSE
   ), given))
 }
+
+# A level that matters, such as a threshold.
+level <- function(y, colour = "quiet") geom_hline(yintercept = y, colour = C[[colour]], linetype = "22", linewidth = LINE * 0.7)
+moment <- function(x, colour = "quiet") geom_vline(xintercept = x, colour = C[[colour]], linetype = "22", linewidth = LINE * 0.7)
+span <- function(from, to, colour) annotate("rect", xmin = from, xmax = to, ymin = -Inf, ymax = Inf, fill = C[[paste0(colour, "_fill")]], alpha = 0.55)
+crosses <- function(x, y) annotate("point", x = x, y = y, shape = 4, size = POINT, stroke = 1.5, colour = C$dropped)
 
 # Words beside a curve, in its colour.
 words <- function(x, y, label, colour = "ink", hjust = 0, vjust = 0.5, ...)

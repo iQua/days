@@ -4,7 +4,19 @@
 source(file.path(dirname(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))), "theme.R"))
 FIGURES <- list()
 
-# ---- Transport ----
+# ---- Runs that a page describes ----
+
+part <- function(d, name) { p <- d[d$series == name, ]; names(p) <- c("series", "x", "y"); p }
+curve <- function(p, colour, line = "solid") geom_line(data = p, aes(x, y), colour = C[[colour]], linewidth = LINE, linetype = line)
+stairs <- function(p, colour) geom_step(data = p, aes(x, y), colour = C[[colour]], linewidth = LINE)
+across <- function(name, to, by, from = 0, last = TRUE, labels = plain, high = to)
+  scale_x_continuous(if (last) name, limits = c(from, high), breaks = seq(from, to, by), labels = labels, expand = expansion(0))
+up <- function(name, to, by, labels = plain) scale_y_continuous(name, limits = c(0, to), breaks = seq(0, to, by), labels = labels, expand = expansion(0))
+bare <- theme(axis.text.x = element_blank(), axis.title.x = element_blank())
+ends <- theme(plot.margin = margin(8, 22, 6, 2))  # room for the last number of an axis
+peak <- function(p) p[which.max(p$y), ]
+last_of <- function(p) p[nrow(p), ]
+KB <- "Queue (kB)"
 
 FIGURES$dcqcn <- list(height = 800, plot = function(d) {
   part <- function(name) d[d$series == name, ]
@@ -12,7 +24,6 @@ FIGURES$dcqcn <- list(height = 800, plot = function(d) {
   end <- max(rate$ms)
   time <- function(last = FALSE)
     scale_x_continuous(name = if (last) "Time (ms)", breaks = seq(0, 0.8, 0.2), limits = c(0, 0.84), expand = expansion(c(0, 0.01)))
-  bare <- theme(axis.text.x = element_blank(), axis.title.x = element_blank())
 
   # The first cut after an increase, and alpha at that time
   up <- c(TRUE, diff(rate$value) >= 0)
@@ -46,6 +57,254 @@ FIGURES$dcqcn <- list(height = 800, plot = function(d) {
     scale_y_continuous("Queue (kB)", limits = c(0, 145), breaks = seq(0, 120, 40), expand = expansion(c(0, 0))) +
     time(TRUE) + look()
   stack(a, b, c, heights = c(1.15, 0.75, 1.05))
+})
+
+FIGURES$plb <- list(height = 400, plot = function(d) {
+  without <- part(d, "without"); with <- part(d, "with")
+  ggplot() + moment(0.52, "marked") + curve(without, "quiet") + curve(with, "flow1") +
+    heads(0.5, 93, "moves to a free path", "marked", hjust = 1) + heads(0.66, 75, "with PLB", "flow1", hjust = 1) +
+    heads(0.97, 10, "without PLB, it stays", "quiet", hjust = 1) +
+    across("Time (ms)", 1.2, 0.2, high = 1.25) + up("Rate (Gbit/s)", 100, 25) + look()
+})
+
+FIGURES$`ecn-queue` <- list(height = 400, plot = function(d) {
+  reno <- part(d, "reno"); dctcp <- part(d, "dctcp")
+  ggplot() + area(dctcp$x, dctcp$y, "queue") + level(30, "marked") + stairs(reno, "quiet") +
+    boxes(peak(reno), aes(x, y, label = round(y))) + boxes(peak(dctcp), aes(x, y, label = round(y)), vjust = -0.5) +
+    heads(0.2, 77, "Reno, without marks", "quiet") + heads(0.52, 38, "marks begin", "marked") +
+    words(0.34, 9, "DCTCP, with marks", "ink", hjust = 0.5) +
+    across("Time (ms)", 0.7, 0.1) + up(KB, 110, 25) + look() + ends
+})
+
+FIGURES$`ecn-probability` <- list(height = 370, plot = function(d) {
+  low <- part(d, "low"); high <- part(d, "high"); example <- part(d, "example")
+  jump <- last_of(low)
+  ggplot() + annotate("segment", x = jump$x, xend = jump$x, y = jump$y, yend = 1, colour = C$marked, linetype = "22", linewidth = LINE * 0.7) +
+    curve(low, "marked") + curve(high, "marked") +
+    geom_point(data = example, aes(x, y), colour = C$marked, size = POINT) +
+    boxes(rbind(example, jump), aes(x, y, label = y), hjust = 0.5, vjust = -0.5) +
+    heads(5, 0.12, "never", "quiet") + heads(60, 0.88, "always", "quiet") +
+    across("Waiting, with the new packet (kB)", 70, 10) + up("Probability of a mark", 1.1, 0.25) + look() + ends
+})
+
+FIGURES$`trimming-run` <- list(height = 400, plot = function(d) {
+  a <- part(d, "without"); b <- part(d, "trimming")
+  done <- rbind(last_of(a), last_of(b))
+  ggplot() + stairs(a, "quiet") + stairs(b, "flow1") +
+    boxes(done, aes(x, y, label = sprintf("%.0f \u00b5s", x))) +
+    heads(37, 52, "without trimming:\na timeout of 50 \u00b5s", "quiet") + heads(20, 90, "with trimming", "flow1", hjust = 0) +
+    across("Time (\u00b5s)", 70, 10) + up("Packets arrived", 118, 25) + look() + ends
+})
+
+FIGURES$pfc <- list(height = 400, plot = function(d) {
+  q <- part(d, "queue"); halt <- part(d, "paused")
+  low <- q[q$x > halt$x[1] & q$x < halt$x[2], ]; low <- low[which.min(low$y), ]
+  ggplot() + span(halt$x, halt$y, "paused") + level(40, "marked") + level(30) + stairs(q, "queue") +
+    boxes(peak(q[q$x < 12, ]), aes(x, y, label = round(y))) + boxes(low, aes(x, y, label = round(y)), vjust = 1.35) +
+    words(mean(c(halt$x[1], halt$y[1])), 8, "host\npaused", "paused", hjust = 0.5) +
+    heads(0.3, 44, "xoff: pause", "marked", hjust = 0) + heads(0.3, 34, "xon: go on", "quiet", hjust = 0) +
+    across("Time (\u00b5s)", 20, 5) + up(KB, 56, 10) + look() + ends
+})
+
+FIGURES$wan <- list(height = 400, plot = function(d) {
+  p <- part(d, "arrived")
+  ggplot() + stairs(p, "flow1") + boxes(last_of(p), aes(x, y, label = sprintf("%.0f ms", x)), vjust = -0.4, hjust = 0.7) +
+    annotate("segment", x = 360, xend = 386.6, y = 450, yend = 450, colour = C$marked, linewidth = LINE) +
+    heads(373, 340, "one round trip,\n26.6 ms", "marked") +
+    across("Time (ms)", 500, 100, high = 520) + up("Arrived (kB)", 1150, 250) + look()
+})
+
+FIGURES$senders <- list(height = 720, plot = function(d) {
+  names <- c("DCQCN", "HPCC", "Swift", "NSCC")
+  one <- function(name) {
+    q <- part(d, name); done <- part(d, paste(name, "done")); last <- name == "NSCC"
+    top <- peak(q)
+    p <- ggplot() + area(q$x, q$y, "queue") + geom_vline(xintercept = done$x, colour = C$flow1, linewidth = LINE) +
+      boxes(top, aes(x, y, label = round(y)), hjust = if (top$x < 0.06) -0.35 else 0.5, vjust = if (top$y > 100) 0.6 else -0.3) +
+      boxes(data.frame(x = done$x, y = 112), aes(x, y, label = sprintf("done: %.2f ms", x)), hjust = 1.06, vjust = 0.5) +
+      heads(0.3, 112, name) +
+      across("Time (ms)", 0.8, 0.2, last = last, high = 0.9) + up(KB, 140, 50) + look()
+    if (last) p else p + bare
+  }
+  do.call(stack, c(lapply(names, one), titles = "collect"))
+})
+
+FIGURES$`tcp-window` <- list(height = 680, plot = function(d) {
+  parts <- grep("^window", unique(d$series), value = TRUE)
+  repair <- part(d, "repair"); q <- part(d, "queue"); lost <- part(d, "lost")
+  tops <- do.call(rbind, lapply(parts[1:3], function(n) peak(part(d, n))))
+  starts <- do.call(rbind, lapply(parts[-1], function(n) part(d, n)[1, ]))
+  a <- ggplot() + span(repair$x, repair$y, "quiet") + lapply(parts, function(n) curve(part(d, n), "flow1")) +
+    boxes(tops, aes(x, y, label = round(y))) + boxes(starts, aes(x, y, label = round(y)), vjust = 1.4) +
+    heads(0.08, 74, "repairs", "quiet", hjust = 0) + across("", 0.6, 0.1, last = FALSE, high = 0.68) +
+    up("Window (kB)", 84, 20) + look() + bare
+  b <- ggplot() + area(q$x, q$y, "queue") + crosses(lost$x, 44) + heads(0.05, 46, "packets lost", "dropped", hjust = 0) +
+    across("Time (ms)", 0.6, 0.1, high = 0.68) + up(KB, 52, 10) + look()
+  stack(a, b)
+})
+
+FIGURES$`tcp-growth` <- list(height = 440, plot = function(d) {
+  colours <- c(Reno = "flow1", CUBIC = "flow2", DCTCP = "flow4")
+  names(d) <- c("series", "x", "y")
+  d$who <- factor(sub(" .*", "", d$series), levels = names(colours))
+  ggplot(d, aes(x, y, group = series, colour = who)) + geom_line(linewidth = LINE) +
+    scale_colour_manual(values = setNames(unlist(C[colours]), names(colours)), labels = c("Reno", "CUBIC", "DCTCP, with marks")) +
+    across("Time (ms)", 0.6, 0.1, high = 0.68) + up("Window (kB)", 80, 20) + look()
+})
+
+FIGURES$bbr <- list(height = 680, plot = function(d) {
+  r <- part(d, "rate"); q <- part(d, "queue"); q$y <- q$y / 1000
+  a <- ggplot() + span(0.16, 0.185, "quiet") + curve(r, "flow1") +
+    boxes(peak(r), aes(x, y, label = sprintf("%.1f", y)), hjust = 0.5) +
+    words(0.01, 2.75, "Startup") + words(0.172, 2.3, "Drain", hjust = 0.5) + words(0.2, 2.75, "ProbeBW") +
+    heads(0.8, 1.6, "tries for more", "flow1", hjust = 1) +
+    across("", 0.8, 0.2, last = FALSE, high = 0.9) + up("Rate (Gbit/s)", 3, 1) + look() + bare
+  late <- q[q$x > 0.5, ]
+  b <- ggplot() + area(q$x, q$y, "queue") + boxes(rbind(peak(q), peak(late)), aes(x, y, label = sprintf("%.1f", y)), hjust = 0.5) +
+    across("Time (s)", 0.8, 0.2, high = 0.9) + up("Queue (MB)", 1.65, 0.5) + look()
+  stack(a, b)
+})
+
+FIGURES$hpcc <- list(height = 640, plot = function(d) {
+  r <- part(d, "rate"); q <- part(d, "queue")
+  a <- ggplot() + level(50) + curve(r, "flow1") + boxes(rbind(r[which.min(r$y), ], last_of(r)), aes(x, y, label = round(y)), vjust = 1.4, hjust = c(0.5, 1.1)) +
+    heads(5.5, 92, "first window", "flow1", hjust = 0) + heads(59, 60, "the slow link", "quiet", hjust = 1) +
+    across("", 60, 10, last = FALSE) + up("Rate (Gbit/s)", 112, 25) + look() + bare + ends
+  b <- ggplot() + area(q$x, q$y, "queue") + boxes(peak(q), aes(x, y, label = round(y))) +
+    across("Time (\u00b5s)", 60, 10) + up(KB, 28, 10) + look() + ends
+  stack(a, b)
+})
+
+FIGURES$swift <- list(height = 640, plot = function(d) {
+  t <- part(d, "delay"); q <- part(d, "queue")
+  a <- ggplot() + level(6, "marked") + level(3.34) + curve(t, "flow1") +
+    heads(4, 6.8, "target", "marked", hjust = 0) + heads(296, 2.5, "without a queue", "quiet", hjust = 1) +
+    across("", 300, 50, last = FALSE) + up("Packet and ACK (\u00b5s)", 8, 2) + look() + bare + ends
+  b <- ggplot() + area(q$x, q$y, "queue") + boxes(peak(q), aes(x, y, label = round(y))) +
+    across("Time (\u00b5s)", 300, 50) + up(KB, 25, 10) + look() + ends
+  stack(a, b)
+})
+
+FIGURES$nscc <- list(height = 400, plot = function(d) {
+  a <- part(d, "without"); b <- part(d, "marks")
+  low <- b[b$x > 30, ]; low <- low[which.min(low$y), ]
+  ggplot() + area(b$x, b$y, "queue") + stairs(a, "quiet") +
+    boxes(peak(a), aes(x, y, label = round(y)), vjust = -0.3) + boxes(rbind(low, peak(b[b$x > 145, ])), aes(x, y, label = round(y)), vjust = c(1.5, -0.5), hjust = c(0.3, 1.1)) +
+    heads(80, 46, "without marks", "quiet") + words(80, 5, "with marks", hjust = 0.5) +
+    across("Time (\u00b5s)", 150, 25) + up(KB, 52, 10) + look() + ends
+})
+
+FIGURES$falcon <- list(height = 600, plot = function(d) {
+  one <- function(name, title, last) {
+    q <- part(d, name); lost <- part(d, paste(name, "lost"))
+    p <- ggplot() + geom_ribbon(data = steps(q$x, q$y), aes(x, ymin = 0, ymax = y), fill = C$queue_fill) + stairs(q, "queue") + level(20, "dropped") +
+      (if (nrow(lost)) list(crosses(lost$x, 22.5), words(119, 23, "packets lost", "dropped"))) +
+      (if (!last) words(80.6, 23, "full", "dropped")) +
+      across("Time (\u00b5s)", 150, 10, from = 80, last = last) + up(KB, 26, 10) + labs(title = title) + look() + ends
+    if (last) p else p + bare
+  }
+  stack(one("sixteen", "An ACK for 16 packets", FALSE), one("each", "An ACK for each packet", TRUE), titles = "collect")
+})
+
+FIGURES$`spraying-order` <- list(height = 420, plot = function(d) {
+  d$path <- sub("path", "flow", d$series)
+  d <- d[order(d$us), ]
+  late <- which(d$packet < cummax(d$packet))
+  d$late <- seq_len(nrow(d)) %in% late
+  five <- d[d$late, ][2, ]
+  ggplot(d, aes(us, packet, fill = path, colour = path)) + geom_point(shape = 21, size = POINT + 0.6, stroke = 1) +
+    scale_fill_manual(values = setNames(unlist(C[paste0("flow", 1:4, "_fill")]), paste0("flow", 1:4))) +
+    scale_colour_manual(values = setNames(unlist(C[paste0("flow", 1:4)]), paste0("flow", 1:4))) +
+    heads(five$us + 0.12, five$packet - 1.5, sprintf("packet %d arrives after packet %d", five$packet, five$packet + 1), hjust = 0) +
+    scale_x_continuous("Arrival at host 4 (\u00b5s)", limits = c(3.3, 6.4), breaks = seq(3.5, 6, 0.5), labels = function(v) sprintf("%.1f", v), expand = expansion(0)) +
+    scale_y_continuous("Number of the packet", limits = c(-1.5, 33), breaks = seq(0, 30, 10), expand = expansion(0)) +
+    look() + theme(legend.position = "none")
+})
+
+FIGURES$`two-flows` <- list(height = 440, plot = function(d) {
+  both <- list(list(part(d, "flow0"), "flow1"), list(part(d, "flow1"), "flow2"))
+  panel <- function(from, to, x, y_name) {
+    cut <- function(p) {
+      before <- p[p$x < from, ]
+      p <- p[p$x >= from & p$x <= to, ]
+      rbind(data.frame(series = "", x = from, y = if (nrow(before)) last_of(before)$y else 0), p, data.frame(series = "", x = to, y = if (nrow(p)) last_of(p)$y else last_of(before)$y))
+    }
+    ggplot() + lapply(both, function(b) stairs(cut(b[[1]]), b[[2]])) + x + up(y_name, 230, 50) + look()
+  }
+  s <- 1e6
+  ends_at <- last_of(both[[2]][[1]]); first_end <- last_of(both[[1]][[1]])
+  a <- panel(0, 250, scale_x_continuous("Time (\u00b5s)", breaks = c(0, 100, 200), expand = expansion(0)), "Arrived (kB)") +
+    boxes(first_end, aes(x, y, label = sprintf("%.0f \u00b5s", x)), hjust = 0.8)
+  b <- panel(s, s + 470, scale_x_continuous("Time", breaks = s + c(0, 200, 400), labels = c("1 s", "+ 200 \u00b5s", "+ 400 \u00b5s"), expand = expansion(0)), NULL) +
+    boxes(ends_at, aes(x, y, label = sprintf("1 s + %.0f \u00b5s", x - s)), hjust = 0.85) +
+    heads(s + 15, 183, "flow 0 is complete", "flow1", hjust = 0) + heads(s + 15, 105, "flow 1 begins again\nafter its timeout", "flow2", hjust = 0) +
+    theme(axis.text.y = element_blank(), axis.title.y = element_blank())
+  wrap_plots(a, b, nrow = 1, widths = c(0.55, 1)) + plot_annotation(theme = theme(plot.background = element_blank(), plot.margin = margin(0, 0, 0, 0)))
+})
+
+# ---- Time lines: a row for each host or GPU ----
+
+# `kinds` gives each word of the table its colour and, if it has one, its name in the legend.
+lanes <- function(d, kinds, who, x, upper = NULL, names = NULL) {
+  n <- max(d$row) + 1
+  y <- n - d$row
+  half <- if (is.null(upper)) rep(0.39, nrow(d)) else 0.2
+  mid <- if (is.null(upper)) y else y + ifelse(d$what == upper, 0.2, -0.2)
+  d$low <- mid - half; d$high <- mid + half; d$mid <- mid
+  d$what <- factor(d$what, levels = names(kinds))
+  fill <- unlist(C[paste0(kinds, "_fill")]); line <- unlist(C[kinds])
+  named <- if (is.null(names)) kinds else names
+  ggplot(d) + geom_rect(aes(xmin = start, xmax = end, ymin = low, ymax = high, fill = what, colour = what), linewidth = 0.35) +
+    geom_text(aes((start + end) / 2, mid, label = ifelse(is.na(label), "", label)), size = pt(TEXT), family = "Helvetica", colour = C$ink) +
+    scale_fill_manual(values = setNames(fill, base::names(kinds)), labels = named) + scale_colour_manual(values = setNames(line, base::names(kinds)), labels = named) +
+    scale_y_continuous(NULL, limits = c(0.45, n + 0.55), breaks = n:1, labels = paste(who, 0:(n - 1)), minor_breaks = NULL, expand = expansion(0)) +
+    x + look() + theme(panel.grid.major.y = element_blank(), axis.ticks.y = element_blank()) +
+    (if (is.null(names)) theme(legend.position = "none"))
+}
+VECTOR <- c(flow1 = "flow1", flow2 = "flow2", flow3 = "flow3", flow4 = "flow4")
+
+FIGURES$`ring-time` <- list(height = 320, plot = function(d)
+  lanes(d, VECTOR, "Host", across("Time (\u00b5s)", 500, 100, high = 560)))
+
+FIGURES$order <- list(height = 320, plot = function(d)
+  lanes(d, c(host = "host", VECTOR), "Host", across("Time (\u00b5s)", 700, 100, high = 730)))
+
+FIGURES$`training-step` <- list(height = 480, plot = function(d) {
+  kinds <- c(host = "host", tokens = "flow1", gradients = "flow2", small = "flow3", parameters = "flow4")
+  lanes(d, kinds, "GPU", across("Time (\u00b5s)", 600, 100), "host",
+        c("computes, or exchanges data within its server", "tokens for experts, and results", "gradients", "small messages at the end", "changed parameters")) +
+    guides(fill = guide_legend(ncol = 1), colour = guide_legend(ncol = 1)) + ends
+})
+
+FIGURES$inference <- list(height = 560, plot = function(d) {
+  kinds <- c(host = "host", tokens = "flow1", results = "flow2")
+  words_of <- c("computes", "tokens to the experts", "results")
+  marks <- c(182.504, 208.672, 234.84)
+  a <- lanes(d, kinds, "GPU", across("", 200, 50, high = 240), "host", words_of) + moment(marks, "ink") + labs(title = "The whole run: prefill, then two tokens")
+  one <- d[d$end > marks[1] & d$start < marks[2], ]
+  one$start <- pmax(one$start, marks[1]); one$end <- pmin(one$end, marks[2])
+  b <- lanes(one, kinds, "GPU", scale_x_continuous("Time (\u00b5s)", limits = marks[1:2], breaks = seq(185, 205, 5), expand = expansion(0)), "host") + labs(title = "The first decode step")
+  stack(a + theme(axis.title.x = element_blank()), b)
+})
+
+FIGURES$alltoall <- list(height = 540, plot = function(d) {
+  one <- function(name, title, last) {
+    p <- d[d$panel == name, ]
+    p <- p[order(p$to, p$source), ]
+    p$high <- ave(p$bytes, p$to, FUN = cumsum) / 1e6; p$low <- p$high - p$bytes / 1e6
+    p$who <- paste0("flow", p$source + 1)
+    sums <- aggregate(high ~ to, p, max)
+    g <- ggplot(p) + geom_rect(aes(xmin = low, xmax = high, ymin = 3.61 - to, ymax = 4.39 - to, fill = who, colour = who), linewidth = 0.35) +
+      geom_text(aes((low + high) / 2, 4 - to, label = ifelse(high - low > 0.16, source, "")), size = pt(TEXT), family = "Helvetica", colour = C$ink) +
+      boxes(if (last) sums else sums[1, ], aes(high, 4 - to, label = sprintf("%.1f", high)), hjust = -0.25, vjust = 0.5) +
+      scale_fill_manual(values = setNames(unlist(C[paste0("flow", 1:4, "_fill")]), paste0("flow", 1:4))) +
+      scale_colour_manual(values = setNames(unlist(C[paste0("flow", 1:4)]), paste0("flow", 1:4))) +
+      scale_y_continuous(NULL, limits = c(0.45, 4.55), breaks = 4:1, labels = paste("Host", 0:3), minor_breaks = NULL, expand = expansion(0)) +
+      across("Received (million bytes)", 3, 1, last = last, high = 3.5) + labs(title = title) + look() +
+      theme(legend.position = "none", panel.grid.major.y = element_blank(), axis.ticks.y = element_blank())
+    if (last) g else g + bare
+  }
+  stack(one("equal", "Equal parts", FALSE), one("popular", "Popular experts", TRUE))
 })
 
 # ---- Measured times ----
@@ -263,6 +522,16 @@ FIGURES$`method-nspy` <- list(height = 440, plot = function(d) {
     scale_x_continuous(NULL, breaks = one$g, labels = paste0(one$traffic, ",\n", one$hosts, " hosts"), limits = c(0.5, 4.5), expand = expansion(0)) +
     boxes(d[d$role == "rest", ], aes(x, high, label = times(seconds / one$seconds)), vjust = -0.25) +
     scale_y_continuous("Running time (seconds)", limits = c(0, 7), breaks = seq(0, 6, 2), expand = expansion(0)) + look() + no_x
+})
+
+FIGURES$`gpu-round` <- list(height = 400, plot = function(d) {
+  d$k <- d$events / 1000
+  ggplot(d) + geom_ribbon(aes(k, ymin = 0, ymax = fixed), fill = C$rest_fill) + geom_ribbon(aes(k, ymin = fixed, ymax = us), fill = C$gpu_fill) +
+    geom_line(aes(k, us), colour = C$gpu, linewidth = LINE) +
+    geom_point(data = d[2:3, ], aes(k, us), colour = C$gpu, size = POINT) +
+    boxes(d[2:3, ], aes(k, us, label = sprintf("%.0f \u00b5s", us)), hjust = c(0.2, 0.5), vjust = -0.6) +
+    words(100, 27, "the round itself", hjust = 0.5) + words(165, 80, "its events", hjust = 0.5) +
+    across("Events in a round (thousands)", 200, 50) + up("Time of a round (\u00b5s)", 200, 50) + look() + ends
 })
 
 wanted <- commandArgs(TRUE)
