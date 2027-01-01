@@ -748,18 +748,20 @@ def adaptive(E):
 
 def trimming(E):
     """A full queue of 20 packets, and the way of a packet that does not fit."""
-    w, left, high, low = 19, 150, 66, 190
+    w, left, high, low, new = 19, 150, 66, 190, 125
     right = left + 20 * w
-    tile(E, 124, 0, right - 124 + 36, 262, "empty")
+    tile(E, 104, 0, right - 104 + 36, 262, "empty")
     for x, name in ((0, "Host 0"), (WIDTH - 84, "Host 1")):
         tile(E, x, 104, 84, 52, "host", name)
     text(E, left, 28, "Headers, 64 bytes each", align="left")
     text(E, left, 236, "Data, full with 20 packets", align="left")
     queue(E, left + 10 * w, high, ["flow1"] * 3, 20, w=w, h=34)
     queue(E, left + 10 * w, low, ["flow1"] * 20, 20, w=w, h=40)
-    bend(E, [(42, 160), (42, low), (left - 6, low)])
-    bend(E, [(left + 60, low - 24), (left + 60, high + 20)], CURVE["flow1"])["strokeWidth"] = 3
-    text(E, left + 74, 128, "does not fit: cut to its header", align="left")
+    bend(E, [(42, 160), (42, low), (new - w / 2 - 4, low)])
+    tile(E, new - w / 2, low - 20, w, 40, "flow1", radius=3)
+    way = bend(E, [(new, low - 23), (new, high), (left - 5, high)], CURVE["flow1"])
+    way["strokeWidth"] = 3
+    text(E, new + 24, 128, "does not fit: cut to its header", align="left")
     join = right + 18
     rule(E, right, low, join, low)
     rule(E, join, low, join, high)
@@ -767,8 +769,8 @@ def trimming(E):
     arrow(E, join, 130, WIDTH - 88, 130)
     bend(E, [(WIDTH - 42, 160), (WIDTH - 42, 300), (20, 300), (20, 160)], CURVE["ack"])
     text(E, WIDTH / 2, 322, "NACK: this packet is missing, send it again")
-    step(E, 84, low + 24, 1)
-    step(E, left + 38, 128, 2)
+    step(E, 72, low + 24, 1)
+    step(E, new, 128, 2)
     step(E, right - 14, 28, 3)
     step(E, WIDTH - 66, 276, 4)
 
@@ -1219,35 +1221,29 @@ def verdicts(E):
 
 
 def test_generator(E):
-    """The loop of the generator, and the ten cases of deficit round robin."""
+    """What the generator does with each scenario, and the ten cases of deficit round robin."""
     w, h = 190, 58
-    at = {
-        "take": (0, 0, "plain", "Take a scenario\nfrom the corpus"),
-        "change": (245, 0, "flow3", "Change it\nat random"),
-        "run": (490, 0, "serial", "Run it, and write\ncertificates"),
-        "check": (490, 130, "plain", "Check every step"),
-        "keep": (245, 130, "plain", "Accepted: which\ncases are new?"),
-    }
-    for x, y, role, words in at.values():
+    for x, y, role, words in (
+        (0, 0, "plain", "Take one of the\nsmall scenarios"),
+        (245, 0, "flow3", "Change it\nat random"),
+        (490, 0, "serial", "Run it, and write\ncertificates"),
+        (490, 130, "plain", "Check every step"),
+        (245, 130, "plain", "Accepted: keep it,\nnote its cases"),
+    ):
         tile(E, x, y, w, h, role, words)
+    text(E, 0, 92, "20 times, always\nfrom the same list", MUTED, "left")
     arrow(E, 194, 29, 241, 29)
     arrow(E, 439, 29, 486, 29)
     arrow(E, 585, 62, 585, 126)
     arrow(E, 486, 159, 439, 159)
-    bend(E, [(241, 159), (95, 159), (95, 62)])
-    text(E, 105, 140, "keep it", MUTED, "left")
     arrow(E, 585, 192, 585, 238, CURVE["dropped"])
-    bad = tile(E, 490, 242, w, 58, "plain", "Rejected: make\nit smaller")
-    bad["strokeColor"] = CURVE["dropped"]
+    tile(E, 490, 242, w, 58, "plain", "Rejected: keep it\nwith its report")["strokeColor"] = CURVE[
+        "dropped"
+    ]
+    arrow(E, 326, 192, 326, 246)
     for i in range(10):
-        full = i < 8
-        r = tile(E, i * 44, 250, 36, 36, "flow2" if full else "flow4", radius=4)
-        if full:
-            r["backgroundColor"] = ROLE["flow2"][2]
-        else:
-            r["backgroundColor"] = ROLE["flow4"][2]
-    text(E, 0, 310, "8 of 10 cases from one scenario", CURVE["flow2"], "left")
-    text(E, 346, 310, "2 new", CURVE["flow4"], "left")
+        tile(E, i * 44, 250, 36, 36, "flow2", radius=4)
+    text(E, 0, 310, "20 scenarios reached all 10 cases", CURVE["flow2"], "left")
 
 
 def protocol_parts(E):

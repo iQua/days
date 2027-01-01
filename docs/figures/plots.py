@@ -858,6 +858,38 @@ def bbr():
     return c
 
 
+def dcqcn_steps(folder):
+    """Rate and target in Gbit/s, and alpha, each with the time in ms at which it changes.
+
+    The timers create no events: a row of dcqcn.csv holds all steps that were due since the
+    row before. So each step gets the time at which it was due, and not that of its row.
+    """
+    one = 2**63
+    rate, target, alpha = [(0, 100)], [(0, 100)], [(0, 1)]
+    for r in rows(folder, "dcqcn"):
+        n = {k: int(v) for k, v in r.items() if k != "kind"}
+        value, keep = n["before_alpha_q63"], one - n["g_q63"]
+        for k in range(n["alpha_ticks"]):
+            reported = k == 0 and n["before_alpha_pending"]
+            value = value * keep // one + (n["g_q63"] if reported else 0)
+            due = n["before_next_alpha_ns"] + k * n["alpha_interval_ns"]
+            alpha.append((due / 1e6, value / one))
+        steps = [
+            n[f"before_next_{step}_ns"]
+            for step, happened in (("increase", "increase_fires"), ("decrease", "decrease_cuts"))
+            if n[happened]
+        ]
+        changed = n["before_current_rate_bps"] != n["after_current_rate_bps"]
+        if value != n["after_alpha_q63"] or len(steps) != changed:
+            sys.exit(f"dcqcn.csv: the steps of the row at {n['time_ns']} ns are not clear")
+        if steps:
+            rate.append((steps[0] / 1e6, n["after_current_rate_bps"] / 1e9))
+            target.append((steps[0] / 1e6, n["after_target_rate_bps"] / 1e9))
+    for line in (rate, target, alpha):
+        line.append((n["time_ns"] / 1e6, line[-1][1]))
+    return rate, target, alpha
+
+
 @figure
 def dcqcn():
     folder = run("transport/dcqcn")
@@ -876,12 +908,7 @@ def dcqcn():
         "Rate of the sender, Gbit/s",
     )
     b = c.axes(LEFT, 332, WIDTH, 100, (0, 0.84), (0, 1.05), ticks, (0, 0.5, 1), "", "alpha")
-    rate, target, alpha = [(0, 100)], [(0, 100)], [(0, 1)]
-    for r in rows(folder, "dcqcn"):
-        ms = int(r["time_ns"]) / 1e6
-        rate.append((ms, int(r["after_current_rate_bps"]) / 1e9))
-        target.append((ms, int(r["after_target_rate_bps"]) / 1e9))
-        alpha.append((ms, int(r["after_alpha_q63"]) / 2**63))
+    rate, target, alpha = dcqcn_steps(folder)
     a.line(target, "quiet", steps=True, width=2, dashed=True)
     a.line(rate, "flow1", steps=True)
     b.line(alpha, "marked", steps=True)

@@ -68,7 +68,7 @@ The figure shows a packet that does not fit: (1) it arrives, (2) the switch cuts
 <Figure
   src="/figures/trimming.svg"
   height={354}
-  alt="Host 0 sends a packet to a switch port. Its data queue is full with 20 packets, so the packet is cut to its header and joins a second queue for headers of 64 bytes. This queue leaves first. Host 1 returns a NACK that asks host 0 to send the packet again."
+  alt="Host 0 sends a packet to a switch port. Its data queue is full with 20 packets, so the arriving packet is cut to its header and joins a second queue for headers of 64 bytes. This queue leaves first. Host 1 returns a NACK that asks host 0 to send the packet again."
 />
 
 1. A packet with data arrives. If it fits into the data queue, it waits there.

@@ -10,7 +10,7 @@ The program `leanguard-testgen` looks for such cases. It takes a scenario, chang
 <Figure
   src="/figures/test-generator.svg"
   height={342}
-  alt="A loop: take a scenario from the corpus, change it at random, run it and write certificates, check every step, see which cases of an accepted run are new, and keep the scenario. A rejected scenario leaves the loop and is made smaller. Below are ten squares for the ten cases: eight are reached by one scenario, and two are new."
+  alt="The way of a scenario: the program takes one of the small scenarios, changes it at random, runs it, writes certificates and checks every step. It does this 20 times, always from the same list. An accepted scenario is kept and its cases are noted. A rejected one is kept with its report. Below are ten equal squares for the ten cases, all reached by the 20 scenarios."
 />
 
 ## Example

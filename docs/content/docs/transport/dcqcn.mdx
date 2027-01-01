@@ -79,17 +79,17 @@ This is what happens in the example. Rates are in Gbit/s:
 
 The first cut is 100 × (1 − 0.985 / 2) = 50.8. It comes 4,001 ns after the first report: the interval of 4,000 ns, and 1 ns so that `alpha` changes first. The first increase is the mean of 0.27 and 100. The second would raise the target by 0.05, but the target is already at its maximum. By the last cut, `alpha` has fallen, so the rate loses less than a third.
 
-The figure shows the whole run. At each peak of the queue, the rate falls, but less each time, because `alpha` falls too:
+The figure shows the whole run. At each peak of the queue, the rate falls, but less each time. The reason is `alpha`: it falls between the peaks, when no marks are reported.
 
 <Figure
   src="/figures/dcqcn.svg"
   height={754}
-  alt="Three plots over 0.84 ms. The rate falls from 100 Gbit/s to almost zero, rises to 75, falls to 8, rises to 58, and then stays between 30 and 57. The target falls in steps from 100 to 57. Alpha falls from 1 to about 0.1. The queue has four peaks of 117,000, 72,000, 42,000 and 52,000 bytes, each above the threshold of 30,000 at which marks begin."
+  alt="Three plots over 0.84 ms. The rate falls from 100 Gbit/s to almost zero, rises to 75, falls to 8, rises to 58, and then stays between 30 and 57. The target falls in steps from 100 to 57. Alpha falls smoothly from 1 to 0.07 and stays almost level during each peak. The queue has four peaks of 117,000, 72,000, 42,000 and 52,000 bytes, each above the threshold of 30,000 at which marks begin."
 />
 
 The timers create no events. When the flow next sends or receives, it first carries out everything that was due in the meantime, in the order of time. The acknowledgment of the last byte ends the control of the flow.
 
-To see these numbers for your own run, read `dcqcn.csv` in the directory of results. It is written with `--observe full`.
+To see these numbers for your own run, read `dcqcn.csv` in the directory of results. It is written with `--observe full`. A row has the time at which the flow sent or received, and can hold several steps that were due earlier. The figure shows each step at the time at which it was due.
 
 ## Keys
 
