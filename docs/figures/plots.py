@@ -1109,8 +1109,17 @@ def timeline(c, top, hosts, begin, end, ticks, name, label="Host", high=46, xnam
     """Axes with a row for each host. Returns them, and a function that draws a bar."""
     n = len(hosts)
     a = c.axes(
-        LEFT, top, WIDTH, n * high, (begin, end), (0, n), ticks,
-        [(n - i - 0.5, f"{label} {h}") for i, h in enumerate(hosts)], xname, name, grid=False,
+        LEFT,
+        top,
+        WIDTH,
+        n * high,
+        (begin, end),
+        (0, n),
+        ticks,
+        [(n - i - 0.5, f"{label} {h}") for i, h in enumerate(hosts)],
+        xname,
+        name,
+        grid=False,
     )
 
     def bar(row, x1, x2, role, text=None, part=(0, 1)):
@@ -1137,7 +1146,9 @@ PARTS = ("flow1", "flow2", "flow3", "flow4")  # the four parts of a vector
 def ring_time():
     c = Canvas()
     _, messages = activity(run("workloads/collectives", file="ring"), range(4))
-    _, bar = timeline(c, 50, range(4), 0, 560, range(0, 501, 100), "Which part of the vector each host sends")
+    _, bar = timeline(
+        c, 50, range(4), 0, 560, range(0, 501, 100), "Which part of the vector each host sends"
+    )
     for h in range(4):
         for step, (start, end, _, _) in enumerate(messages[h]):
             part = (h - step) % 4
@@ -1172,9 +1183,17 @@ def alltoall():
     for i, (matrix, name) in enumerate(((equal, "Equal parts"), (drawn, "Popular experts"))):
         last = i == 1
         a = c.axes(
-            LEFT, 54 + i * 218, WIDTH, 150, (0, 3.2), (0, 4),
+            LEFT,
+            54 + i * 218,
+            WIDTH,
+            150,
+            (0, 3.2),
+            (0, 4),
             [(x, f"{x:g}" if last else "") for x in (0, 1, 2, 3)],
-            [(3.5 - h, f"Host {h}") for h in range(4)], "Millions of bytes that a host receives" if last else "", name, grid=False,
+            [(3.5 - h, f"Host {h}") for h in range(4)],
+            "Millions of bytes that a host receives" if last else "",
+            name,
+            grid=False,
         )
         for to in range(4):
             x = 0
@@ -1201,11 +1220,15 @@ def training_step():
 
     c = Canvas()
     _, bar = timeline(c, 104, range(4), 0, 600, range(0, 601, 100), "", "GPU", 50)
-    for i, (x, r, words) in enumerate((
-        (10, "host", "computes, or exchanges data within its server"),
-        (10, "flow1", "tokens for experts, and results"), (370, "flow2", "gradients"),
-        (10, "flow3", "small messages at the end"), (370, "flow4", "changed parameters"),
-    )):
+    for i, (x, r, words) in enumerate(
+        (
+            (10, "host", "computes, or exchanges data within its server"),
+            (10, "flow1", "tokens for experts, and results"),
+            (370, "flow2", "gradients"),
+            (10, "flow3", "small messages at the end"),
+            (370, "flow4", "changed parameters"),
+        )
+    ):
         y = 16 + (i + 1) // 2 * 30
         c.rect(x, y - 8, 22, 16, r)
         c.text(x + 32, y, words, align="start")
@@ -1233,16 +1256,95 @@ def inference():
                 bar(g, m[0], m[1], "flow2" if i % 2 else "flow1", part=(0.5, 1))
         if begin == 0:
             for t in (182.504, 208.672, 234.84):
-                c.add("line", x1=a.x(t), x2=a.x(t), y1=top, y2=top + 108, stroke="[ink]", stroke_width=2)
+                c.add(
+                    "line",
+                    x1=a.x(t),
+                    x2=a.x(t),
+                    y1=top,
+                    y2=top + 108,
+                    stroke="[ink]",
+                    stroke_width=2,
+                )
             a.label(182.5, 2, "prefill", "ink", "end", dx=-4, dy=-14)
             a.label(212, 2, "2 tokens", "ink", "middle", dy=-14)
-    for x, r, words in ((10, "host", "computes"), (160, "flow1", "tokens to the experts"), (420, "flow2", "results")):
+    for x, r, words in (
+        (10, "host", "computes"),
+        (160, "flow1", "tokens to the experts"),
+        (420, "flow2", "results"),
+    ):
         c.rect(x, 8, 22, 16, r)
         c.text(x + 32, 16, words, align="start")
     return c
 
 
-# INSERT
+# Chapter 5
+
+
+@figure
+def gpu_round():
+    """The line that page run/engine gives for an RTX 4090: 55 µs for each round, 0.62 ns for each event."""
+    page = (PAGES / "run/engine.mdx").read_text()
+    fixed, each = map(
+        float, re.search(r"about (\d+) µs for each round, and ([\d.]+) ns for each", page).groups()
+    )
+    c = Canvas()
+    a = c.axes(
+        LEFT,
+        50,
+        WIDTH,
+        260,
+        (0, 200),
+        (0, 200),
+        range(0, 201, 50),
+        range(0, 201, 50),
+        "Events in a round, thousands",
+        "Time of a round on the GPU, µs",
+    )
+    c.add(
+        "rect", x=a.x(0), y=a.y(fixed), width=WIDTH, height=a.y(0) - a.y(fixed), fill="[link.fill]"
+    )
+    top = fixed + 200 * each
+    corners = ((0, fixed), (200, top), (200, fixed))
+    c.add(
+        "polygon",
+        points=" ".join(f"{a.x(x):.1f},{a.y(y):.1f}" for x, y in corners),
+        fill="[cuda.pale]",
+    )
+    a.line([(0, fixed), (200, top)], "ink")
+    a.label(100, 14, "the round itself, 55 µs", "ink", "middle")
+    a.label(172, 80, "its events", "ink", "middle")
+    for events in (3, 100):
+        a.dots([(events, fixed + events * each)], "marked", 7)
+    a.label(3, 57, "3,000 events", "ink", dx=12, dy=20)
+    a.label(100, 117, "100,000 events", "ink", "end", dx=-12, dy=-14)
+    return c
+
+
+@figure
+def two_flows():
+    """The data of both flows that has arrived. The time between 250 µs and one second is left out."""
+    folder = run("run/results", file="two-flows")
+    of, have, curves = packets(folder), collections.Counter(), {"0": [(0, 0)], "1": [(0, 0)]}
+    for r in rows(folder, "arrivals"):
+        flow = of[r["payload"]]["flow"]
+        if r["disposition"] == "delivered" and is_data(of[r["payload"]]):
+            have[flow] += int(of[r["payload"]]["size_bytes"]) / 1000
+            curves[flow].append((int(r["time_ns"]) / 1000, have[flow]))
+    c, name = Canvas(), "Data that has arrived, thousands of bytes"
+    a = c.axes(LEFT, 50, 200, 250, (0, 250), (0, 210), (0, 100, 200), range(0, 201, 50), "", name)
+    late, ticks = 1_000_000, [(1_000_000, "1 s"), (1_000_200, "+ 200 µs"), (1_000_400, "+ 400 µs")]
+    grid = [(y, "") for y in range(0, 201, 50)]
+    b = c.axes(LEFT + 234, 50, 360, 250, (late, late + 450), (0, 210), ticks, grid, "Time", "")
+    c.text(LEFT + 200, 348, "Time, µs", align="end")
+    for flow, colour in (("0", "flow1"), ("1", "flow2")):
+        first = [p for p in curves[flow] if p[0] < 250]
+        then = [p for p in curves[flow] if p[0] > 250]
+        height = first[-1][1]
+        a.line([*first, (250, height)], colour, steps=True)
+        b.line([(late, height), *then, (late + 450, 200)], colour, steps=True)
+    b.label(late + 20, 200, "flow 0 is complete", "flow1", dy=18)
+    b.label(late + 20, 93, "flow 1 begins again\nafter its timeout", "flow2")
+    return c
 
 
 if __name__ == "__main__":

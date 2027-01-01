@@ -31,6 +31,14 @@ Unison always returns the same number, but it orders simultaneous events in anot
 
 A test is useful only if it can fail. If a scenario sends no packets, all engines agree on it and nothing is tested. New tests must therefore first be seen to fail on a broken input, which [Test a change](/docs/develop/tests) describes for developers.
 
+The figure also has the second program, which the next section describes. Solid lines are proofs, and dashed ones are tests:
+
+<Figure
+  src="/figures/compare-engines.svg"
+  height={372}
+  alt="The serial engine in the middle. A solid line connects it with the specification of a protocol, and another with the multicore engine, which is also tested. Dashed lines lead to Metal with 1,610 comparisons, to CUDA with 1,617 comparisons, and to ns.py with 64 scenarios."
+/>
+
 ## A second program
 
 If the serial engine has a fault, all others are compared with a wrong result. The proofs are the main protection against this. Another one is [ns.py](https://github.com/TL-System/ns.py), a simulator in Python that was written to be read. Its code is short, and a person can compare it with a standard line by line.

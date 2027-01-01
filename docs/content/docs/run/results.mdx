@@ -144,6 +144,12 @@ flow 1: 200000 bytes, packets lost: 28, last data at 1000434776 ns
 
 The flows have the numbers 0 and 1. Flow 1 lost 28 packets and had to wait for its timeout of one second, so it took almost 5,000 times as long as flow 0.
 
+<Figure
+  src="/figures/two-flows.svg"
+  height={364}
+  alt="The data of both flows that has arrived. In the first 80 µs, both have about 40,000 bytes. Then flow 0 goes on and is complete after 202 µs, while flow 1 stands still. It begins again just after one second and is complete 435 µs after that."
+/>
+
 ## Queues and losses
 
 `examples/port_stats.py` prints one line for each port of a switch. It reads files of the serial or the multicore engine:

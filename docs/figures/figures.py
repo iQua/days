@@ -946,7 +946,9 @@ def ring_parts(E):
         y = 32 + step_ * high + (14 if step_ else 0) + (14 if step_ > 3 else 0)
         text(E, 0, y + w / 2, f"Step {step_}" if step_ else "Start", align="left")
         if step_:
-            new = {((g + 1) % 4, (g - step_ + 1) % 4): have[g, (g - step_ + 1) % 4] for g in range(4)}
+            new = {
+                ((g + 1) % 4, (g - step_ + 1) % 4): have[g, (g - step_ + 1) % 4] for g in range(4)
+            }
             for key, value in new.items():
                 have[key] = have[key] | value
         for (g, p), value in have.items():
@@ -984,6 +986,314 @@ def chakra(E):
     text(E, 0, y - 26, "On each GPU", align="left")
 
 
+def event_key(E):
+    """The four events at 1,240 ns in their order, and the part of the key that decides."""
+    columns = ((0, 84, "Time"), (88, 74, "Phase"), (166, 74, "Origin"), (244, 104, "Sequence"))
+    events = (
+        ((1240, 0, 4, 5), "The 2nd packet of host 0 arrives"),
+        ((1240, 0, 6, 5), "The 2nd packet of host 1 arrives"),
+        ((1240, 1, 7, 1), "A transmission ends"),
+        ((1240, 2, 7, 3), "The port chooses a packet"),
+    )
+    decides = (
+        (2, "flow1", "4 is less than 6"),
+        (1, "flow2", "0 is less than 1"),
+        (1, "flow2", "1 is less than 2"),
+    )
+    high = 78
+    for x, w, name in columns:
+        text(E, x + w / 2, 12, name, MUTED)
+    for i, (key, words) in enumerate(events):
+        y = 30 + i * high
+        for k, (x, w, _) in enumerate(columns):
+            roles = [role for j, (c, role, _) in enumerate(decides) if c == k and i in (j, j + 1)]
+            tile(E, x, y, w, 40, roles[0] if roles else "empty", f"{key[k]:,}", radius=4)
+        text(E, 362, y + 20, words, align="left")
+        if i < 3:
+            k, role, why = decides[i]
+            x, w, _ = columns[k]
+            arrow(E, x + w / 2, y + 42, x + w / 2, y + high - 2, ROLE[role][0])
+            text(E, x + w / 2 + 14, y + 59, why, ROLE[role][0], "left")
+
+
+def one_round(E):
+    """One round of the multicore engine, and one on a GPU, with the same twelve processes."""
+    w, gap = 326, 28
+    events = (2, 1, 0, 3, 1, 1, 0, 2, 1, 0, 2, 1)
+    for side, (title, role) in enumerate((("Multicore", "multicore"), ("Metal, CUDA", "metal"))):
+        x = side * (w + gap)
+        text(E, x + w / 2, 12, title)
+        top, cell = 62, (w - 20) / 6
+        text(
+            E,
+            x,
+            44,
+            "Three threads, four processes each" if not side else "One GPU thread for each process",
+            MUTED,
+            "left",
+        )
+        if side:
+            for i, n in enumerate(events):
+                cx, cy = x + 10 + (i % 6) * cell, top + i // 6 * 62
+                tile(E, cx + 2, cy, cell - 4, 56, role if n else "empty")
+                for k in range(n):
+                    mark(E, cx + cell / 2, cy + 28 + (k - (n - 1) / 2) * 15, role, round_=True)
+        else:
+            third = (w - 16) / 3
+            for t in range(3):
+                tx = x + t * (third + 8)
+                tile(E, tx, top, third, 118, role)
+                for i in range(4):
+                    n = events[4 * t + i]
+                    cx, cy = tx + 6 + (i % 2) * (third - 12) / 2, top + 7 + i // 2 * 53
+                    tile(E, cx + 2, cy, (third - 12) / 2 - 4, 50, "empty", radius=5)
+                    for k in range(n):
+                        mark(E, cx + (third - 12) / 4, cy + 25 + (k - (n - 1) / 2) * 14, role)
+        words = (
+            (
+                "New events go as messages\nto the thread of their process",
+                "The coordinator computes\nthe next safe horizon",
+            )
+            if not side
+            else ("A kernel delivers\nthe new events", "A kernel computes\nthe next safe horizon")
+        )
+        y = top + 118
+        for s in words:
+            arrow(E, x + w / 2, y + 3, x + w / 2, y + 27)
+            tile(E, x, y + 30, w, 62, "plain", s)
+            y += 92
+
+
+def gpu_memory(E):
+    """Two attempts: the first plan is too small for one part, the second is not."""
+    parts = ("hosts, ports", "events", "packets")
+    for a, (title, sizes, used, stop) in enumerate(
+        (
+            ("First attempt", (6, 4, 4), (5, 4, 2), 210),
+            ("Second attempt", (6, 8, 4), (5, 6, 2), 338),
+        )
+    ):
+        y = a * 196
+        text(E, 0, y + 12, title, align="left")
+        x, h = 0, 44
+        for name, size, n in zip(parts, sizes, used, strict=True):
+            full = size == n
+            for k in range(size):
+                tile(E, x + k * 20, y + 36, 20, h, "cuda" if k < n else "empty", radius=0)
+            if full:
+                r = tile(E, x - 3, y + 33, size * 20 + 6, h + 6, "empty", radius=4)
+                r.update(strokeColor=CURVE["dropped"], strokeWidth=4, backgroundColor="transparent")
+            text(E, x + size * 10, y + 100, name, MUTED)
+            x += size * 20 + 44
+        text(
+            E,
+            480,
+            y + 58,
+            "full: start again\nwith more space" if not a else "enough space",
+            CURVE["dropped"] if not a else INK,
+            "left",
+        )
+        rule(E, 0, y + 138, 620, y + 138, CURVE["link"], w=LINE)
+        bar = tile(E, 0, y + 126, stop if not a else 620, 24, "cuda", radius=0)
+        bar["backgroundColor"] = ROLE["cuda"][2 if a else 1]
+        if not a:
+            for k in (1, -1):
+                rule(
+                    E,
+                    stop - 10,
+                    y + 138 - 10 * k,
+                    stop + 10,
+                    y + 138 + 10 * k,
+                    CURVE["dropped"],
+                    w=4,
+                )
+            text(E, stop, y + 166, "discarded", CURVE["dropped"])
+        text(E, 0, y + 166, "time 0", MUTED, "left")
+        text(E, 620, y + 166, "end", MUTED)
+
+
+def viewer_signs(E):
+    """What the viewer draws at a link, in its own colours."""
+    scene, pale = "#0c2233", "#dfeaf0"
+    ramp = ("#407bab", "#33bfff", "#38ffd5", "#ffd476", "#ff662f")
+    wait, ecn, xoff, xon, paused = "#ffde7c", "#cc88ff", "#ff7644", "#94ff85", "#ff579b"
+
+    def block(x, y, w, h, colour):
+        r = mark(E, x + w / 2, y + h / 2, "empty", w, h)
+        r.update(backgroundColor=colour, strokeColor=colour)
+
+    block(0, 0, WIDTH, 300, scene)
+    for x, name in ((20, "Switch"), (WIDTH - 130, "Neighbour")):
+        r = tile(E, x, 110, 110, 80, "empty", name)
+        r.update(strokeColor=pale, backgroundColor=scene)
+        E[-1]["strokeColor"] = pale
+    left, right = 132, WIDTH - 132
+    for k in range(12):
+        step_ = (right - left) / 12
+        block(left + k * step_ + 2, 144, step_ - 8, 12, ramp[3])
+    text(E, WIDTH / 2, 124, "light: how busy the link is", pale)
+    block(146, 76, 16, 62, wait)
+    text(E, 146, 54, "bytes that wait", wait, "left")
+    for x, y, colour, words, ty, align in (
+        (176, 164, ecn, "ECN marks", 216, "left"),
+        (146, 164, paused, "paused priorities", 246, "left"),
+        (right - 64, 164, xon, "resume sent", 216, "right"),
+        (right - 34, 164, xoff, "pause sent", 246, "right"),
+    ):
+        block(x, y, 18, 22, colour)
+        rule(E, x + 9, y + 24, x + 9, ty - 13, colour)
+        text(E, x - 2 if align == "left" else x + 20, ty, words, colour, align)
+    for k, colour in enumerate(ramp):
+        block(240 + k * 40, 276, 40, 10, colour)
+    text(E, 228, 281, "0 %", pale, "right")
+    text(E, 452, 281, "100 % busy", pale, "left")
+
+
+def compare_engines(E):
+    """What is compared with what. A solid line is a proof, a dashed one a test."""
+    w, h, mid = 150, 62, 180
+    tile(E, 0, mid - h / 2, w, h, "plain", "Specification\nof a protocol")
+    tile(E, 226, mid - h / 2, 110, h, "serial", "Serial")
+    rule(E, w + 4, mid, 222, mid, INK, w=4)
+    text(E, 188, mid - 20, "proof", MUTED)
+    rows = (
+        ("Multicore", "multicore", "proof, and tests", 0, True),
+        ("Metal", "metal", "1,610 comparisons", 1, False),
+        ("CUDA", "cuda", "1,617 comparisons", 2, False),
+        ("ns.py", "plain", "64 scenarios", 3, False),
+    )
+    for name, role, words, i, proof in rows:
+        y = 31 + i * 99
+        tile(E, WIDTH - 110, y - 26, 110, 52, role, name)
+        x1 = 340
+        rule(
+            E,
+            x1,
+            mid + (i - 1.5) * 12,
+            374,
+            y,
+            INK if proof else MUTED,
+            dashed=not proof,
+            w=4 if proof else LINE,
+        )
+        rule(
+            E,
+            374,
+            y,
+            WIDTH - 114,
+            y,
+            INK if proof else MUTED,
+            dashed=not proof,
+            w=4 if proof else LINE,
+        )
+        text(E, WIDTH - 118, y - 17, words, MUTED, "right")
+
+
+def verdicts(E):
+    """Two rows of a certificate for one TCP connection, and where the four questions look."""
+    columns = (
+        (36, 108, "Key", "plain"),
+        (166, 120, "Before", "flow1"),
+        (308, 110, "Event", "plain"),
+        (440, 116, "After", "flow1"),
+        (564, 116, "in millionths", "flow1"),
+    )
+    rows = (
+        ("earlier", "2,000", "ACK", "3,000", "3 × 10⁹"),
+        ("later", "3,000", "ACK", "4,000", "4 × 10⁹"),
+    )
+    for x, w, name, _ in columns:
+        text(E, x + w / 2, 14, name, MUTED)
+    for y, row in zip((40, 164), rows, strict=True):
+        for (x, w, _, role), s in zip(columns, row, strict=True):
+            tile(E, x, y, w, 48, role, s, radius=4)
+    arrow(E, 90, 91, 90, 161)
+    step(E, 62, 126, 1)
+    bend(E, [(498, 91), (498, 126), (226, 126), (226, 161)], CURVE["flow1"])
+    step(E, 362, 126, 2)
+    bend(E, [(524, 91), (524, 126), (622, 126), (622, 91)], CURVE["flow2"])
+    step(E, 573, 126, 3)
+    bend(E, [(226, 215), (226, 250), (498, 250), (498, 215)], CURVE["marked"])
+    rule(E, 363, 215, 363, 250, CURVE["marked"])
+    step(E, 430, 250, 4)
+
+
+def test_generator(E):
+    """The loop of the generator, and the ten cases of deficit round robin."""
+    w, h = 190, 58
+    at = {
+        "take": (0, 0, "plain", "Take a scenario\nfrom the corpus"),
+        "change": (245, 0, "flow3", "Change it\nat random"),
+        "run": (490, 0, "serial", "Run it, and write\ncertificates"),
+        "check": (490, 130, "plain", "Check every step"),
+        "keep": (245, 130, "plain", "Accepted: which\ncases are new?"),
+    }
+    for x, y, role, words in at.values():
+        tile(E, x, y, w, h, role, words)
+    arrow(E, 194, 29, 241, 29)
+    arrow(E, 439, 29, 486, 29)
+    arrow(E, 585, 62, 585, 126)
+    arrow(E, 486, 159, 439, 159)
+    bend(E, [(241, 159), (95, 159), (95, 62)])
+    text(E, 105, 140, "keep it", MUTED, "left")
+    arrow(E, 585, 192, 585, 238, CURVE["dropped"])
+    bad = tile(E, 490, 242, w, 58, "plain", "Rejected: make\nit smaller")
+    bad["strokeColor"] = CURVE["dropped"]
+    for i in range(10):
+        full = i < 8
+        r = tile(E, i * 44, 250, 36, 36, "flow2" if full else "flow4", radius=4)
+        if full:
+            r["backgroundColor"] = ROLE["flow2"][2]
+        else:
+            r["backgroundColor"] = ROLE["flow4"][2]
+    text(E, 0, 310, "8 of 10 cases from one scenario", CURVE["flow2"], "left")
+    text(E, 346, 310, "2 new", CURVE["flow4"], "left")
+
+
+def protocol_parts(E):
+    """The parts of a protocol in Days. A solid line is a proof, a dashed one a test."""
+
+    def part(x, y, w, number, words, role="plain"):
+        tile(E, x, y, w, 64, role)
+        step(E, x + 22, y + 32, number)
+        text(E, x + 44, y + 32, words, align="left")
+
+    part(0, 0, 210, 1, "Specification\nin Lean", "flow3")
+    part(0, 190, 210, 2, "Rules\nin Rust", "serial")
+    part(0, 300, 210, 3, "Hosts, ports\nand packets", "serial")
+    part(250, 300, 190, 4, "Keys of\nthe scenario")
+    part(250, 190, 190, 5, "Validator")
+    part(480, 300, 200, 6, "Rules for\nthe GPU", "metal")
+    part(480, 190, 200, 7, "Tests")
+    part(250, 95, 190, 8, "Proof", "serial")
+    part(480, 0, 200, 9, "Checker\nand page")
+    rule(E, 105, 68, 105, 186, INK, w=4)
+    text(E, 117, 127, "proof", MUTED, "left")
+    rule(E, 177, 127, 246, 127, MUTED)
+    arrow(E, 105, 296, 105, 258)
+    arrow(E, 345, 296, 345, 258)
+    arrow(E, 246, 222, 214, 222)
+    rule(E, 580, 258, 580, 296, MUTED, dashed=True)
+    arrow(E, 214, 32, 476, 32)
+
+
+def viewer_moment(E):
+    """Two ports that are at different times, and the end of the round."""
+    left, scale, high = 90, 4.2, 54
+    at = (90, 20)
+    for i, now in enumerate(at):
+        y = 34 + i * high
+        text(E, 0, y, f"Port {i + 1}", align="left")
+        rule(E, left, y, left + 114 * scale, y, CURVE["link"], w=10)
+        rule(E, left, y, left + now * scale, y, ROLE["multicore"][0], w=10)
+        text(E, left + now * scale, y - 18, f"{now} ns")
+    x = left + 114 * scale
+    rule(E, x, 6, x, 34 + 2 * high - 10, CURVE["marked"], w=4)
+    text(E, x + 12, 34 + high / 2, "end of\nthe round", CURVE["marked"], "left")
+    text(E, left, 34 + 2 * high + 14, "0 ns", MUTED, "left")
+    text(E, x, 34 + 2 * high + 14, "114 ns: the picture", CURVE["marked"])
+
+
 FIGURES = {
     "collectives": collectives,
     "port": port,
@@ -1007,6 +1317,15 @@ FIGURES = {
     "hpcc-reports": hpcc_reports,
     "ring-parts": ring_parts,
     "chakra": chakra,
+    "event-key": event_key,
+    "one-round": one_round,
+    "gpu-memory": gpu_memory,
+    "viewer-signs": viewer_signs,
+    "compare-engines": compare_engines,
+    "verdicts": verdicts,
+    "test-generator": test_generator,
+    "protocol-parts": protocol_parts,
+    "viewer-moment": viewer_moment,
 }
 SVG = HERE.parent / "public/figures"
 

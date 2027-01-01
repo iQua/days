@@ -7,6 +7,12 @@ A check of one run says nothing about the rules that this run did not reach. The
 
 The program `leanguard-testgen` looks for such cases. It takes a scenario, changes it, runs it with [`leanguard-run`](/docs/trust/leanguard), and asks the checkers which cases the run has reached. Use it after you have changed a protocol, to test the change in many small scenarios.
 
+<Figure
+  src="/figures/test-generator.svg"
+  height={342}
+  alt="A loop: take a scenario from the corpus, change it at random, run it and write certificates, check every step, see which cases of an accepted run are new, and keep the scenario. A rejected scenario leaves the loop and is made smaller. Below are ten squares for the ten cases: eight are reached by one scenario, and two are new."
+/>
+
 ## Example
 
 Build the checkers and the two programs. Then copy the small scenarios of the repository into a folder for the results, here `leanguard_corpus`, and generate 20 scenarios for deficit round robin:

@@ -21,6 +21,14 @@ The threads share no state that changes, and there is no lock around a process. 
 
 To handle one event, the multicore engine calls the same Rust functions as the serial engine. Only the code that distributes and collects events is written a second time.
 
+The figure shows one round of twelve processes, here and on a GPU, which the next section explains. Each small mark is an event:
+
+<Figure
+  src="/figures/one-round.svg"
+  height={384}
+  alt="Twelve processes with zero to three events each, twice. In the multicore engine, three threads have four processes each. New events then go as messages to the thread of their process, and the coordinator computes the next safe horizon. On a GPU, each process with events has a GPU thread of its own. Then one kernel delivers the new events, and another computes the next safe horizon."
+/>
+
 ## The Metal and CUDA engines
 
 A GPU runs thousands of threads, but they cannot ask for memory while they work, and they are slow when neighbouring threads do different things. Both facts shape these engines.

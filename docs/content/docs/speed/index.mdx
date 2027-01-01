@@ -7,6 +7,12 @@ How long would your simulation take with Days, and how long with another simulat
 
 In each of the 49 comparisons, the fastest engine of Days was faster. This does not hold for every single engine. On small networks, a GPU can be slower than a CPU, and slower than another simulator.
 
+<Figure
+  src="/figures/speedups.svg"
+  height={456}
+  alt="A dot for each of the 49 comparisons, in ten rows for the other simulators, on a scale from 1 to several thousand times as fast. Every dot is to the right of 1. OMNeT++ and ns-3 on one thread are far to the right, mostly between several hundred and several thousand times. All the others are between 1 and 100 times."
+/>
+
 Afterwards you can estimate whether Days helps with your scenario, and judge for yourself whether the comparison is fair.
 
 1. [Comparisons with other simulators](/docs/speed/results): all times, for general traffic and for AI workloads, and the cases in which Days is slower.

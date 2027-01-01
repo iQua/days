@@ -7,6 +7,14 @@ A new protocol in Days begins with a specification in Lean. It is written from t
 
 The example is [protective load balancing](/docs/network/plb) (PLB). A sender counts how many of its packets had a long delay, and after several bad rounds it moves to another path. It is one of the smaller protocols, and it has every part.
 
+The figure shows the parts that the following sections describe, with their numbers:
+
+<Figure
+  src="/figures/protocol-parts.svg"
+  height={384}
+  alt="Nine parts. Part 1, the specification in Lean, is connected with part 2, the rules in Rust, by part 8, the proof. Part 3, hosts, ports and packets, calls the rules. Part 4, the keys of the scenario, goes through part 5, the validator. Part 6, the rules for the GPU, is connected with part 7, the tests, by a dashed line. Part 9 is a checker and a page, which also follow the specification."
+/>
+
 Two questions come first. Is there an official source with exact rules? And is the protocol used in real networks? If the source leaves a rule open, the specification has to say what Days does and why.
 
 ## 1. The specification
