@@ -1,6 +1,7 @@
 // The text of two pages, "Comparisons with other simulators" and "How we measured". generate.mjs writes them to content/docs.
 import { CONFIG, output } from "./first-run";
 import * as V from "./numbers";
+import { AI_PANELS } from "./tables";
 
 const SITE_URL = "https://days.sh";
 const REPOS = {
@@ -65,6 +66,41 @@ const general = [...new Set(by("general").map((r) => r.traffic))].map(
   },
 );
 const generalFactors = general.map((r) => r.factor);
+const figure = (name: string, height: number, alt: string) => `<Figure
+  src="/figures/${name}.svg"
+  height={${height}}
+  alt="${alt}"
+/>`;
+const s1 = (v: number | null) => (v === null ? "not run" : `${times(v)} s`);
+const list = (words: string[]) =>
+  words.length < 2
+    ? words.join()
+    : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+const aiRange = (name: keyof typeof AI_PANELS) =>
+  V.range(AI_PANELS[name].flat().map(V.factor));
+/** What a figure of AI workloads shows: for each, the two times of Days and that of the other simulator. */
+const aiAlt = (name: keyof typeof AI_PANELS) =>
+  AI_PANELS[name]
+    .flat()
+    .map(
+      (r) =>
+        `${r.sim}, ${r.traffic.replaceAll(", ", " ")}: ${s1(r.other)}, multicore ${s1(r.cpu)}, CUDA ${s1(r.gpu)}`,
+    )
+    .join(". ");
+const udp = [1, 10, 30, 60].map(
+  (load) =>
+    general.find(
+      (r) => r.traffic === `UDP, ${load}% load`,
+    ) as (typeof general)[0],
+);
+const tcp = general.filter((r) => r.traffic.startsWith("TCP"));
+const over = (r: (typeof general)[0], engine: number) =>
+  times(Math.min(...r.parallel) / engine);
+const hours = (v: number) => (v / 3600).toFixed(1);
+const gedes = [1, 10, 30, 60].map((load) => get("GeDES", `UDP, ${load}% load`));
+const gedesTcp = get("GeDES", "TCP Reno");
+const multiverse = get("Multiverse", "");
+
 const NOTE =
   "{/* This page is generated: its text is in docs/data/pages.ts, its numbers are in docs/data/numbers.json. Write it with `bun run numbers` in docs. */}";
 
@@ -81,7 +117,35 @@ All times are medians. [How we measured](/docs/speed/method) has the versions, t
 
 ## General traffic
 
-A fat tree with ${n0(8192)} hosts carries UDP at four loads, or TCP with one flow for each host. The computer has an ${V.machines.E.replace(" (24 cores), ", " with 24 cores and an ")}. The columns show the time of the simulation in seconds.
+A fat tree with ${n0(8192)} hosts carries UDP at four loads, or TCP with one flow for each host. The computer has an ${V.machines.E.replace(" (24 cores), ", " with 24 cores and an ")}. ns-3 and OMNeT++ use one thread. Parallel ns-3 ran with 32 processes and Unison with 24 to 48 threads, so these two are the ones to compare with our multicore engine.
+
+The first figure is for UDP. On all time axes with 1, 10 and 100, each number is ten times the one below it. The boxes say how many times as fast an engine of Days is as the faster one of parallel ns-3 and Unison:
+
+${figure(
+  "results-udp",
+  560,
+  `Time of the simulation against the load, on a logarithmic axis, for six programs. OMNeT++ is at the top, followed by ns-3 with one thread, then parallel ns-3 and Unison close together, then the multicore engine of Days, and the CUDA engine at the bottom at every load. Against the faster one of parallel ns-3 and Unison, the multicore engine is ${list(udp.map((r) => over(r, r.row.cpu as number)))} times as fast at 1, 10, 30 and 60 % load, and the CUDA engine ${list(udp.map((r) => over(r, r.row.gpu as number)))} times.`,
+)}
+
+With TCP, the boxes also have the time. The factor is over the same two programs. We did not run DCTCP with our CUDA engine:
+
+${figure(
+  "results-tcp",
+  620,
+  tcp
+    .map(
+      (r) =>
+        `${r.traffic.replace(", 8,192 flows", "")}: ns-3 ${s1(r.other[0])}, parallel ns-3 ${s1(r.parallel[0])}, Unison ${s1(r.parallel[1])}, Days with the multicore engine ${s1(r.row.cpu)}, which is ${over(r, r.row.cpu as number)} times as fast as the faster one of parallel ns-3 and Unison, and with the CUDA engine ${r.row.gpu === null ? "not run" : `${s1(r.row.gpu)}, ${over(r, r.row.gpu)} times as fast`}.`,
+    )
+    .join(" "),
+)}
+
+The fastest engine of Days is ${times(Math.min(...generalFactors))} to ${times(Math.max(...generalFactors))} times as fast as the faster one of parallel ns-3 and Unison.
+
+<details>
+<summary>The numbers</summary>
+
+The columns show the time of the simulation in seconds. OMNeT++ was not run with TCP.
 
 ${table(
   [
@@ -102,11 +166,30 @@ ${table(
   ]),
 )}
 
-ns-3 and OMNeT++ use one thread. Parallel ns-3 ran with 32 processes and Unison with 24 to 48 threads, so these two are the ones to compare with \`multicore\`. The fastest engine of Days is ${times(Math.min(...generalFactors))} to ${times(Math.max(...generalFactors))} times as fast as the faster one of these two.
+</details>
 
 ## AI workloads
 
-Each workload comes from the other simulator: its own example, or an input that it reads. Days runs a scenario with the same messages. The computer has two Intel Xeon Silver 4210R and an NVIDIA RTX A4500. Days uses ${V.daysThreads.D} threads or one GPU. These are the times of the whole program in seconds, from its start to its end.
+Each workload comes from the other simulator: its own example, or an input that it reads. Days runs a scenario with the same messages. The computer has two Intel Xeon Silver 4210R and an NVIDIA RTX A4500. Days uses ${V.daysThreads.D} threads or one GPU. The time is that of the whole program, from its start to its end. The box stands above the faster engine of Days, and says how many times as fast this engine is as the other simulator.
+
+These are the workloads of htsim and ASTRA-sim, and those with TCP:
+
+${figure("results-ai-htsim", 800, `Three bars for each workload, on a logarithmic axis. ${aiAlt("results-ai-htsim")}. The faster engine of Days is ${aiRange("results-ai-htsim")} times as fast as the other simulator.`)}
+
+These are the workloads of SimAI and of the HPCC simulator for up to 128 GPUs:
+
+${figure("results-ai-simai", 1120, `Three bars for each workload, on a logarithmic axis. ${aiAlt("results-ai-simai")}. The faster engine of Days is ${aiRange("results-ai-simai")} times as fast as the other simulator.`)}
+
+Up to 128 GPUs, the faster engine of Days is always \`multicore\`. From ${n0(1024)} GPUs on, it is \`cuda\`:
+
+${figure("results-ai-large", 460, `Three bars for each workload, on a logarithmic axis. ${aiAlt("results-ai-large")}. The faster engine of Days is ${aiRange("results-ai-large")} times as fast as the other simulator.`)}
+
+"One of ${c.layers} layers" is the network traffic of one layer of the iteration in the next section. Days needs ${span(layer.gpu as number)}, and the HPCC simulator ${span(layer.other)}. Of this time, it uses ${Math.round(c.hpccSetup / 60)} minutes to prepare the run.
+
+<details>
+<summary>The numbers</summary>
+
+The times are in seconds. Where no number of threads is given, the simulator uses one. The factor is that of the faster engine of Days.
 
 ${table(
   ["Simulator", "Workload", "Its time", "`multicore`", "`cuda`", "Factor"],
@@ -123,13 +206,28 @@ ${table(
   2,
 )}
 
-Where no number of threads is given, the simulator uses one. The factor is that of the faster engine of Days. Up to 128 GPUs, this is \`multicore\`. From ${n0(1024)} GPUs on, it is \`cuda\`.
-
-"One of ${c.layers} layers" is the network traffic of one layer of the iteration in the next section. Days needs ${span(layer.gpu as number)}, and the HPCC simulator ${span(layer.other)}. Of this time, it uses ${Math.round(c.hpccSetup / 60)} minutes to prepare the run.
+</details>
 
 ## One training iteration of ${n0(it.gpus)} GPUs
 
-A mixture-of-experts model in the style of Qwen3-30B-A3B is trained on ${n0(c.gpus)} GPUs in ${c.servers} servers. One iteration has ${n0(it.events)} events. We ran it on two computers with both engines:
+A mixture-of-experts model in the style of Qwen3-30B-A3B is trained on ${n0(c.gpus)} GPUs in ${c.servers} servers. One iteration has ${n0(it.events)} events. The packets between the servers are simulated one by one. For the messages within a server, a delay is computed.
+
+The upper part of the figure compares Days with the HPCC simulator on the server with three RTX A4500, and the boxes have the time of the whole program and the factor over the HPCC simulator. The lower part has our runs on two computers. Both axes begin at 0 and have equal steps:
+
+${figure(
+  "results-iteration",
+  860,
+  `Upper part, in hours: the HPCC simulator with one thread ${hours(whole.other)}, the multicore engine of Days with 20 threads ${hours(whole.cpu as number)}, which is ${times(whole.other / (whole.cpu as number))} times as fast, and the CUDA engine with three GPUs ${hours(whole.gpu as number)}, which is ${times(whole.other / (whole.gpu as number))} times as fast. Lower part, in minutes for the whole program, with the simulation as the larger part of each bar: ${it.runs.map((r) => `${r.machine.replace(/^One /, "").replace(/^server/, "server")}, ${r.engine}: ${(r.process / 60).toFixed(0)}`).join("; ")}.`,
+)}
+
+The HPCC simulator ran the same iteration on the server with the three RTX A4500. It uses one thread. Its run took ${span(whole.other)}, and ${Math.round(c.whole.setup / 60)} minutes of this were its preparation. It sent ${n0(c.whole.flows)} messages between servers in ${n0(c.packets)} data packets, and dropped none. For the whole program, Days was ${times(whole.other / (whole.gpu as number))} times as fast with three GPUs and ${times(whole.other / (whole.cpu as number))} times as fast with 20 threads.
+
+The two programs do not get the same input here. The HPCC simulator gets a list of all messages with fixed start times, which a run of Days recorded. Days reads the iteration itself, and also has to compute when each message can start. Days cannot run this list on that server, because it would need more memory than the server has.
+
+Each run was made once, and all four results of Days are equal.
+
+<details>
+<summary>The numbers</summary>
 
 ${table(
   ["Computer", "Engine", "Simulation", "Whole program"],
@@ -142,38 +240,57 @@ ${table(
   2,
 )}
 
-Each run was made once, and all four results are equal. The packets between the servers are simulated one by one. For the messages within a server, a delay is computed.
-
-The HPCC simulator ran the same iteration on the server with the three RTX A4500. It uses one thread. Its run took ${span(whole.other)}, and ${Math.round(c.whole.setup / 60)} minutes of this were its preparation. It sent ${n0(c.whole.flows)} messages between servers in ${n0(c.packets)} data packets, and dropped none. For the whole program, Days was ${times(whole.other / (whole.gpu as number))} times as fast with three GPUs and ${times(whole.other / (whole.cpu as number))} times as fast with 20 threads.
-
-The two programs do not get the same input here. The HPCC simulator gets a list of all messages with fixed start times, which a run of Days recorded. Days reads the iteration itself, and also has to compute when each message can start. Days cannot run this list on that server, because it would need more memory than the server has.
+</details>
 
 ## Other simulators on GPUs
 
-GeDES runs on a GPU, as our CUDA engine does. It divides time into slots of 1 µs. So Days gains most where many slots are empty, and [little where all are full](/docs/speed/why#rounds-go-where-the-events-are). The computer has an ${V.machines.A.replace(", ", " and an ")}, and the time is that of the simulation loop.
+GeDES runs on a GPU, as our CUDA engine does. It divides time into slots of 1 µs. So Days gains most where many slots are empty, and [little where all are full](/docs/speed/why#rounds-go-where-the-events-are). The computer has an ${V.machines.A.replace(", ", " and an ")}, and the time is that of the simulation loop. The boxes have the factor over the other simulator, and in the lower part also the time:
 
-${table(
-  ["Traffic", "GeDES", "Days, `cuda`", "Factor"],
-  by("gpu", "GeDES").map((r) => [
-    percent(cap(r.traffic)),
-    time(r.other),
-    time(r.gpu),
-    times(V.factor(r)),
-  ]),
+${figure(
+  "results-gpu",
+  800,
+  `Two logarithmic plots. Upper part: with UDP on 8,192 hosts at 1, 10, 30 and 60 % load, GeDES needs ${list(gedes.map((r) => r.other.toFixed(2)))} s and the CUDA engine of Days ${list(gedes.map((r) => (r.gpu as number).toFixed(2)))} s, which is ${list(gedes.map((r) => times(V.factor(r))))} times as fast. Lower part: for the first phase with TCP Reno, GeDES needs ${time(gedesTcp.other)} and Days ${time(gedesTcp.gpu)}. For a ring with 686 flows, Multiverse needs ${time(multiverse.other)} and Days ${time(multiverse.gpu)}.`,
 )}
 
 For TCP, we compare only the time until the network is idle for the first time. After it, the flows wait for timeouts of one second. GeDES goes through every slot of this time, and a complete run takes it ${n0(Math.round(V.idle.gedesAll))} s. Days needs ${V.idle.daysAll.toFixed(2)} s for all of it.
 
-Multiverse simulates AI networks on a GPU. We ran the ring of its own example with 686 flows on the RTX A4500: Multiverse needs ${time(get("Multiverse", "").other)}, and Days ${time(get("Multiverse", "").gpu)}. Its time leaves out its setup and its first step, and ours includes the setup of CUDA.
+Multiverse simulates AI networks on a GPU. We ran the ring of its own example with 686 flows on the RTX A4500. Its time leaves out its setup and its first step, and ours includes the setup of CUDA.
+
+<details>
+<summary>The numbers</summary>
+
+${table(
+  ["Traffic", "Other simulator", "Its time", "Days, `cuda`", "Factor"],
+  by("gpu").map((r) => [
+    percent(cap(r.traffic)),
+    r.sim,
+    time(r.other),
+    time(r.gpu),
+    times(V.factor(r)),
+  ]),
+  2,
+)}
+
+</details>
 
 ## Where Days is slower
 
-The fastest engine of Days won every comparison, but a single engine did not. A GPU needs many hosts and ports that have something to do at the same time.
+The fastest engine of Days won every comparison, but a single engine did not. A GPU needs many hosts and ports that have something to do at the same time. In two comparisons, our CUDA engine was slower than the other simulator, and our multicore engine was the fastest: one ring of 16 GPUs, and 64 senders with one receiver. They are the upper part of the figure, with times of the whole program.
 
-- **One ring of 16 GPUs.** htsim needs ${time(ring.other)}, our CUDA engine ${time(ring.gpu)}, and our multicore engine ${time(ring.cpu)}.
-- **64 senders and one receiver.** The HPCC simulator needs ${time(incast.other)}, our CUDA engine ${time(incast.gpu)}, and our multicore engine ${time(incast.cpu)}.
+The lower part compares our own engines, each GPU with the multicore engine on the same computer. Below the dashed line, the GPU is slower. The lines only connect the three inputs that we measured:
 
-The next table compares our own engines, each GPU with the multicore engine on the same computer. A number below 1 means that the GPU is slower.
+${figure(
+  "results-slower",
+  860,
+  `Upper part, on an axis with equal steps. One ring of 16 GPUs: htsim ${time(ring.other)}, multicore engine ${time(ring.cpu)}, CUDA engine ${time(ring.gpu)}. 64 senders to one receiver: HPCC simulator ${time(incast.other)}, multicore engine ${time(incast.cpu)}, CUDA engine ${time(incast.gpu)}. Lower part, the speed of a GPU as a multiple of the multicore engine, with ${list(active.map(n0))} hosts and ports that have events in a round: ${["RTX 4000 Ada", "GB10", "Metal"].map((d) => `${d === "Metal" ? "M5 Max" : d} ${list(active.map((a) => wide(d, a)))}`).join("; ")}.`,
+)}
+
+The number of busy hosts and ports is not the only thing that counts. With TCP Reno on ${n0(8192)} hosts, the GPU of the M5 Max needs ${V.metalTcp.metal.toFixed(2)} s and its CPU ${V.metalTcp.cpu.toFixed(2)} s. If you are not sure, [try both](/docs/run/engine#what-decides).
+
+<details>
+<summary>The numbers</summary>
+
+A number below 1 means that the GPU is slower.
 
 ${table(
   ["Hosts and ports with events in a round", "RTX 4000 Ada", "GB10", "M5 Max"],
@@ -185,7 +302,7 @@ ${table(
   ]),
 )}
 
-The number of busy hosts and ports is not the only thing that counts. With TCP Reno on ${n0(8192)} hosts, the GPU of the M5 Max needs ${V.metalTcp.metal.toFixed(2)} s and its CPU ${V.metalTcp.cpu.toFixed(2)} s. If you are not sure, [try both](/docs/run/engine#what-decides).
+</details>
 `;
 
 export const method = `---
@@ -203,7 +320,7 @@ Two programs can only be compared if both do the same work under the same condit
 - **The same part of the program.** For general traffic, the time is that of the simulation, without reading the scenario and writing the result. For AI workloads, it is that of the whole program. If we took the whole program for general traffic too, the factor over parallel ns-3 would be ${wholeRange("ns-3, parallel")}, and over Unison ${wholeRange("Unison")}.
 - **The same traffic.** For general traffic, all simulators send the same flows over the same paths and links. For AI workloads, the messages are the same.
 - **The best setting of each.** We tried several numbers of threads for ns-3, Unison and SimAI and took the fastest. For DCTCP, we tried only 24 threads for Unison. Days ran with 24 and 48 threads on the Threadripper, and 48 were always faster.
-- **Different hardware.** Most simulators run only on a CPU, and our fastest engine is often the GPU of the same computer. So the tables always show our multicore engine too.
+- **Different hardware.** Most simulators run only on a CPU, and our fastest engine is often the GPU of the same computer. So for these simulators we always show our multicore engine too.
 - **The median.** The other simulators ran 1 to ${Math.max(...V.rows.map((r) => r.n))} times. Those with one run took many minutes or hours. Days ran ${V.dates.daysRuns} times, and once for the two longest comparisons.
 - **No recording.** Days ran without \`--observe full\`. Neither the time of the simulation nor that of the whole program contains the calculation of the [fingerprint](/docs/run/results#the-fingerprint).
 
@@ -310,7 +427,24 @@ GeDES takes all packets that arrive at a queue within a slot of 1 µs together, 
 
 ### AI workloads
 
-Here the models differ in more points, such as the size of the headers, a fixed delay before each message, and the choice of paths. The table shows how much earlier a workload ends in Days, in simulated time:
+Here the models differ in more points, such as the size of the headers, a fixed delay before each message, and the choice of paths. The figure shows how much earlier a workload ends in Days, in simulated time. "Iteration" is a training iteration. Where no number of GPUs is given, the workload has 128, or 16 in each ring:
+
+${figure(
+  "method-finish",
+  660,
+  `One line for each workload, on an axis from 0 to 10 %. ${by("ai")
+    .filter((r) => r.finish !== undefined)
+    .map(
+      (r) =>
+        `${r.sim}, ${r.traffic.replaceAll(", ", " ")}: ${(-(r.finish as number)).toFixed(2)} %`,
+    )
+    .join("; ")}.`,
+)}
+
+With TCP, the difference is the largest. With the HPCC simulator, it is at most 0.03 %.
+
+<details>
+<summary>The numbers</summary>
 
 ${table(
   ["Simulator", "Workload", "Days ends earlier by"],
@@ -323,6 +457,8 @@ ${table(
     ]),
   2,
 )}
+
+</details>
 
 For the iteration of ${n0(it.gpus)} GPUs, the time from the first start to the last completion is ${n0(c.whole.endUs.hpcc)} µs in the HPCC simulator and ${n0(c.whole.endUs.days)} µs in Days. This alone says little, because the start times are given. The time that each message takes says more. In Days, it is ${c.whole.medianRatio} times that of the HPCC simulator in the median, and for ${c.whole.within5Percent} % of the messages the difference is at most 5 %.
 
@@ -354,7 +490,16 @@ These are medians of five runs of the whole checker on an M5 Max with 128 GB, on
 
 ## ns.py and ns-3
 
-[ns.py](${REPOS.nspy}) takes about twice as long as ns-3 with one thread:
+[ns.py](${REPOS.nspy}) takes about twice as long as ns-3 with one thread. The boxes say how many times the time of ns-3 it needs:
+
+${figure(
+  "method-nspy",
+  440,
+  `Two bars for each of four scenarios. ${V.nspy.rows.map((r) => `${r.traffic} on ${r.hosts} hosts: ns-3 ${r.ns3.toFixed(2)} s, ns.py ${r.nspy.toFixed(2)} s, ${times(r.nspy / r.ns3)} times as long`).join(". ")}.`,
+)}
+
+<details>
+<summary>The numbers</summary>
 
 ${table(
   ["Hosts", "Traffic", "ns-3", "ns.py", "Factor"],
@@ -367,6 +512,8 @@ ${table(
   ]),
   2,
 )}
+
+</details>
 
 The times are from the README of ns.py ${V.nspy.version}. They were measured on one core of a virtual machine, with ns.py ${V.nspy.timedVersion}, ns-3.46.1 and Python 3.15, as medians of 10 to 12 runs. Do not compare them with the times of Days, which come from other computers.
 

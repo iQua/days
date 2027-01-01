@@ -49,13 +49,24 @@ Numbers that a reader gets by running an example are not in this file.
 There are two kinds. Both have a light and a dark SVG file in `public/figures/`, and a page
 shows one with `<Figure src="/figures/NAME.svg" height={...} alt="..." />`.
 
-**Plots** show a real run. [`figures/plots.py`](figures/plots.py) takes the scenario from
-the page itself, runs `days` with `--observe full`, and draws the files that come out. So
-if a scenario or a protocol changes, run it again:
+**Plots** show data. R draws them from a table in `figures/data/`, with
+[`figures/plots.R`](figures/plots.R) and the look in [`figures/theme.R`](figures/theme.R).
+It needs the packages `ggplot2`, `ggpattern`, `patchwork` and `svglite`:
+
+```bash
+Rscript docs/figures/plots.R              # all plots, or the names of some
+```
+
+The table comes from one of two programs:
+
+- Measured times: `bun run numbers`, from `data/numbers.json`.
+- A run that a page describes: [`figures/plots.py`](figures/plots.py). It takes the scenario
+  from the page itself, runs `days` with `--observe full`, and writes the table. Some plots are
+  still drawn by this program itself.
 
 ```bash
 cargo build --release --bin days
-python3 docs/figures/plots.py             # all plots, or the names of some
+python3 docs/figures/plots.py             # all, or the names of some
 ```
 
 `DAYS` names another program, and `RUNS` the folder in which the results are kept. To start

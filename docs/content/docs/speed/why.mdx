@@ -21,13 +21,25 @@ The slots in the figure are 1 µs long, and the least delay is 3 µs. The slots 
 
 **Idle time costs almost nothing.** If all senders of a network wait one second for a timeout, the next round begins at the timeout. In a small test with bursts of traffic, 462 empty slots of 1 µs became 3 rounds.
 
-**Longer links make a run faster.** GeDES, a simulator for GPUs with fixed slots, and Days ran the same UDP traffic at 1 % load on an RTX 4090:
+**Longer links make a run faster.** GeDES, a simulator for GPUs with fixed slots, and Days ran the same UDP traffic at 1 % load on an RTX 4090. The slots of GeDES were always 1 µs long, so its time stays the same:
+
+<Figure
+  src="/figures/why-delay.svg"
+  height={420}
+  alt="The running time against the delay of a link. GeDES needs 18.7 s at every delay. The CUDA engine of Days needs 3.3 s at 1 µs, 2.4 s at 2.5 µs, 1.6 s at 5 µs and 1.2 s at 10 µs."
+/>
+
+<details>
+<summary>The numbers</summary>
 
 | Delay of a link | Slots of GeDES | Its time | Rounds of Days | Its time |
 | ---: | ---: | ---: | ---: | ---: |
 | 1 µs | 90,000 | 18.7 s | 51,138 | 3.3 s |
+| 2.5 µs | 90,000 | 18.7 s | 29,222 | 2.4 s |
 | 5 µs | 90,000 | 18.7 s | 17,046 | 1.6 s |
 | 10 µs | 90,000 | 18.7 s | 8,767 | 1.2 s |
+
+</details>
 
 **Dense traffic makes the advantage smaller.** If every slot has work, there is nothing to skip. At 60 % load, Days is 1.8 times as fast as GeDES, and at 1 % load 11.5 times.
 
@@ -37,7 +49,15 @@ In Days, each host and each port of a switch is a [process](/docs/design/overvie
 
 If a packet goes to a process of another thread, it is put into a message. The messages are delivered at the end of the round, all at once.
 
-The result is a good use of many cores. TCP on 8,192 hosts takes 38.5 s with one thread and 1.8 s with 24 threads on a processor with 24 cores, which is 21 times as fast.
+The result is a good use of many cores. TCP on 8,192 hosts takes 38.5 s with one thread and 1.8 s with 24 threads on a processor with 24 cores, which is 21 times as fast. In the figure, each number on the time axis is ten times the one below it, and the dashed line is what the time of one thread, divided by the number of threads, would give:
+
+<Figure
+  src="/figures/why-threads.svg"
+  height={440}
+  alt="The running time of the multicore engine against its threads, both on logarithmic axes: 38.5 s with one thread, 8.5 s with 4, 1.8 s with 24 and 1.6 s with 48. Up to 16 threads, the curve follows the dashed line closely. From 20 threads on, it lies above it."
+/>
+
+Above 24 threads, two of them share a core. Then there is little more to gain.
 
 ## An event is cheap
 
@@ -59,6 +79,6 @@ A GPU has thousands of small cores, but to start work on them takes a fixed time
 time = 0.055 ms × rounds + 0.62 ns × events
 ```
 
-The run in the table with a delay of 5 µs has 17,046 rounds and 1.137 billion events. The rounds cost 0.94 s and the events 0.71 s. Together this is 1.65 s, and we measured 1.63 s. For six other runs, the formula was wrong by 4.4 % in the median and by 10.5 % at most. An event of TCP costs about twice as much as one of UDP.
+The run with a delay of 5 µs has 17,046 rounds and 1.137 billion events. The rounds cost 0.94 s and the events 0.71 s. Together this is 1.65 s, and we measured 1.63 s. For six other runs, the formula was wrong by 4.4 % in the median and by 10.5 % at most. An event of TCP costs about twice as much as one of UDP.
 
 The formula shows when a GPU is the wrong choice. In a ring of 16 GPUs, only 16 hosts send, and a round has few events. The time for the rounds then remains, and [the multicore engine is faster](/docs/speed/results#where-days-is-slower).

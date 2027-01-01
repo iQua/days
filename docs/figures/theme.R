@@ -92,9 +92,14 @@ words <- function(x, y, label, colour = "ink", hjust = 0, vjust = 0.5, ...)
   annotate("text", x = x, y = y, label = label, colour = C[[colour]], hjust = hjust, vjust = vjust,
            size = pt(TEXT), family = "Helvetica", lineheight = 0.95, ...)
 
+# Words on the panel that cover the grid below them, such as the name of a group of bars.
+heads <- function(x, y, label, colour = "ink", hjust = 0.5, vjust = 0.5)
+  annotate("label", x = x, y = y, label = label, colour = C[[colour]], fill = C$panel, hjust = hjust, vjust = vjust,
+           linewidth = 0, label.r = unit(0, "pt"), label.padding = unit(3, "pt"), size = pt(TEXT), family = "Helvetica", lineheight = 0.95)
+
 # Bars with a dark outline: diagonal lines for other simulators, dots for Days, nothing for the rest.
-# `data` has x, width, low, high and role.
-bars <- function(data, spacing = 0.035) {
+# `data` has x, width, low, high and role; `names` are the words of the legend.
+bars <- function(data, spacing = 0.035, names = NULL) {
   density <- c(other = 0.02, cpu = 0.11, gpu = 0.11, rest = 0, more = 0)
   pattern <- c(other = "stripe", cpu = "circle", gpu = "circle", rest = "none", more = "none")
   list(
@@ -104,9 +109,9 @@ bars <- function(data, spacing = 0.035) {
       colour = C$edge, linewidth = 0.35, pattern_colour = C$pattern, pattern_fill = C$pattern,
       pattern_spacing = spacing, pattern_size = 0.2, pattern_key_scale_factor = 0.5
     ),
-    scale_fill_manual(values = unlist(setNames(C[paste0(names(pattern), "_fill")], names(pattern)))),
-    scale_pattern_manual(values = pattern),
-    scale_pattern_density_manual(values = density)
+    scale_fill_manual(values = unlist(setNames(C[paste0(base::names(pattern), "_fill")], base::names(pattern))), breaks = base::names(names), labels = names),
+    scale_pattern_manual(values = pattern, breaks = base::names(names), labels = names),
+    scale_pattern_density_manual(values = density, breaks = base::names(names), labels = names)
   )
 }
 

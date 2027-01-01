@@ -76,19 +76,25 @@ export const typed: [page: string, words: string][] = [
   ["speed/index", `In each of the ${comparisons} comparisons`],
   [
     "speed/index",
-    `A dot for each of the ${comparisons} comparisons, in ${WORDS[simulators]} rows`,
+    `A mark for each of the ${comparisons} comparisons, in ${WORDS[simulators]} rows`,
   ],
 
   [
     "speed/why",
     `${V.idle.burstSlots} empty slots of 1 µs became ${V.idle.burstRounds} rounds`,
   ],
-  ...V.delay
-    .filter((d) => d.us !== 2.5)
-    .map((d): [string, string] => [
-      "speed/why",
-      `| ${d.us} µs | ${n0(d.slots)} | ${s1(d.gedes)} | ${n0(d.rounds)} | ${s1(d.days)} |`,
-    ]),
+  ...V.delay.map((d): [string, string] => [
+    "speed/why",
+    `| ${d.us} µs | ${n0(d.slots)} | ${s1(d.gedes)} | ${n0(d.rounds)} | ${s1(d.days)} |`,
+  ]),
+  [
+    "speed/why",
+    `needs ${s1(five.gedes)} at every delay. The CUDA engine of Days needs ${s1(delay(1).days)} at 1 µs, ${s1(delay(2.5).days)} at 2.5 µs, ${s1(five.days)} at 5 µs and ${s1(delay(10).days)} at 10 µs`,
+  ],
+  [
+    "speed/why",
+    `${s1(threads(1))} with one thread, ${s1(threads(4))} with 4, ${s1(threads(24))} with 24 and ${s1(threads(48))} with 48`,
+  ],
   [
     "speed/why",
     `At 60 % load, Days is ${gedes(60).toFixed(1)} times as fast as GeDES, and at 1 % load ${gedes(1).toFixed(1)} times`,

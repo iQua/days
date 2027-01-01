@@ -6,7 +6,6 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as V from "./numbers";
 import data from "./numbers.json" with { type: "json" };
 import { method, results } from "./pages";
-import { speedups } from "./speedups";
 import { tables } from "./tables";
 import { drawings, README, typed } from "./typed";
 
@@ -95,6 +94,37 @@ for (const [figure, words] of drawings)
 if (read("../README.md")?.startsWith("# Days"))
   for (const words of README) has("../README.md", words);
 
+expect(
+  Math.max(
+    ...V.of("HPCC simulator", (r) => r.finish !== undefined).map(
+      (r) => -r.finish,
+    ),
+  ) < 0.03 &&
+    Math.max(...V.rows.map((r) => -(r.finish ?? 0))) ===
+      Math.max(
+        ...V.rows
+          .filter((r) => /^TCP/.test(r.traffic))
+          .map((r) => -(r.finish ?? 0)),
+      ),
+  "How we measured: the ends differ most with TCP, and by at most 0.03 % from the HPCC simulator",
+);
+
+/* ---------- Every page gives the height of its figures, so that it does not move while they load ---------- */
+for (const file of readdirSync(`${root}content/docs`, { recursive: true }))
+  if (file.endsWith(".mdx"))
+    for (const [, src, height] of read(`content/docs/${file}`).matchAll(
+      /<Figure\s+src="([^"]+)"\s+height=\{(\d+)\}/g,
+    )) {
+      const [, w, h] =
+        read(`public${src}`)?.match(
+          /<svg [^>]*width="?'?([\d.]+)[^>]*height="?'?([\d.]+)/,
+        ) ?? [];
+      expect(
+        Math.abs((700 * h) / w - height) < 1,
+        `${file}: ${src} has the height ${Math.round((700 * h) / w)}, not ${height}`,
+      );
+    }
+
 /* ---------- Every number has a source note ---------- */
 for (const r of data.comparisons)
   expect(data.sources[r.source], `source of ${r.sim}, ${r.traffic}`);
@@ -114,7 +144,6 @@ for (const [name, value] of Object.entries(data))
 const files = {
   "content/docs/speed/results.mdx": results,
   "content/docs/speed/method.mdx": method,
-  ...speedups,
 };
 // The tables from which figures/plots.R draws. The website does not have them.
 const drawn = Object.fromEntries(
