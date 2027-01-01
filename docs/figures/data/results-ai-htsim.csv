@@ -1,0 +1,25 @@
+panel,sim,setting,workload,role,seconds,factor
+1,htsim,one thread,"all-to-all, 128 GPUs",other,6.66,
+1,htsim,one thread,"all-to-all, 128 GPUs",cpu,0.69217,9.622
+1,htsim,one thread,"all-to-all, 128 GPUs",gpu,1.374,
+1,htsim,one thread,"reduce-scatter, one ring of 16",other,11.17,
+1,htsim,one thread,"reduce-scatter, one ring of 16",cpu,3.4967,3.194
+1,htsim,one thread,"reduce-scatter, one ring of 16",gpu,20.597,
+1,htsim,one thread,"reduce-scatter, 8 rings of 16",other,120.14,
+1,htsim,one thread,"reduce-scatter, 8 rings of 16",cpu,18.448,6.512
+1,htsim,one thread,"reduce-scatter, 8 rings of 16",gpu,20.333,
+1,ASTRA-sim,one thread,"training iteration, dense model, 128 GPUs",other,1050.5,
+1,ASTRA-sim,one thread,"training iteration, dense model, 128 GPUs",cpu,18.527,56.701
+1,ASTRA-sim,one thread,"training iteration, dense model, 128 GPUs",gpu,20.988,
+2,Unison,16 threads,"TCP all-to-all, 128 GPUs",other,54.73,
+2,Unison,16 threads,"TCP all-to-all, 128 GPUs",cpu,3.9989,13.686
+2,Unison,16 threads,"TCP all-to-all, 128 GPUs",gpu,5.407,
+2,Unison,16 threads,"TCP reduce-scatter, one ring of 16",other,1016.11,
+2,Unison,16 threads,"TCP reduce-scatter, one ring of 16",cpu,14.029,72.429
+2,Unison,16 threads,"TCP reduce-scatter, one ring of 16",gpu,74.909,
+2,"ns-3, parallel",16 processes,"TCP all-to-all, 128 GPUs",other,46.34,
+2,"ns-3, parallel",16 processes,"TCP all-to-all, 128 GPUs",cpu,3.9989,11.588
+2,"ns-3, parallel",16 processes,"TCP all-to-all, 128 GPUs",gpu,5.407,
+2,ns-3,one thread,"TCP all-to-all, 128 GPUs",other,345.37,
+2,ns-3,one thread,"TCP all-to-all, 128 GPUs",cpu,3.9989,86.366
+2,ns-3,one thread,"TCP all-to-all, 128 GPUs",gpu,5.407,

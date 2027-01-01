@@ -1,7 +1,7 @@
-"""Plots for the documentation, written as SVG in two themes with plain Python.
+"""Drawings that plots.py computes from a run, written as SVG in two themes with plain Python.
 
-A plot has the letters, the sizes and the colours of the drawings. It is 700 wide, as
-they are, and about 340 wide on a phone, so no text is smaller than 20.
+They have the letters, the sizes and the colours of the other drawings. Each is
+700 wide, and about 340 wide on a phone, so no text is smaller than 20.
 """
 
 from html import escape
@@ -15,8 +15,7 @@ SIZE = 20
 
 
 class Canvas:
-    """A figure with one or more pairs of axes. A colour in it is a name, such as
-    "flow1" for the line of a plot, or "flow1.fill" and "flow1.pale" for a surface."""
+    """A colour in it is a name, such as "flow1" for a line, or "flow1.fill" for a surface."""
 
     def __init__(self, height):
         self.height = height
@@ -31,8 +30,8 @@ class Canvas:
         )
         self.parts.append(f"<{tag} {shown}/>" if text is None else f"<{tag} {shown}>{text}</{tag}>")
 
-    def text(self, x, y, s, colour="ink", align="middle", halo=False):
-        """Text with its middle at the height y. `halo` hides a line behind it."""
+    def text(self, x, y, s, colour="ink", align="middle"):
+        """Text with its middle at the height y."""
         for i, line in enumerate(s.split("\n")):
             self.add(
                 "text",
@@ -41,22 +40,19 @@ class Canvas:
                 y=y + 7 + i * 23 - (s.count("\n") * 23) / 2,
                 text_anchor=align,
                 fill=f"[{colour}]",
-                **({"stroke": "[bg]", "stroke_width": 6, "paint_order": "stroke"} if halo else {}),
             )
 
-    def rect(self, x, y, w, h, role, pale=False, outline=True):
+    def rect(self, x, y, w, h, role):
         self.add(
             "rect",
             x=x,
             y=y,
             width=w,
             height=h,
-            fill=f"[{role}.{'pale' if pale else 'fill'}]",
-            **({"stroke": f"[{role}.line]", "stroke_width": 1} if outline else {}),
+            fill=f"[{role}.fill]",
+            stroke=f"[{role}.line]",
+            stroke_width=1,
         )
-
-    def axes(self, *args, **options):
-        return Axes(self, *args, **options)
 
     def save(self, name):
         for theme, ending in enumerate(("", "-dark")):
@@ -74,122 +70,3 @@ class Canvas:
                 f'viewBox="0 0 700 {self.height}" font-family="{FONT}" font-size="{SIZE}">\n'
                 f"{body}\n</svg>\n"
             )
-
-
-class Axes:
-    """One pair of axes. `x` and `y` are the ranges; ticks are numbers, or pairs of a
-    number and its text. The name of the y axis stands above it, so that it can be read."""
-
-    def __init__(
-        self, canvas, left, top, width, height, x, y, xticks, yticks, xname="", yname="", grid=True
-    ):
-        self.c, self.left, self.top, self.w, self.h = canvas, left, top, width, height
-        self.xr, self.yr = x, y
-        for tick in yticks:
-            value, label = tick if isinstance(tick, tuple) else (tick, f"{tick:g}")
-            h = self.y(value)
-            if grid:
-                canvas.add("line", x1=left, x2=left + width, y1=h, y2=h, stroke="[grid]")
-            canvas.text(left - 10, h, label, "quiet", "end")
-        for tick in xticks:
-            value, label = tick if isinstance(tick, tuple) else (tick, f"{tick:g}")
-            v, foot = self.x(value), top + height
-            canvas.add("line", x1=v, x2=v, y1=foot, y2=foot + 6, stroke="[quiet]", stroke_width=2)
-            canvas.text(v, foot + 21, label, "quiet")
-        canvas.add(
-            "line",
-            x1=left,
-            x2=left + width,
-            y1=top + height,
-            y2=top + height,
-            stroke="[quiet]",
-            stroke_width=2,
-        )
-        if yname:
-            canvas.text(0, top - 26, yname, "ink", "start")
-        if xname:
-            canvas.text(left + width, top + height + 48, xname, "ink", "end")
-
-    def x(self, value):
-        return self.left + (value - self.xr[0]) / (self.xr[1] - self.xr[0]) * self.w
-
-    def y(self, value):
-        return self.top + self.h - (value - self.yr[0]) / (self.yr[1] - self.yr[0]) * self.h
-
-    def line(self, points, colour, steps=False, width=3, dashed=False, fill=None):
-        """A curve through (x, y). With `steps` a value holds until the next one."""
-        path, last = "", None
-        for px, py in points:
-            px, py = round(self.x(px), 1), round(self.y(py), 1)
-            if last is None:
-                path = f"M{px} {py}"
-            elif steps and py != last:
-                path += f"H{px}V{py}"
-            elif not steps:
-                path += f"L{px} {py}"
-            last = py
-        if steps and points:
-            path += f"H{round(self.x(points[-1][0]), 1)}"
-        if fill:
-            foot, first = round(self.y(self.yr[0]), 1), round(self.x(points[0][0]), 1)
-            self.c.add("path", d=f"{path}V{foot}H{first}Z", fill=f"[{fill}]")
-        self.c.add(
-            "path",
-            d=path,
-            fill="none",
-            stroke=f"[{colour}]",
-            stroke_width=width,
-            stroke_linejoin="round",
-            stroke_dasharray="8 6" if dashed else None,
-        )
-
-    def level(self, value, label="", colour="quiet", at="right"):
-        """A dashed horizontal line with its name just above it."""
-        h = self.y(value)
-        self.c.add(
-            "line",
-            x1=self.left,
-            x2=self.left + self.w,
-            y1=h,
-            y2=h,
-            stroke=f"[{colour}]",
-            stroke_width=2,
-            stroke_dasharray="8 6",
-        )
-        if label:
-            x, align = (self.left + self.w, "end") if at == "right" else (self.left + 8, "start")
-            self.c.text(x, h - 14, label, colour, align)
-
-    def band(self, x1, x2, role):
-        """A strip of time, as high as the axes."""
-        self.c.rect(self.x(x1), self.top, self.x(x2) - self.x(x1), self.h, role, True, False)
-
-    def bar(self, x1, x2, y1, y2, role, pale=False):
-        a, b = self.x(x1), self.x(x2)
-        self.c.rect(a, self.y(y2), b - a, self.y(y1) - self.y(y2), role, pale)
-
-    def dots(self, points, role, size=6):
-        for px, py in points:
-            self.c.add(
-                "circle",
-                cx=self.x(px),
-                cy=self.y(py),
-                r=size,
-                fill=f"[{role}.fill]",
-                stroke=f"[{role}.line]",
-                stroke_width=1.5,
-            )
-
-    def crosses(self, points, size=7):
-        """Dropped packets."""
-        for px, py in points:
-            a, b = round(self.x(px), 1), round(self.y(py), 1)
-            self.c.add(
-                "path",
-                d=f"M{a - size} {b - size}L{a + size} {b + size}M{a - size} {b + size}L{a + size} {b - size}",
-                stroke="[dropped]",
-                stroke_width=3,
-            )
-
-    def label(self, px, py, s, colour="ink", align="start", dx=0, dy=0, halo=False):
-        self.c.text(self.x(px) + dx, self.y(py) + dy, s, colour, align, halo)

@@ -1,0 +1,9 @@
+hosts,traffic,program,role,seconds
+16,UDP,ns-3,other,0.64
+16,UDP,ns.py,rest,1.26
+128,UDP,ns-3,other,2.43
+128,UDP,ns.py,rest,5.17
+16,TCP Reno,ns-3,other,0.52
+16,TCP Reno,ns.py,rest,0.95
+128,TCP Reno,ns-3,other,3.41
+128,TCP Reno,ns.py,rest,5.84

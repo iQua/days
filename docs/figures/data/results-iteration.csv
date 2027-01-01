@@ -1,0 +1,8 @@
+panel,computer,engine,role,simulation,process,factor
+compare,,HPCC simulator,other,,187027.03,
+compare,,"Days, multicore",cpu,,6521.8,28.677
+compare,,"Days, CUDA",gpu,,3957.8,47.255
+runs,One server with three NVIDIA RTX A4500,"CUDA, three GPUs",gpu,3356.792729812,3958,
+runs,One server with three NVIDIA RTX A4500,"Multicore, 20 threads",cpu,5996.381927349,6522,
+runs,One NVIDIA GB10,"CUDA, one GPU",gpu,3747.586635359,3929,
+runs,One NVIDIA GB10,"Multicore, 20 threads",cpu,4187.511850966,4358,

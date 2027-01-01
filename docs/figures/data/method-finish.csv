@@ -1,0 +1,16 @@
+sim,workload,percent
+htsim,"all-to-all, 128 GPUs",1.337
+htsim,"reduce-scatter, one ring of 16",0.582
+htsim,"reduce-scatter, 8 rings of 16",0.582
+Unison,"TCP all-to-all, 128 GPUs",7.089
+"ns-3, parallel","TCP all-to-all, 128 GPUs",8.894
+ns-3,"TCP all-to-all, 128 GPUs",8.333
+Unison,"TCP reduce-scatter, one ring of 16",2.178
+SimAI,"all-to-all, 128 GPUs",0.718
+SimAI,"reduce-scatter, 128 GPUs",1.290
+SimAI,"training iteration, dense model, 128 GPUs",1.047
+SimAI,"gradient exchange, 1,024 GPUs",0.437
+SimAI,"gradient exchange, 2,048 GPUs",0.474
+HPCC simulator,"DCQCN, all-to-all, 128 GPUs",0.025
+HPCC simulator,"DCQCN, training iteration, dense model, 128 GPUs",0.017
+HPCC simulator,"DCQCN, training iteration, MoE model, 128 GPUs",0.005

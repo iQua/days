@@ -3,7 +3,7 @@ title: How we measured
 description: The conditions of the comparisons, the computers, the versions and build options, whether the simulators compute the same, and how to repeat a run.
 ---
 
-{/* This page is generated from the measured values of the website (`bun run numbers` there). Change it there, not here. */}
+{/* This page is generated: its text is in docs/data/pages.ts, its numbers are in docs/data/numbers.json. Write it with `bun run numbers` in docs. */}
 
 Two programs can only be compared if both do the same work under the same conditions. The rules and settings below hold for all times on [Comparisons with other simulators](/docs/speed/results) and on the [website](https://days.sh/speed). The numbers are also in CSV files: [comparisons](https://days.sh/data/comparisons.csv), [iteration](https://days.sh/data/iteration.csv), [which-engine](https://days.sh/data/which-engine.csv), [threads](https://days.sh/data/threads.csv), [link-delay](https://days.sh/data/link-delay.csv), [exact-runs](https://days.sh/data/exact-runs.csv), [one-slot](https://days.sh/data/one-slot.csv), [same-traffic](https://days.sh/data/same-traffic.csv), [delivered](https://days.sh/data/delivered.csv), [nspy](https://days.sh/data/nspy.csv), [leanguard-tlc](https://days.sh/data/leanguard-tlc.csv).
 
@@ -13,7 +13,7 @@ Two programs can only be compared if both do the same work under the same condit
 - **The same part of the program.** For general traffic, the time is that of the simulation, without reading the scenario and writing the result. For AI workloads, it is that of the whole program. If we took the whole program for general traffic too, the factor over parallel ns-3 would be 23.3 to 60.0, and over Unison 22.0 to 43.4.
 - **The same traffic.** For general traffic, all simulators send the same flows over the same paths and links. For AI workloads, the messages are the same.
 - **The best setting of each.** We tried several numbers of threads for ns-3, Unison and SimAI and took the fastest. For DCTCP, we tried only 24 threads for Unison. Days ran with 24 and 48 threads on the Threadripper, and 48 were always faster.
-- **Different hardware.** Most simulators run only on a CPU, and our fastest engine is often the GPU of the same computer. So the tables always show our multicore engine too.
+- **Different hardware.** Most simulators run only on a CPU, and our fastest engine is often the GPU of the same computer. So for these simulators we always show our multicore engine too.
 - **The median.** The other simulators ran 1 to 6 times. Those with one run took many minutes or hours. Days ran 3 to 6 times, and once for the two longest comparisons.
 - **No recording.** Days ran without `--observe full`. Neither the time of the simulation nor that of the whole program contains the calculation of the [fingerprint](/docs/run/results#the-fingerprint).
 
@@ -80,7 +80,18 @@ GeDES takes all packets that arrive at a queue within a slot of 1 µs together, 
 
 ### AI workloads
 
-Here the models differ in more points, such as the size of the headers, a fixed delay before each message, and the choice of paths. The table shows how much earlier a workload ends in Days, in simulated time:
+Here the models differ in more points, such as the size of the headers, a fixed delay before each message, and the choice of paths. The figure shows how much earlier a workload ends in Days, in simulated time. "Iteration" is a training iteration. Where no number of GPUs is given, the workload has 128, or 16 in each ring:
+
+<Figure
+  src="/figures/method-finish.svg"
+  height={660}
+  alt="One line for each workload, on an axis from 0 to 10 %. htsim, all-to-all 128 GPUs: 1.34 %; htsim, reduce-scatter one ring of 16: 0.58 %; htsim, reduce-scatter 8 rings of 16: 0.58 %; Unison, TCP all-to-all 128 GPUs: 7.09 %; ns-3, parallel, TCP all-to-all 128 GPUs: 8.89 %; ns-3, TCP all-to-all 128 GPUs: 8.33 %; Unison, TCP reduce-scatter one ring of 16: 2.18 %; SimAI, all-to-all 128 GPUs: 0.72 %; SimAI, reduce-scatter 128 GPUs: 1.29 %; SimAI, training iteration dense model 128 GPUs: 1.05 %; SimAI, gradient exchange 1,024 GPUs: 0.44 %; SimAI, gradient exchange 2,048 GPUs: 0.47 %; HPCC simulator, DCQCN all-to-all 128 GPUs: 0.03 %; HPCC simulator, DCQCN training iteration dense model 128 GPUs: 0.02 %; HPCC simulator, DCQCN training iteration MoE model 128 GPUs: 0.01 %."
+/>
+
+With TCP, the difference is the largest. With the HPCC simulator, it is at most 0.03 %.
+
+<details>
+<summary>The numbers</summary>
 
 | Simulator | Workload | Days ends earlier by |
 | --- | --- | ---: |
@@ -99,6 +110,8 @@ Here the models differ in more points, such as the size of the headers, a fixed 
 | HPCC simulator | DCQCN, all-to-all, 128 GPUs | 0.03 % |
 | HPCC simulator | DCQCN, training iteration, dense model, 128 GPUs | 0.02 % |
 | HPCC simulator | DCQCN, training iteration, MoE model, 128 GPUs | 0.01 % |
+
+</details>
 
 For the iteration of 2,048 GPUs, the time from the first start to the last completion is 755,157.28 µs in the HPCC simulator and 755,159.38 µs in Days. This alone says little, because the start times are given. The time that each message takes says more. In Days, it is 1.0049 times that of the HPCC simulator in the median, and for 97.4 % of the messages the difference is at most 5 %.
 
@@ -122,7 +135,16 @@ These are medians of five runs of the whole checker on an M5 Max with 128 GB, on
 
 ## ns.py and ns-3
 
-[ns.py](https://github.com/TL-System/ns.py) takes about twice as long as ns-3 with one thread:
+[ns.py](https://github.com/TL-System/ns.py) takes about twice as long as ns-3 with one thread. The boxes say how many times the time of ns-3 it needs:
+
+<Figure
+  src="/figures/method-nspy.svg"
+  height={440}
+  alt="Two bars for each of four scenarios. UDP on 16 hosts: ns-3 0.64 s, ns.py 1.26 s, 1.97 times as long. UDP on 128 hosts: ns-3 2.43 s, ns.py 5.17 s, 2.13 times as long. TCP Reno on 16 hosts: ns-3 0.52 s, ns.py 0.95 s, 1.83 times as long. TCP Reno on 128 hosts: ns-3 3.41 s, ns.py 5.84 s, 1.71 times as long."
+/>
+
+<details>
+<summary>The numbers</summary>
 
 | Hosts | Traffic | ns-3 | ns.py | Factor |
 | --- | --- | ---: | ---: | ---: |
@@ -130,6 +152,8 @@ These are medians of five runs of the whole checker on an M5 Max with 128 GB, on
 | 128 | UDP | 2.43 s | 5.17 s | 2.1 |
 | 16 | TCP Reno | 0.52 s | 0.95 s | 1.8 |
 | 128 | TCP Reno | 3.41 s | 5.84 s | 1.7 |
+
+</details>
 
 The times are from the README of ns.py 0.7.0. They were measured on one core of a virtual machine, with ns.py 0.6.0, ns-3.46.1 and Python 3.15, as medians of 10 to 12 runs. Do not compare them with the times of Days, which come from other computers.
 

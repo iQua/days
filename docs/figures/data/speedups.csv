@@ -1,0 +1,50 @@
+sim,group,role,factor
+"ns-3, parallel",general,gpu,29.415
+Unison,general,gpu,35.382
+ns-3,general,gpu,481.576
+OMNeT++,general,gpu,1867.383
+GeDES,gpu,gpu,11.463
+"ns-3, parallel",general,gpu,58.330
+Unison,general,gpu,43.972
+ns-3,general,gpu,984.406
+OMNeT++,general,gpu,3862.549
+GeDES,gpu,gpu,2.762
+"ns-3, parallel",general,gpu,68.060
+Unison,general,gpu,49.099
+ns-3,general,gpu,1148.486
+OMNeT++,general,gpu,4582.121
+GeDES,gpu,gpu,1.862
+"ns-3, parallel",general,gpu,58.506
+Unison,general,gpu,45.286
+ns-3,general,gpu,1024.977
+OMNeT++,general,gpu,4373.322
+GeDES,gpu,gpu,1.825
+"ns-3, parallel",general,gpu,31.938
+Unison,general,gpu,30.691
+ns-3,general,gpu,631.708
+"ns-3, parallel",general,cpu,26.558
+Unison,general,cpu,23.229
+ns-3,general,cpu,524.967
+GeDES,gpu,gpu,1.792
+Multiverse,gpu,gpu,15.287
+htsim,ai,cpu,9.622
+htsim,ai,cpu,3.194
+htsim,ai,cpu,6.512
+Unison,ai,cpu,13.686
+"ns-3, parallel",ai,cpu,11.588
+ns-3,ai,cpu,86.366
+Unison,ai,cpu,72.429
+SimAI,ai,cpu,25.557
+SimAI,ai,cpu,27.897
+SimAI,ai,cpu,14.628
+SimAI,ai,gpu,10.773
+SimAI,ai,gpu,14.327
+HPCC simulator,ai,cpu,12.818
+HPCC simulator,ai,cpu,19.809
+HPCC simulator,ai,cpu,11.655
+HPCC simulator,ai,cpu,10.542
+HPCC simulator,ai,cpu,6.767
+HPCC simulator,ai,cpu,1.563
+HPCC simulator,ai,gpu,28.049
+HPCC simulator,ai,gpu,47.255
+ASTRA-sim with ns-3,ai,cpu,56.701

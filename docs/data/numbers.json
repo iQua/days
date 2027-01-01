@@ -1,0 +1,1200 @@
+{
+  "about": "Every measured number in the documentation of Days and on the website days.sh. This file belongs to github.com/iQua/days, docs/data. The website has a copy, which `bun run sync:docs` writes there: never change the copy. After a change here, run `bun run numbers` in docs. `source` names an entry of `sources`; blocks such as `delay` have an entry of the same name.",
+  "revision": "7c02cdcbe",
+  "revisionThreeGpus": "4dba3187d",
+  "revisionResults": "c2ea0aa7f",
+  "dates": {
+    "days": "December 27 and 28, 2026",
+    "others": "between November 28 and December 30, 2026",
+    "daysRuns": "3 to 6",
+    "corrected": {
+      "comparisons": 47,
+      "machines": "four",
+      "pairs": "3 to 9",
+      "slowerPercent": 1.1
+    }
+  },
+  "unit": "seconds, medians",
+  "machines": {
+    "E": "AMD Threadripper PRO 5965WX (24 cores), NVIDIA RTX 4000 Ada",
+    "A": "Intel Core i7-13700K, NVIDIA RTX 4090",
+    "D": "Two Intel Xeon Silver 4210R, NVIDIA RTX A4500"
+  },
+  "daysThreads": {
+    "E": [24, 48],
+    "EwithDctcp": 48,
+    "dctcpWith24": 1.820784,
+    "D": 16
+  },
+  "clocks": {
+    "run": "the simulation, without reading the scenario and writing results",
+    "loop": "the simulation loop, on the timer of each simulator, without setup",
+    "process": "the whole program: its start, reading the scenario, and the simulation"
+  },
+  "sources": {
+    "S1": "Machine E. Days: medians of 5 runs, December 27 and 28. OMNeT++ and ns-3 on one thread: one run each, December 21 and 22.",
+    "S2": "Machine E. Days: medians of 5 runs, December 27 and 28. Parallel ns-3, Unison, and ns-3 with TCP: medians, December 2026.",
+    "S3": "Machine A. Days: medians of 5 runs, December 27 and 28. GeDES: medians, December 2026.",
+    "S4": "Machine D. Days: medians of 6 runs, December 27 and 28. Multiverse: November 29 and 30.",
+    "S5": "Machine D. Days: medians of 3 to 6 runs, December 27 and 28. htsim, ns-3, Unison and ASTRA-sim: November 28 to 30. SimAI and the HPCC simulator: release builds of December 15.",
+    "S6": "Machine D, with the HPCC protocol. Days: medians of 3 runs, December 27 and 28. HPCC simulator: December 25 and 26.",
+    "S7": "Machine D. One run of each. Days: December 27 and 28. HPCC simulator: December 26.",
+    "S8": "Machine D, all three RTX A4500, or 20 threads. One run of each. Days: the two runs of `iteration` on this machine. HPCC simulator at 9f4be2a: December 28 to 30, with the list of flows and start times that a run of Days recorded.",
+    "iteration": "One run on each machine and engine, December 27 and 28. The run on three GPUs is of `revisionThreeGpus`, the others are of `revision`. All timed runs gave the same digest of the final state. The bytes were counted in separate runs, which print another kind of digest.",
+    "cluster": "The scenario of the iteration. The number of packets is computed from the sizes of the messages. `hpccSetup` is the setup time of the HPCC simulator for one layer, in seconds. `whole`: its run of the whole iteration, `medianRatio` and `within5Percent` compare the completion times of the flows, Days against the HPCC simulator, `endUs` is the time from the first start to the last completion.",
+    "delay": "Machine A, UDP at 1% load, one GPU. Days: medians of 5 runs, December 27 and 28, at the revision above. GeDES: December 25, 2026. `events`: counted in the same run of Days, only for the delay of 5 µs.",
+    "corrected": "`dates.corrected`: `revision` against `revisionResults`, December 28 and 29, 2026, on machines A and E, a GB10 and an M5 Max. `slowerPercent`: the largest slowdown beyond the spread of the runs, on every clock that was read.",
+    "fidelity": "Machine A, TCP with the same flows, routes and queue sizes. Days: at the revision above. GeDES: December 14, 2026.",
+    "exactness": "`run`: Days with TCP on 8,192 hosts, at `revisionResults`, December 28 and 29: the serial engine, the multicore engine with 1, 4, 7 and 18 threads and Metal on an M5 Max, the multicore engine with 20 threads and CUDA on a GB10, CUDA on machine A, and the multicore engine with 48 threads and CUDA on machine E, all with this fingerprint. The recorded file stops after 4 s, the one in the repository after 3 s. `batch`: one port of GeDES in one slot of the TCP run, traced August 10, 2026, `ns` counted from the start of the slot. `replay`: all batches with a loss, put in the order of time without departures, August 10, 2026. `delivered`: UDP packets on machine E, December 21 to 26. `simai`: one iteration of a mixture-of-experts model with SimAI as shipped, one thread, two runs, October 6, 2026. `equal`: the comparisons of all engines, December 25, 2026; those of CUDA and Metal were made again at the revision above, with the same counts.",
+    "width": "Fat trees. 914 active processes: TCP. The two larger inputs: UDP. RTX 4000 Ada, GB10 and M5 Max, each against the multicore engine on the same machine, at the revision above. Threads of the multicore engine: the faster of 24 and 48 on machine E, 20 on the GB10, 18 on the M5 Max.",
+    "metalTcp": "M5 Max, TCP Reno on 8,192 hosts, the whole run, simulation time: Metal (median of 5 runs) and the multicore engine with 18 threads (3 runs), December 28, 2026, at the revision above.",
+    "idle": "Machine A, TCP Reno. `Busy` ends when the network is idle for the first time, `All` at the end of the run. The two runs of Days use blocks of 64 and of 256 GPU threads, so their difference is not the cost of the idle time. With 256 in both, it is 1.6 ms. The full run of GeDES: December 14, 2026. `burst`: a small test with bursts, slots of 1,000 ns against rounds of Days.",
+    "multiverse": "Machine D, the ring of its own example. How much earlier its flows finish than in Days, in µs.",
+    "cost": "Machine A. Fitted to the four UDP loads, and compared with six other runs. Errors in percent.",
+    "threads": "Machine E, TCP Reno, 8,192 flows. Medians of three runs.",
+    "nspy": "`revision`: the commit of the release of ns.py that these pages describe. `scenarios`: the scenarios whose Days records the tests of ns.py compare with, 34 and 30. `scenariosCurrent`: how many of them Days f5a4c4fc3 writes again; the other one has a DCQCN flow type that Days no longer has. `sharedProtocols`: the protocols that both have and that are compared. `rows`: the README of ns.py. One core of a virtual machine with a Xeon processor, medians of 10 to 12 runs. Measured by the ns.py project, not with the runs of Days.",
+    "proofs": "The proof check of Days (`./proofs/check.sh`) and the planted errors of `proofs/mutate-*.sh` at d7060734b. Each planted error ran between December 25 and 31, 2026, on a commit where the change, the function that it changes and the theorem that refuses it are the same as at d7060734b. `check`: the whole check on an Apple M5 Max with 18 cores and 128 GB, December 31, 2026, before pull request 308.",
+    "leanguard": "`record`: `configs/leanguard/tcp_reno.toml`, run with `leanguard-run` on December 29, 2026, at the tag leanguard-infocom27; equal to the committed file `lean/fixtures/days/tcp/reno-compiled-tcp-events.csv`. `ifBefore` and `ifAfter`: what `days_tcp_check` prints when the number of duplicate ACKs before or after this row is one larger. `ns3`: rows recorded with unmodified ns-3 3.47 for the LeanGuard paper; the messages are those of `legacy_aqm_check` and `legacy_cubic_check` on these rows, December 27, 2026. `lines`: length of the three test programs. `big`, `tlc` and `large` (certificates with 100,000 rows or more, and how many of them TLC finished): medians of five runs on an M5 Max with 18 cores and 128 GB, December 29, 2026, Days and checkers at the tag leanguard-infocom27 (c2ea0aa7f), TLA+ 1.7.4 with 8 GB of memory, one worker and 120 s for each run. The time of TLC includes writing its input. The data of the LeanGuard paper."
+  },
+  "comparisons": [
+    {
+      "sim": "ns-3, parallel",
+      "setting": "32 processes",
+      "group": "general",
+      "traffic": "UDP, 1% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 121.250661,
+      "cpu": 6.973406,
+      "gpu": 4.122021,
+      "wall": { "other": 123.03, "cpu": 7.09, "gpu": 4.5 },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "Unison",
+      "setting": "32 threads",
+      "group": "general",
+      "traffic": "UDP, 1% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 145.844759,
+      "cpu": 6.973406,
+      "gpu": 4.122021,
+      "wall": { "other": 147.06, "cpu": 7.09, "gpu": 4.5 },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "ns-3",
+      "setting": "one thread",
+      "group": "general",
+      "traffic": "UDP, 1% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 1985.0661,
+      "cpu": 6.973406,
+      "gpu": 4.122021,
+      "wall": { "other": 1986.23, "cpu": 7.09, "gpu": 4.5 },
+      "n": 1,
+      "source": "S1"
+    },
+    {
+      "sim": "OMNeT++",
+      "setting": "one thread",
+      "group": "general",
+      "traffic": "UDP, 1% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 7697.39,
+      "cpu": 6.973406,
+      "gpu": 4.122021,
+      "wall": { "other": 7761.23, "cpu": 7.09, "gpu": 4.5 },
+      "n": 1,
+      "source": "S1"
+    },
+    {
+      "sim": "GeDES",
+      "setting": "GPU",
+      "group": "gpu",
+      "traffic": "UDP, 1% load",
+      "machine": "A",
+      "clock": "loop",
+      "other": 18.7001,
+      "cpu": null,
+      "gpu": 1.631391,
+      "wall": { "other": 24.63, "cpu": null, "gpu": 1.94 },
+      "n": 5,
+      "source": "S3"
+    },
+    {
+      "sim": "ns-3, parallel",
+      "setting": "32 processes",
+      "group": "general",
+      "traffic": "UDP, 10% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 275.090876,
+      "cpu": 10.60686,
+      "gpu": 4.716134,
+      "wall": { "other": 277.19, "cpu": 10.78, "gpu": 5.11 },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "Unison",
+      "setting": "32 threads",
+      "group": "general",
+      "traffic": "UDP, 10% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 207.378706,
+      "cpu": 10.60686,
+      "gpu": 4.716134,
+      "wall": { "other": 208.85, "cpu": 10.78, "gpu": 5.11 },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "ns-3",
+      "setting": "one thread",
+      "group": "general",
+      "traffic": "UDP, 10% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 4642.5894,
+      "cpu": 10.60686,
+      "gpu": 4.716134,
+      "wall": { "other": 4643.96, "cpu": 10.78, "gpu": 5.11 },
+      "n": 1,
+      "source": "S1"
+    },
+    {
+      "sim": "OMNeT++",
+      "setting": "one thread",
+      "group": "general",
+      "traffic": "UDP, 10% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 18216.3,
+      "cpu": 10.60686,
+      "gpu": 4.716134,
+      "wall": { "other": 18280.76, "cpu": 10.78, "gpu": 5.11 },
+      "n": 1,
+      "source": "S1"
+    },
+    {
+      "sim": "GeDES",
+      "setting": "GPU",
+      "group": "gpu",
+      "traffic": "UDP, 10% load",
+      "machine": "A",
+      "clock": "loop",
+      "other": 5.06851,
+      "cpu": null,
+      "gpu": 1.835187,
+      "wall": { "other": 11.0, "cpu": null, "gpu": 2.19 },
+      "n": 5,
+      "source": "S3"
+    },
+    {
+      "sim": "ns-3, parallel",
+      "setting": "32 processes",
+      "group": "general",
+      "traffic": "UDP, 30% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 178.743104,
+      "cpu": 7.171993,
+      "gpu": 2.626251,
+      "wall": { "other": 181.12, "cpu": 7.38, "gpu": 3.02 },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "Unison",
+      "setting": "32 threads",
+      "group": "general",
+      "traffic": "UDP, 30% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 128.946738,
+      "cpu": 7.171993,
+      "gpu": 2.626251,
+      "wall": { "other": 131.04, "cpu": 7.38, "gpu": 3.02 },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "ns-3",
+      "setting": "one thread",
+      "group": "general",
+      "traffic": "UDP, 30% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 3016.2136,
+      "cpu": 7.171993,
+      "gpu": 2.626251,
+      "wall": { "other": 3018.14, "cpu": 7.38, "gpu": 3.02 },
+      "n": 1,
+      "source": "S1"
+    },
+    {
+      "sim": "OMNeT++",
+      "setting": "one thread",
+      "group": "general",
+      "traffic": "UDP, 30% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 12033.8,
+      "cpu": 7.171993,
+      "gpu": 2.626251,
+      "wall": { "other": 12100.06, "cpu": 7.38, "gpu": 3.02 },
+      "n": 1,
+      "source": "S1"
+    },
+    {
+      "sim": "GeDES",
+      "setting": "GPU",
+      "group": "gpu",
+      "traffic": "UDP, 30% load",
+      "machine": "A",
+      "clock": "loop",
+      "other": 1.8072,
+      "cpu": null,
+      "gpu": 0.9704574,
+      "wall": { "other": 7.74, "cpu": null, "gpu": 1.44 },
+      "n": 5,
+      "source": "S3"
+    },
+    {
+      "sim": "ns-3, parallel",
+      "setting": "32 processes",
+      "group": "general",
+      "traffic": "UDP, 60% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 142.28454,
+      "cpu": 6.754217,
+      "gpu": 2.43195,
+      "wall": { "other": 144.73, "cpu": 6.99, "gpu": 2.85 },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "Unison",
+      "setting": "32 threads",
+      "group": "general",
+      "traffic": "UDP, 60% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 110.133203,
+      "cpu": 6.754217,
+      "gpu": 2.43195,
+      "wall": { "other": 113.34, "cpu": 6.99, "gpu": 2.85 },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "ns-3",
+      "setting": "one thread",
+      "group": "general",
+      "traffic": "UDP, 60% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 2492.6928,
+      "cpu": 6.754217,
+      "gpu": 2.43195,
+      "wall": { "other": 2495.71, "cpu": 6.99, "gpu": 2.85 },
+      "n": 1,
+      "source": "S1"
+    },
+    {
+      "sim": "OMNeT++",
+      "setting": "one thread",
+      "group": "general",
+      "traffic": "UDP, 60% load",
+      "machine": "E",
+      "clock": "run",
+      "other": 10635.7,
+      "cpu": 6.754217,
+      "gpu": 2.43195,
+      "wall": { "other": 10705.71, "cpu": 6.99, "gpu": 2.85 },
+      "n": 1,
+      "source": "S1"
+    },
+    {
+      "sim": "GeDES",
+      "setting": "GPU",
+      "group": "gpu",
+      "traffic": "UDP, 60% load",
+      "machine": "A",
+      "clock": "loop",
+      "other": 1.30908,
+      "cpu": null,
+      "gpu": 0.7171696,
+      "wall": { "other": 7.25, "cpu": null, "gpu": 1.47 },
+      "n": 5,
+      "source": "S3"
+    },
+    {
+      "sim": "ns-3, parallel",
+      "setting": "32 processes",
+      "group": "general",
+      "traffic": "TCP Reno, 8,192 flows",
+      "machine": "E",
+      "clock": "run",
+      "other": 28.082257,
+      "cpu": 1.567306,
+      "gpu": 0.8792776,
+      "wall": { "other": 30.51, "cpu": 1.79, "gpu": 1.31 },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "Unison",
+      "setting": "48 threads",
+      "group": "general",
+      "traffic": "TCP Reno, 8,192 flows",
+      "machine": "E",
+      "clock": "run",
+      "other": 26.98611,
+      "cpu": 1.567306,
+      "gpu": 0.8792776,
+      "wall": { "other": 28.88, "cpu": 1.79, "gpu": 1.31 },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "ns-3",
+      "setting": "one thread",
+      "group": "general",
+      "traffic": "TCP Reno, 8,192 flows",
+      "machine": "E",
+      "clock": "run",
+      "other": 555.446308,
+      "cpu": 1.567306,
+      "gpu": 0.8792776,
+      "wall": { "other": 559.89, "cpu": 1.79, "gpu": 1.31 },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "ns-3, parallel",
+      "setting": "32 processes",
+      "group": "general",
+      "traffic": "TCP DCTCP, 8,192 flows",
+      "machine": "E",
+      "clock": "run",
+      "other": 42.599651,
+      "cpu": 1.604037,
+      "gpu": null,
+      "wall": { "other": 45.35, "cpu": 1.8, "gpu": null },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "Unison",
+      "setting": "24 threads",
+      "group": "general",
+      "traffic": "TCP DCTCP, 8,192 flows",
+      "machine": "E",
+      "clock": "run",
+      "other": 37.260682,
+      "cpu": 1.604037,
+      "gpu": null,
+      "wall": { "other": 39.82, "cpu": 1.8, "gpu": null },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "ns-3",
+      "setting": "one thread",
+      "group": "general",
+      "traffic": "TCP DCTCP, 8,192 flows",
+      "machine": "E",
+      "clock": "run",
+      "other": 842.066339,
+      "cpu": 1.604037,
+      "gpu": null,
+      "wall": { "other": 844.49, "cpu": 1.8, "gpu": null },
+      "n": 3,
+      "source": "S2"
+    },
+    {
+      "sim": "GeDES",
+      "setting": "GPU",
+      "group": "gpu",
+      "traffic": "TCP Reno, busy first phase",
+      "machine": "A",
+      "clock": "loop",
+      "other": 0.559863,
+      "cpu": null,
+      "gpu": 0.3124278,
+      "wall": { "other": 5.14, "cpu": null, "gpu": 0.72 },
+      "n": 5,
+      "source": "S3"
+    },
+    {
+      "sim": "Multiverse",
+      "setting": "GPU",
+      "group": "gpu",
+      "traffic": "ring, 686 flows",
+      "machine": "D",
+      "clock": "loop",
+      "other": 8.6725,
+      "cpu": 2.688,
+      "gpu": 0.5673,
+      "wall": { "other": 52.065, "cpu": 2.769, "gpu": 0.9164 },
+      "n": 6,
+      "source": "S4"
+    },
+    {
+      "sim": "htsim",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "all-to-all, 128 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 6.66,
+      "cpu": 0.69217,
+      "gpu": 1.374,
+      "finish": -1.337,
+      "n": 3,
+      "source": "S5"
+    },
+    {
+      "sim": "htsim",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "reduce-scatter, one ring of 16",
+      "machine": "D",
+      "clock": "process",
+      "other": 11.17,
+      "cpu": 3.4967,
+      "gpu": 20.597,
+      "finish": -0.582,
+      "n": 3,
+      "source": "S5"
+    },
+    {
+      "sim": "htsim",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "reduce-scatter, 8 rings of 16",
+      "machine": "D",
+      "clock": "process",
+      "other": 120.14,
+      "cpu": 18.448,
+      "gpu": 20.333,
+      "finish": -0.582,
+      "n": 1,
+      "source": "S5"
+    },
+    {
+      "sim": "Unison",
+      "setting": "16 threads",
+      "group": "ai",
+      "traffic": "TCP all-to-all, 128 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 54.73,
+      "cpu": 3.9989,
+      "gpu": 5.407,
+      "finish": -7.089,
+      "n": 3,
+      "source": "S5"
+    },
+    {
+      "sim": "ns-3, parallel",
+      "setting": "16 processes",
+      "group": "ai",
+      "traffic": "TCP all-to-all, 128 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 46.34,
+      "cpu": 3.9989,
+      "gpu": 5.407,
+      "n": 3,
+      "finish": -8.894,
+      "source": "S5"
+    },
+    {
+      "sim": "ns-3",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "TCP all-to-all, 128 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 345.37,
+      "cpu": 3.9989,
+      "gpu": 5.407,
+      "n": 3,
+      "finish": -8.333,
+      "source": "S5"
+    },
+    {
+      "sim": "Unison",
+      "setting": "16 threads",
+      "group": "ai",
+      "traffic": "TCP reduce-scatter, one ring of 16",
+      "machine": "D",
+      "clock": "process",
+      "other": 1016.11,
+      "cpu": 14.029,
+      "gpu": 74.909,
+      "finish": -2.178,
+      "n": 1,
+      "source": "S5"
+    },
+    {
+      "sim": "SimAI",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "all-to-all, 128 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 18.15,
+      "cpu": 0.71017,
+      "gpu": 1.3743,
+      "finish": -0.718,
+      "n": 3,
+      "source": "S5"
+    },
+    {
+      "sim": "SimAI",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "reduce-scatter, 128 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 10.81,
+      "cpu": 0.3875,
+      "gpu": 0.73148,
+      "finish": -1.29,
+      "n": 3,
+      "source": "S5"
+    },
+    {
+      "sim": "SimAI",
+      "setting": "16 threads",
+      "group": "ai",
+      "traffic": "training iteration, dense model, 128 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 271.01,
+      "cpu": 18.527,
+      "gpu": 20.988,
+      "finish": -1.047,
+      "n": 2,
+      "source": "S5"
+    },
+    {
+      "sim": "SimAI",
+      "setting": "16 threads",
+      "group": "ai",
+      "traffic": "gradient exchange, 1,024 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 198.325,
+      "cpu": 45.396,
+      "gpu": 18.409,
+      "finish": -0.437,
+      "n": 2,
+      "source": "S5"
+    },
+    {
+      "sim": "SimAI",
+      "setting": "16 threads",
+      "group": "ai",
+      "traffic": "gradient exchange, 2,048 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 504.885,
+      "cpu": 131.44,
+      "gpu": 35.239,
+      "finish": -0.474,
+      "n": 2,
+      "source": "S5"
+    },
+    {
+      "sim": "HPCC simulator",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "DCQCN, all-to-all, 128 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 14.09,
+      "cpu": 1.0992,
+      "gpu": 2.7835,
+      "finish": -0.025,
+      "n": 3,
+      "source": "S5"
+    },
+    {
+      "sim": "HPCC simulator",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "DCQCN, training iteration, dense model, 128 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 356.63,
+      "cpu": 18.003,
+      "gpu": 20.465,
+      "finish": -0.017,
+      "n": 3,
+      "source": "S5"
+    },
+    {
+      "sim": "HPCC simulator",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "DCQCN, training iteration, MoE model, 128 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 832.11,
+      "cpu": 71.393,
+      "gpu": 160.59,
+      "finish": -0.005,
+      "n": 2,
+      "source": "S5"
+    },
+    {
+      "sim": "HPCC simulator",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "HPCC, all-to-all, 128 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 16.34,
+      "cpu": 1.55,
+      "gpu": 7.3755,
+      "n": 3,
+      "source": "S6"
+    },
+    {
+      "sim": "HPCC simulator",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "HPCC, training iteration, MoE model, 128 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 1249.0,
+      "cpu": 184.56,
+      "gpu": 453.81,
+      "n": 3,
+      "source": "S6"
+    },
+    {
+      "sim": "HPCC simulator",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "HPCC, 64 senders to one receiver",
+      "machine": "D",
+      "clock": "process",
+      "other": 1.08,
+      "cpu": 0.69079,
+      "gpu": 3.3512,
+      "n": 3,
+      "source": "S6"
+    },
+    {
+      "sim": "HPCC simulator",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "DCQCN, one of 48 layers of the iteration, 2,048 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 12095.4,
+      "cpu": 636.3,
+      "gpu": 431.23,
+      "n": 1,
+      "source": "S7"
+    },
+    {
+      "sim": "HPCC simulator",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "DCQCN, the whole iteration, 2,048 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 187027.03,
+      "cpu": 6521.8,
+      "gpu": 3957.8,
+      "n": 1,
+      "source": "S8"
+    },
+    {
+      "sim": "ASTRA-sim with ns-3",
+      "setting": "one thread",
+      "group": "ai",
+      "traffic": "training iteration, dense model, 128 GPUs",
+      "machine": "D",
+      "clock": "process",
+      "other": 1050.5,
+      "cpu": 18.527,
+      "gpu": 20.988,
+      "chart": false,
+      "n": 1,
+      "source": "S5"
+    }
+  ],
+  "iteration": {
+    "gpus": 2048,
+    "events": 122054290452,
+    "rounds": 1504300,
+    "bytes": 159146433550,
+    "runs": [
+      {
+        "machine": "One server with three NVIDIA RTX A4500",
+        "engine": "CUDA, three GPUs",
+        "run": 3356.792729812,
+        "process": 3958
+      },
+      {
+        "machine": "One server with three NVIDIA RTX A4500",
+        "engine": "Multicore, 20 threads",
+        "run": 5996.381927349,
+        "process": 6522
+      },
+      {
+        "machine": "One NVIDIA GB10",
+        "engine": "CUDA, one GPU",
+        "run": 3747.586635359,
+        "process": 3929
+      },
+      {
+        "machine": "One NVIDIA GB10",
+        "engine": "Multicore, 20 threads",
+        "run": 4187.511850966,
+        "process": 4358
+      }
+    ]
+  },
+  "cluster": {
+    "gpus": 2048,
+    "servers": 256,
+    "segments": 4,
+    "leaves": 32,
+    "spines": 64,
+    "packets": 5891639296,
+    "layers": 48,
+    "hpccSetup": 2584.6,
+    "whole": {
+      "flows": 24242176,
+      "setup": 2706.9,
+      "memoryGb": 16.6,
+      "medianRatio": 1.0049,
+      "within5Percent": 97.4,
+      "endUs": {
+        "hpcc": 755157.28,
+        "days": 755159.38
+      }
+    }
+  },
+  "delay": [
+    {
+      "us": 1.0,
+      "days": 3.26353124,
+      "gedes": 18.7117,
+      "rounds": 51138,
+      "slots": 90000
+    },
+    {
+      "us": 2.5,
+      "days": 2.40938257,
+      "gedes": 18.711,
+      "rounds": 29222,
+      "slots": 90000
+    },
+    {
+      "us": 5.0,
+      "days": 1.63139122,
+      "gedes": 18.7001,
+      "rounds": 17046,
+      "events": 1136943104,
+      "slots": 90000
+    },
+    {
+      "us": 10.0,
+      "days": 1.18422062,
+      "gedes": 18.7208,
+      "rounds": 8767,
+      "slots": 90000
+    }
+  ],
+  "fidelity": [
+    { "metric": "All drops", "days": 552, "gedes": 721 },
+    { "metric": "ACK losses", "days": 67, "gedes": 259 },
+    { "metric": "RTO fires", "days": 3, "gedes": 19 },
+    { "metric": "Completion instant", "days": 1000362708, "gedes": 11000362024 }
+  ],
+  "exactness": {
+    "run": {
+      "scenario": "configs/benchmarks/evaluation/tcp_reno_wide_k32_q200.toml",
+      "fingerprint": "7ff968b42bac20f8",
+      "bytes": 50571867,
+      "events": 212367434,
+      "dropped": 552,
+      "threads": [1, 4, 7, 18, 20, 48],
+      "gpus": ["RTX 4090", "RTX 4000 Ada", "GB10", "M5 Max"]
+    },
+    "batch": {
+      "slot": 1000,
+      "queue": 200,
+      "waiting": 191,
+      "arrivals": [
+        { "ns": 6, "ack": true, "input": 13, "kept": true },
+        { "ns": 12, "ack": true, "input": 13, "kept": false },
+        { "ns": 19, "ack": true, "input": 13, "kept": false },
+        { "ns": 22, "ack": true, "input": 13, "kept": false },
+        { "ns": 25, "ack": true, "input": 13, "kept": false },
+        { "ns": 28, "ack": true, "input": 13, "kept": false },
+        { "ns": 31, "ack": true, "input": 13, "kept": false },
+        { "ns": 232, "ack": false, "input": 5, "kept": true },
+        { "ns": 233, "ack": false, "input": 9, "kept": true },
+        { "ns": 234, "ack": false, "input": 3, "kept": true },
+        { "ns": 234, "ack": false, "input": 7, "kept": true },
+        { "ns": 349, "ack": false, "input": 9, "kept": true },
+        { "ns": 351, "ack": false, "input": 7, "kept": true },
+        { "ns": 466, "ack": false, "input": 9, "kept": true },
+        { "ns": 468, "ack": false, "input": 7, "kept": true }
+      ]
+    },
+    "replay": { "batches": 243, "lost": 259, "kept": 244 },
+    "delivered": [
+      {
+        "load": 1,
+        "sent": 59850752,
+        "ns3": 59826176,
+        "omnet": 59826176,
+        "mpi": 59826176,
+        "unison": 59826176,
+        "days": 59826176
+      },
+      {
+        "load": 10,
+        "sent": 126345216,
+        "ns3": 126138593,
+        "omnet": 126138593,
+        "mpi": 126138593,
+        "unison": 126138593,
+        "days": 126138593
+      },
+      {
+        "load": 30,
+        "sent": 79732736,
+        "ns3": 76927998,
+        "omnet": 76927998,
+        "mpi": 76927998,
+        "unison": 76927998,
+        "days": 76874546
+      },
+      {
+        "load": 60,
+        "sent": 79929344,
+        "ns3": 56089156,
+        "omnet": 56089156,
+        "mpi": 56089156,
+        "unison": 56089199,
+        "days": 55798326
+      }
+    ],
+    "packetNs": { "exact": 123.2, "days": 124 },
+    "simai": { "gpus": 128, "endUs": [341224, 341205] },
+    "equal": { "inputs": 126, "cpu": 2000, "cuda": 1617, "metal": 1610 }
+  },
+  "leanguard": {
+    "record": {
+      "scenario": "configs/leanguard/tcp_reno.toml",
+      "rows": 82,
+      "flows": 4,
+      "shown": [
+        {
+          "line": 28,
+          "ns": 241280,
+          "kind": "duplicate_ack",
+          "before": {
+            "dup": 0,
+            "window": 8000
+          },
+          "after": {
+            "dup": 1,
+            "window": 8000
+          },
+          "ifBefore": "REJECT: line 28: TCP state continuity mismatch",
+          "ifAfter": "REJECT: line 28: Reno transition mismatch"
+        },
+        {
+          "line": 29,
+          "ns": 249280,
+          "kind": "duplicate_ack",
+          "before": {
+            "dup": 1,
+            "window": 8000
+          },
+          "after": {
+            "dup": 2,
+            "window": 8000
+          },
+          "ifBefore": "REJECT: line 29: TCP state continuity mismatch",
+          "ifAfter": "REJECT: line 29: Reno transition mismatch"
+        },
+        {
+          "line": 35,
+          "ns": 297280,
+          "kind": "duplicate_ack",
+          "before": {
+            "dup": 2,
+            "window": 8000
+          },
+          "after": {
+            "dup": 3,
+            "window": 7000
+          },
+          "ifBefore": "REJECT: line 35: TCP state continuity mismatch",
+          "ifAfter": "REJECT: line 35: Reno transition mismatch"
+        },
+        {
+          "line": 36,
+          "ns": 305280,
+          "kind": "duplicate_ack",
+          "before": {
+            "dup": 3,
+            "window": 7000
+          },
+          "after": {
+            "dup": 4,
+            "window": 8000
+          },
+          "ifBefore": "REJECT: line 36: TCP state continuity mismatch",
+          "ifAfter": "REJECT: line 36: Reno transition mismatch"
+        },
+        {
+          "line": 37,
+          "ns": 313280,
+          "kind": "duplicate_ack",
+          "before": {
+            "dup": 4,
+            "window": 8000
+          },
+          "after": {
+            "dup": 5,
+            "window": 9000
+          },
+          "ifBefore": "REJECT: line 37: TCP state continuity mismatch",
+          "ifAfter": "REJECT: line 37: Reno transition mismatch"
+        },
+        {
+          "line": 44,
+          "ns": 369280,
+          "kind": "new_ack",
+          "before": {
+            "dup": 5,
+            "window": 9000
+          },
+          "after": {
+            "dup": 0,
+            "window": 9000
+          },
+          "ifBefore": "REJECT: line 44: TCP state continuity mismatch",
+          "ifAfter": "REJECT: line 44: Reno transition mismatch"
+        },
+        {
+          "line": 45,
+          "ns": 377280,
+          "kind": "duplicate_ack",
+          "before": {
+            "dup": 0,
+            "window": 9000
+          },
+          "after": {
+            "dup": 1,
+            "window": 10000
+          },
+          "ifBefore": "REJECT: line 45: TCP state continuity mismatch",
+          "ifAfter": "REJECT: line 45: Reno transition mismatch"
+        },
+        {
+          "line": 46,
+          "ns": 402560,
+          "kind": "new_ack",
+          "before": {
+            "dup": 1,
+            "window": 10000
+          },
+          "after": {
+            "dup": 0,
+            "window": 8000
+          },
+          "ifBefore": "REJECT: line 46: TCP state continuity mismatch",
+          "ifAfter": "REJECT: line 46: Reno transition mismatch"
+        }
+      ]
+    },
+    "ns3": {
+      "version": "3.47",
+      "lines": [150, 147, 69],
+      "fullQueue": "REJECT: line 4: missing RED witness",
+      "shortQueue": "REJECT: line 3: missing RED witness",
+      "cubic": "REJECT: line 2: cwnd_bytes mismatch: got 700000, expected 70000 \u00b1 1000"
+    },
+    "big": { "rows": 525010, "ms": 3628.725 },
+    "large": { "tried": 6, "finished": 1, "limitSeconds": 120 },
+    "tlc": [
+      {
+        "protocol": "PFC",
+        "rows": 105372,
+        "leanguardMs": 275.733,
+        "tlcMs": 15546
+      },
+      {
+        "protocol": "PFC",
+        "rows": 14652,
+        "leanguardMs": 42.385,
+        "tlcMs": 2943
+      },
+      {
+        "protocol": "Deficit round robin",
+        "rows": 1150,
+        "leanguardMs": 16.774,
+        "tlcMs": 1660
+      },
+      {
+        "protocol": "Weighted fair queueing",
+        "rows": 1188,
+        "leanguardMs": 18.188,
+        "tlcMs": 2002
+      },
+      {
+        "protocol": "ECN marking",
+        "rows": 2907,
+        "leanguardMs": 17.518,
+        "tlcMs": 1963
+      },
+      {
+        "protocol": "ECN marking",
+        "rows": 360,
+        "leanguardMs": 6.1,
+        "tlcMs": 841
+      },
+      { "protocol": "PFC", "rows": 4, "leanguardMs": 4.822, "tlcMs": 690 },
+      { "protocol": "PFC", "rows": 104, "leanguardMs": 5.152, "tlcMs": 748 },
+      {
+        "protocol": "ECN marking",
+        "rows": 80,
+        "leanguardMs": 5.213,
+        "tlcMs": 760
+      },
+      {
+        "protocol": "Weighted fair queueing",
+        "rows": 108,
+        "leanguardMs": 5.757,
+        "tlcMs": 861
+      },
+      {
+        "protocol": "Deficit round robin",
+        "rows": 36,
+        "leanguardMs": 4.853,
+        "tlcMs": 728
+      },
+      { "protocol": "DCQCN", "rows": 32, "leanguardMs": 5.005, "tlcMs": 787 },
+      { "protocol": "TCP", "rows": 82, "leanguardMs": 5.018, "tlcMs": 859 },
+      { "protocol": "TCP", "rows": 256, "leanguardMs": 6.062, "tlcMs": 1038 },
+      { "protocol": "TCP", "rows": 103, "leanguardMs": 5.578, "tlcMs": 960 },
+      { "protocol": "DCQCN", "rows": 199, "leanguardMs": 6.781, "tlcMs": 1351 },
+      {
+        "protocol": "DCQCN",
+        "rows": 840,
+        "leanguardMs": 11.786,
+        "tlcMs": 3122
+      },
+      {
+        "protocol": "DCQCN",
+        "rows": 2103,
+        "leanguardMs": 25.07,
+        "tlcMs": 7116
+      },
+      {
+        "protocol": "TCP",
+        "rows": 12475,
+        "leanguardMs": 72.925,
+        "tlcMs": 22354
+      },
+      {
+        "protocol": "ECN marking",
+        "rows": 24782,
+        "leanguardMs": 112.593,
+        "tlcMs": 58746
+      },
+      {
+        "protocol": "DCQCN",
+        "rows": 4349,
+        "leanguardMs": 68.262,
+        "tlcMs": 55115
+      }
+    ]
+  },
+  "width": [
+    { "device": "Metal", "active": 914, "speedup": 0.126977 },
+    { "device": "Metal", "active": 10132, "speedup": 0.628963 },
+    { "device": "Metal", "active": 23739, "speedup": 0.560437 },
+    { "device": "RTX 4000 Ada", "active": 914, "speedup": 0.609829 },
+    { "device": "GB10", "active": 914, "speedup": 0.658794 },
+    { "device": "RTX 4000 Ada", "active": 10132, "speedup": 0.948592 },
+    { "device": "GB10", "active": 10132, "speedup": 1.34312 },
+    { "device": "RTX 4000 Ada", "active": 23739, "speedup": 1.09875 },
+    { "device": "GB10", "active": 23739, "speedup": 1.30688 }
+  ],
+  "metalTcp": { "metal": 1.375, "cpu": 1.839 },
+  "idle": {
+    "daysBusy": 0.312427832,
+    "daysAll": 0.328002178,
+    "gedesBusy": 0.559863,
+    "gedesAll": 2197.13,
+    "busyMs": 1.1,
+    "burstSlots": 462,
+    "burstRounds": 3
+  },
+  "multiverse": { "earlierUs": 41 },
+  "cost": {
+    "perRoundMs": 0.0551,
+    "perEventNs": 0.6219,
+    "median": 4.38,
+    "worst": 10.5
+  },
+  "threads": [
+    { "threads": 1, "seconds": 38.5115993 },
+    { "threads": 2, "seconds": 18.6044008 },
+    { "threads": 4, "seconds": 8.50863815 },
+    { "threads": 8, "seconds": 4.43715139 },
+    { "threads": 12, "seconds": 3.03340432 },
+    { "threads": 16, "seconds": 2.34623625 },
+    { "threads": 20, "seconds": 2.21325587 },
+    { "threads": 22, "seconds": 1.94469801 },
+    { "threads": 24, "seconds": 1.81640506 },
+    { "threads": 28, "seconds": 2.09711782 },
+    { "threads": 32, "seconds": 1.85618991 },
+    { "threads": 40, "seconds": 1.92924386 },
+    { "threads": 48, "seconds": 1.58151903 }
+  ],
+  "nspy": {
+    "version": "0.7.0",
+    "timedVersion": "0.6.0",
+    "revision": "c03f7fe78b14944b399688e7dac4272fe8aeff7f",
+    "scenarios": 64,
+    "scenariosCurrent": 63,
+    "sharedProtocols": 41,
+    "rows": [
+      { "hosts": 16, "traffic": "UDP", "ns3": 0.64, "nspy": 1.26 },
+      { "hosts": 128, "traffic": "UDP", "ns3": 2.43, "nspy": 5.17 },
+      { "hosts": 16, "traffic": "TCP Reno", "ns3": 0.52, "nspy": 0.95 },
+      { "hosts": 128, "traffic": "TCP Reno", "ns3": 3.41, "nspy": 5.84 }
+    ]
+  },
+  "proofs": {
+    "protocols": 41,
+    "planted": { "rust": 787, "lean": 16 },
+    "check": { "minutes": 45 }
+  }
+}

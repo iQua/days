@@ -1,0 +1,13 @@
+panel,traffic,program,role,seconds,factor
+udp,1,GeDES,other,18.7001,
+udp,1,"Days, CUDA",gpu,1.631391,11.463
+udp,10,GeDES,other,5.06851,
+udp,10,"Days, CUDA",gpu,1.835187,2.762
+udp,30,GeDES,other,1.8072,
+udp,30,"Days, CUDA",gpu,0.9704574,1.862
+udp,60,GeDES,other,1.30908,
+udp,60,"Days, CUDA",gpu,0.7171696,1.825
+bars,"TCP Reno, busy first phase",GeDES,other,0.559863,
+bars,"TCP Reno, busy first phase","Days, CUDA",gpu,0.3124278,1.792
+bars,"ring, 686 flows",Multiverse,other,8.6725,
+bars,"ring, 686 flows","Days, CUDA",gpu,0.5673,15.287

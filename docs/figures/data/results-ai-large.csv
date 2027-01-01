@@ -1,0 +1,10 @@
+panel,sim,setting,workload,role,seconds,factor
+1,SimAI,16 threads,"gradient exchange, 1,024 GPUs",other,198.325,
+1,SimAI,16 threads,"gradient exchange, 1,024 GPUs",cpu,45.396,
+1,SimAI,16 threads,"gradient exchange, 1,024 GPUs",gpu,18.409,10.773
+1,SimAI,16 threads,"gradient exchange, 2,048 GPUs",other,504.885,
+1,SimAI,16 threads,"gradient exchange, 2,048 GPUs",cpu,131.44,
+1,SimAI,16 threads,"gradient exchange, 2,048 GPUs",gpu,35.239,14.327
+1,HPCC simulator,one thread,"DCQCN, one of 48 layers of the iteration, 2,048 GPUs",other,12095.4,
+1,HPCC simulator,one thread,"DCQCN, one of 48 layers of the iteration, 2,048 GPUs",cpu,636.3,
+1,HPCC simulator,one thread,"DCQCN, one of 48 layers of the iteration, 2,048 GPUs",gpu,431.23,28.049

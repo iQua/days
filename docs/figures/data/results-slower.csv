@@ -1,0 +1,16 @@
+panel,case,role,x,value
+cases,htsim,other,,11.17
+cases,htsim,cpu,,3.4967
+cases,htsim,gpu,,20.597
+cases,HPCC simulator,other,,1.08
+cases,HPCC simulator,cpu,,0.69079
+cases,HPCC simulator,gpu,,3.3512
+width,M5 Max,gpu,914,0.126977
+width,M5 Max,gpu,10132,0.628963
+width,M5 Max,gpu,23739,0.560437
+width,RTX 4000 Ada,gpu,914,0.609829
+width,GB10,gpu,914,0.658794
+width,RTX 4000 Ada,gpu,10132,0.948592
+width,GB10,gpu,10132,1.34312
+width,RTX 4000 Ada,gpu,23739,1.09875
+width,GB10,gpu,23739,1.30688

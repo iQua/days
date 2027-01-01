@@ -84,7 +84,7 @@ The run has 444 messages, and the last one arrives after 594 µs.
 
 <Figure
   src="/figures/training-step.svg"
-  height={368}
+  height={480}
   alt="What four GPUs do over 594 µs, in the serial schedule. Until 209 µs, short computations alternate with small messages for the experts. Then each GPU sends gradients until 371 µs, a series of small messages until 420 µs, changed parameters twice until 588 µs, and two last small messages."
 />
 

@@ -5,12 +5,12 @@ description: Measured times of Days and of ten other simulators, the reasons for
 
 How long would your simulation take with Days, and how long with another simulator? We ran the same traffic with both, always on the same computer, and did so for ten other simulators.
 
-In each of the 49 comparisons, the fastest engine of Days was faster. This does not hold for every single engine. On small networks, a GPU can be slower than a CPU, and slower than another simulator. Each dot in the figure is one comparison, with the fastest engine of Days:
+In each of the 49 comparisons, the fastest engine of Days was faster. This does not hold for every single engine. On small networks, a GPU can be slower than a CPU, and slower than another simulator. Each mark in the figure is one comparison. It says how many times as fast the fastest engine of Days is as the simulator at the left, and each number on the axis is ten times the one before it:
 
 <Figure
   src="/figures/speedups.svg"
-  height={456}
-  alt="A dot for each of the 49 comparisons, in ten rows for the other simulators, on a scale from 1 to several thousand times as fast. Every dot is to the right of 1. OMNeT++ and ns-3 on one thread are far to the right, mostly between several hundred and several thousand times. All the others are between 1 and 100 times."
+  height={540}
+  alt="A mark for each of the 49 comparisons, in ten rows for the other simulators, on a logarithmic axis. All are to the right of the dashed line at 1. OMNeT++ and ns-3 on one thread are far to the right, mostly between several hundred and several thousand times. All others are between 1 and 100 times. The colour tells the fastest engine of Days: CUDA for most of the general traffic, and multicore for most AI workloads."
 />
 
 Afterwards you can estimate whether Days helps with your scenario, and judge for yourself whether the comparison is fair.

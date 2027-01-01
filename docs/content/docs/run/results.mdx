@@ -97,7 +97,7 @@ By default, Days writes the result as text and hashes the text on one core. For 
 | `summary.json` | All printed records, the options, the SHA-256 of the scenario, and the revision of Days |
 | `state.txt` | The complete result as text. Its size and hash are the printed ones |
 
-`state.txt` can be very large, about 115 GB for 2,048 GPUs. The files of two engines are equal, so `cmp` can compare them.
+`state.txt` can be very large, about 159 GB for 2,048 GPUs. The files of two engines are equal, so `cmp` can compare them.
 
 With `--observe full`, there are also files for the packets:
 
@@ -146,7 +146,7 @@ The flows have the numbers 0 and 1. Flow 1 lost 28 packets and had to wait for i
 
 <Figure
   src="/figures/two-flows.svg"
-  height={364}
+  height={440}
   alt="The data of both flows that has arrived. In the first 80 µs, both have about 40,000 bytes. Then flow 0 goes on and is complete after 202 µs, while flow 1 stands still. It begins again shortly after one second and is complete 435 µs after that."
 />
 

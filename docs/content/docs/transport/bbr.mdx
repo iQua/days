@@ -53,8 +53,8 @@ About 1,250,000 bytes fit on this path: 1 Gbit/s for 10 ms. The queue of the lon
 
 <Figure
   src="/figures/bbr.svg"
-  height={594}
-  alt="Above, the rate of the sender over 0.9 s. In Startup it rises above 1 Gbit/s and then settles there, in Drain it falls to half, and in ProbeBW it stays at 1 Gbit/s until it tries for more after 0.82 s. Below, the bytes waiting for the long link: 1.3 million from 100 to 160 ms, then none, and a second peak at the end."
+  height={680}
+  alt="Above, the rate of the sender over 0.9 s. In Startup it rises to 1.6 Gbit/s and then settles at 1, in Drain it falls to half, and in ProbeBW it stays at 1 Gbit/s until it tries for more after 0.82 s. Below, the bytes waiting for the long link: 1.3 million from 100 to 160 ms, then none, and a second peak of 1.1 million at the end."
 />
 
 The last data arrives after 877 ms. At 1 Gbit/s, 100 MB need 800 ms. With `cc_algorithm = "CUBIC"` and without `initial_rtt_ns`, it takes 3,943 ms, although no packet is lost. The reason is the [first threshold of 65,535 bytes](/docs/transport/tcp#growth), from which the window grows only slowly, and which is small for such a path.

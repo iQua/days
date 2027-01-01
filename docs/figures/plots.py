@@ -1,7 +1,8 @@
-"""Plots of runs for the documentation of Days. See ../README.md.
+"""Runs for the figures of the documentation of Days. See ../README.md.
 
-Every plot shows the scenario that stands on its page. This program takes it from
-there, runs `days` with --observe full, and draws the files that come out:
+Every figure shows the scenario that stands on its page. This program takes it from
+there, runs `days` with --observe full, and writes data/NAME.csv, which plots.R draws.
+Five drawings of networks and packets, which also need a run, it draws itself:
 
     DAYS=../target/release/days python3 figures/plots.py [NAME...]
 
@@ -138,6 +139,42 @@ def until(points, end):
 
 def us(points, scale=1):
     return [(ns / 1000, value / scale) for ns, value in points]
+
+
+def table(name, x, y, **series):
+    """Writes data/NAME.csv, which plots.R draws. A series is a list of points, or of beginnings and ends."""
+    lines = [f"series,{x},{y}"]
+    for key, points in series.items():
+        lines += [f"{key},{round(at, 6)},{value:.7g}" for at, value in points]
+    (HERE / "data" / f"{name}.csv").write_text("\n".join(lines) + "\n")
+
+
+def kept(points):
+    """The points of a curve that keeps its value until the next one, without those that change nothing."""
+    last = len(points) - 1
+    return [p for i, p in enumerate(points) if i in (0, last) or p[1] != points[i - 1][1]]
+
+
+def bytes_waiting(folder, end, unit=1e6, start=0, port=3, step=None):
+    """What waits at a port, in thousands of bytes, up to a time in ns. At most about 1,300 points."""
+    points = [p for p in until(waiting(folder, port), end) if p[0] >= start]
+    points = thin(points, step or (end - start) / 300)
+    return kept([(ns / unit, b / 1000) for ns, b in points])
+
+
+def arrived(folder, unit, weight=lambda packet: 1, flow=None):
+    """The sum of the data that has reached its host, after each packet."""
+    of, have, points = packets(folder), 0, [(0, 0)]
+    for r in rows(folder, "arrivals"):
+        packet = of[r["payload"]]
+        if r["disposition"] == "delivered" and is_data(packet) and flow in (None, packet["flow"]):
+            have += weight(packet)
+            points.append((int(r["time_ns"]) / unit, have))
+    return points
+
+
+def size(packet):
+    return int(packet["size_bytes"]) / 1000
 
 
 FIGURES = {}
@@ -316,7 +353,15 @@ def routing():
 
 
 @figure
-def spraying_order():
+def spraying_paths():
+    c = Canvas()
+    fat_tree(c, 0, sprayed()[1])
+    c.height = 246
+    return c
+
+
+def sprayed():
+    """The first 32 packets of flow 0 when they arrive, and the routes that it uses."""
     folder = run("network/spraying")
     of = packets(folder)
     mine = [
@@ -324,218 +369,103 @@ def spraying_order():
         for r in rows(folder, "departures")
         if r["source"] == "0" and is_data(of[r["payload"]])
     ]
-    number = {key: i for i, key in enumerate(mine)}
-    count = 32
+    number = {key: i for i, key in enumerate(mine[:32])}
     came = [
         (int(r["time_ns"]) / 1000, number[r["payload"]], of[r["payload"]]["route"])
         for r in rows(folder, "arrivals")
-        if r["disposition"] == "delivered" and number.get(r["payload"], count) < count
+        if r["disposition"] == "delivered" and r["payload"] in number
     ]
-    paths = sorted({route for _, _, route in came})
-    c = Canvas()
-    c.text(10, 14, "The four paths of flow 0", align="start")
-    fat_tree(c, 36, paths)
-    a = c.axes(
-        LEFT,
-        330,
-        WIDTH,
-        260,
-        (3.4, 6.4),
-        (-1, count),
-        range(4, 7),
-        range(0, count, 10),
-        "Arrival at host 4, µs",
-        "Number of the packet, in the colour of its path",
-    )
-    top, late = -1, []
-    for us_, n, _ in came:
-        if n < top:
-            late.append((us_, n))
-        top = max(top, n)
-    for us_, n, route in came:
-        a.dots([(us_, n)], FLOWS[paths.index(route)], 7)
-    us_, n = late[1]
-    a.label(us_, n, f"Packet {n} arrives after packet {n + 1}", dx=16, dy=18, halo=True)
-    return c
+    return came, sorted({route for _, _, route in came})
+
+
+@figure
+def spraying_order():
+    came, paths = sprayed()
+    of_path = {
+        f"path{i + 1}": [(us_, n) for us_, n, route in came if route == path]
+        for i, path in enumerate(paths)
+    }
+    table("spraying-order", "us", "packet", **of_path)
 
 
 @figure
 def plb():
-    c = Canvas()
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        270,
-        (0, 1.25),
-        (0, 100),
-        (0, 0.25, 0.5, 0.75, 1),
-        range(0, 101, 20),
-        "Time, ms",
-        "Rate of the Swift flow, Gbit/s",
-    )
-    old = (", plb = {} }", " }")
-    for folder, colour, where, name in (
-        (run("network/plb", old), "quiet", (0.77, 12), "without PLB, it stays"),
-        (run("network/plb"), "flow1", (0.56, 88), "with PLB"),
-    ):
-        points = [(ns / 1e6, v) for ns, v in sent(folder, 0, 20_000, 1_240_000)]
+    curves = {}
+    for name, changes in (("without", [(", plb = {} }", " }")]), ("with", [])):
+        points = [
+            (ns / 1e6, v) for ns, v in sent(run("network/plb", *changes), 0, 20_000, 1_240_000)
+        ]
         while points[-1][1] == 0:
             points.pop()
-        a.line(points[:-1], colour)  # the last interval is not full
-        a.label(*where, name, colour)
-    a.c.add(
-        "line",
-        x1=a.x(0.52),
-        x2=a.x(0.52),
-        y1=a.top,
-        y2=a.top + a.h,
-        stroke="[marked]",
-        stroke_width=2,
-        stroke_dasharray="8 6",
-    )
-    a.label(0.52, 100, "moves to a free path", "marked", "end", dx=-10, dy=14)
-    return c
+        curves[name] = points[:-1]  # the last interval is not full
+    table("plb", "ms", "value", **curves)
 
 
 @figure
 def ecn_queue():
-    c = Canvas()
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        270,
-        (0, 0.7),
-        (0, 100),
-        (0, 0.2, 0.4, 0.6),
-        range(0, 101, 20),
-        "Time, ms",
-        "Bytes waiting for the slow link, thousands",
-    )
     plain = (
         "ecn = { kmin_bytes = 30000, kmax_bytes = 30000, pmax = 1 }   # mark from 30,000 waiting bytes on\n",
         "",
     )
     limit = ("ecn_capacity_bytes = 100000      # drop what does not fit into 100,000 bytes\n", "")
-    for folder, colour, at, name in (
-        (
-            run("network/ecn", plain, limit, ("DCTCP", "Reno"), file="ecn"),
-            "quiet",
-            (0.12, 84),
-            "Reno, without marks",
-        ),
-        (run("network/ecn"), "queue", (0.24, 9), "DCTCP, with marks"),
-    ):
-        points = [(ns / 1e6, b / 1000) for ns, b in thin(until(waiting(folder, 3), 700_000), 2400)]
-        a.line(points, colour, width=2, fill="queue.pale" if colour == "queue" else None)
-        a.label(*at, name, "ink" if colour == "queue" else colour)
-    a.level(30, colour="marked")
-    a.label(0.7, 30, "marks from 30,000 on", "marked", "end", dy=-14, halo=True)
-    return c
+    reno = run("network/ecn", plain, limit, ("DCTCP", "Reno"), file="ecn")
+    table(
+        "ecn-queue",
+        "ms",
+        "value",
+        reno=bytes_waiting(reno, 700_000),
+        dctcp=bytes_waiting(run("network/ecn"), 700_000),
+    )
 
 
 @figure
 def ecn_probability():
-    c = Canvas()
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        210,
-        (0, 70),
-        (0, 1),
-        (0, 10, 30, 50, 70),
-        (0, (0.2, "0.2"), 0.5, 1),
-        "Waiting bytes with the new packet, thousands",
-        "Probability of a mark",
+    """The example of the page, in thousands of bytes."""
+    page = (PAGES / "network/ecn.mdx").read_text()
+    low, high, most = map(
+        float,
+        re.search(
+            r"take `kmin_bytes = (\d+)`, `kmax_bytes = (\d+)` and `pmax = ([\d.]+)`", page
+        ).groups(),
     )
-    a.line([(0, 0), (10, 0), (50, 0.2)], "marked")
-    a.line([(50, 0.2), (50, 1)], "marked", width=2, dashed=True)
-    a.line([(50, 1), (70, 1)], "marked")
-    a.dots([(30, 0.1)], "marked", 7)
-    a.label(30, 0.1, "30,000 bytes: 0.1", dy=-24, align="middle")
-    a.label(5, 0, "never", "quiet", "middle", dy=-16)
-    a.label(60, 1, "always", "quiet", "middle", dy=20)
-    return c
+    low, high = low / 1000, high / 1000
+    table(
+        "ecn-probability",
+        "kb",
+        "value",
+        low=[(0, 0), (low, 0), (high, most)],
+        high=[(high, 1), (high + 20, 1)],
+        example=[(30, most * (30 - low) / (high - low))],
+    )
 
 
 @figure
 def trimming_run():
-    c = Canvas()
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        270,
-        (0, 70),
-        (0, 100),
-        range(0, 71, 10),
-        range(0, 101, 20),
-        "Time, µs",
-        "Packets with data that have arrived",
+    change = (
+        "trim = { trimmed_capacity_bytes = 4096 }   # headers that can wait, in bytes\n",
+        "",
     )
-    for folder, colour, at, name in (
-        (
-            run(
-                "network/trimming",
-                (
-                    "trim = { trimmed_capacity_bytes = 4096 }   # headers that can wait, in bytes\n",
-                    "",
-                ),
-            ),
-            "quiet",
-            (36, 58),
-            "without trimming:\na timeout of 50 µs",
-        ),
-        (run("network/trimming"), "flow1", (19, 94), "with trimming"),
-    ):
-        of, have, points = packets(folder), 0, [(0, 0)]
-        for r in rows(folder, "arrivals"):
-            if r["disposition"] == "delivered" and is_data(of[r["payload"]]):
-                have += 1
-                points.append((int(r["time_ns"]) / 1000, have))
-        a.line(points, colour, steps=True)
-        a.label(*at, name, colour)
-    return c
+    table(
+        "trimming-run",
+        "us",
+        "packets",
+        without=arrived(run("network/trimming", change), 1000),
+        trimming=arrived(run("network/trimming"), 1000),
+    )
 
 
 @figure
 def pfc():
-    folder = run("network/pfc")
-    c = Canvas()
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        270,
-        (0, 20),
-        (0, 55),
-        range(0, 21, 5),
-        range(0, 51, 10),
-        "Time, µs",
-        "Bytes waiting for the slow link, thousands",
-    )
-    halts, begin = [], None
+    folder, halts, begin = run("network/pfc"), [], None
     for r in rows(folder, "pfc"):
         if r["kind"] == "control" and r["node_id"] == "0":
             if r["control_action"] == "pause":
                 begin = int(r["time_ns"])
             elif begin is not None:
-                halts.append((begin / 1000, int(r["time_ns"]) / 1000))
+                if begin < 20_000:
+                    halts.append((begin / 1000, min(int(r["time_ns"]) / 1000, 20)))
                 begin = None
-    for i, (x1, x2) in enumerate(h for h in halts if h[0] < 20):
-        a.band(x1, min(x2, 20), "paused")
-        if i == 0:
-            a.label((x1 + x2) / 2, 0, "host\npaused", "paused", "middle", dy=-34)
-    a.line(
-        [(ns / 1000, b / 1000) for ns, b in until(waiting(folder, 3), 20_000)], "queue", steps=True
-    )
-    a.level(40, colour="marked")
-    a.level(30, colour="quiet")
-    a.label(0, 40, "xoff: pause", "marked", dx=8, dy=-14)
-    a.label(0, 30, "xon: go on", "quiet", dx=8, dy=-14)
-    return c
+    table("pfc", "us", "value", queue=bytes_waiting(folder, 20_000, 1e3), paused=halts)
 
 
 def arrow(c, points, colour, w=3, dashed=False):
@@ -563,37 +493,7 @@ def arrow(c, points, colour, w=3, dashed=False):
 
 @figure
 def wan():
-    folder = run("network/links", file="wan")
-    of, have, points = packets(folder), 0, [(0, 0)]
-    for r in rows(folder, "arrivals"):
-        if r["disposition"] == "delivered" and is_data(of[r["payload"]]):
-            have += int(of[r["payload"]]["size_bytes"])
-            points.append((int(r["time_ns"]) / 1e6, have / 1000))
-    c = Canvas()
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        270,
-        (0, 520),
-        (0, 1000),
-        range(0, 501, 100),
-        range(0, 1001, 250),
-        "Time, ms",
-        "Data that has arrived in Denver, thousands of bytes",
-    )
-    a.line(points, "flow1", steps=True)
-    a.c.add(
-        "line",
-        x1=a.x(360),
-        x2=a.x(386.6),
-        y1=a.y(450),
-        y2=a.y(450),
-        stroke="[marked]",
-        stroke_width=3,
-    )
-    a.label(373, 450, "one round trip,\n26.6 ms", "marked", "middle", dy=32)
-    return c
+    table("wan", "ms", "value", arrived=arrived(run("network/links", file="wan"), 1e6, size))
 
 
 @figure
@@ -675,187 +575,67 @@ def drops(folder, port):
     ]
 
 
-def queue(
-    c,
-    folder,
-    top,
-    height,
-    end,
-    unit,
-    peak,
-    ticks,
-    xticks,
-    xname,
-    name="Bytes waiting for the slow link, thousands",
-    start=0,
-):
-    """A pair of axes with the queue of a port."""
-    a = c.axes(LEFT, top, WIDTH, height, (start, end), (0, peak), xticks, ticks, xname, name)
-    points = until(waiting(folder, 3), end * unit)
-    points = thin([p for p in points if p[0] >= start * unit], (end - start) * unit / 300)
-    a.line([(ns / unit, b / 1000) for ns, b in points], "queue", True, 2, fill="queue.pale")
-    return a
-
-
 @figure
 def senders():
-    c = Canvas()
-    names = ("DCQCN", "HPCC", "Swift", "NSCC")
-    for i, name in enumerate(names):
-        folder, top = run(f"transport/{name.lower()}"), 54 + i * 132
-        last = i == len(names) - 1
-        a = queue(
-            c,
-            folder,
-            top,
-            96,
-            0.9,
-            1e6,
-            120,
-            (0, 50, 100),
-            [(t / 10, f"{t / 10:g}" if last else "") for t in range(0, 10, 2)],
-            "Time, ms" if last else "",
-            "Bytes waiting for the slow link, thousands" if i == 0 else "",
-        )
-        ms = last_data(folder) / 1e6
-        a.c.add(
-            "line",
-            x1=a.x(ms),
-            x2=a.x(ms),
-            y1=a.top,
-            y2=a.top + a.h,
-            stroke="[flow1]",
-            stroke_width=3,
-        )
-        a.label(ms, 120, f"done after {ms:.2f} ms", "flow1", "end", dx=-10, dy=14, halo=True)
-        a.label(0.2, 120, name, dy=14, halo=True)
-    return c
+    curves = {}
+    for name in ("DCQCN", "HPCC", "Swift", "NSCC"):
+        folder = run(f"transport/{name.lower()}")
+        curves[name] = bytes_waiting(folder, 900_000)
+        curves[f"{name} done"] = [(last_data(folder) / 1e6, 0)]
+    table("senders", "ms", "value", **curves)
 
 
 @figure
 def tcp_window():
     folder = run("transport/tcp")
-    c = Canvas()
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        230,
-        (0, 0.68),
-        (0, 80),
-        [(t / 10, "") for t in range(7)],
-        range(0, 81, 20),
-        "",
-        "Congestion window, thousands of bytes",
-    )
-    parts, begin = [[(0, 2)]], None
+    parts, repairs, begin = [[(0, 2)]], [], None
     for r in rows(folder, "tcp"):
         ms = int(r["time_ns"]) / 1e6
         if r["after_phase"] == "fast_recovery":
             begin = ms if begin is None else begin
             continue
         if begin is not None:
-            a.band(begin, ms, "ack")
+            repairs.append((begin, ms))
             begin = None
             parts.append([])
         parts[-1].append((ms, int(r["after_cwnd_bytes"]) / 1000))
-    for part in parts:
-        a.line(part, "flow1")
-    a.label(0.072, 80, "repairs the losses", "quiet", dy=16)
-    a.label(0.308, 20, "one packet more\nin each round trip", "flow1")
-    b = queue(
-        c,
-        folder,
-        348,
-        190,
-        0.68,
-        1e6,
-        50,
-        range(0, 51, 10),
-        [(t / 10, f"{t / 10:g}") for t in range(0, 7, 2)],
-        "Time, ms",
+    table(
+        "tcp-window",
+        "ms",
+        "value",
+        **{f"window{i}": thin(part, 0.002) for i, part in enumerate(parts)},
+        repair=repairs,
+        queue=bytes_waiting(folder, 680_000),
+        lost=[(ns / 1e6, 0) for ns in drops(folder, 3)],
     )
-    b.crosses([(ns / 1e6, 43) for ns in drops(folder, 3)], 6)
-    b.label(0.045, 43, "packets lost", "dropped", dy=0)
-    return c
 
 
 @figure
 def tcp_growth():
-    c = Canvas()
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        300,
-        (0, 0.68),
-        (0, 80),
-        [(t / 10, f"{t / 10:g}") for t in range(0, 7, 2)],
-        range(0, 81, 20),
-        "Time, ms",
-        "Congestion window, thousands of bytes",
-    )
-    for folder, colour, name, at in (
-        (run("transport/tcp"), "flow1", "Reno", (0.44, 66)),
-        (
-            run("transport/tcp", ('"Reno" }   # or "CUBIC", "DCTCP", "BBR"', '"CUBIC" }')),
-            "flow2",
-            "CUBIC",
-            (0.2, 66),
-        ),
-        (run("network/ecn"), "flow4", "DCTCP, with marks", (0.06, 20)),
+    curves = {}
+    cubic = ('"Reno" }   # or "CUBIC", "DCTCP", "BBR"', '"CUBIC" }')
+    for folder, name in (
+        (run("transport/tcp"), "Reno"),
+        (run("transport/tcp", cubic), "CUBIC"),
+        (run("network/ecn"), "DCTCP"),
     ):
-        parts = [[(0, 1 if name == "CUBIC" else 2)]]
+        part, points = 0, [(0, 1 if name == "CUBIC" else 2)]
         for r in rows(folder, "tcp"):
             if r["after_phase"] != "fast_recovery":
-                parts[-1].append((int(r["time_ns"]) / 1e6, int(r["after_cwnd_bytes"]) / 1000))
-            elif parts[-1]:
-                parts.append([])  # no line while losses are repaired
-        for part in parts:
-            a.line(part, colour)
-        a.label(*at, name, colour)
-    return c
+                points.append((int(r["time_ns"]) / 1e6, int(r["after_cwnd_bytes"]) / 1000))
+            elif points:  # no line while losses are repaired
+                curves[f"{name} {part}"] = thin(points, 0.002)
+                part, points = part + 1, []
+        if points:
+            curves[f"{name} {part}"] = thin(points, 0.002)
+    table("tcp-growth", "ms", "value", **curves)
 
 
 @figure
 def bbr():
     folder = run("transport/bbr")
-    c = Canvas()
-    a = c.axes(
-        LEFT,
-        76,
-        WIDTH,
-        190,
-        (0, 0.9),
-        (0, 3),
-        [(t / 10, "") for t in range(0, 10, 2)],
-        range(4),
-        "",
-        "Rate of the sender, Gbit/s",
-    )
-    ms = 1e9
-    a.band(0, 0.16, "link")
-    a.band(0.16, 0.185, "ack")
-    a.label(0.01, 3, "Startup", dy=16)
-    a.label(0.195, 3, "ProbeBW", dy=16)
-    a.label(0.172, 2.2, "Drain", "ink", "middle")
-    points = [(ns / ms, v) for ns, v in sent(folder, 0, 10_000_000, 870_000_000)]
-    a.line(points[:-1], "flow1")
-    a.label(0.82, 1.6, "tries for more", "flow1", "end")
-    queue(
-        c,
-        folder,
-        340,
-        190,
-        0.9,
-        ms,
-        1500,
-        [(0, "0"), (500, "0.5"), (1000, "1"), (1500, "1.5")],
-        [(t / 10, f"{t / 10:g}") for t in range(0, 10, 2)],
-        "Time, s",
-        "Bytes waiting for the slow link, millions",
-    )
-    return c
+    rate = [(ns / 1e9, v) for ns, v in sent(folder, 0, 10_000_000, 870_000_000)]
+    table("bbr", "s", "value", rate=rate[:-1], queue=bytes_waiting(folder, 900_000_000, 1e9))
 
 
 def dcqcn_steps(folder):
@@ -893,61 +673,14 @@ def dcqcn_steps(folder):
 @figure
 def dcqcn():
     folder = run("transport/dcqcn")
-    c = Canvas()
-    ticks = [(t / 10, "") for t in range(0, 9, 2)]
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        220,
-        (0, 0.84),
-        (0, 105),
-        ticks,
-        range(0, 101, 25),
-        "",
-        "Rate of the sender, Gbit/s",
-    )
-    b = c.axes(LEFT, 332, WIDTH, 100, (0, 0.84), (0, 1.05), ticks, (0, 0.5, 1), "", "alpha")
-    rate, target, alpha = dcqcn_steps(folder)
-    a.line(target, "quiet", steps=True, width=2, dashed=True)
-    a.line(rate, "flow1", steps=True)
-    b.line(alpha, "marked", steps=True)
-    a.label(0.2, 75, "target", "quiet", dy=-14)
-    a.label(0.275, 25, "rate", "flow1")
-    b = queue(
-        c,
-        folder,
-        500,
-        190,
-        0.84,
-        1e6,
-        120,
-        range(0, 121, 40),
-        [(t / 10, f"{t / 10:g}") for t in range(0, 9, 2)],
-        "Time, ms",
-    )
-    b.level(30, colour="marked")
-    b.label(0.4, 30, "marks begin", "marked", dy=-14)
-    return c
+    rate, target, alpha = (kept(points) for points in dcqcn_steps(folder))
+    waits = bytes_waiting(folder, waiting(folder, 3)[-1][0], step=2800)
+    table("dcqcn", "ms", "value", rate=rate, target=target, alpha=alpha, queue=waits)
 
 
 @figure
 def hpcc():
     folder = run("transport/hpcc")
-    c = Canvas()
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        190,
-        (0, 60),
-        (0, 105),
-        [(t, "") for t in range(0, 61, 10)],
-        range(0, 101, 25),
-        "",
-        "Rate of the sender, Gbit/s",
-    )
-    a.level(50, "the slow link", "quiet")
     of, count = packets(folder), 10
     left = [
         int(r["time_ns"])
@@ -955,32 +688,16 @@ def hpcc():
         if r["source"] == "0" and is_data(of[r["payload"]])
     ]
     speed = [
-        (b / 1000, count * 8000 / (b - a_))
-        for a_, b in zip(left, left[count:], strict=False)
+        (b / 1000, count * 8000 / (b - a))
+        for a, b in zip(left, left[count:], strict=False)
         if b < 60_000
     ]
-    a.line([(0, 100), *speed], "flow1")
-    a.label(5.5, 88, "first window", "flow1")
-    queue(c, folder, 306, 150, 60, 1e3, 25, range(0, 26, 10), range(0, 61, 10), "Time, µs")
-    return c
+    table("hpcc", "us", "value", rate=[(0, 100), *speed], queue=bytes_waiting(folder, 60_000, 1e3))
 
 
 @figure
 def swift():
     folder = run("transport/swift")
-    c = Canvas()
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        190,
-        (0, 300),
-        (0, 8),
-        [(t, "") for t in range(0, 301, 50)],
-        range(0, 9, 2),
-        "",
-        "Time of a packet and its ACK in the network, µs",
-    )
     of = packets(folder)
     start = [
         int(r["time_ns"]) - 80
@@ -992,85 +709,34 @@ def swift():
         for r in rows(folder, "arrivals")
         if r["node"] == "0" and not is_data(of[r["payload"]])
     ]
-    a.line(
-        [(e / 1000, (e - s) / 1000) for s, e in zip(start, end, strict=True) if e < 300_000],
-        "flow1",
-    )
-    a.level(6, "target", "marked", "left")
-    a.label(300, 3.34, "without a queue", "quiet", "end", dy=16)
-    a.c.add(
-        "line",
-        x1=a.left,
-        x2=a.left + a.w,
-        y1=a.y(3.34),
-        y2=a.y(3.34),
-        stroke="[quiet]",
-        stroke_width=2,
-        stroke_dasharray="8 6",
-    )
-    queue(c, folder, 306, 150, 300, 1e3, 25, range(0, 26, 10), range(0, 301, 50), "Time, µs")
-    return c
+    delay = [(e / 1000, (e - s) / 1000) for s, e in zip(start, end, strict=True) if e < 300_000]
+    table("swift", "us", "value", delay=delay, queue=bytes_waiting(folder, 300_000, 1e3))
 
 
 @figure
 def nscc():
-    c = Canvas()
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        270,
-        (0, 150),
-        (0, 50),
-        range(0, 151, 25),
-        range(0, 51, 10),
-        "Time, µs",
-        "Bytes waiting for the slow link, thousands",
-    )
     lines = re.findall(r"^ecn.*\n", (PAGES / "transport/nscc.mdx").read_text(), re.MULTILINE)[:3]
-    for folder, colour, at, name in (
-        (run("transport/nscc", *((x, "") for x in lines)), "quiet", (60, 46), "without marks"),
-        (run("transport/nscc"), "queue", (60, 16), "with marks"),
-    ):
-        points = [(ns / 1000, b / 1000) for ns, b in thin(until(waiting(folder, 3), 150_000), 500)]
-        a.line(points, colour, width=2, fill="queue.pale" if colour == "queue" else None)
-        a.label(*at, name, "ink" if colour == "queue" else colour)
-    return c
+    table(
+        "nscc",
+        "us",
+        "value",
+        without=bytes_waiting(run("transport/nscc", *((x, "") for x in lines)), 150_000, 1e3),
+        marks=bytes_waiting(run("transport/nscc"), 150_000, 1e3),
+    )
 
 
 @figure
 def falcon():
-    c = Canvas()
     change = (
         "falcon = { base_target_ns = 3000 }",
         "falcon = { base_target_ns = 3000, ack_request_log2 = 0 }",
     )
-    for i, (folder, name) in enumerate(
-        (
-            (run("transport/falcon"), "An ACK for 16 packets"),
-            (run("transport/falcon", change), "An ACK for each packet"),
-        )
-    ):
-        a = queue(
-            c,
-            folder,
-            54 + i * 200,
-            140,
-            150,
-            1e3,
-            25,
-            range(0, 21, 10),
-            [(t, str(t) if i else "") for t in range(80, 151, 10)],
-            "Time, µs" if i else "",
-            "" if i else "Bytes waiting for the slow link, thousands",
-            80,
-        )
-        a.level(20, colour="dropped")
-        if not i:
-            a.label(80, 20, "full", "dropped", dx=8, dy=-14)
-        a.crosses([(ns / 1000, 22.5) for ns in drops(folder, 3) if ns < 150_000], 6)
-        a.label(112, 25, name, "ink", "end", dy=12)
-    return c
+    curves = {}
+    for name, changes in (("sixteen", []), ("each", [change])):
+        folder = run("transport/falcon", *changes)
+        curves[name] = bytes_waiting(folder, 150_000, 1e3, 80_000)
+        curves[f"{name} lost"] = [(ns / 1e3, 0) for ns in drops(folder, 3) if ns < 150_000]
+    table("falcon", "us", "value", **curves)
 
 
 @figure
@@ -1132,69 +798,36 @@ def activity(folder, hosts):
     )
 
 
-def timeline(c, top, hosts, begin, end, ticks, name, label="Host", high=46, xname="Time, µs"):
-    """Axes with a row for each host. Returns them, and a function that draws a bar."""
-    n = len(hosts)
-    a = c.axes(
-        LEFT,
-        top,
-        WIDTH,
-        n * high,
-        (begin, end),
-        (0, n),
-        ticks,
-        [(n - i - 0.5, f"{label} {h}") for i, h in enumerate(hosts)],
-        xname,
-        name,
-        grid=False,
-    )
-
-    def bar(row, x1, x2, role, text=None, part=(0, 1)):
-        x1, x2 = max(x1, begin), min(x2, end)
-        if x1 >= x2:
-            return
-        y = top + row * high + 5 + part[0] * (high - 10)
-        w = max(a.x(x2) - a.x(x1), 1.5)
-        h = (part[1] - part[0]) * (high - 10)
-        if w > 6:
-            c.rect(a.x(x1), y, w, h, role)
-        else:
-            c.add("rect", x=a.x(x1), y=y, width=w, height=h, fill=f"[{role}.line]")
-        if text:
-            c.text(a.x(x1) + w / 2, y + h / 2, text)
-
-    return a, bar
+def bars(name, found):
+    """Writes data/NAME.csv with a line for each bar of a time line: who, from when to when, and what."""
+    lines = ["row,start,end,what,label"]
+    lines += [f"{row},{a:.6g},{b:.6g},{what},{label}" for row, a, b, what, label in found]
+    (HERE / "data" / f"{name}.csv").write_text("\n".join(lines) + "\n")
 
 
-PARTS = ("flow1", "flow2", "flow3", "flow4")  # the four parts of a vector
+def ring_bars(messages):
+    """The messages of four hosts in a ring, with the part of the vector that each one carries."""
+    for h in range(4):
+        for step, (start, end, _, _) in enumerate(messages[h]):
+            part = (h - step) % 4
+            yield h, start, end, FLOWS[part], part
 
 
 @figure
 def ring_time():
-    c = Canvas()
     _, messages = activity(run("workloads/collectives", file="ring"), range(4))
-    _, bar = timeline(
-        c, 50, range(4), 0, 560, range(0, 501, 100), "Which part of the vector each host sends"
-    )
-    for h in range(4):
-        for step, (start, end, _, _) in enumerate(messages[h]):
-            part = (h - step) % 4
-            bar(h, start, end, PARTS[part], str(part))
-    return c
+    bars("ring-time", ring_bars(messages))
 
 
 @figure
 def order():
-    c = Canvas()
     computes, messages = activity(run("workloads/order", file="step"), range(4))
-    _, bar = timeline(c, 50, range(4), 0, 730, range(0, 701, 100), "What each host does")
-    for h in range(4):
-        for start, end in computes[h]:
-            bar(h, start, end, "host", "computes" if end - start > 120 else None)
-        for step, (start, end, _, _) in enumerate(messages[h]):
-            part = (h - step) % 4
-            bar(h, start, end, PARTS[part], str(part))
-    return c
+    work = [
+        (h, a, b, "host", "computes" if b - a > 120 else "")
+        for h in range(4)
+        for a, b in computes[h]
+    ]
+    bars("order", [*work, *ring_bars(messages)])
 
 
 @figure
@@ -1205,33 +838,15 @@ def alltoall():
     with contextlib.redirect_stdout(None):
         exec(re.search(r"```python\n(M = .*?)```", page, re.DOTALL)[1], names)  # noqa: S102
     drawn = names["draw"](4, 7, 8, 2, 1000, 1000)
-    equal = [[500_000] * 4 for _ in range(4)]
-    c = Canvas()
-    for i, (matrix, name) in enumerate(((equal, "Equal parts"), (drawn, "Popular experts"))):
-        last = i == 1
-        a = c.axes(
-            LEFT,
-            54 + i * 218,
-            WIDTH,
-            150,
-            (0, 3.2),
-            (0, 4),
-            [(x, f"{x:g}" if last else "") for x in (0, 1, 2, 3)],
-            [(3.5 - h, f"Host {h}") for h in range(4)],
-            "Millions of bytes that a host receives" if last else "",
-            name,
-            grid=False,
-        )
-        for to in range(4):
-            x = 0
-            for source in range(4):
-                if source != to:
-                    w = matrix[source][to] / 1e6
-                    c.rect(a.x(x), a.top + to * 37.5 + 4, w * WIDTH / 3.2, 29, PARTS[source])
-                    if w > 0.16:
-                        c.text(a.x(x + w / 2), a.top + to * 37.5 + 19, str(source))
-                    x += w
-    return c
+    lines = ["panel,to,source,bytes"]
+    for panel, matrix in (("equal", [[500_000] * 4] * 4), ("popular", drawn)):
+        lines += [
+            f"{panel},{to},{source},{matrix[source][to]}"
+            for to in range(4)
+            for source in range(4)
+            if source != to
+        ]
+    (HERE / "data/alltoall.csv").write_text("\n".join(lines) + "\n")
 
 
 @figure
@@ -1240,142 +855,51 @@ def training_step():
     computes, messages = activity(run("workloads/training-step", file="train"), range(4))
     gradients = max(m[2] for m in messages[0])
 
-    def role(m):
+    def what(m):
         if m[2] == gradients:
-            return "flow2"
-        return "flow4" if m[2] > 500_000 else "flow1" if m[0] < 205 else "flow3"
+            return "gradients"
+        return "parameters" if m[2] > 500_000 else "tokens" if m[0] < 205 else "small"
 
-    c = Canvas()
-    _, bar = timeline(c, 104, range(4), 0, 600, range(0, 601, 100), "", "GPU", 50)
-    for i, (x, r, words) in enumerate(
-        (
-            (10, "host", "computes, or exchanges data within its server"),
-            (10, "flow1", "tokens for experts, and results"),
-            (370, "flow2", "gradients"),
-            (10, "flow3", "small messages at the end"),
-            (370, "flow4", "changed parameters"),
-        )
-    ):
-        y = 16 + (i + 1) // 2 * 30
-        c.rect(x, y - 8, 22, 16, r)
-        c.text(x + 32, y, words, align="start")
-    for g in range(4):
-        for start, end in computes[g]:
-            bar(g, start, end, "host", part=(0, 0.45))
-        for m in messages[g]:
-            bar(g, m[0], m[1], role(m), part=(0.5, 1))
-    return c
+    work = [(g, a, b, "host", "") for g in range(4) for a, b in computes[g]]
+    bars(
+        "training-step",
+        [*work, *((g, m[0], m[1], what(m), "") for g in range(4) for m in messages[g])],
+    )
 
 
 @figure
 def inference():
     computes, messages = activity(run("workloads/inference"), range(2))
-    c = Canvas()
-    for top, begin, end, ticks, name in (
-        (110, 0, 240, range(0, 241, 50), "The whole run"),
-        (330, 182.504, 208.672, range(185, 209, 5), "The first decode step"),
-    ):
-        a, bar = timeline(c, top, range(2), begin, end, ticks, name, "GPU", 54)
-        for g in range(2):
-            for start, stop in computes[g]:
-                bar(g, start, stop, "host", part=(0, 0.45))
-            for i, m in enumerate(messages[g]):
-                bar(g, m[0], m[1], "flow2" if i % 2 else "flow1", part=(0.5, 1))
-        if begin == 0:
-            for t in (182.504, 208.672, 234.84):
-                c.add(
-                    "line",
-                    x1=a.x(t),
-                    x2=a.x(t),
-                    y1=top,
-                    y2=top + 108,
-                    stroke="[ink]",
-                    stroke_width=2,
-                )
-            a.label(182.5, 2, "prefill", "ink", "end", dx=-4, dy=-14)
-            a.label(212, 2, "2 tokens", "ink", "middle", dy=-14)
-    for x, r, words in (
-        (10, "host", "computes"),
-        (160, "flow1", "tokens to the experts"),
-        (420, "flow2", "results"),
-    ):
-        c.rect(x, 8, 22, 16, r)
-        c.text(x + 32, 16, words, align="start")
-    return c
+    work = [(g, a, b, "host", "") for g in range(2) for a, b in computes[g]]
+    kinds = ("tokens", "results")
+    bars(
+        "inference",
+        [
+            *work,
+            *(
+                (g, m[0], m[1], kinds[i % 2], "")
+                for g in range(2)
+                for i, m in enumerate(messages[g])
+            ),
+        ],
+    )
 
 
 # Chapter 5
 
 
 @figure
-def gpu_round():
-    """The line that page run/engine gives for an RTX 4090: 55 µs for each round, 0.62 ns for each event."""
-    page = (PAGES / "run/engine.mdx").read_text()
-    fixed, each = map(
-        float, re.search(r"about (\d+) µs for each round, and ([\d.]+) ns for each", page).groups()
-    )
-    c = Canvas()
-    a = c.axes(
-        LEFT,
-        50,
-        WIDTH,
-        260,
-        (0, 200),
-        (0, 200),
-        range(0, 201, 50),
-        range(0, 201, 50),
-        "Events in a round, thousands",
-        "Time of a round on the GPU, µs",
-    )
-    c.add(
-        "rect", x=a.x(0), y=a.y(fixed), width=WIDTH, height=a.y(0) - a.y(fixed), fill="[link.fill]"
-    )
-    top = fixed + 200 * each
-    corners = ((0, fixed), (200, top), (200, fixed))
-    c.add(
-        "polygon",
-        points=" ".join(f"{a.x(x):.1f},{a.y(y):.1f}" for x, y in corners),
-        fill="[cuda.pale]",
-    )
-    a.line([(0, fixed), (200, top)], "ink")
-    a.label(100, 14, "the round itself, 55 µs", "ink", "middle")
-    a.label(172, 80, "its events", "ink", "middle")
-    for events in (3, 100):
-        a.dots([(events, fixed + events * each)], "marked", 7)
-    a.label(3, 57, "3,000 events", "ink", dx=12, dy=20)
-    a.label(100, 117, "100,000 events", "ink", "end", dx=-12, dy=-14)
-    return c
-
-
-@figure
 def two_flows():
-    """The data of both flows that has arrived. The time between 250 µs and one second is left out."""
+    """The data of both flows that has arrived."""
     folder = run("run/results", file="two-flows")
-    of, have, curves = packets(folder), collections.Counter(), {"0": [(0, 0)], "1": [(0, 0)]}
-    for r in rows(folder, "arrivals"):
-        flow = of[r["payload"]]["flow"]
-        if r["disposition"] == "delivered" and is_data(of[r["payload"]]):
-            have[flow] += int(of[r["payload"]]["size_bytes"]) / 1000
-            curves[flow].append((int(r["time_ns"]) / 1000, have[flow]))
-    c, name = Canvas(), "Data that has arrived, thousands of bytes"
-    a = c.axes(LEFT, 50, 200, 250, (0, 250), (0, 210), (0, 100, 200), range(0, 201, 50), "", name)
-    late, ticks = 1_000_000, [(1_000_000, "1 s"), (1_000_200, "+ 200 µs"), (1_000_400, "+ 400 µs")]
-    grid = [(y, "") for y in range(0, 201, 50)]
-    b = c.axes(LEFT + 234, 50, 360, 250, (late, late + 450), (0, 210), ticks, grid, "Time", "")
-    c.text(LEFT + 200, 348, "Time, µs", align="end")
-    for flow, colour in (("0", "flow1"), ("1", "flow2")):
-        first = [p for p in curves[flow] if p[0] < 250]
-        then = [p for p in curves[flow] if p[0] > 250]
-        height = first[-1][1]
-        a.line([*first, (250, height)], colour, steps=True)
-        b.line([(late, height), *then, (late + 450, 200)], colour, steps=True)
-    b.label(late + 20, 200, "flow 0 is complete", "flow1", dy=18)
-    b.label(late + 20, 93, "flow 1 begins again\nafter its timeout", "flow2")
-    return c
+    table("two-flows", "us", "value", **{f"flow{f}": arrived(folder, 1e3, size, f) for f in "01"})
 
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or FIGURES:
         canvas = FIGURES[name]()
-        canvas.save(name)
-        print(name, canvas.height)
+        if canvas:
+            canvas.save(name)
+            print(name, canvas.height)
+        else:
+            print(f"data/{name}.csv: now run Rscript plots.R {name}")

@@ -56,7 +56,7 @@ At 510,565 ns, this happens once more. Eight packets are lost in all. The last d
 
 <Figure
   src="/figures/tcp-window.svg"
-  height={602}
+  height={680}
   alt="Above, the congestion window over 0.65 ms. It jumps to 65,535 bytes, and after each of three losses it falls to about half and then grows by one packet in each round trip. Below, the bytes waiting for the slow link. They follow the window and reach the limit of 40 packets three times, where packets are lost."
 />
 
@@ -73,7 +73,7 @@ The next figure compares the three at the same slow link. Reno and CUBIC lose pa
 
 <Figure
   src="/figures/tcp-growth.svg"
-  height={414}
+  height={440}
   alt="The congestion windows of Reno, CUBIC and DCTCP over 0.65 ms. Reno falls to 31,000 bytes after a loss and grows to 62,000. CUBIC falls less far, to 46,000 and 43,000, and grows more slowly. DCTCP goes up and down in small steps between 41,000 and 51,000 bytes."
 />
 

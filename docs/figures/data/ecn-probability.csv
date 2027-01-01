@@ -1,0 +1,7 @@
+series,kb,value
+low,0,0
+low,10.0,0
+low,50.0,0.2
+high,50.0,1
+high,70.0,1
+example,30,0.1
