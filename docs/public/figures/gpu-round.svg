@@ -55,16 +55,16 @@
 <polygon points='69.32,248.02 78.46,244.92 373.70,144.99 678.08,41.96 678.08,248.02 373.70,248.02 78.46,248.02 69.32,248.02 ' style='stroke-width: 0.00; stroke: none; stroke-linecap: butt; fill: #D8BFD8;' />
 <polyline points='69.32,248.02 78.46,244.92 373.70,144.99 678.08,41.96 ' style='stroke-width: 1.07; stroke: none; stroke-linecap: butt;' />
 <polyline points='678.08,248.02 373.70,248.02 78.46,248.02 69.32,248.02 ' style='stroke-width: 1.07; stroke: none; stroke-linecap: butt;' />
-<polyline points='69.32,248.02 78.46,244.92 373.70,144.99 678.08,41.96 ' style='stroke-width: 3.20; stroke: #642D2B; stroke-linecap: butt;' />
-<circle cx='78.46' cy='244.92' r='4.84' style='stroke-width: 0.71; stroke: #642D2B; fill: #642D2B;' />
-<circle cx='373.70' cy='144.99' r='4.84' style='stroke-width: 0.71; stroke: #642D2B; fill: #642D2B;' />
+<polyline points='69.32,248.02 78.46,244.92 373.70,144.99 678.08,41.96 ' style='stroke-width: 3.20; stroke: #80508A; stroke-linecap: butt;' />
+<circle cx='78.46' cy='244.92' r='4.84' style='stroke-width: 0.71; stroke: #80508A; fill: #80508A;' />
+<circle cx='373.70' cy='144.99' r='4.84' style='stroke-width: 0.71; stroke: #80508A; fill: #80508A;' />
 <polygon points='67.78,232.40 121.15,232.40 121.15,232.40 121.15,232.40 121.15,232.40 121.15,232.40 121.15,232.40 121.15,232.40 121.15,232.40 121.15,232.40 121.15,232.40 121.15,232.40 121.15,232.40 121.15,232.40 121.15,211.53 121.15,211.53 121.15,211.53 121.15,211.53 121.15,211.53 121.15,211.53 121.15,211.53 121.15,211.53 121.15,211.53 121.15,211.53 121.15,211.53 121.15,211.53 67.78,211.53 67.78,211.53 67.78,211.53 67.78,211.53 67.78,211.53 67.78,211.53 67.78,211.53 67.78,211.53 67.78,211.53 67.78,211.53 67.78,211.53 67.78,211.53 67.78,211.53 67.78,232.40 67.78,232.40 67.78,232.40 67.78,232.40 67.78,232.40 67.78,232.40 67.78,232.40 67.78,232.40 67.78,232.40 67.78,232.40 67.78,232.40 67.78,232.40 ' style='stroke-width: 0.53; stroke: #12181A; fill: #FFFFFF;' />
 <text x='72.26' y='228.42' style='font-size: 18.00px;fill: #12181A; font-family: Helvetica, Arial, "Liberation Sans", sans-serif;' textLength='44.41px' lengthAdjust='spacingAndGlyphs'>57 µs</text>
 <polygon points='342.67,132.47 404.73,132.47 404.73,132.47 404.73,132.47 404.73,132.47 404.73,132.47 404.73,132.47 404.73,132.47 404.73,132.47 404.73,132.47 404.73,132.47 404.73,132.47 404.73,132.47 404.73,132.47 404.73,111.60 404.73,111.60 404.73,111.60 404.73,111.60 404.73,111.60 404.73,111.60 404.73,111.60 404.73,111.60 404.73,111.60 404.73,111.60 404.73,111.60 404.73,111.60 342.67,111.60 342.67,111.60 342.67,111.60 342.67,111.60 342.67,111.60 342.67,111.60 342.67,111.60 342.67,111.60 342.67,111.60 342.67,111.60 342.67,111.60 342.67,111.60 342.67,111.60 342.67,132.47 342.67,132.47 342.67,132.47 342.67,132.47 342.67,132.47 342.67,132.47 342.67,132.47 342.67,132.47 342.67,132.47 342.67,132.47 342.67,132.47 342.67,132.47 ' style='stroke-width: 0.53; stroke: #12181A; fill: #FFFFFF;' />
 <text x='373.70' y='128.49' text-anchor='middle' style='font-size: 18.00px;fill: #12181A; font-family: Helvetica, Arial, "Liberation Sans", sans-serif;' textLength='53.09px' lengthAdjust='spacingAndGlyphs'>117 µs</text>
 <text x='373.70' y='301.75' text-anchor='middle' style='font-size: 20.00px;fill: #12181A; font-family: Helvetica, Arial, "Liberation Sans", sans-serif;' textLength='131.22px' lengthAdjust='spacingAndGlyphs'>the round itself</text>
 <text x='571.55' y='213.94' text-anchor='middle' style='font-size: 20.00px;fill: #12181A; font-family: Helvetica, Arial, "Liberation Sans", sans-serif;' textLength='84.50px' lengthAdjust='spacingAndGlyphs'>its events</text>
-<rect x='69.32' y='7.97' width='608.76' height='331.33' style='stroke-width: 0.75; stroke: #12181A;' />
+<rect x='69.32' y='7.97' width='608.76' height='331.33' style='stroke-width: 0.75; stroke: #5B676A;' />
 </g>
 <g clip-path='url(#cpMC4wMHw3MDAuMDB8MC4wMHw0MDAuMDA=)'>
 <text x='62.15' y='346.48' text-anchor='end' style='font-size: 20.00px;fill: #12181A; font-family: Helvetica, Arial, "Liberation Sans", sans-serif;' textLength='11.12px' lengthAdjust='spacingAndGlyphs'>0</text>

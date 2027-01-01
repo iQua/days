@@ -86,5 +86,6 @@ This also writes an `.excalidraw` file for each drawing. You can open it on
 [excalidraw.com](https://excalidraw.com), change it, and run the same command with `--svg`,
 which draws the files as they are.
 
-`figures/colours.py` says what each colour means: a flow, a queue, a marked packet, an
-engine. It and `style.py` are the same files in Days and in ns.py.
+`figures/colours.py` has the few colours of all figures and says what each means: a flow, a
+queue, a marked packet, an engine. `figures/theme.R` has the same values. Do not add others.
+`colours.py`, `style.py` and the colours in `theme.R` are the same in Days and in ns.py.
