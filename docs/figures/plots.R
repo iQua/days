@@ -461,7 +461,7 @@ FIGURES$`results-slower` <- list(height = 860, plot = function(d) {
     coord_cartesian(xlim = c(0, 25000), ylim = c(0, 1.65), expand = FALSE, clip = "off") +
     scale_x_continuous("Hosts and ports with events in a round", breaks = seq(0, 20000, 5000), labels = plain) +
     scale_y_continuous("Speed of the GPU\n(multicore engine = 1)", breaks = seq(0, 1.5, 0.5)) +
-    look() + theme(legend.position = "none", plot.margin = margin(14, 142, 6, 2))
+    look() + theme(legend.position = "none", plot.margin = margin(14, 150, 6, 2))
   stack(top, low, heights = c(1, 1))
 })
 

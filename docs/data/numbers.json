@@ -783,7 +783,7 @@
     "whole": {
       "flows": 24242176,
       "setup": 2706.9,
-      "memoryGb": 16.6,
+      "memoryGb": 17.0,
       "medianRatio": 1.0049,
       "within5Percent": 97.4,
       "endUs": {
