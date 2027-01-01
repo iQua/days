@@ -65,6 +65,12 @@ The second column shows the same run without the three lines that begin with `ec
 
 The slow link needs 0.64 ms for 4 MB, so it is never idle. The flow begins with its largest window, which is one and a half times what fits on the path at the speed of the hosts: 1.5 × 100 Gbit/s × 3,341 ns = 62,600 bytes. The slow link holds a third of this, and the rest waits. With marks, the window shrinks after 20 µs, and from 36 µs on about 10,000 bytes wait. Without marks, NSCC has no reason to shrink the window, and the queue stays as it is.
 
+<Figure
+  src="/figures/nscc.svg"
+  height={384}
+  alt="Bytes waiting for the slow link in the first 150 µs. Both runs rise to 42,000 bytes at once. Without marks, the queue stays there. With marks, it falls between 20 and 36 µs to 8,000 bytes and then rises slowly to 14,000."
+/>
+
 ## Step by step
 
 ### Two signals

@@ -28,17 +28,32 @@ bun run build
 
 ## Figures
 
-The diagrams are drawn by [`figures/figures.py`](figures/figures.py) with the
+There are two kinds. Both have a light and a dark SVG file in `public/figures/`, and a page
+shows one with `<Figure src="/figures/NAME.svg" height={...} alt="..." />`.
+
+**Plots** show a real run. [`figures/plots.py`](figures/plots.py) takes the scenario from
+the page itself, runs `days` with `--observe full`, and draws the files that come out. So
+if a scenario or a protocol changes, run it again:
+
+```bash
+cargo build --release --bin days
+python3 docs/figures/plots.py             # all plots, or the names of some
+```
+
+`DAYS` names another program, and `RUNS` the folder in which the results are kept. To start
+afresh, delete that folder.
+
+**Drawings** are made by [`figures/figures.py`](figures/figures.py) with the
 [Excalidraw skill](https://github.com/baochunli/excalidraw):
 
 ```bash
 git clone https://github.com/baochunli/excalidraw /tmp/excalidraw
-EXCALIDRAW_SKILL=/tmp/excalidraw python3 figures/figures.py
+EXCALIDRAW_SKILL=/tmp/excalidraw python3 docs/figures/figures.py
 ```
 
-It writes an `.excalidraw` file for each figure, and from that two SVG files in
-`public/figures/`, for the light and the dark theme. You can also open an
-`.excalidraw` file on [excalidraw.com](https://excalidraw.com), change it, and run the
-same command with `--svg`, which draws the files as they are. A page shows a figure with
-`<Figure src="/figures/NAME.svg" height={...} alt="..." />`. `figures/style.py` is
-the same file in Days and in ns.py.
+This also writes an `.excalidraw` file for each drawing. You can open it on
+[excalidraw.com](https://excalidraw.com), change it, and run the same command with `--svg`,
+which draws the files as they are.
+
+`figures/colours.py` says what each colour means: a flow, a queue, a marked packet, an
+engine. It, `style.py` and `plot.py` are the same files in Days and in ns.py.

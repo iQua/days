@@ -56,6 +56,14 @@ The file `with-ecmp/packets.csv` lists the path of every packet in the column `r
 
 One flow alone needs 80 µs to send its 1 MB. With the default, four flows meet on one link while other links stay empty, so 4 MB pass one after another, and that takes 320 µs. A hash is better, but not perfect. With the seeds 2 to 5, three flows meet somewhere, and the last data arrives after 250 to 252 µs. To use all paths equally, [spread the packets of each flow](/docs/network/spraying), or let [each switch look at its queues](/docs/network/adaptive-routing).
 
+The figure follows the flows of hosts 0, 8, 1 and 9. They start in the same pod and have the same destination pod:
+
+<Figure
+  src="/figures/routing.svg"
+  height={560}
+  alt="The fat tree twice, from four core switches at the top to 16 hosts at the bottom. With ShortestPath, the flows of hosts 0, 8, 1 and 9 go through one aggregation switch to one core switch and share the link between them and the next link down. With FatTreeEcmp, they spread over three core switches, and at most two share a link."
+/>
+
 ## Step by step
 
 ### The default

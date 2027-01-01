@@ -63,6 +63,12 @@ At 0.52 ms, the flow changes to a path that nobody else uses. The first packets 
 
 The other traffic ends after 1 ms. Without PLB, Swift is slow until then.
 
+<Figure
+  src="/figures/plb.svg"
+  height={384}
+  alt="The rate of the Swift flow over 1.2 ms. Both curves rise to about 24 Gbit/s and stay near 20. With PLB, the flow moves to a free path at 0.52 ms, and its rate then climbs to almost 90 Gbit/s. Without PLB, it stays near 20 Gbit/s until 1 ms and only then rises."
+/>
+
 ## Step by step
 
 A flow with PLB has a **label**, a number of 20 bits that every packet carries. On each step up to the core, a switch computes the next link from the label, as with the entropy value of spraying. As long as the label stays the same, so does the path.

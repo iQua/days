@@ -74,6 +74,14 @@ There are three ways to find the pairs. The last column shows them for the first
 | `"SwitchOffsetHalf"` | The host at the same place of the switch half of all switches further on | 4, 5, 6, 7 |
 | `"SameSwitchNext"` | The next host at the same switch | 8, 9, 10, 11 |
 
+The figure shows the same four hosts, with the edge switches below their hosts. `"Random"` is drawn with the seed of the example:
+
+<Figure
+  src="/figures/pairing.svg"
+  height={502}
+  alt="The 16 hosts of the fat tree in the order of their eight edge switches, three times. With SwitchOffsetHalf, hosts 0 to 3 send to hosts 4 to 7. With SameSwitchNext, each sends to the other host at its switch. With Random, host 0 sends to 4, hosts 1 and 2 to each other, and host 3 to 6."
+/>
+
 With `"Random"`, every host sends at most once and receives at most once if the switches have several hosts. If each switch has only one host, every pair is drawn by itself, and a host can occur more than once. The pairs of a set can change when you add another random set, because all of them take their numbers from one sequence.
 
 The other two take the hosts in the order of their numbers, one flow from each, so `flow_count` cannot be larger than the number of hosts. They need the same number of hosts at every switch. `"SwitchOffsetHalf"` also needs an even number of switches with hosts, and `"SameSwitchNext"` at least two hosts at each switch.

@@ -7,6 +7,14 @@ A host can send 100 Gbit/s, but a link on the way carries only 50. How does the 
 
 Afterwards you can create the traffic of a scenario, choose a protocol for it, and see how it behaves at a slow link. Begin with the first page. After it, read about the protocols that you need.
 
+Here are four answers to the question above, each for 4 MB over the same slow link. The filled area is what waits in front of it:
+
+<Figure
+  src="/figures/senders.svg"
+  height={610}
+  alt="Four plots of the bytes that wait for the slow link, over 0.9 ms. DCQCN has four peaks, the first with 117,000 bytes, and is done after 0.82 ms. HPCC has one short peak of 22,000 bytes, then almost nothing, and is done after 0.67 ms. Swift keeps about 18,000 bytes waiting and is done after 0.68 ms. NSCC falls from 42,000 to about 10,000 bytes, then rises slowly, and is done after 0.64 ms."
+/>
+
 - [Flows and flow sets](/docs/transport/flows): who sends how much to whom, and when
 
 **TCP**

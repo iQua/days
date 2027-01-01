@@ -53,6 +53,12 @@ The flow crosses three links, and each adds 1,000 ns to the target, so the targe
 
 The slow link needs 0.64 ms for 4 MB. The time is lost at the start, because the window begins with one packet and grows by one in each round trip. After 74 µs it holds enough packets to keep the link busy. With `initial_cwnd_packets = 20`, the last data arrives after 0.64 ms.
 
+<Figure
+  src="/figures/swift.svg"
+  height={520}
+  alt="Two plots of the first 300 µs. The time of a packet and its ACK in the network is 3.3 µs until 80 µs, then rises with the queue until 160 µs, and stays at the target of 6 µs. The queue rises in the same way and stays between 16,000 and 19,000 bytes."
+/>
+
 The target must be above the delay of the empty network. With `base_target_ns = 0`, the target is 3,000 ns. The sender then mistakes the delay of the empty network for a queue and shrinks its window without end. After 1 ms, 38 packets of 4,000 have arrived.
 
 ## Step by step

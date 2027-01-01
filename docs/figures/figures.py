@@ -3,7 +3,28 @@
 import math
 from pathlib import Path
 
-from style import MUTED, ROLE, WIDTH, arrow, bend, build, known, mark, rule, text, tile, width
+from style import (
+    CURVE,
+    INK,
+    LINE,
+    MUTED,
+    ROLE,
+    WIDTH,
+    arrow,
+    bend,
+    build,
+    known,
+    link,
+    lost,
+    mark,
+    packet,
+    queue,
+    rule,
+    step,
+    text,
+    tile,
+    width,
+)
 
 HERE = Path(__file__).resolve().parent
 
@@ -321,7 +342,7 @@ def shape(E, points, role):
     return s
 
 
-def packet(E):
+def packet_path(E):
     # Two hosts send to a third one.
     h, y = 56, 42
     for i, top in enumerate((0, 2 * y)):
@@ -342,16 +363,23 @@ def packet(E):
 
     for name, y in zip(("Host 1", "Switch 1", "Switch 2", "Host 2"), rows, strict=True):
         text(E, 88, y, name, align="right")
-    legs = ((0, "flow1", 0, 80), (1, "flow1", 580, 80), (2, "flow0", 1160, 80), (2, "flow1", 1240, 80))
+    legs = (
+        (0, "flow2", 0, 80),
+        (1, "flow2", 580, 80),
+        (2, "flow1", 1160, 80),
+        (2, "flow2", 1240, 80),
+    )
     for row, role, start, ns in legs:
         a, b, up, down = x(start), x(start + ns), rows[row], rows[row + 1]
         fly = x(500) - x(0)
         shape(E, ((a, up), (b, up), (b + fly, down), (a + fly, down)), role)
     for row, start in ((3, 1820), (2, 2326), (1, 2832)):
-        rule(E, x(start), rows[row], x(start + 506), rows[row - 1], ROLE["flow1"][0], w=3)
+        rule(E, x(start), rows[row], x(start + 506), rows[row - 1], ROLE["flow2"][0], w=3)
     for y in rows:
         rule(E, left, y, WIDTH, y, MUTED)
-    text(E, x(330) + 10, (rows[0] + rows[1]) / 2 - 12, "Packet of host 1, 1,000 bytes", align="left")
+    text(
+        E, x(330) + 10, (rows[0] + rows[1]) / 2 - 12, "Packet of host 1, 1,000 bytes", align="left"
+    )
     text(E, x(1240) + 14, rows[2] - 18, "waits 80 ns", align="left")
     text(E, x(1240) - 18, rows[2] + 50, "Packet of\nhost 0", align="right")
     text(E, x(2580) + 12, (rows[2] + rows[3]) / 2, "ACK, 64 bytes", align="left")
@@ -404,7 +432,7 @@ def rail_fabric(E):
     gap, pad = 10, 5
     server = (WIDTH - 3 * gap) / 4
     gpu = (server - 3 * pad) / 2
-    rails = ("flow0", "flow1")
+    rails = ("flow1", "flow2")
     leaf_y, server_y, h = 152, 304, 48
 
     def left(i):
@@ -457,13 +485,13 @@ def port(E):
     text(E, 321, 22, "Queue")
     middle = y + h / 2
     x = 386
-    for role in ("flow1", "flow0", "flow1", "flow1", "flow0"):
-        w = 39 if role == "flow0" else 13
+    for role in ("flow2", "flow1", "flow2", "flow2", "flow1"):
+        w = 39 if role == "flow1" else 13
         mark(E, x - w / 2, middle, role, w, 34)
         x -= w + 4
     arrow(E, 72, middle, 112, middle)
-    mark(E, 20, middle, "flow0", 39, 34)
-    mark(E, 52, middle, "flow1", 13, 34)
+    mark(E, 20, middle, "flow1", 39, 34)
+    mark(E, 52, middle, "flow2", 13, 34)
     for a, b in ((210, 242), (400, 432), (564, 632)):
         arrow(E, a, middle, b, middle)
     text(E, 660, middle, "Link")
@@ -479,13 +507,13 @@ def port(E):
         x = left
         for packet in order:
             w = unit * (3 if packet == "A" else 1)
-            mark(E, x + w / 2, y, "flow0" if packet == "A" else "flow1", w, 30)
+            mark(E, x + w / 2, y, "flow1" if packet == "A" else "flow2", w, 30)
             x += w
     y = top + 5 * step - 14
     arrow(E, left, y, WIDTH, y, MUTED)
     text(E, left, y + 20, "time on the link", MUTED, align="left")
     x = WIDTH - 312
-    for role, w, name in (("flow0", 39, "flow 0"), ("flow1", 13, "flow 1")):
+    for role, w, name in (("flow1", 39, "flow 0"), ("flow2", 13, "flow 1")):
         mark(E, x + w / 2, y + 22, role, w, 24)
         text(E, x + w + 10, y + 22, name, align="left")
         x += 176
@@ -494,7 +522,7 @@ def port(E):
 def collectives(E):
     """Who sends to whom among four GPUs, in four algorithms of an all-reduce."""
     w, h, r = 318, 244, 23  # a panel, and half of a GPU
-    first, second = ROLE["flow0"][0], ROLE["flow1"][0]
+    first, second = ROLE["flow1"][0], ROLE["flow2"][0]
 
     def panel(column, row, title):
         x, y = column * (WIDTH - w), row * (h + 22)
@@ -579,12 +607,339 @@ def gpu_events(E):
     tile(E, x, middle - 38, WIDTH - x, 76, "plain", "First event:\n90, link B")
 
 
+def fat_tree(E):
+    """The fat tree of the page, k = 8 with 128 hosts. One pod is in colour."""
+    k, half, h = 8, 4, 30
+    pod = WIDTH / k
+    pitch = (pod - 6) / half
+    core_y, agg_y, edge_y, host_y = 42, 150, 222, 268
+
+    def place(p, i):
+        return p * pod + 3 + (i + 0.5) * pitch
+
+    def core(i):
+        return WIDTH / 2 + (i - 7.5) * 41
+
+    order = [p for p in range(k) if p != 1] + [1]  # the pod in colour is on top
+    for p in order:
+        blue = CURVE["flow1" if p == 1 else "link"]
+        for a in range(half):
+            for c in range(half):
+                rule(
+                    E,
+                    place(p, a),
+                    agg_y,
+                    core(a * half + c),
+                    core_y + h,
+                    blue,
+                    w=2 if p == 1 else 1,
+                )
+    for p in range(k):
+        x, blue = p * pod, p == 1
+        tile(E, x + 1, agg_y - 8, pod - 2, 168, "flow1" if blue else "empty")
+        for a in range(half):
+            for e in range(half):
+                rule(
+                    E,
+                    place(p, a),
+                    agg_y + h,
+                    place(p, e),
+                    edge_y,
+                    CURVE["flow2" if blue else "link"],
+                    w=1,
+                )
+        for i in range(half):
+            rule(E, place(p, i), edge_y + h, place(p, i), host_y, CURVE["link"], w=1)
+            tile(E, place(p, i) - 7, agg_y, 14, h, "switch", radius=3)
+            tile(E, place(p, i) - 7, edge_y, 14, h, "switch", radius=3)
+            for n in range(half):
+                mark(E, place(p, i) + (n % 2 - 0.5) * 9, host_y + 8 + n // 2 * 10, "host", 8, 8)
+    for i in range(half * half):
+        tile(E, core(i) - 12, core_y, 24, h, "switch", radius=3)
+    text(E, WIDTH / 2, 14, "16 core switches")
+    text(E, 1.5 * pod, 334, "one pod")
+    text(E, 2 * pod + 10, 334, "4 aggregation switches, 4 edge switches, 16 hosts", MUTED, "left")
+
+
+def torus_dragonfly(E):
+    """The torus with 4 x 4 switches, and the dragonfly with nine groups of four."""
+    # Host i is on switch i, and the first dimension changes fastest.
+    step, left, top, r = 66, 44, 76, 17
+    at = [(left + i % 4 * step, top + i // 4 * step) for i in range(16)]
+    near = {4, 6, 1, 9}
+    for i in range(4):
+        x, y, end = i * step, i * step, 3 * step
+        blue, pink = (
+            (CURVE["flow1"] if i == 1 else CURVE["link"]),
+            (CURVE["flow2"] if i == 1 else CURVE["link"]),
+        )
+        w = 3 if i == 1 else LINE
+        # A row and a column, each closed to a ring around its end.
+        rule(E, left, top + y, left + end, top + y, blue, w=w)
+        rule(E, left + x, top, left + x, top + end, pink, w=w)
+        for points, colour in (
+            (((0, y), (-30, y), (-30, y - 26), (end + 30, y - 26), (end + 30, y), (end, y)), blue),
+            (((x, 0), (x, -40), (x + 26, -40), (x + 26, end + 30), (x, end + 30), (x, end)), pink),
+        ):
+            for (a, b), (c, d) in zip(points, points[1:]):
+                rule(E, left + a, top + b, left + c, top + d, colour, w=w if i == 1 else 1)
+    for i, (x, y) in enumerate(at):
+        role = "host" if i == 5 else "flow1" if i in (4, 6) else "flow2" if i in near else "switch"
+        tile(E, x - r, y - 14, 2 * r, 28, role, radius=6)
+        text(E, x, y, str(i))
+    text(E, left + 1.5 * step, top + 3 * step + 62, "Torus: each row and column\nis a ring")
+
+    # The rule of Days: port p of group g leads to group g + p + 1.
+    cx, cy, big, small = 510, 154, 128, 19
+    groups = [
+        (cx + big * math.sin(math.tau * g / 9), cy - big * math.cos(math.tau * g / 9))
+        for g in range(9)
+    ]
+
+    def switch(g, i):
+        x, y = groups[g]
+        turn = math.tau * (g / 9 + (i + 0.5) / 4)
+        return x + small * math.sin(turn), y - small * math.cos(turn)
+
+    for first in (False, True):  # the cables of group 0 on top
+        for g in range(9):
+            for p in range(8):
+                other = (g + p + 1) % 9
+                if g < other and first == (g == 0):
+                    a, b = switch(g, p // 2), switch(other, (9 - p - 2) // 2)
+                    rule(E, *a, *b, CURVE["flow1" if first else "link"], w=3 if first else 1)
+    for g, (x, y) in enumerate(groups):
+        ring = tile(E, x - 33, y - 33, 66, 66, "flow1" if g == 0 else "empty", radius=33)
+        ring["roundness"] = {"type": 2}
+        for i in range(4):
+            for j in range(i):
+                rule(E, *switch(g, i), *switch(g, j), CURVE["flow2"], w=1)
+        for i in range(4):
+            mark(E, *switch(g, i), "switch", 15, 15)
+    text(E, cx, top + 3 * step + 62, "Dragonfly: one cable\nbetween any two groups")
+
+
+def adaptive(E):
+    """One choice among four links, with the numbers of the page."""
+    left, w, high, top = 270, 40, 82, 52
+    rows = (
+        (3, "first drawn link", False),
+        (1, "the choice before", True),
+        (5, "second drawn link", False),
+        (0, "not looked at", None),
+    )
+    centre = top + 1.5 * high
+    tile(E, 96, 0, 500, 4 * high + 10, "empty")
+    packet(E, 28, centre, "flow1", 38, 26)
+    arrow(E, 54, centre, 92, centre)
+    packet(E, 128, centre, "flow1", 38, 26)
+    for i, (n, words, best) in enumerate(rows):
+        y = top + i * high
+        if best is not None:
+            a = arrow(E, 152, centre, left - 8, y, CURVE["flow1"] if best else MUTED)
+            a["strokeWidth"] = 4 if best else LINE
+        queue(E, left + 3.5 * w, y, ["flow3"] * n, 7, w=w, h=32)
+        text(
+            E, left, y - 31, f"{n * 1000:,} bytes, {words}", MUTED if best is None else INK, "left"
+        )
+        link(E, 600, y, WIDTH, y)
+
+
+def trimming(E):
+    """A full queue of 20 packets, and the way of a packet that does not fit."""
+    w, left, high, low = 19, 150, 66, 190
+    right = left + 20 * w
+    tile(E, 124, 0, right - 124 + 36, 262, "empty")
+    for x, name in ((0, "Host 0"), (WIDTH - 84, "Host 1")):
+        tile(E, x, 104, 84, 52, "host", name)
+    text(E, left, 28, "Headers, 64 bytes each", align="left")
+    text(E, left, 236, "Data, full with 20 packets", align="left")
+    queue(E, left + 10 * w, high, ["flow1"] * 3, 20, w=w, h=34)
+    queue(E, left + 10 * w, low, ["flow1"] * 20, 20, w=w, h=40)
+    bend(E, [(42, 160), (42, low), (left - 6, low)])
+    bend(E, [(left + 60, low - 24), (left + 60, high + 20)], CURVE["flow1"])["strokeWidth"] = 3
+    text(E, left + 74, 128, "does not fit: cut to its header", align="left")
+    join = right + 18
+    rule(E, right, low, join, low)
+    rule(E, join, low, join, high)
+    rule(E, right, high, join, high, CURVE["flow1"], w=4)
+    arrow(E, join, 130, WIDTH - 88, 130)
+    bend(E, [(WIDTH - 42, 160), (WIDTH - 42, 300), (20, 300), (20, 160)], CURVE["ack"])
+    text(E, WIDTH / 2, 322, "NACK: this packet is missing, send it again")
+    step(E, 84, low + 24, 1)
+    step(E, left + 38, 128, 2)
+    step(E, right - 14, 28, 3)
+    step(E, WIDTH - 66, 276, 4)
+
+
+def sack(E):
+    """Ten packets, three of them lost, and what one acknowledgment says about them."""
+    w, left = 50, 180
+    missing = (3, 5, 6)
+
+    def row(y, name, state):
+        text(E, 0, y, name, align="left")
+        for n in range(1, 11):
+            x = left + (n - 0.5) * w
+            s = state(n)
+            if s == "lost":
+                lost(E, x, y, w - 8, 34)
+                continue
+            r = tile(
+                E,
+                x - w / 2 + 4,
+                y - 17,
+                w - 8,
+                34,
+                "flow1" if s == "there" else "empty",
+                str(n),
+                radius=3,
+            )
+            if s == "unknown":
+                r["strokeStyle"] = "dashed"
+
+    row(20, "Arrived", lambda n: "lost" if n in missing else "there")
+    for y, name, words, state in (
+        (
+            104,
+            "Without SACK",
+            "next byte 2,000",
+            lambda n: "there" if n < 3 else "lost" if n == 3 else "unknown",
+        ),
+        (
+            224,
+            "With SACK",
+            "next byte 2,000, and 3,000 to 4,000, 6,000 to 10,000",
+            lambda n: "lost" if n in missing else "there",
+        ),
+    ):
+        rule(E, 0, y - 34, WIDTH, y - 34, CURVE["link"])
+        text(E, 0, y, "ACK: " + words, MUTED, "left")
+        row(y + 42, name, state)
+
+
+def roce_recovery(E):
+    """Packet 3 is lost. What is sent, and what the receiver does with it."""
+    w, left = 47, 110
+
+    def at(slot):
+        return left + (slot + 0.5) * w
+
+    def number(slot, y, n, role="flow1", again=False, dashed=False):
+        r = tile(E, at(slot) - w / 2 + 5, y - 15, w - 10, 30, role, str(n), radius=3)
+        if dashed:
+            r["strokeStyle"] = "dashed"
+        if again:
+            o = tile(E, at(slot) - w / 2 + 1, y - 19, w - 2, 38, "empty", radius=3)
+            o.update(strokeColor=ROLE["flow1"][0], backgroundColor="transparent")
+
+    for top, title, sent, again, came, thrown in (
+        (
+            0,
+            "Go-back-N: everything from the gap on is sent again",
+            (1, 2, 3, 4, 5, 6),
+            {7: 3, 8: 4, 9: 5, 10: 6},
+            {1: 1, 2: 2},
+            (4, 5, 6),
+        ),
+        (
+            228,
+            "Selective: only what is missing is sent again",
+            (1, 2, 3, 4, 5, 6, 7, 8),
+            {10: 3},
+            {1: 1, 2: 2, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8},
+            (),
+        ),
+    ):
+        send, receive = top + 62, top + 150
+        text(E, 0, top + 14, title, align="left")
+        text(E, 0, send, "Sender", align="left")
+        text(E, 0, receive, "Receiver", align="left")
+        flights = [(i, n) for i, n in enumerate(sent)] + list(again.items())
+        for slot, n in flights:
+            number(slot, send, n, again=slot in again)
+            if slot == 2:
+                lost_y = (send + receive) / 2
+                rule(E, at(2) + 8, send + 18, at(2) + w / 2, lost_y, CURVE["flow1"])
+                for k in (1, -1):
+                    rule(
+                        E,
+                        at(2.5) - 8,
+                        lost_y + 4 - 8 * k,
+                        at(2.5) + 8,
+                        lost_y + 4 + 8 * k,
+                        CURVE["dropped"],
+                        w=4,
+                    )
+            elif slot + 1 <= 11:
+                arrow(E, at(slot) + 8, send + 21, at(slot + 1) - 8, receive - 19, CURVE["flow1"])
+        for slot, n in came.items():
+            number(slot, receive, n)
+        for n in thrown:
+            number(n, receive, n, "empty", dashed=True)
+        for slot, n in again.items():
+            number(slot + 1, receive, n)
+        if thrown:
+            text(E, at(5), receive + 32, "thrown away", MUTED)
+            bend(
+                E,
+                [(at(4) + 14, receive - 18), (at(6) - 2, send + 40), (at(7) - 6, send + 22)],
+                CURVE["ack"],
+            )
+            text(E, at(6.85), receive - 26, "NACK", MUTED)
+        else:
+            text(E, at(6), receive + 32, "kept", MUTED)
+            text(E, at(8.65), send, "timeout", CURVE["marked"])
+
+
+def hpcc_reports(E):
+    """One packet of the run on the page, its 41st, and what the two switches write into it."""
+    y, h = 62, 72
+    for x, w, role, name in (
+        (0, 76, "host", "Host 0"),
+        (152, 140, "switch", None),
+        (396, 140, "switch", None),
+        (604, 76, "host", "Host 1"),
+    ):
+        tile(E, x, y - h / 2, w, h, role, name)
+    for x, n, name in ((152, 6, "Switch 0"), (396, 1, "Switch 1")):
+        text(E, x + 70, y - 54, name)
+        queue(E, x + 70, y, ["flow1"] * n, 6, w=21, h=36)
+    link(E, 82, y, 146, y, 10)
+    link(E, 298, y, 390, y, 5)
+    link(E, 542, y, 598, y, 10)
+    # The packet on each of the three links, longer with each report.
+    top = 142
+    reports = (
+        ("waiting", "11,000", "0"),
+        ("sent", "40,000", "40,000"),
+        ("time, ns", "6,980", "7,640"),
+    )
+    for x, n in ((114, 0), (344, 1), (570, 2)):
+        rule(E, x, y + 14, x, top - 4, MUTED, dashed=True)
+        tile(E, x - 46, top, 92, 32, "flow1", "data", radius=3)
+        for k in range(n):
+            yy = top + 32 + k * 78
+            tile(E, x - 46, yy, 92, 78, "switch", radius=3)
+            text(E, x, yy + 39, "\n".join(row[k + 1] for row in reports))
+    text(E, 344 - 54, top + 32 + 39, "\n".join(row[0] for row in reports), MUTED, "right")
+    text(E, 570 - 54, top + 32 + 39, "Switch 0", MUTED, "right")
+    text(E, 570 - 54, top + 32 + 117, "Switch 1", MUTED, "right")
+    bottom = top + 32 + 2 * 78
+    bend(
+        E,
+        [(642, y + h / 2 + 4), (642, bottom + 30), (38, bottom + 30), (38, y + h / 2 + 4)],
+        CURVE["ack"],
+    )
+    text(E, 300, bottom + 52, "The ACK brings both reports back")
+
+
 FIGURES = {
     "collectives": collectives,
     "port": port,
     "slots": slots,
     "round": round_,
-    "packet": packet,
+    "packet": packet_path,
     "rail-fabric": rail_fabric,
     "architecture": architecture,
     "proofs": proofs,
@@ -593,6 +948,13 @@ FIGURES = {
     "partition-cut": partition_cut,
     "partition-exchange": partition_exchange,
     "gpu-events": gpu_events,
+    "fat-tree": fat_tree,
+    "torus-dragonfly": torus_dragonfly,
+    "adaptive": adaptive,
+    "trimming": trimming,
+    "tcp-sack": sack,
+    "roce-recovery": roce_recovery,
+    "hpcc-reports": hpcc_reports,
 }
 SVG = HERE.parent / "public/figures"
 

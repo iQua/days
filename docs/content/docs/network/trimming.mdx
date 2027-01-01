@@ -51,11 +51,25 @@ days trimming.toml --engine serial --observe full --output with-trimming
 
 The slow link needs 16 µs for the 100 packets. With trimming, the link is almost never idle, because the missing packets arrive while others still wait. Without it, the sender waits for its timeout of 50 µs before it sends the 30 lost packets again. More packets are trimmed than would be dropped, because some of them meet a full queue once more.
 
+<Figure
+  src="/figures/trimming-run.svg"
+  height={384}
+  alt="Packets with data that have arrived, over 70 µs. With trimming, they arrive at an even pace until all 100 are there at 18 µs. Without it, 70 arrive by 13 µs, then nothing happens until the timeout, and the other 30 arrive between 61 and 66 µs."
+/>
+
 Each trimmed packet leads to one negative acknowledgment (NACK), so the 46 packets of kind `roce_selective_nack` in `with-trimming/packets.csv` count them.
 
 ## Step by step
 
 With trimming, each port of a switch has two queues: one for data, as before, and a small one with **high priority** for headers and for everything that carries no data, such as acknowledgments.
+
+The figure shows a packet that does not fit: (1) it arrives, (2) the switch cuts it, (3) its header leaves before all data, and (4) the receiver asks for the packet again.
+
+<Figure
+  src="/figures/trimming.svg"
+  height={354}
+  alt="Host 0 sends a packet to a switch port. Its data queue is full with 20 packets, so the packet is cut to its header and joins a second queue for headers of 64 bytes. This queue leaves first. Host 1 returns a NACK that asks host 0 to send the packet again."
+/>
 
 1. A packet with data arrives. If it fits into the data queue, it waits there.
 2. If it does not fit, the switch cuts it down to `size_bytes` and puts it into the high queue. A packet that is already shorter keeps its length.

@@ -89,6 +89,12 @@ At 660 ns, the first two packets have been sent. They still count, because [arri
 
 With only two links, the switch always compares both. With more, it can miss the best one. Suppose that 3,000, 1,000, 5,000 and 0 bytes are at four links, the switch draws the first and the third, and it chose the second for the packet before. Then the packet takes the second link with its 1,000 bytes, and nobody has looked at the fourth.
 
+<Figure
+  src="/figures/adaptive.svg"
+  height={358}
+  alt="A packet arrives at a switch with four queues. Three arrows lead from it to the queues that the switch compares: 3,000 bytes at the first drawn link, 1,000 at the one it chose before, and 5,000 at the second drawn link. The arrow to the one with 1,000 bytes is thick. No arrow leads to the empty fourth queue."
+/>
+
 A switch chooses for every packet, including acknowledgments. So a reply can return over another path than the packet that it answers. A switch knows only its own queues. If the congestion is behind the next switch, it does not notice it.
 
 The draws are computed from the seed, the number of the switch and the number of its choices so far, so they are [the same on every engine](/docs/design/events#random-choices).

@@ -54,6 +54,12 @@ The second command prints a line for each switch port. The line that begins with
 
 In both runs, the last byte arrives after 0.65 ms, so the link is equally busy. With ECN, less than half as many bytes wait for it, and other traffic through this port would get through sooner.
 
+<Figure
+  src="/figures/ecn-queue.svg"
+  height={384}
+  alt="Bytes waiting for the slow link over 0.7 ms. Without marks, the queue of Reno grows steadily from 45,000 to 88,000 bytes. With marks, the queue of DCTCP stays between 20,000 and 30,000 bytes after the start, just below the threshold at which marks begin."
+/>
+
 ## Step by step
 
 A port marks a packet when it arrives. It adds up the bytes of all packets that wait at the port, including the new one and packets of every class, but not the packet that is being sent. With this sum `d`:
@@ -64,6 +70,12 @@ A port marks a packet when it arrives. It adds up the bytes of all packets that 
 4. In between, it is marked with the probability `pmax × (d − kmin_bytes) / (kmax_bytes − kmin_bytes)`.
 
 For example, take `kmin_bytes = 10000`, `kmax_bytes = 50000` and `pmax = 0.2`. A packet of 1,000 bytes arrives while 29,000 bytes wait, so `d` is 30,000. It is marked with the probability 0.2 × 20,000 / 40,000 = 0.1.
+
+<Figure
+  src="/figures/ecn-probability.svg"
+  height={324}
+  alt="The probability of a mark against the waiting bytes. It is zero up to 10,000 bytes, rises in a straight line to 0.2 at 50,000 bytes, and jumps to 1 there. At 30,000 bytes, it is 0.1."
+/>
 
 Only packets with data are marked. Acknowledgments and control frames are not, but their bytes count. A mark from an earlier switch stays.
 

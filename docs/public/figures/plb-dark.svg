@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="384" viewBox="0 0 700 384" font-family="Helvetica, Arial, Liberation Sans, sans-serif" font-size="20">
+<line x1="82" x2="676" y1="320.0" y2="320.0" stroke="#232c2e"/>
+<text x="72" y="327.0" text-anchor="end" fill="#93a09e">0</text>
+<line x1="82" x2="676" y1="266.0" y2="266.0" stroke="#232c2e"/>
+<text x="72" y="273.0" text-anchor="end" fill="#93a09e">20</text>
+<line x1="82" x2="676" y1="212.0" y2="212.0" stroke="#232c2e"/>
+<text x="72" y="219.0" text-anchor="end" fill="#93a09e">40</text>
+<line x1="82" x2="676" y1="158.0" y2="158.0" stroke="#232c2e"/>
+<text x="72" y="165.0" text-anchor="end" fill="#93a09e">60</text>
+<line x1="82" x2="676" y1="104.0" y2="104.0" stroke="#232c2e"/>
+<text x="72" y="111.0" text-anchor="end" fill="#93a09e">80</text>
+<line x1="82" x2="676" y1="50.0" y2="50.0" stroke="#232c2e"/>
+<text x="72" y="57.0" text-anchor="end" fill="#93a09e">100</text>
+<line x1="82.0" x2="82.0" y1="320" y2="326" stroke="#93a09e" stroke-width="2"/>
+<text x="82.0" y="348.0" text-anchor="middle" fill="#93a09e">0</text>
+<line x1="200.8" x2="200.8" y1="320" y2="326" stroke="#93a09e" stroke-width="2"/>
+<text x="200.8" y="348.0" text-anchor="middle" fill="#93a09e">0.25</text>
+<line x1="319.6" x2="319.6" y1="320" y2="326" stroke="#93a09e" stroke-width="2"/>
+<text x="319.6" y="348.0" text-anchor="middle" fill="#93a09e">0.5</text>
+<line x1="438.4" x2="438.4" y1="320" y2="326" stroke="#93a09e" stroke-width="2"/>
+<text x="438.4" y="348.0" text-anchor="middle" fill="#93a09e">0.75</text>
+<line x1="557.2" x2="557.2" y1="320" y2="326" stroke="#93a09e" stroke-width="2"/>
+<text x="557.2" y="348.0" text-anchor="middle" fill="#93a09e">1</text>
+<line x1="82" x2="676" y1="320" y2="320" stroke="#93a09e" stroke-width="2"/>
+<text x="0" y="31.0" text-anchor="start" fill="#eaf0ee">Rate of the Swift flow, Gbit/s</text>
+<text x="676" y="375.0" text-anchor="end" fill="#eaf0ee">Time, ms</text>
+<path d="M86.8 311.4L96.3 306.0L105.8 297.3L115.3 288.7L124.8 282.2L134.3 271.4L143.8 261.7L153.3 255.2L162.8 257.4L172.3 256.3L181.8 255.2L191.3 256.3L200.8 256.3L210.3 256.3L219.8 258.4L229.3 257.4L238.8 259.5L248.3 256.3L257.8 260.6L267.3 258.4L276.8 257.4L286.3 260.6L295.8 261.7L305.3 264.9L314.8 266.0L324.4 269.2L333.9 269.2L343.4 270.3L352.9 273.6L362.4 266.0L371.9 266.0L381.4 260.6L390.9 264.9L400.4 262.8L409.9 262.8L419.4 263.8L428.9 269.2L438.4 268.2L447.9 268.2L457.4 268.2L466.9 269.2L476.4 264.9L485.9 263.8L495.4 260.6L504.9 264.9L514.4 264.9L523.9 266.0L533.4 267.1L542.9 270.3L552.4 268.2L562.0 241.2L571.5 182.8L581.0 173.1L590.5 163.4L600.0 153.7L609.5 144.0L619.0 129.9L628.5 120.2L638.0 109.4" fill="none" stroke="#93a09e" stroke-width="3" stroke-linejoin="round"/>
+<text x="447.9" y="294.6" text-anchor="start" fill="#93a09e">without PLB, it stays</text>
+<path d="M86.8 311.4L96.3 306.0L105.8 297.3L115.3 288.7L124.8 282.2L134.3 271.4L143.8 261.7L153.3 255.2L162.8 257.4L172.3 256.3L181.8 255.2L191.3 256.3L200.8 256.3L210.3 256.3L219.8 258.4L229.3 257.4L238.8 259.5L248.3 256.3L257.8 260.6L267.3 258.4L276.8 257.4L286.3 260.6L295.8 261.7L305.3 264.9L314.8 266.0L324.4 269.2L333.9 185.0L343.4 250.9L352.9 241.2L362.4 231.4L371.9 221.7L381.4 213.1L390.9 203.4L400.4 192.6L409.9 177.4L419.4 168.8L428.9 158.0L438.4 150.4L447.9 142.9L457.4 132.1L466.9 122.4L476.4 113.7L485.9 102.9L495.4 93.2L504.9 84.6" fill="none" stroke="#86bdf5" stroke-width="3" stroke-linejoin="round"/>
+<text x="348.11" y="89.4" text-anchor="start" fill="#86bdf5">with PLB</text>
+<line x1="329.1" x2="329.1" y1="50" y2="320" stroke="#f79a4b" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="319.1" y="71.0" text-anchor="end" fill="#f79a4b">moves to a free path</text>
+</svg>
