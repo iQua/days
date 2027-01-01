@@ -15,6 +15,14 @@ The run writes a file with one row for each protocol step: the time, the event, 
 
 The checkers are written in Lean, apart from the Rust code. Most of them have been proved to accept the steps of the specification that the [proofs](/docs/trust/how-proofs-work) use.
 
+## Why check a run if the code is proved?
+
+The [proofs](/docs/trust/how-proofs-work) rest on some things that nobody has proved. Charon and Aeneas must have translated the Rust code to Lean correctly, and the Rust compiler must have turned the same code into the right program. If one of them makes an error, all theorems still hold, but the program on your computer can do something else.
+
+LeanGuard narrows this gap from the other side. It reads what the compiled program has done, so it can find a wrong step whether the cause is the code, the translation or the compiler. But it only sees the runs that you give it, and a rule that none of them reaches stays unchecked. So its value depends on how many rules the scenarios cover. A [generator](/docs/trust/test-generator) makes scenarios that reach more of them, without a guarantee that it reaches all.
+
+This makes LeanGuard a good fit for continuous integration (CI). The check of a small run takes less than a second and needs no new proof, so it can follow every change of the code. In the repository of Days, it runs for each pull request that changes the code. The [LeanGuard paper](https://iqua.ece.toronto.edu/papers/leanguard-infocom27.pdf) (IEEE INFOCOM 2027) describes the method.
+
 ## Example
 
 Build the checkers once. This needs [elan](https://github.com/leanprover/elan), which installs the right version of Lean:
@@ -99,4 +107,15 @@ With a small change to ns-3 for each case, the checkers accept the rows. These a
 
 A certificate for TCP with 525,010 rows took 3.6 s. The run itself is slower too, because it has to record every step. We compared the checkers with TLC, the model checker of TLA+, on the same certificates and with the same rules written in TLA+. For the 21 certificates that both finished, LeanGuard was 56 to 807 times as fast, with a median of 150.
 
-The method is described in the [LeanGuard paper](https://iqua.ece.toronto.edu/papers/leanguard-infocom27.pdf), IEEE INFOCOM 2027.
+## How to cite LeanGuard
+
+Ningxin Su, Xindan Zhang, Baochun Li, and Bo Li. “[LeanGuard: Trace-Driven Conformance Guardrails for Protocol Simulation](https://iqua.ece.toronto.edu/papers/leanguard-infocom27.pdf),” in the Proceedings of IEEE INFOCOM 2027.
+
+```bibtex
+@inproceedings{su2027leanguard,
+  author    = {Ningxin Su and Xindan Zhang and Baochun Li and Bo Li},
+  title     = {{LeanGuard: Trace-Driven Conformance Guardrails for Protocol Simulation}},
+  booktitle = {Proceedings of the IEEE International Conference on Computer Communications (INFOCOM)},
+  year      = {2027}
+}
+```

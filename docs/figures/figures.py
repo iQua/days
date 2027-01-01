@@ -377,7 +377,7 @@ def packet_path(E):
         fly = x(500) - x(0)
         shape(E, ((a, up), (b, up), (b + fly, down), (a + fly, down)), role)
     for row, start in ((3, 1820), (2, 2326), (1, 2832)):
-        rule(E, x(start), rows[row], x(start + 506), rows[row - 1], ROLE["flow2"][0], w=3)
+        rule(E, x(start), rows[row], x(start + 506), rows[row - 1], CURVE["flow2"], w=3)
     for y in rows:
         rule(E, left, y, WIDTH, y, MUTED)
     text(
@@ -525,7 +525,7 @@ def port(E):
 def collectives(E):
     """Who sends to whom among four GPUs, in four algorithms of an all-reduce."""
     w, h, r = 318, 244, 23  # a panel, and half of a GPU
-    first, second = ROLE["flow1"][0], ROLE["flow2"][0]
+    first, second = CURVE["flow1"], CURVE["flow2"]
 
     def panel(column, row, title):
         x, y = column * (WIDTH - w), row * (h + 22)
@@ -836,7 +836,7 @@ def roce_recovery(E):
             r["strokeStyle"] = "dashed"
         if again:
             o = tile(E, at(slot) - w / 2 + 1, y - 19, w - 2, 38, "empty", radius=3)
-            o.update(strokeColor=ROLE["flow1"][0], backgroundColor="transparent")
+            o.update(strokeColor=CURVE["flow1"], backgroundColor="transparent")
 
     for top, title, sent, again, came, thrown in (
         (
@@ -1016,8 +1016,8 @@ def event_key(E):
         if i < 3:
             k, role, why = decides[i]
             x, w, _ = columns[k]
-            arrow(E, x + w / 2, y + 42, x + w / 2, y + high - 2, ROLE[role][0])
-            text(E, x + w / 2 + 14, y + 59, why, ROLE[role][0], "left")
+            arrow(E, x + w / 2, y + 42, x + w / 2, y + high - 2, CURVE[role])
+            text(E, x + w / 2 + 14, y + 59, why, CURVE[role], "left")
 
 
 def one_round(E):
@@ -1117,40 +1117,38 @@ def gpu_memory(E):
 
 
 def viewer_signs(E):
-    """What the viewer draws at a link, in its own colours."""
-    scene, pale = "#0c2233", "#dfeaf0"
+    """What the viewer draws at a link. The signs have the colours of viz/viewer/fabric.js."""
     ramp = ("#407bab", "#33bfff", "#38ffd5", "#ffd476", "#ff662f")
     wait, ecn, xoff, xon, paused = "#ffde7c", "#cc88ff", "#ff7644", "#94ff85", "#ff579b"
 
-    def block(x, y, w, h, colour):
+    def sign(x, y, w, h, colour, round_=3):
         r = mark(E, x + w / 2, y + h / 2, "empty", w, h)
-        r.update(backgroundColor=colour, strokeColor=colour)
+        r.update(backgroundColor=colour, roundness=round_ and {"type": 3, "value": round_})
 
-    block(0, 0, WIDTH, 300, scene)
-    for x, name in ((20, "Switch"), (WIDTH - 130, "Neighbour")):
-        r = tile(E, x, 110, 110, 80, "empty", name)
-        r.update(strokeColor=pale, backgroundColor=scene)
-        E[-1]["strokeColor"] = pale
-    left, right = 132, WIDTH - 132
-    for k in range(12):
-        step_ = (right - left) / 12
-        block(left + k * step_ + 2, 144, step_ - 8, 12, ramp[3])
-    text(E, WIDTH / 2, 124, "light: how busy the link is", pale)
-    block(146, 76, 16, 62, wait)
-    text(E, 146, 54, "bytes that wait", wait, "left")
-    for x, y, colour, words, ty, align in (
-        (176, 164, ecn, "ECN marks", 216, "left"),
-        (146, 164, paused, "paused priorities", 246, "left"),
-        (right - 64, 164, xon, "resume sent", 216, "right"),
-        (right - 34, 164, xoff, "pause sent", 246, "right"),
+    for x, name in ((0, "Switch"), (WIDTH - 120, "Neighbour")):
+        tile(E, x, 70, 120, 80, "plain", name)
+    left, right, parts = 128, WIDTH - 128, 12
+    for k in range(parts):
+        step_ = (right - left) / parts
+        sign(left + k * step_ + 3, 104, step_ - 6, 12, ramp[1])
+    text(E, WIDTH / 2, 82, "light: how busy the link is")
+    sign(138, 28, 18, 68, wait)
+    text(E, 168, 40, "bytes that wait", align="left")
+    for x, colour, words, y in (
+        (138, paused, "paused priorities", 204),
+        (172, ecn, "ECN marks", 168),
+        (right - 28, xoff, "pause sent", 204),
+        (right - 62, xon, "resume sent", 168),
     ):
-        block(x, y, 18, 22, colour)
-        rule(E, x + 9, y + 24, x + 9, ty - 13, colour)
-        text(E, x - 2 if align == "left" else x + 20, ty, words, colour, align)
+        side = 1 if x < WIDTH / 2 else -1
+        rule(E, x + 9, 142, x + 9, y, MUTED, w=1)
+        rule(E, x + 9, y, x + 9 + 12 * side, y, MUTED, w=1)
+        sign(x, 124, 18, 18, colour)
+        text(E, x + 9 + 20 * side, y, words, align="left" if side > 0 else "right")
     for k, colour in enumerate(ramp):
-        block(240 + k * 40, 276, 40, 10, colour)
-    text(E, 228, 281, "0 %", pale, "right")
-    text(E, 452, 281, "100 % busy", pale, "left")
+        sign(240 + k * 40, 249, 40, 14, colour, None)
+    text(E, 228, 256, "0 %", MUTED, "right")
+    text(E, 452, 256, "100 % busy", MUTED, "left")
 
 
 def compare_engines(E):
