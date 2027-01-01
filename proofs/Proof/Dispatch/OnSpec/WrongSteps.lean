@@ -1,5 +1,6 @@
 import Proof.Dispatch.OnSpec
 import Proof.Dispatch.Determinism
+import Proof.Dispatch.OnSpec.PortInversions
 
 /-! # Steps that no row accepts
 
@@ -707,8 +708,83 @@ theorem switch_row_step {input : RoleState Rows .switch} {res : TransitionResult
     (row : OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩) : SwitchStep r a mark seq input res := by
   generalize eq : (⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ : Frame Rows) = f at row
   cases row <;> first
-    | (obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq; assumption)
+    | (obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := same_step eq; first | assumption | exact .ports (by assumption) (by assumption))
     | (injection eq with node; cases node)
+
+section Ports
+
+variable {input : RoleState Rows .switch} {res : TransitionResult Rows .switch}
+    {ps next : List PortRow} {p p' : PortRow} {q : image.SwitchQueueState}
+
+/-- The physical uplink of the queue cannot be heavier than either
+    sampled neighbour or the one in memory. Both readings are made
+    before admission, including the packet already in service. -/
+theorem heavier_uplink_not_taken {b : AdaptiveProof.Arrival} {selected other : U32} {high low : U64}
+    (many : input.privateState.rest.queues.length ≠ 1) (on : a.kind = .RemoteArrival)
+    (link : Adaptive.Junction r a input b selected)
+    (asked : other.val = b.hops[(AdaptiveArm.draws b).1]! ∨ other.val = b.hops[(AdaptiveArm.draws b).2]! ∨
+      b.st.memory = some other)
+    (actual : b.measure selected = ok (.Ok high)) (alternative : b.measure other = ok (.Ok low))
+    (heavier : low.val < high.val) :
+    ¬OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := by
+  intro row
+  obtain ⟨⟨i, j, _, _, poll⟩, _⟩ := link.compared (((switch_row_step row).grouped many).routing on)
+  have compared : AdaptiveArm.Asked b i j other := by
+    rcases asked with left | right | remembered
+    · exact .inl (UScalar.eq_of_val_eq (left.trans poll.first))
+    · exact .inr (.inl (UScalar.eq_of_val_eq (right.trans poll.second)))
+    · exact .inr (.inr remembered)
+  have least := poll.least compared
+  rw [poll.reads _ poll.selected _ actual, poll.reads _ compared _ alternative] at least
+  exact Nat.not_lt_of_ge least heavier
+
+/-- The post-admission memory names the physical neighbour of the
+    selected port even when the admission policy dropped the packet. -/
+theorem wrong_memory_rejected {b : AdaptiveProof.Arrival} {selected : U32}
+    (many : input.privateState.rest.queues.length ≠ 1) (on : a.kind = .RemoteArrival)
+    (link : Adaptive.Junction r a input b selected)
+    (wrong : Adaptive.remembered r a b.node.state_slot.val ≠ some selected) :
+    ¬OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ :=
+  fun row => wrong (link.compared (((switch_row_step row).grouped many).routing on)).2
+
+/-- A packet in the busy slot after a wake must be the winner of the
+    local discipline when the header FIFO is empty. -/
+theorem out_of_order_not_started {payload : Nat}
+    (many : input.privateState.rest.queues.length ≠ 1) (wake : a.kind = .TxReady)
+    (layout : input.privateState.layout = some ps) (found : ps[r.values.slot a]? = some p)
+    (queue : (input.privateState.rest.focus (r.values.slot a)).queues = [q])
+    (data : SwitchArm.headers (input.privateState.rest.focus (r.values.slot a)) = 0)
+    (after : res.nextState.privateState.layout = some next) (read : next[r.values.slot a]? = some p')
+    (service : p'.busy = some payload)
+    (wrong : ∀ state, ¬Chosen q (fun _ => true)
+      (waitingAt ps (r.values.slot a) p input.privateState.waiting) payload state) :
+    ¬OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := by
+  intro row
+  have spec := ((switch_row_step row).grouped many).at_layout layout
+  obtain ⟨state, chosen⟩ := (spec.ready wake).served found queue data after read service
+  exact wrong state chosen
+
+/-- Changing even one neighbour's queue, service, byte or scheduler
+    state, marks or saved packet copies is not a row. -/
+theorem neighbour_not_changed {k : Nat}
+    (many : input.privateState.rest.queues.length ≠ 1) (layout : input.privateState.layout = some ps)
+    (after : res.nextState.privateState.layout = some next)
+    (away : (if a.kind = .TxComplete then Private.slot ps a.payload.val else r.values.slot a) ≠ k)
+    (wrong : next[k]? ≠ ps[k]? ∨
+      res.nextState.privateState.rest.focus k ≠ { input.privateState.rest.focus k with
+        arrived := res.nextState.privateState.rest.arrived, dropped := res.nextState.privateState.rest.dropped } ∨
+      ∃ p, ps[k]? = some p ∧ ∃ packet ∈ p.queue ++ p.busy.toList, ¬CopiesAgree input res.nextState packet) :
+    ¬OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := by
+  intro row
+  obtain ⟨_, eq, _, others⟩ := (((switch_row_step row).grouped many).at_layout layout).others
+  cases after.symm.trans eq
+  obtain ⟨same, fields, copies⟩ := others k away
+  rcases wrong with changed | changed | ⟨p, at', packet, mem, changed⟩
+  · exact changed same
+  · exact changed fields
+  · exact changed (copies p at' packet mem)
+
+end Ports
 
 open SwitchArrive in
 /-- **A cut joins the high FIFO as a header.** The id keeps its position alongside the descriptor.
@@ -732,9 +808,10 @@ theorem trimmed_not_misqueued {input : RoleState Rows .switch} {res : Transition
     ¬OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := by
   intro row
   cases switch_row_step row with
+  | ports many => exact many (by rw [one]; rfl)
   | arrives _ l does state =>
     simp only [landings, came, Option.map_some, kind, queueing, credit, pause, Bool.false_eq_true, ite_false,
-      arrival, one, depth, held] at does
+      arrival, arrivalAt, one, depth, held] at does
     cases count : U64.checked_add input.privateState.rest.arrived 1#u64 with
     | none => rw [count] at does; cases does
     | some n =>
@@ -766,6 +843,7 @@ theorem departure_mark_not_lost {input : RoleState Rows .switch} {res : Transiti
     ¬OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := by
   intro row
   cases switch_row_step row with
+  | ports many => exact many (by rw [one]; rfl)
   | serves _ j chooses departs wireMarks =>
     cases pick.symm.trans chooses
     obtain ⟨_, _, there, done, finished, child, sent, endKind, arrival, at', _, payload, same, marked⟩ := wireMarks
@@ -788,6 +866,7 @@ theorem paused_not_served {input : RoleState Rows .switch} {res : TransitionResu
     ¬OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := by
   intro row
   cases switch_row_step row with
+  | ports many => exact many (by rw [alone]; rfl)
   | serves _ i picks =>
     have picks : (SwitchReady.disciplined (HostArm.pathsOf r.values.chosen)).pick input.privateState.rest input.serviceQueue input.privateState.waiting = some i := picks
     simp [SwitchReady.disciplined, alone, SwitchReady.servesHead, fifo, selects, waits, descriptors, paused] at picks
@@ -800,6 +879,7 @@ theorem paused_not_served {input : RoleState Rows .switch} {res : TransitionResu
       picks.1 (by simp [SwitchArm.headers, alone, SwitchReady.high_pause (controls q alone) which])
     generalize eq : wire a mark = e at row
     cases row <;> obtain ⟨rfl, rfl⟩ := wire_same eq
+    case switchPorts => exact (‹input.privateState.rest.queues.length ≠ 1›) (by rw [alone]; rfl)
     case switchIdle => exact reject (by assumption)
     case stampedSends => exact reject (by assumption)
     case switchSends =>
@@ -835,6 +915,7 @@ theorem taken_not_uncounted {input : RoleState Rows .switch} {res : TransitionRe
   obtain ⟨plain, paused, off⟩ := port
   generalize eq : wire a mark = e at row
   cases row <;> obtain ⟨rfl, rfl⟩ := wire_same eq
+  case switchPorts => exact (‹input.privateState.rest.queues.length ≠ 1›) (by rw [alone]; rfl)
   case switchTakes => exact Bool.false_ne_true ((‹Plain r.HPCC _› : Plain r.HPCC input.privateState.rest).2.1.symm.trans paused)
   case creditTakes => exact Bool.false_ne_true (plain.symm.trans (‹Funded r.HPCC _› : Funded r.HPCC input.privateState.rest).1)
   case recordedTakes => exact Bool.false_ne_true (off.symm.trans ‹_›)

@@ -50,7 +50,7 @@ private theorem injection_selected {x y : Rust} {d : image.PacketDescriptor} (st
     (has : im.spray = some plan) (draws : Draws true x y d) (fresh : ¬SwitchArm.Noted x d.id.val) :
     (sprays im d = true → ∃ f, entryNow x d.flow = some f ∧ (Fixes plan f → GivenChoice im plan y d f f.send_ordinal.val)) ∧
     ∀ flow f, entryNow x flow = some f → usesPaths f = true → ∃ f', entryNow y flow = some f' ∧ aim f' = aim f ∧ f'.plb = f.plb ∧
-      (Fixes plan f → f'.send_ordinal.val = f.send_ordinal.val + (ofFlow flow [d]).length * ordinals f) := by
+      (Fixes plan f → f'.send_ordinal.val = f.send_ordinal.val + (ofFlow flow [d]).length * ordinals plan f) := by
   have D := steers.drawn draws fresh
   have after := D.adds.choosing steers.choosing
   obtain ⟨net, w, z, now, netW, sprayW, run, sprayY⟩ := draws
@@ -141,7 +141,9 @@ private theorem selected_all (woven : Woven im plan) (has : im.spray = some plan
       cases plb : f.plb with
       | some label => unfold Selects at selects ⊢; rw [plb] at selects ⊢; exact selects
       | none =>
-      rw [ordinal mode, show ordinals f = 1 by unfold ordinals; rw [plb]; rfl, Nat.mul_one, Nat.add_assoc, ← List.length_append] at selects
+      by_cases on : plan.config.mode = .Adaptive
+      · simpa only [Selects, plb, on] using selects
+      rw [ordinal mode, ordinals_plain plb on, Nat.mul_one, Nat.add_assoc, ← List.length_append] at selects
       rw [List.take_succ_cons]
       exact (show ofFlow e.flow [d] ++ ofFlow e.flow (ps.take i) = ofFlow e.flow (d :: ps.take i) by
         simp only [ofFlow, ← List.filter_append]; rfl) ▸ selects

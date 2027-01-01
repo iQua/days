@@ -375,7 +375,7 @@ fn check_local_seeded_ep(
     std::fs::write(&path, config).unwrap();
     let cli = assert_cmd::cargo::cargo_bin_cmd!("days")
         .arg(&path)
-        .args(["--engine", "scalar"])
+        .args(["--engine", "serial"])
         .output()
         .unwrap();
     assert!(
@@ -386,7 +386,7 @@ fn check_local_seeded_ep(
     let stdout = String::from_utf8(cli.stdout).unwrap();
     let scalar = stdout
         .lines()
-        .find(|l| l.starts_with("record=days_scalar "))
+        .find(|l| l.starts_with("record=days_serial "))
         .unwrap();
     let expected_bytes = format!("received_bytes={}", gather_bytes + scatter_bytes);
     for field in [

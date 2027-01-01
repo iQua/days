@@ -162,10 +162,10 @@ theorem loaned_stays {ps : Packets} (inv : StoreInv payloadOf ps) {p : event.Pay
     split at h
     · subst q; cases h
       have kind : r'.descriptor.kind = .RoceData data := kind
-      refine .inl ⟨_, has', ?_, by unfold SwitchArm.ordinaryReply; rw [show (StoreProof.entryOf r').descriptor.kind = .RoceData data from kind]; rfl⟩
+      refine .inl ⟨_, has', ?_, by unfold SwitchArm.ordinaryReply; rw [show (StoreProof.entryOf r').descriptor.kind = .RoceData data from kind]; rfl, id⟩
       change (HostArm.needsChoice (.RoceTrimmed _) && _) = (HostArm.needsChoice r'.descriptor.kind && _)
       rw [kind]; rfl
-    · exact .inl ⟨z, h, rfl, rfl⟩
+    · exact .inl ⟨z, h, rfl, rfl, id⟩
   · rw [entry] at h; split at h <;> first | exact h | cases h
   · rw [entry'] at h; split at h <;> first | exact h | cases h
 

@@ -121,18 +121,24 @@ theorem started (old new : S n.kind) (rest marks : List Nat) (s : Service)
 /-- `token` is the payload the wake names. A host names the completed
     packet, a switch the one it may serve next. -/
 def finishFrame (old new : S n.kind) (rest marks : List Nat) (a : RustTime.event.Event)
-    (seq : U64) (reserve mark : Bool) (token : U64 := a.payload) : Frame S :=
+    (seq : U64) (reserve mark : Bool) (token : U64 := a.payload)
+    (before : List Nat := [a.payload.val]) (after : List Nat := []) : Frame S :=
   let e := wire a mark
   let p := a.payload.val
   let packet := image.wirePacket e
-  ⟨n, e, ⟨old, rest, [p], marks⟩,
-    { nextState := ⟨new, rest, [], marks.filter (· != p)⟩
+  ⟨n, e, ⟨old, rest, before, marks⟩,
+    { nextState := ⟨new, rest, after, marks.filter (· != p)⟩
       children := if reserve then [(Host.wake { a with payload := token } seq).wire] else []
       packetReferenceIncrements := []
       packetReferenceConsumptions := [ownedEventReference image e, ownedInServiceReference image n.id p]
       summaryDelta := Trace.departed packet.sizeBytes
       observedPackets := [packet.toDescriptor mark]
       departures := [⟨e.key, p, e.key.timeNs⟩], arrivals := [], decisions := [] }⟩
+
+theorem finishFrame_one (old new : S n.kind) (rest marks : List Nat) (a : RustTime.event.Event)
+    (seq : U64) (reserve mark : Bool) (token : U64) :
+    let f := finishFrame image n old new rest marks a seq reserve mark token
+    f.input.committedService = [a.payload.val] ∧ f.result.nextState.committedService = [] := ⟨rfl, rfl⟩
 
 /-- The current completion is one of the events of the fixed attempt.
 Only a queued header may be named by a new header wake. -/
@@ -144,17 +150,18 @@ structure CompletionOrder (image : SimulationImage S) (n : NodeDescriptor) (a : 
 
 /-- Completing the committed packet clears just its local CE bit. Its
     departure retains that bit. A same-time wake has no CE or remote lane. -/
-theorem finished (old new : S n.kind) (rest marks : List Nat) (a : RustTime.event.Event)
+theorem finished_at (old new : S n.kind) (rest marks : List Nat) (a : RustTime.event.Event)
     (seq : U64) (reserve mark : Bool)
     (done : a.kind = .TxComplete) (owner : n.id = a.target.val)
-    (unique : rest.Nodup) (absent : a.payload.val ∉ rest)
-    (valid : LocalMarksValid image (⟨old, rest, [a.payload.val], marks⟩ : RoleState S n.kind))
+    (before after : List Nat) (moved : before.Perm (a.payload.val :: after))
+    (unique : (rest ++ after).Nodup) (absent : a.payload.val ∉ rest ++ after)
+    (valid : LocalMarksValid image (⟨old, rest, before, marks⟩ : RoleState S n.kind))
     (snapshot : marks.contains a.payload.val = mark)
     (id : (image.packetIdentity a.payload.val).id = a.payload.val)
     (machine : MachineState S) (token : U64 := a.payload)
     (order : CompletionOrder image n a mark rest seq reserve token) :
-    Effects image machine (finishFrame image n old new rest marks a seq reserve mark token) := by
-  let f := finishFrame image n old new rest marks a seq reserve mark token
+    Effects image machine (finishFrame image n old new rest marks a seq reserve mark token before after) := by
+  let f := finishFrame image n old new rest marks a seq reserve mark token before after
   have parent : f.parent.kind = .txComplete := congrArg kind done
   have updated : LocalMarksValid image f.result.nextState := by
     refine ⟨valid.1.filter _, ?_⟩
@@ -162,20 +169,31 @@ theorem finished (old new : S n.kind) (rest marks : List Nat) (a : RustTime.even
     obtain ⟨mem, ne⟩ := List.mem_filter.mp hp
     have seen := (valid.2 p mem).1
     refine ⟨?_, (valid.2 p mem).2⟩
-    simpa [f, finishFrame, RoleState.wireCopies, show p ≠ a.payload.val from bne_iff_ne.mp ne] using seen
+    change p ∈ rest ++ before at seen
+    change p ∈ rest ++ after
+    rw [List.mem_append] at seen ⊢
+    exact seen.imp_right fun mem => (List.mem_cons.mp (moved.mem_iff.mp mem)).resolve_left (bne_iff_ne.mp ne)
   change Effects image machine f
   refine ⟨?_, ?_, ?_, no_timer f.parent f.input f.result (by simp [parent]) rfl _, ?_, ?_⟩
   · rw [eventPacketReferences, parent]
-    simp only [f, finishFrame, stateReferenceConsumptions, ownedRoleStateReferences, List.map_nil,
-      List.map_singleton, List.append_nil, List.perm_iff_count]
+    simp only [f, finishFrame, stateReferenceConsumptions, ownedRoleStateReferences, List.perm_iff_count]
     intro r
-    simp [count_listBagDifference, List.count_cons]
+    simp [count_listBagDifference, (moved.map (ownedInServiceReference image n.id)).count_eq r, List.count_cons]
+    omega
   · simp only [f, finishFrame, ReferenceIncrementsValid, stateReferenceIncrements,
-      ownedRoleStateReferences, List.map_nil, List.map_singleton, List.append_nil,
-      List.perm_iff_count]
+      ownedRoleStateReferences, List.perm_iff_count]
     intro r
-    simp [count_listBagDifference, List.count_cons]
-  · simpa [f, finishFrame, ownedRoleStateReferences] using queued image n rest unique
+    simp [count_listBagDifference, (moved.map (ownedInServiceReference image n.id)).count_eq r, List.count_cons]
+  · change (rest.map (ownedQueueReference image n.id) ++ after.map (ownedInServiceReference image n.id)).Nodup
+    obtain ⟨first, last, _⟩ := List.nodup_append.mp unique
+    refine List.nodup_append.mpr ⟨queued image n rest first, last.map ?_, ?_⟩
+    · intro a b eq
+      cases congrArg OwnedPacketReference.owner eq
+      rfl
+    · intro a ma b mb
+      obtain ⟨i, _, rfl⟩ := List.mem_map.mp ma
+      obtain ⟨j, _, rfl⟩ := List.mem_map.mp mb
+      exact distinct image n i j
   · refine ⟨?_, no_arrival (by simp [parent]) rfl, by simp [parent], ?_, fun _ => order.input, ?_⟩
     · rw [snapshot_quiet (by simp [parent])]
       refine ⟨?_, fun _ => snapshot.symm, valid, updated, ?_, ?_, ?_, ?_⟩
@@ -183,8 +201,7 @@ theorem finished (old new : S n.kind) (rest marks : List Nat) (a : RustTime.even
         have seen : a.payload.val ∈ marks := List.contains_iff_mem.mp (snapshot.trans hm)
         exact ⟨(valid.2 _ seen).2, .inr (.inr parent)⟩
       · intro p hp h
-        have diff : p ≠ a.payload.val := fun eq => absent (eq ▸
-          (show p ∈ rest by simpa [f, finishFrame, RoleState.wireCopies] using hp))
+        have diff : p ≠ a.payload.val := fun eq => absent (eq ▸ (show p ∈ rest ++ after from hp))
         simp [f, finishFrame, incomingMark, wire, Ne.symm diff] at h
         simp [f, finishFrame, h, diff]
       · intro p hp
@@ -196,9 +213,9 @@ theorem finished (old new : S n.kind) (rest marks : List Nat) (a : RustTime.even
           PacketIdentity.id_toDescriptor, key]
         simp [observedMark, incomingMark, wire]
         exact fun h => snapshot.symm.trans (List.contains_iff_mem.mpr h)
-    · refine ⟨fun _ cut => ⟨order.localOrigin cut, List.mem_singleton.mpr rfl, ?_⟩,
-        fun p hp fresh => absurd hp fresh, by simp [f, finishFrame]⟩
-      simpa [f, finishFrame, RoleState.wireCopies, wire] using absent
+    · exact ⟨fun _ cut => ⟨order.localOrigin cut, moved.mem_iff.mpr List.mem_cons_self, absent⟩,
+        fun _ hp fresh => absurd hp fresh,
+        fun _ hp fresh => absurd (moved.mem_iff.mpr (List.mem_cons_of_mem _ hp)) fresh⟩
     · intro child mem _
       simp only [f, finishFrame] at mem
       split at mem
@@ -208,5 +225,20 @@ theorem finished (old new : S n.kind) (rest marks : List Nat) (a : RustTime.even
       · contradiction
   · cases reserve <;>
       simp [RemoteChildrenCertified, f, finishFrame, Host.wake, Recorded.wire, wire, owner]
+
+/-- The completion rule on a single busy slot. -/
+theorem finished (old new : S n.kind) (rest marks : List Nat) (a : RustTime.event.Event)
+    (seq : U64) (reserve mark : Bool)
+    (done : a.kind = .TxComplete) (owner : n.id = a.target.val)
+    (unique : rest.Nodup) (absent : a.payload.val ∉ rest)
+    (valid : LocalMarksValid image (⟨old, rest, [a.payload.val], marks⟩ : RoleState S n.kind))
+    (snapshot : marks.contains a.payload.val = mark)
+    (id : (image.packetIdentity a.payload.val).id = a.payload.val)
+    (machine : MachineState S) (token : U64 := a.payload)
+    (order : CompletionOrder image n a mark rest seq reserve token) :
+    Effects image machine (finishFrame image n old new rest marks a seq reserve mark token) := by
+  exact finished_at image n old new rest marks a seq reserve mark done owner [a.payload.val] [] (.refl _)
+    (by simpa using unique) (by simpa using absent) valid snapshot id machine token order
+
 
 end DispatchProof.Egress

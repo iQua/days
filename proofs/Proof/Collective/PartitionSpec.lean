@@ -26,9 +26,10 @@ bounds.
   `astra-sim-alibabacloud/astra-sim/system/MockNcclGroup.cc`, lines 366–367, 429–430,
   1077–1078 and 1445–1446; excerpts in days-gpu `evidence/proof/coverage/C5c/citations`),
   which is `UniformFloor`. `EqualRemainderLast` is `CollectiveSpec.block`.
-* **Days' semantics.** `docs/content/docs/configuration/collectives.mdx`, "Stages and messages"
-  (stage counts per algorithm and chunk policy; a seeded all-to-all sends at most one message per
-  ordered pair; a send/recv is one message of `S`).
+* **Days' semantics.** `docs/content/docs/workloads/algorithms.mdx` (the steps and bytes of
+  each algorithm; "Ring" for the chunk policies; "All-to-all"; "Send and receive": a send/recv
+  is one message of `S`). Further rules of Days: the stage counts per algorithm, and a seeded
+  all-to-all sends at most one message per ordered pair.
 
 ## Differences from the standard
 

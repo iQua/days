@@ -34,14 +34,19 @@ theorem switch (step : Crossing r s (switchFrame id slot a mark input res) t) (o
     split at pick
     · obtain ⟨_, eq⟩ := pick
       subst res
-      exact ⟨same, before, fun _ mem => by cases mem⟩
+      refine ⟨same, ?_, fun _ mem => by cases mem⟩
+      intro time d mem
+      simp only [switchFrame, idleFrame, Private.spend_waiting] at mem
+      exact before time d mem
     · rename_i i _
       obtain ⟨service, due, arr, next, leaves, first, _, eq⟩ := pick
       obtain ⟨stamp, packet, there, _⟩ := leaves.packet
       have seen := before stamp packet (List.mem_of_getElem? there)
       refine ⟨same, ?_, fun e child remote d carried => ?_⟩
       · subst res
-        exact fun time d mem => before time d (List.mem_of_mem_eraseIdx mem)
+        intro time d mem
+        simp only [switchFrame, serveFrame, Private.launch_waiting] at mem
+        exact before time d (List.mem_of_mem_eraseIdx mem)
       have sent : e ∈ res.children := child
       rw [eq] at sent
       obtain ⟨x, inside, rfl⟩ := List.mem_map.mp sent
@@ -51,10 +56,16 @@ theorem switch (step : Crossing r s (switchFrame id slot a mark input res) t) (o
       have payload : x.wire.payload = service.payload.val := by
         simp only [servicePair, List.mem_cons, List.not_mem_nil, or_false] at pair
         rcases pair with rfl | rfl <;> rfl
-      have busy : res.nextState.committedService = [x.wire.payload] := by rw [eq, payload]; rfl
-      have onLink : res.nextState.privateState.serving = [some (stamp, packet)] := by
-        rw [eq]; change priv.waiting[i]?.toList = _; rw [there]; rfl
-      obtain ⟨y, written⟩ := step.served child remote carried busy onLink
+      have busy : res.nextState.committedService[priv.before (r.port.slot a)]? = some x.wire.payload := by
+        rw [eq, payload]
+        exact priv.engage_at _ _
+      have onLink : res.nextState.privateState.serving[priv.before (r.port.slot a)]? = some (some (stamp, packet)) := by
+        rw [eq]
+        have sends : (r.port.select priv.layout a).sends .switch priv.waiting[i]?.toList a = [some (stamp, packet)] := by
+          cases l : priv.layout <;> rw [there] <;> rfl
+        simp only [serveFrame, sends]
+        exact priv.launch_at _ _ _ _ _ _ _ step.service_count
+      obtain ⟨y, written⟩ := step.served_at child remote carried busy onLink
       exact keeps.sent (written ▸ seen)
   · obtain ⟨priv, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ := call
     refine ⟨same, before, fun e mem remote => ?_⟩
@@ -65,7 +76,7 @@ theorem switch (step : Crossing r s (switchFrame id slot a mark input res) t) (o
   · obtain ⟨priv, q, busy, marks, l, call⟩ := call
     have seen : Shows (C.onWire h) (r.values.content a.payload.val a.target.val) :=
       fun time _ got => old.arrives step.live call.remote ⟨time, got⟩
-    have added := seen.lands keeps.toAtQueue call.does
+    have added := seen.landsAt keeps.toAtQueue call.does
     refine ⟨same, ?_, fun e child remote d carried => ?_⟩
     · have read := call.read
       subst input

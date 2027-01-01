@@ -11,7 +11,7 @@ reviewed against the Rust that its comment names. -/
 namespace DispatchProof.Accept
 
 open Aeneas Aeneas.Std Result RustTime
-open DispatchProof.Start (imagePath Image Packet)
+open DispatchProof.Start (settledPath Image Packet)
 
 /-- A closure that reads and never writes. -/
 def reads {T A : Type} (f : T → A) : core.ops.function.Fn Unit T A :=
@@ -89,7 +89,7 @@ theorem ownToken_bbr {im : Image} {q : Packet} {f : image.FlowDescriptor} (kind 
     before it has one. `hops` is the closure for the hops of a flow. -/
 def wayOf {P : Type} (im : Image) (hops : core.ops.function.Fn P (image.FlowDescriptor × Bool) (alloc.vec.Vec (event.LinkId × event.NodeId))) (p : P) :
     core.ops.function.Fn Unit (Packet × image.FlowDescriptor) validate.packets.Way :=
-  reader fun x => match imagePath im x.1.id with
+  reader fun x => match settledPath im x.1.id with
     | some path => ok (.Chosen path)
     | none => if HostArm.sprays im x.1 then do let all ← hops.call p (x.2, !HostArm.forward x.1.kind); ok (.Any all) else ok .Fixed
 

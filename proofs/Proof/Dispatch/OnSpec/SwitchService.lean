@@ -38,7 +38,7 @@ def Picked (kept : Kept) (q : image.SwitchQueueState) (waiting : List Seen) (i i
   else i = 0 ∧ ∃ time packet, waiting[0]? = some (some (time, packet)) ∧
     after = { q with pfc := shortened packet.size_bytes q.pfc }
 
-private theorem data_control {q after : image.SwitchQueueState} {waiting : List Seen} {id : Nat}
+theorem data_control {q after : image.SwitchQueueState} {waiting : List Seen} {id : Nat}
     (chosen : Chosen q (fun _ => true) waiting id after) : after.pfc = q.pfc := by
   unfold Chosen at chosen
   split at chosen <;> first
@@ -54,7 +54,7 @@ theorem Picked.pfc {kept : Kept} {q after : image.SwitchQueueState} {waiting : L
   · obtain ⟨_, _, _, _, rfl⟩ := selected
     exact pfc_shortened ..
 
-private theorem trim_shortened {control : Option image.SwitchLinkControl} {port : trim.TrimQueueState} (size : U64)
+theorem trim_shortened {control : Option image.SwitchLinkControl} {port : trim.TrimQueueState} (size : U64)
     (which : trimOf control = some port) : trimOf (shortened size control) = some (shorter port size) := by
   rcases control with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _, _ | _⟩) <;> cases which <;> rfl
 
@@ -280,39 +280,51 @@ theorem picks_chosen {via : HostArm.Paths} {kept : SwitchArm.Kept} {queue : List
         simp only [openTurn, one, round, which, contending, spec, Option.map_some] at none'
         cases none'
 
+/-- The local scheduler step, before installing its state back into
+    the switch. It depends only on the selected queue. -/
+theorem starts_chosen {k : Kept} {line : List Seen} {ids : List Nat} {q : image.SwitchQueueState}
+    {i payload : Nat} {time : Option Nat} {packet : image.PacketDescriptor}
+    (one : k.queues = [q]) (plain : Plain r.HPCC k)
+    (picks : (disciplined (HostArm.pathsOf r.values.chosen)).pick k ids line = some i)
+    (at' : ids[i]? = some payload) (wait : line[i]? = some (some (time, packet))) (a : Raw) :
+    ∃ after, Picked k q line i payload after ∧
+      r.port.start .switch k line i a = { leaving k line i with
+        queues := [after], bytes := if SwitchArm.headers k = 0 then charged k.bytes line i else k.bytes } := by
+  obtain ⟨credit, pfc, telemetry⟩ := plain
+  let via := HostArm.pathsOf r.values.chosen
+  change (disciplined via).pick k ids line = some i at picks
+  by_cases low : SwitchArm.headers k = 0
+  · obtain ⟨after, choice, eq⟩ := chosen (a := a) one credit pfc picks low at'
+    refine ⟨after, by simpa only [Picked, low, ite_true] using choice, ?_⟩
+    change (counting r.HPCC (disciplined via)).start k line i a = _
+    simp only [counting, telemetry, Bool.false_eq_true, ite_false, low, ite_true, eq]
+    rfl
+  · obtain rfl : i = 0 := by simpa only [disciplined, ite_eq_left low, Option.some.injEq, eq_comm] using picks
+    refine ⟨{ q with pfc := shortened packet.size_bytes q.pfc }, ?_, ?_⟩
+    · simp only [Picked, low, ite_false, true_and]
+      exact ⟨time, packet, wait, rfl⟩
+    · change (counting r.HPCC (disciplined via)).start k line 0 a = _
+      simp only [counting, telemetry, Bool.false_eq_true, ite_false, disciplined]
+      rw [switched, (Policy.by_no credit).2.1, controlled, (Policy.by_no pfc).2.1]
+      simp only [SwitchReady.trimmed, low, ite_false, headersFirst, one, List.map_cons, List.map_nil, wait, Option.join_some]
+
 /-- **A plain switch port serves the high FIFO before its data discipline**, or nothing waits and nothing changes. -/
 theorem switch_sends (port : OnSpec.Port a.key.time_ns.val input) (plain : Plain r.HPCC input.privateState.rest)
     (call : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     SwitchSends input res ∨ SwitchRests a input ∧ res.nextState.privateState.rest = input.privateState.rest := by
-  obtain ⟨credit, pfc, telemetry⟩ := plain
   obtain ⟨q0, one⟩ := port.single
-  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := call
+  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := (Serves.one port.layout).mp call
+  have single : p.layout = none := port.layout
   split at pick
   · rename_i none'
     obtain ⟨_, rfl⟩ := pick
-    exact .inr ⟨.wake ready fun q id after one choice => picks_chosen one choice none', rfl⟩
+    exact .inr ⟨.wake ready fun q id after one choice => picks_chosen one choice none', by simp [idleFrame, Private.spend, single, spent]⟩
   rename_i i picks
   obtain ⟨s, d, arr, next, leaves, _, _, rfl⟩ := pick
-  let via := HostArm.pathsOf r.values.chosen
-  have one : p.rest.queues = [q0] := one
-  have picks : (disciplined via).pick p.rest q p.waiting = some i := picks
-  by_cases low : SwitchArm.headers p.rest = 0
-  · obtain ⟨after, choice, eq⟩ := chosen (a := a) one credit pfc picks low leaves.at'
-    refine .inl ⟨q0, after, i, s.payload.val, one, by simpa only [Picked, low, ite_true] using choice,
-      leaves.at', rfl, rfl, ?_⟩
-    change (counting r.HPCC (disciplined via)).start p.rest p.waiting i a = _
-    simp only [counting, telemetry, Bool.false_eq_true, ite_false, low, ite_true, eq]
-    rfl
-  · obtain rfl : i = 0 := by simpa only [disciplined, ite_eq_left low, Option.some.injEq, eq_comm] using picks
-    obtain ⟨time, packet, wait, _⟩ := leaves.packet
-    refine .inl ⟨q0, { q0 with pfc := shortened packet.size_bytes q0.pfc }, 0, s.payload.val, one,
-      ?_, leaves.at', rfl, rfl, ?_⟩
-    · simp only [Picked, low, ite_false, true_and]
-      exact ⟨time, packet, wait, rfl⟩
-    · change (counting r.HPCC (disciplined via)).start p.rest p.waiting 0 a = _
-      simp only [counting, telemetry, Bool.false_eq_true, ite_false, disciplined]
-      rw [switched, (Policy.by_no credit).2.1, controlled, (Policy.by_no pfc).2.1]
-      simp only [SwitchReady.trimmed, low, ite_false, headersFirst, one, List.map_cons, List.map_nil, wait, Option.join_some]
+  obtain ⟨time, packet, wait, _⟩ := leaves.packet
+  obtain ⟨after, choice, eq⟩ := starts_chosen (r := r) one plain picks leaves.at' wait a
+  exact .inl ⟨q0, after, i, s.payload.val, one, choice, leaves.at',
+    by simp only [serveFrame, Private.engage, single], rfl, eq⟩
 
 /-- Without a packet in service a completion changes nothing. -/
 theorem stepped_other {kept : SwitchArm.Kept} {serving : List Seen} {a : Raw}
@@ -322,17 +334,21 @@ theorem stepped_other {kept : SwitchArm.Kept} {serving : List Seen} {a : Raw}
   · exact absurd ⟨_, _, rfl⟩ shape
   · rfl
 
-/-- **Each completion at a switch port is the one of WFQ**, or the port has another discipline and nothing changes. -/
-theorem switch_ends {disc : Discipline (Role HostArm.Kept)} (port : OnSpec.Port a.key.time_ns.val input)
-    (call : Completes r.image (ports disc) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+/-- Completing a link advances the local WFQ clock, independently
+    of the state of any other link at this node. -/
+theorem finish_clock (port : OnSpec.Port a.key.time_ns.val input)
+    (ends : a.kind = .TxComplete) (busy : input.committedService = [a.payload.val])
+    (effect : res.nextState.privateState.rest = stepped input.privateState.rest input.privateState.serving a) :
     SwitchEnds a input res ∨ SwitchRests a input ∧ res.nextState.privateState.rest = input.privateState.rest := by
+  obtain ⟨p, q, active, marks⟩ := input
+  dsimp only at busy effect
+  subst active
   obtain ⟨_, clock, behind, _⟩ := port
-  obtain ⟨p, q, marks, next, reserve, _, _, ends, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ := call
   have clock : Clock p.rest (q ++ [a.payload.val]) (p.waiting ++ p.serving) := clock
   by_cases which : ∃ q0 wfq stamp packet, p.rest.queues = [q0] ∧ q0.scheduler = .WeightedFairQueue wfq ∧ p.serving = [some (stamp, packet)]
   swap
   · refine .inr ⟨.sent ends fun q wfq stamp packet one kind serving => which ⟨q, wfq, stamp, packet, one, kind, serving⟩, ?_⟩
-    change stepped p.rest p.serving a = p.rest
+    rw [effect]
     rcases stepped_eq p.rest p.serving a with same | ⟨q0, wfq, after, one, kind, _⟩
     · exact same
     · refine stepped_other fun ⟨stamp, packet, serving⟩ => which ⟨q0, wfq, stamp, packet, one, kind, serving⟩
@@ -349,12 +365,19 @@ theorem switch_ends {disc : Discipline (Role HostArm.Kept)} (port : OnSpec.Port 
     · obtain rfl := List.singleton_inj.mp (one'.symm.trans one)
       exact ⟨after, same⟩
   refine .inl ⟨q0, wfq, after, packet, stamp, one, kind, serving, ?_, fun queue => ?_⟩
-  · change stepped p.rest p.serving a = _
-    rw [serving, same]
+  · rw [effect, serving, same]
   · obtain ⟨q', after', one', now', spec⟩ := meets queue
     obtain rfl := List.singleton_inj.mp (one'.symm.trans one)
     rw [same] at now'
     obtain rfl : after = after' := Option.some.inj now'
     exact spec
+
+/-- **Each completion at a switch port is the one of WFQ**, or the port has another discipline and nothing changes. -/
+theorem switch_ends {disc : Discipline (Role HostArm.Kept)} (port : OnSpec.Port a.key.time_ns.val input)
+    (call : Completes r.image (ports disc) h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    SwitchEnds a input res ∨ SwitchRests a input ∧ res.nextState.privateState.rest = input.privateState.rest := by
+  replace call := (Completes.one port.layout).mp call
+  obtain ⟨p, q, marks, next, reserve, _, _, ends, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ := call
+  exact finish_clock port ends rfl rfl
 
 end DispatchProof.OnSpec

@@ -102,15 +102,6 @@ theorem initial_sent {ps : List Packet} {sends : List event.PayloadId} (there : 
     have := List.find?_eq_none.mp (Option.map_eq_none_iff.mp is) d mem
     simp [id] at this
 
-private theorem busy_count (q : Nat) : ∀ us : List image.SwitchQueueState,
-    ((us.filterMap (·.in_service)).map (·.val)).count q = us.countP fun u => u.in_service.map (·.val) = some q
-  | [] => rfl
-  | u :: us => by
-    rw [List.filterMap_cons, List.countP_cons, ← busy_count q us]
-    cases u.in_service with
-    | none => simp
-    | some p => simp [List.count_cons]
-
 theorem high_copied (c : Option image.SwitchLinkControl) : Completion.high (c.map Cloned.copiedControl) = Completion.high c := by
   rcases c with _ | c
   · rfl
@@ -333,7 +324,7 @@ theorem whole_start {m : Mark} (start : Starts im mode x) (X : Loads im x) {y : 
     (Y : ∀ n ∈ im.nodes.val, LoadsLocal im n (segments n) (y n)) {pending : List Event} (S : Settled left x pending) (events : ∀ e, e ∈ pending ↔ ∃ a ∈ im.initial_events.val, project m a = e) :
     Whole m left pin (x, y) x pending [] (seated m pending y) := by
   have same' : ∀ n, n ∈ x.image.nodes.val → n ∈ im.nodes.val := fun n mem => start.image ▸ mem
-  refine ⟨fun n mem => ?_, fun n mem kind => ?_, fun n mem => ?_, fun n mem => rfl, fun n mem q => ?_, fun n mem q idle => ?_, fun n mem e there brings => ?_, fun n mem q pinned => ?_, ⟨by simp, fun f no => (nomatch no)⟩, ?_⟩
+  refine ⟨fun n mem => ?_, fun n mem kind => ?_, fun n mem => ?_, fun n mem => rfl, fun n mem q => ?_, fun n mem q idle => ?_, fun n mem e there brings => ?_, fun n mem q pinned => ?_, ⟨by simp, fun f no => (nomatch no)⟩, ?_, fun n mem q old => ?_, fun i _ => ?_⟩
   · exact part_start start X H C (same' n mem) (Z n (same' n mem)) (Y n (same' n mem)) (S.rests n mem)
   · obtain ⟨_, _, _, _, _, seat, _⟩ := (hosting X start (Y n (same' n mem)) kind (H.segments n (same' n mem) kind) (C.rooted n (same' n mem) kind)).seat
     rw [show (seated m pending y n).state = y n from rfl, seat]; simp
@@ -373,6 +364,15 @@ theorem whole_start {m : Mark} (start : Starts im mode x) (X : Loads im x) {y : 
     obtain ⟨_, _, _, a, is', eq, _⟩ := A.copy _ b is
     exact ⟨gone, C.quiet n (same' n mem) _ pinned, b, is, fun z there => by cases is'.symm.trans there; exact eq.symm⟩
   · exact ⟨[], [], .nil _, .nil, fun c no => (nomatch no), fun n mem => .nil _⟩
+  · exact ((sprays_exact X (Y n (same' n mem)) (loaded_local (Z n (same' n mem))).store C.dense C.noted).2 q old).elim
+  · rw [start.image]
+    have loaded := X.sprays
+    cases has : im.spray with
+    | none => rw [has] at loaded; rw [loaded]; rfl
+    | some plan =>
+      rw [has] at loaded
+      obtain ⟨rt, is, made⟩ := loaded
+      simp only [memoryAt, is, Option.bind_some, AdaptiveProof.Initial.load_rows.1 made]
 
 /-- What the stores of the workers show at the start. `bare`: in a run without Swift no host has a sender or a receiver of Swift. -/
 theorem formed_start (start : Starts im mode x) (X : Loads im x) {resident : Node → List Packet} {pin : Node → Nat → Prop} {segments : Node → Slice Packet}

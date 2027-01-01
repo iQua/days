@@ -20,6 +20,8 @@ fn main() {
     if env::var_os("CARGO_FEATURE_METAL").is_some() {
         assemble_metal(&["SACK"], "metal_sack.metal");
         assemble_metal(&["SACK", "BBR"], "metal_bbr.metal");
+        assemble_metal(&["NSCC", "ADAPTIVE"], "metal_adaptive.metal");
+        assemble_metal(&["SACK", "ADAPTIVE"], "metal_adaptive_sack.metal");
         assemble_metal(&["PLB"], "metal_plb.metal");
         assemble_metal(&["PLB", "FALCON"], "metal_falcon.metal");
         let nscc = assemble_metal(&["NSCC"], "metal_nscc.metal");
@@ -150,17 +152,32 @@ fn assemble_metal(with: &[&str], output: &str) -> String {
         let text = fs::read_to_string(source.join(name))
             .unwrap_or_else(|error| panic!("failed to read src/{name}: {error}"));
         // Keep the source of earlier libraries byte-identical, including the original
-        // guarded PLB, NSCC, Falcon and BBR arithmetic. Only the new call sites have to drop out.
+        // guarded arithmetic of the newer mechanisms. Only the new call sites have to drop out.
         if matches!(
             name,
-            "kernels/plb.inc" | "kernels/nscc.inc" | "kernels/falcon.inc" | "kernels/bbr.inc"
+            "kernels/plb.inc"
+                | "kernels/nscc.inc"
+                | "kernels/falcon.inc"
+                | "kernels/bbr.inc"
+                | "kernels/adaptive.inc"
         ) {
             return text;
         }
-        let text = ["FALCON", "BBR"]
+        let mut text = ["FALCON", "BBR", "ADAPTIVE"]
             .into_iter()
             .filter(|name| !with.contains(name))
             .fold(text, |text, name| without(name, &text));
+        if !with.contains(&"ADAPTIVE") {
+            // The values of these macros if a switch process has one port, as in the CUDA source.
+            for (name, value) in [
+                ("QUEUE_ROW(node)", "node"),
+                ("HIGH_ROWS", "params[P_NODE_COUNT]"),
+                ("SPRAY_ECHO", "(PK_SPRAY_VALID | PK_SPRAY_MASK)"),
+                ("PROCESS_BASE", "node_base"),
+            ] {
+                text = text.replace(name, value);
+            }
+        }
         let mut depth = 0;
         let source = text
             .split_inclusive('\n')

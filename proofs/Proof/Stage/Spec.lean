@@ -12,8 +12,9 @@ import LeanGuard.Days.Collective.Semantics
 * MPI 4.1 §6.1, Introduction and Overview, allows local completion of a collective
   without a barrier. The compiler's `DependencySpec.EntryWaits` supplies the parents
   at this host. Intra-collective edges come from the collective expansion.
-* Days, `docs/content/docs/configuration/collectives.mdx`, “When a stage starts”,
-  “Completion”, “Compute stages” and “Traces”, and `topology.mdx`, “Spectrum-X”.
+* Days, `docs/content/docs/workloads/order.mdx`, “What waits for what”,
+  `workloads/collectives.mdx`, “Stages”, `reference/transitions.mdx`,
+  “collective.csv”, and `network/rail-fabrics.mdx`, “Within a server”.
   The time and token conventions are those of `DaysExecutor.Event` and the
   compute and notification contract in `LeanGuard.Days.CollectiveWitness`.
 

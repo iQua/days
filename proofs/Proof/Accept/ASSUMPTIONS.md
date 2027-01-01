@@ -12,6 +12,29 @@ only when its pacing rate allows it. In `accepted_on_spec` and `accepted_swift_o
 For both, `accepted_bbr_on_spec` below says which step of the specification it is. The theorems say nothing about delivery: the network may drop a segment again. `accepted_rounds_exist` says that a run of an accepted image can be
 executed in rounds ([Dispatch](../Dispatch/ASSUMPTIONS.md)). The [threat model](../../THREAT_MODEL.md) applies.
 
+## Adaptive routing over a whole run
+
+For an adaptive plan, `Accepted.planned` includes the successful return of `validate.adaptive.refusal`.
+`Accepted.adaptive` combines this with the spray checks. The switch queues are enumerated by outgoing
+link. `Homed` records the call of `check_switches`, and `Services` records `switch_service_events`.
+For other plans these predicates reduce to the original checks. The exclusion of PFC in this mode is
+proved once by `AdaptiveProof.Initial.Passed.no_pfc`. [AdaptivePorts.lean](AdaptivePorts.lean)
+uses it in `Planned.uncontrolled`. Queue ownership and service are stated for individual ports.
+
+In `accepted_on_spec` and `accepted_swift_on_spec`, `SwitchStep.ports` names the output port of an arrival by the result
+of the extracted `adaptive_choice` (`RoutedAt`). The row compares admission, service under the port's discipline,
+marks on the wire and the unchanged neighbouring ports with their specifications.
+[`accepted_adaptive_on_spec`](RunAdaptive.lean) also relates the port and the new switch memory to
+`AdaptiveSpec.Switch.step` by `Rule`. Its inputs include the measured queue loads just before admission,
+counting the packet in service. No history is required for those conclusions or for the rank refinements
+of newly sent packets. Only the refinement of a rank already in the image takes a premise about the past
+(`History` in `accepted_adaptive_with_history`).
+
+In `accepted_spraying_on_spec` every successful decode still has the path of the current rank.
+Only equality to the path chosen for the whole trace has a condition inside that clause,
+`plan.config.mode ≠ .Adaptive`. In the adaptive case `ChoiceOf.refined` records the switch
+write and its previous rank. A reply begins at rank zero (`ChoiceOf.restart`).
+
 ## Falcon over a whole run
 
 [`accepted_falcon_on_spec`](RunFalcon.lean) takes the same driver, startup and channel tables as the other
@@ -94,14 +117,26 @@ the text of the validator, so they are reviewed and not proved.
 
 ## Witnesses
 
-`image_accepted` in each of the 28 image files says that the validator's checks return `Ok` for one compiled image. The configurations
-of 24 of them are in [tests/accept](../../../tests/accept): `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Nscc`, `Falcon`, `Bbr`, `Hpcc`,
+The checks return `Ok` for 30 compiled images. The witnesses are `image_accepted` and, for the short SACK case,
+`SackShort.accepts` with the exact validator notes. The 26 configurations in [tests/accept](../../../tests/accept)
+are `Adaptive`, `SackShort`, `Constant`, `Reno`, `Cubic`, `Dctcp`, `GoBackN`, `Selective`, `Nscc`, `Falcon`, `Bbr`, `Hpcc`,
 `Credits`, `PfcClasses`, `Spray`, `SprayTcp`, `SprayFeedback`, `Stages`, `StagesSelective`, `StagesSwift`, `StageSource`, `Notice`, `Compute`,
 `Departure`, `PlbRail`, `CtsSend`. `Trim` is `configs/roce/trim.toml` and `Sack` is `configs/tcp_sack.toml`. [accept_images.rs](../../../tests/accept_images.rs) compiles them and
 compares the result with `Images/<name>.lean`. `Main` and `Swift` are the images of [Dispatch](../Dispatch/ASSUMPTIONS.md).
 All images are in their first state. In runs of `Trim`, `Departure`, `Sack`, `PlbRail`, `CtsSend` and `Bbr`, a test in `accept_images.rs` finds
 a cut packet, a mark at departure, an acknowledgment with SACK blocks, a round of PLB, a clear-to-send grant that
 leaves only after the chunk before it has arrived, and the paced segments, blocks and repair described below.
+
+In [Adaptive.toml](../../../tests/accept/Adaptive.toml) the source sends two TCP segments to the same leaf.
+[The serial trace](../Round/Adaptive/Spec.lean) gives the calls and the ten frames of `accepted_run`.
+It applies both forms of the adaptive theorem to these frames. The initial rank table is empty. The
+first leaf has three queues. It sends payload 0 to spine 5 and payload 6 to spine 4, with 1,000 bytes
+still in service on the first uplink when it makes the second choice.
+[The result proof](../Round/Adaptive/Same.lean) applies `same_result` to this run.
+
+The [short SACK case](SackShort.lean) has a fresh scoreboard at the source and two option tables on
+the return path. The [multicore witness](../Round/SackShort/Rounds.lean) runs to the stop at 499 ns,
+before the first segment reaches the switch. The longer `Sack` case tests actual ACK blocks.
 
 In [Falcon.toml](../../../tests/accept/Falcon.toml) the first ACK arrives at 5,176 ns. A second source sends a competing
 frame. It fills a one-slot queue before packet 1 arrives. [FalconLoss](FalconLoss.lean) checks the drop at that
@@ -192,9 +227,10 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **The sizes of a queue pair.** That `qp::state` or `selective::state`, which `validate_generators` calls for each RoCE sender, calls `qp::pacing`, and that `validate_roce_packets` calls `qp::packet` or
   `selective::packet` for each packet of a RoCE pair ([AttemptRows.lean](AttemptRows.lean)).
 - **The stop time.** The outer validator rejects a stop at the largest 64-bit time. Each compiled image proves `finite` directly.
-- **The return route.** `build_spray_image` sets both fixed routes to rank zero. The validator's `seated` checks the forward one.
-  The return equality is a separate lowering premise (`SprayRows.back`). The concrete images discharge it by running
-  `decode_path_links` with the two host slots exchanged and comparing the result with `reverse_route`.
+- **The return route.** For every flow that uses paths, the validator passes both routes to `seated`.
+  Its two calls of `rank_zero` check the length and every link against `decode_path_links`, exchanging the host
+  slots for `reverse_route`. [`SprayRows.back`](SprayRows.lean) derives the return equality from this check.
+  The concrete images run `seated` in `SprayRows.seats`.
 - **The rows.** A field under "Rows" says that the check of one row returned `Ok` for each row. The loop and the lookup around it are not extracted.
 - **`unstarted` and `attempted`.** That `validate_generators` calls `tcp::unreleased` for each TCP sender whose stage has not started, `senders::scheduled`
   for each one that has its next packet, and `tcp::attempts` for each other one that waits, with the number of LPs and the counter of the host.

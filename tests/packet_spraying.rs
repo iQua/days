@@ -398,6 +398,7 @@ fn checkpoint_from(original: &SimulationImage, cut: &RunResult) -> SimulationIma
             fabric: orig.fabric.clone(),
             flows: state.flows.clone(),
             packet_choices: state.packet_choices.clone(),
+            switches: state.switches.clone(),
         })
     });
     SimulationImage {
@@ -901,6 +902,30 @@ fn a_resumed_run_observes_the_choice_of_a_packet_that_only_arrives() {
     for packet in only_arrived {
         assert!(has_choice(choices, packet), "{packet:?} has no choice");
     }
+}
+
+#[test]
+fn spray_validator_refuses_a_noncanonical_return_path() {
+    let mut image = lower(include_str!("accept/Spray.toml")).expect("two paths on the rail");
+    validate(&image, Backend::Scalar).expect("the compiled routes validate");
+    let plan = image.spray.as_ref().unwrap();
+    let flow = &plan.flows[0];
+    assert!(flow.routed());
+    let other = days_executor::spray::decode_path_links(
+        &plan.fabric,
+        flow.dst_slot as usize,
+        flow.src_slot as usize,
+        1,
+    )
+    .expect("a second path from destination to source");
+    let links = &other.links[..other.len as usize];
+    assert_ne!(image.flows[0].reverse_route, links);
+    image.flows[0].reverse_route = links.to_vec();
+    let error = validate(&image, Backend::Scalar).expect_err("the return path must have rank zero");
+    assert!(
+        error.to_string().contains("canonical rank-0 path"),
+        "{error}"
+    );
 }
 
 #[test]

@@ -455,13 +455,37 @@ theorem arrival_lower {children} (U : Untuned l) :
 
 theorem Untuned.probed {l : State} (U : Untuned l) (probe) : Untuned { l with stage_probe := probe } := ⟨U.away, U.ports⟩
 
+/-- A routing decision can only write the sprayer. In particular it cannot
+    enable marking or trimming between dispatch and admission. -/
+theorem Untuned.routed {l : State} (U : Untuned l) (node : Node) (id : event.PayloadId) :
+    Sizes.Holds (scalar.adaptive.TransitionState.adaptive_choice l node id) fun res => Untuned res.2 := by
+  have install (v) : Sizes.Holds (scalar.TransitionState.install_spray_choice l id v) Untuned := by
+    unfold scalar.TransitionState.install_spray_choice
+    unwind <;> exact ⟨U.away, U.ports⟩
+  unfold scalar.adaptive.TransitionState.adaptive_choice scalar.adaptive.TransitionState.choose_uplink
+  unwind
+  all_goals first
+    | exact U
+    | (have kept := install _ _ ‹scalar.TransitionState.install_spray_choice _ _ _ = _›
+       exact ⟨kept.away, kept.ports⟩)
+
 theorem selected_lower {h children out} (U : Untuned l) :
     Goes (scalar.TransitionState.dispatch_selected H S true l n h a children out) (scalar.TransitionState.dispatch_selected H S false l n h a children out) := by
   unfold scalar.TransitionState.dispatch_selected
   refine .then fun probe _ => ?_
   cases h with
   | SwitchTxReady => exact .bind (ready_lower (U.probed probe)) fun _ _ => .refl _
-  | SwitchRemoteArrival => exact .bind (arrival_lower (U.probed probe)) fun _ _ => .refl _
+  | SwitchRemoteArrival =>
+    cases S with
+    | false => exact .bind (arrival_lower (U.probed probe)) fun _ _ => .refl _
+    | true =>
+      refine .then fun pair run => ?_
+      obtain ⟨r, y⟩ := pair
+      have kept := (U.probed probe).routed _ _ _ run
+      refine .then fun cf _ => ?_
+      cases cf with
+      | Break => exact .refl _
+      | Continue => exact .bind (arrival_lower kept) fun _ _ => .refl _
   | _ => exact .refl _
 
 set_option maxHeartbeats 1600000 in

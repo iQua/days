@@ -2027,3 +2027,17 @@ fn switch_port_refusals_keep_their_messages_and_precedence() {
         "switch nodes NodeId(1) and NodeId(3) both own egress link LinkId(1)",
     );
 }
+
+#[test]
+fn a_backend_is_named_as_its_engine_is() {
+    let backends = [
+        Backend::Scalar,
+        Backend::Cpu { workers: 2 },
+        Backend::Metal,
+        Backend::Cuda,
+    ];
+    assert_eq!(
+        backends.map(|backend| backend.to_string()),
+        ["serial", "multicore", "Metal", "CUDA"]
+    );
+}

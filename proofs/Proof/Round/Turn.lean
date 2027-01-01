@@ -134,11 +134,11 @@ theorem Part.puts {d : Packet} (P : Part n g l) (put : Puts l l' d) (there : ∃
     held := fun q => ⟨fun y h => ?_, fun w => ?_⟩
     rests := fun q mem => (P.rests q mem).imp fun y h => ⟨keeps q y h.1, h.2⟩
     sprays := { P.sprays with same := fun q => ?_ } }
-  · refine (P.sprays.same q).trans ?_
-    rw [now q]
+  · rw [now q]
     by_cases new : q = d.id.val ∧ packets l q = none
-    · rw [ite_eq_left new, ite_eq_left new.2, ite_eq_right (by simp), new.1, bare (new.1 ▸ new.2)]
-    · rw [ite_eq_right new]
+    · rw [ite_eq_left new]
+      exact .inl (by rw [(P.sprays.same q).absent new.2, new.1, bare (new.1 ▸ new.2)]; split <;> rfl)
+    · rw [ite_eq_right new]; exact P.sprays.same q
   · rw [now] at h
     split at h
     · next new =>
@@ -157,6 +157,7 @@ theorem Hands.sends {kept : Option event.PayloadId} {bs : List Raw} {fs : List M
 
 /-- **A worker hands over the packets for other LPs.** None of them waits here, and one that goes without a transmission has no path choice. -/
 theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List Mail} (H : Hands S kept l bs fs l') (P : Part n g l) (off : S = false → g.spray = none)
+    (current : ∀ b ∈ bs, ¬Earlier g.spray l.spray b.payload.val)
     (out : ∀ b ∈ bs, b.payload.val ∉ lines g n) (bare : ∀ b ∈ bs, Idle l b.payload.val → picked g.spray b.payload.val = none) :
     Part n g l' ∧ l' = { l with packets := l'.packets } ∧
       (∀ q, packets l' q = packets l q ∨ packets l' q = none ∧ Idle l q ∧ (∃ b ∈ bs, b.payload.val = q) ∧ kept.map (·.val) ≠ some q) ∧
@@ -198,10 +199,11 @@ theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List M
         same := fun q => by
           rw [now q]; split
           · next h =>
-            rw [ite_eq_left rfl]; refine (P.sprays.same q).trans ?_
-            rw [h.2, bare b List.mem_cons_self ⟨y, here, h.1.1⟩]; split <;> rfl
+            left
+            rw [ite_eq_left rfl, h.2]
+            exact (P.sprays.same _).missing (bare b List.mem_cons_self ⟨y, here, h.1.1⟩)
           · exact P.sprays.same q } }
-    obtain ⟨final, frame, keeps, gone, mails⟩ := ih P' (fun c mem => out c (List.mem_cons_of_mem _ mem)) fun c mem idle => bare c (List.mem_cons_of_mem _ mem) (still idle)
+    obtain ⟨final, frame, keeps, gone, mails⟩ := ih P' (fun c mem => current c (List.mem_cons_of_mem _ mem)) (fun c mem => out c (List.mem_cons_of_mem _ mem)) fun c mem idle => bare c (List.mem_cons_of_mem _ mem) (still idle)
     refine ⟨final, by rw [frame], fun q => ?_, fun c mem free => ?_, fun f mem => ?_⟩
     · rcases keeps q with same' | ⟨none', idle, ⟨c, mem, eq⟩, free⟩
       · rw [same', now]; split
@@ -224,7 +226,7 @@ theorem Hands.gives {kept : Option event.PayloadId} {bs : List Raw} {fs : List M
         cases S with
         | false => rw [show c = none from choice, off rfl]; rfl
         | true =>
-          refine (choice P.sprays.lstore).trans ((P.sprays.same _).trans (ite_eq_right ?_))
+          refine (choice P.sprays.lstore).trans (P.sprays.current ?_ (current b List.mem_cons_self))
           rw [show packets l b.payload.val = _ from here]; exact nofun
       · obtain ⟨choice, z, at', eq⟩ := mails f mem
         rw [now] at at'; split at at'
@@ -264,6 +266,13 @@ structure Passes (F : Bool) (left : Nat → Prop) (n : Node) (s : Step) : Prop w
   timers : ∀ t ∈ s.timers, t.target = s.parent.target
   /-- An event for another LP is an arrival. If its packet is not transmitted, then it has no path choice. -/
   crosses : ∀ b ∈ s.sent, b.kind = .RemoteArrival ∧ (serves s.called n b.payload.val = 0 → picked s.called.spray b.payload.val = none)
+  /-- Only service starts send packets with choices. -/
+  carries : ∀ b ∈ s.sent, picked s.called.spray b.payload.val ≠ none → s.parent.kind = .TxReady
+  /-- An outstanding service of the arriving packet completes now. -/
+  overlap : s.parent.kind = .RemoteArrival → ∀ k ∈ s.before.image.nodes.val,
+    serves s.before k s.parent.payload.val ≠ 0 → CompletionDue s.pending s.before.image.stop_time_ns.val k s.parent.payload.val
+  ordered : s.parent.kind = .TxReady → ∀ k q, ¬CompletionDue s.pending s.before.image.stop_time_ns.val k q
+  later : ∀ c ∈ s.children, s.parent.key.time_ns.val ≤ c.key.time_ns.val
 
 /-- **The serial engine counts the transmissions of all LPs.** The worker of an LP has each packet that the LP transmits, so the serial engine has it. -/
 theorem _root_.RoundProof.Whole.counted {pin : Node → Nat → Prop} {o : State × (Node → State)} {g : State} {es : List Event} {flight : List Mail} {x : Node → Seat}
@@ -621,11 +630,63 @@ theorem pinned {k : Node} (mem : k ∈ s.before.image.nodes.val) {q : Nat} (pin'
       cases O.stamps (stamped q new).2.1 (show At left s.before s.pending q .left from is)
   obtain ⟨z, there, eq, same⟩ := still
   refine ⟨foreign, ?_, z₀, z, was, there, eq, alive, same.trans alive⟩
-  rcases T.steered.kept q z₀ was with ⟨_, own | ⟨_, at', no⟩⟩ | same | new
+  rcases T.steered.kept q z₀ was with ⟨_, own | ⟨_, at', no⟩⟩ | same | new | ⟨own, _⟩
   · exact absurd ((owns q).mp own) foreign
   · cases was.symm.trans at'; rw [alive] at no; cases no
   · exact same.trans bare
   · exact absurd ((owns q).mp (first q new).1) foreign
+  · exact absurd ((owns q).mp own) foreign
+
+/-- A due completion stays due until it runs. On that step its LP
+    drops its transmitting copy, so it can have no earlier choice. -/
+theorem carry_due {k : Node} {q : Nat} (mem : k ∈ s.before.image.nodes.val)
+    (live : k ≠ n ∨ serves s.called n q ≠ 0) (due : CompletionDue s.pending s.before.image.stop_time_ns.val k q) :
+    CompletionDue (s.next m) s.before.image.stop_time_ns.val k q := by
+  obtain ⟨b, pending, done, target, packet, within, low⟩ := due
+  have ne : b ≠ project m s.parent := by
+    rintro rfl
+    have eq : n.id = k.id := O.owner.trans (UScalar.eq_of_val_eq target)
+    have active := live.resolve_left fun diff => (O.apart k mem diff).1 eq
+    exact active (packet ▸ O.passes.ends (kind_injective done))
+  refine ⟨b, next_mem.mpr (.inr (O.stays pending ne (by rw [done]; nofun))), done, target, packet, within, ?_⟩
+  intro c inside
+  rcases next_mem.mp inside with child | old
+  · obtain ⟨c, emitted, rfl⟩ := List.mem_map.mp child
+    exact (low _ O.due).trans (O.passes.later _ emitted)
+  · exact low c (O.old old).1
+
+/-- A different worker can fall behind only in the arrival of the
+    same packet at the next switch. Its service is then due now. -/
+theorem overlap {k : Node} (mem : k ∈ s.before.image.nodes.val) (ne : k ≠ n) {q : Nat}
+    (earlier : Earlier s.called.spray (x k).state.spray q) :
+    CompletionDue (s.next m) s.before.image.stop_time_ns.val k q := by
+  classical
+  apply O.carry_due mem (.inl ne)
+  by_cases old : Earlier s.before.spray (x k).state.spray q
+  · exact O.whole.earlier k mem q old
+  have busy := (O.others mem ne).sprays.busy earlier
+  obtain ⟨z, stored⟩ := Option.ne_none_iff_exists'.mp (show packets s.before q ≠ none from fun gone =>
+    earlier.1 (((O.whole.part k mem).sprays.same q).missing ((O.whole.part k mem).sprays.lack q gone)))
+  obtain ⟨A, T, _, owns, first, _⟩ := O.handled
+  have own : A q := by
+    rcases T.steered.kept q z stored with ⟨alone, _⟩ | same | new | ⟨own, _⟩
+    · have total := O.whole.counted O.settled q
+      rw [← List.sum_map_erase (fun j => serves s.before j q) O.member,
+        ← List.sum_map_erase (fun j => serves s.before j q) ((List.mem_erase_of_ne ne).mpr mem)] at total
+      rw [O.whole.counts n O.member] at alone
+      rw [O.whole.counts k mem] at busy
+      change sent (packets s.before q) ≤ _ at alone
+      omega
+    · exact (old ⟨earlier.1, fun eq => earlier.2 (eq.trans same.symm)⟩).elim
+    · exact (first q new).1
+    · exact own
+  obtain ⟨brings, eq⟩ := (owns q).mp own
+  rw [O.whole.counts k mem, eq] at busy
+  rw [eq]
+  have remote : (project m s.parent).kind = .remoteArrival := by
+    by_contra other
+    exact busy (O.settled.quiet _ O.due (brings.imp_right fun h => h.imp_right And.left) k mem (.inr other))
+  exact O.passes.overlap (kind_injective remote) k mem busy
 
 /-- The pending events of another LP are the same after the step. -/
 theorem other_events {k : Node} (mem : k ∈ s.before.image.nodes.val) (ne : k ≠ n) {fs : List Mail} (sends : fs.map Mail.event = s.sent) :
@@ -785,7 +846,14 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
     rw [← count₂, at'] at this
     exact this.symm.trans zero
   have P₃ : Part n s.after (untimed l₂) := { P₂ with }
-  obtain ⟨final, frame, keeps, gone, mails⟩ := hands.gives P₃ off (fun b mem inside => by
+  have current (b : Raw) (mem : b ∈ s.sent) : ¬Earlier s.after.spray (untimed l₂).spray b.payload.val := by
+    intro old
+    have live : picked s.called.spray b.payload.val ≠ none :=
+      fun none' => old.1 ((P₃.sprays.same _).missing none')
+    have due := O.passes.ordered (O.passes.carries b mem live)
+    rw [frame₂] at old
+    exact due n _ (O.whole.earlier n O.member _ (T.prior _ old))
+  obtain ⟨final, frame, keeps, gone, mails⟩ := hands.gives P₃ off current (fun b mem inside => by
       cases O.after.one _ _ _ (way b mem) (show At left s.after (s.next m) b.payload.val (.line n.id.val) from ⟨n, O.nodes ▸ O.member, rfl, inside⟩))
     fun b mem idle => (O.passes.crosses b mem).2 (zero₂ idle)
   have sends := hands.sends
@@ -793,7 +861,7 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
     rcases keeps q with same | ⟨_, _, ⟨b, mem, eq⟩, _⟩
     · exact same.trans at'
     · exact absurd (eq ▸ is) (unpinned b mem n O.member)
-  refine ⟨fun k mem => ?_, fun k mem host => ?_, fun k mem => ?_, fun k mem => ?_, fun k mem q => ?_, fun k mem q idle => ?_, fun k mem e there brings => ?_, fun k mem q is => ?_, ⟨?_, fun f mem => ?_⟩, ?_⟩
+  refine ⟨fun k mem => ?_, fun k mem host => ?_, fun k mem => ?_, fun k mem => ?_, fun k mem q => ?_, fun k mem q idle => ?_, fun k mem e there brings => ?_, fun k mem q is => ?_, ⟨?_, fun f mem => ?_⟩, ?_, fun k mem q old => ?_, fun i out => ?_⟩
   all_goals try rw [O.nodes] at mem
   · by_cases eq : k = n
     · subst eq; rw [Function.update_self]; exact final
@@ -920,11 +988,12 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
       · replace eq := eq fun new => by
           cases O.stamps (stamped _ new).2.1 (show At left s.before s.pending f.event.payload.val (.way (f.shown m)) from ⟨pending, brings, rfl⟩)
         refine ⟨z, there, eq.trans d, same.trans alive, choice.trans ?_⟩
-        rcases T.steered.kept _ z₀ was with ⟨_, own | ⟨_, h, no⟩⟩ | same | new
+        rcases T.steered.kept _ z₀ was with ⟨_, own | ⟨_, h, no⟩⟩ | same | new | ⟨own, _⟩
         · exact absurd own foreign
         · cases was.symm.trans h; rw [alive] at no; cases no
         · exact same.symm
         · exact absurd (first _ new).1 foreign
+        · exact absurd own foreign
     · have inside : f.event ∈ s.sent := sends ▸ List.mem_map_of_mem mem
       obtain ⟨choice, z, at', d⟩ := mails f mem
       have at₁ : packets l₁ f.event.payload.val = some z := by
@@ -934,6 +1003,20 @@ theorem turn {y : Seat} {l₂ : State} {kept : Option event.PayloadId} {fs : Lis
       obtain ⟨z₁, there, eq, alive⟩ := O.exact inside at₁
       exact ⟨(way _ inside).1, (O.passes.crosses _ inside).1, z₁, there, eq.trans d, alive, choice⟩
   · exact O.records fun es wrote => wrote.frame rfl (by rw [frame, frame₂]; rfl)
+  · rw [show s.after.image = s.before.image from O.image]
+    by_cases eq : k = n
+    · subst k
+      rw [Function.update_self, frame, frame₂] at old
+      have busy := P₁.sprays.busy old
+      rw [O.counts q] at busy
+      exact O.carry_due mem (.inr busy) (O.whole.earlier n mem _ (T.prior _ old))
+    · rw [Function.update_of_ne eq] at old
+      exact O.overlap mem eq old
+  · rw [show s.after.image = s.before.image from O.image] at out ⊢
+    refine (T.steered.outside i ?_).trans (O.whole.unowned i out)
+    by_cases sw : n.kind = .Switch
+    · exact .inl (out n O.member sw)
+    · exact .inr sw
 
 end Once
 

@@ -315,11 +315,13 @@ theorem without_telemetry (port : OnSpec.Port a.key.time_ns.val input)
       (SwitchRests a input ∧ res.nextState.privateState.rest = input.privateState.rest ∨
         ¬(SwitchRests a input ∧ base.nextState.privateState.rest = input.privateState.rest) ∧ Accounts r.values.carried a input base res) := by
   obtain ⟨q0, one⟩ := port.single
+  replace call := (Serves.one port.layout).mp call
   obtain ⟨p, q, marks, member, owner, ready, branch, phase, plain, rfl, unique, valid, none', pick⟩ := call
+  have single : p.layout = none := port.layout
   split at pick
   · rename_i nothing
-    refine ⟨res, ⟨p, q, marks, member, owner, ready, branch, phase, plain, rfl, unique, valid, none', ?_⟩, .inl ⟨.wake ready fun q id after one choice =>
-      picks_chosen one choice nothing, by rw [pick.2]; rfl⟩⟩
+    refine ⟨res, (Serves.one port.layout).mpr ⟨p, q, marks, member, owner, ready, branch, phase, plain, rfl, unique, valid, none', ?_⟩, .inl ⟨.wake ready fun q id after one choice =>
+      picks_chosen one choice nothing, by rw [pick.2]; simp only [idleFrame, Private.spend, single]; rfl⟩⟩
     have nothing : (quiet r).port.pick .switch p.rest a q p.waiting = none := nothing
     simp only [nothing]
     exact pick
@@ -330,7 +332,7 @@ theorem without_telemetry (port : OnSpec.Port a.key.time_ns.val input)
       { started p ((quiet r).port.start .switch p.rest p.waiting i a) i s.seq.val with
         serving := (quiet r).port.sends .switch p.waiting[i]?.toList a } q marks i s d arr next
       ((quiet r).port.ahead .switch p.rest p.waiting i a seq) (recordedAt r.image r.port p i s)).result,
-    ⟨p, q, marks, member, owner, ready, branch, phase, plain, rfl, unique, valid, none', ?_⟩, .inr ⟨fun rests => ?_, ?_⟩⟩
+    (Serves.one port.layout).mpr ⟨p, q, marks, member, owner, ready, branch, phase, plain, rfl, unique, valid, none', ?_⟩, .inr ⟨fun rests => ?_, ?_⟩⟩
   · simp only [picks]
     exact ⟨s, d, arr, next, { leaves with handed := ⟨fun no => (by cases no), leaves.handed.2⟩ }, ahead, sent, rfl⟩
   · obtain ⟨rests, same⟩ := rests
@@ -380,7 +382,7 @@ theorem without_telemetry (port : OnSpec.Port a.key.time_ns.val input)
     obtain ⟨waiting, holds, shown⟩ := Option.bind_eq_some_iff.mp shown
     obtain ⟨⟨after, left'⟩, stamps, shown⟩ := Option.map_eq_some_iff.mp shown
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj shown
-    refine ⟨egress, time, packet, waiting, after, (s.arrival arr next).wire, ?_, link, ?_, ?_, rfl, rfl, ?_, ?_⟩
+    refine ⟨egress, time, packet, waiting, after, (s.arrival arr next).wire, ?_, link, ?_, ?_, rfl, by simp only [serveFrame, Private.engage, single]; rfl, ?_, ?_⟩
     · change _ ∈ (_ ++ servicePair s d arr next).map Recorded.wire
       simp [servicePair]
     · change p.waiting[i]?.toList = _

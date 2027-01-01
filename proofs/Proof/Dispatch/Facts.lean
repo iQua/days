@@ -1,3 +1,5 @@
+import Proof.Dispatch.PathView
+import Proof.Dispatch.PortRead
 import Proof.Dispatch.PairLookup
 import Proof.Dispatch.HostTable
 import Proof.Dispatch.SwiftStore
@@ -1344,7 +1346,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   timers x := x.superseded_timers.val
   still := Still net
   mark y p := (packets y p).any fun e => e.descriptor.ecn_marked
-  label y p := if SPRAY then drawnFor y p else none
+  observe y a := (if SPRAY then replyLabel y.image (drawnFor y a.payload) else none, portRead SPRAY net y a)
   identity y p := (packets y p).map fun e => (factsOf e.descriptor).original net
   header := IsHeader
   recorded {x p} h := by
@@ -1354,6 +1356,7 @@ def reads (SPRAY : Bool) (net : RustTime.image.SimulationImage) (fits : Facts �
   given := Given net
   fits := fits
   chosen := chosenPath SPRAY
+  agreement := Trip.Shares net
   stored {x p} chosen := by
     intro none
     rw [Option.map_eq_none_iff] at none
@@ -1546,7 +1549,7 @@ theorem logs_kept {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : 
 /-- **`Stores` for a call that creates no packet and queues none.** It keeps the
     image, the senders, the paths and the descriptors of the stored packets. `records` is the
     field of `Stores`. A call that writes no record proves it with `fun _ _ _ => .inl rfl`. -/
-theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
+theorem stores {course : Course} {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Facts → Prop}
     {payloads : RoleState (family (Role H)) .host → Nat}
     (still : (reads (H := H) SPRAY net fits payloads).still x) (same : y.image = x.image)
     (quiet : Quiet x y) (paths : KeepsPaths x y)
@@ -1566,7 +1569,7 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
     (resides : ((HostArm.SentOnce x → (∀ p, HostArm.SentHas x p → Below image (counters payloads) s p) →
       HostArm.SentOnce y ∧ ∀ p, HostArm.SentHas y p → HostArm.SentHas x p ∨ p ∈ r.nextState.serviceQueue ∧ n.kind = .host)) →
       Resides image (reads SPRAY net fits payloads) x y s n e r) :
-    Stores image (reads SPRAY net fits payloads) x y s n e r where
+    Stores image course (reads SPRAY net fits payloads) x y s n e r where
   grows := grows
   kept p t now := by
     obtain ⟨e', stored, rfl⟩ := Option.map_eq_some_iff.mp now
@@ -1577,7 +1580,7 @@ theorem stores {SPRAY : Bool} {net : RustTime.image.SimulationImage} {fits : Fac
     obtain ⟨t, now⟩ := Option.ne_none_iff_exists'.mp stored
     obtain ⟨e', now, _⟩ := Option.map_eq_some_iff.mp now
     obtain ⟨e, before, alike⟩ := old p e' now
-    exact (chosen_kept same still.choosing paths inv before now alike).trans chose
+    exact .inl ((chosen_kept same still.choosing paths inv before now alike).trans chose)
   noted p now := .inl (noted_same paths still.choosing now)
   spent := spent_kept (net := net) paths.adds still.choosing
   queued p waiting := .inl (waits p waiting)

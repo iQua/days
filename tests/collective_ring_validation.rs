@@ -75,15 +75,16 @@ fn local_ring_rejects_a_duplicate_participant() {
 
 #[test]
 fn local_rings_still_require_a_compute_gate_when_dependent() {
-    let ring = local_ring();
+    // No delay: a delayed ring with `after` is refused for the delay, before its gate is read.
+    let ring = local_ring().replace("initial_delay = 0.000005", "initial_delay = 0.0");
     let (fabric, body) = ring.split_once("[[collective]]").unwrap();
     let text = format!(
         "{fabric}[[collective]]\nname = \"first\"{body}\n[[collective]]\nafter = \"first\"{body}"
     );
-    assert!(
-        lower(&text).is_err(),
-        "a ring cannot name only another ring in after"
-    );
+    let error = lower(&text)
+        .expect_err("a ring cannot name only another ring in after")
+        .to_string();
+    assert!(error.contains("at least one compute group"), "{error}");
 }
 
 #[test]

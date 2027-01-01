@@ -1,4 +1,4 @@
-//! The physical fabric and routing state retained between Ply decisions.
+//! The physical fabric and routing state retained between the decisions of the serving scheduler.
 
 use super::*;
 use crate::scenario::workload::{OperationKind, Workload};

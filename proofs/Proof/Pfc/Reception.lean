@@ -21,13 +21,13 @@ service change. This projection describes what the owner retains.
 
 ## Days sources
 
-* `docs/content/docs/components/l2.mdx` and days-gpu
+* `docs/content/docs/network/pfc.mdx`, “Step by step”, and days-gpu
   `evidence/P10c/pfc-design.md`, “F4 service semantics”, identify the
   controlled egress and aggregate the controllers separately per class.
 * days-gpu `evidence/P16/pfcperf/report.md` §2 specifies first-PAUSE
   indexing.
-* `docs/content/docs/reference/output-files.mdx`, “Priority flow
-  control”, specifies the control observation. Receipt consumes the
+* `docs/content/docs/reference/transitions.mdx`, “pfc.csv”,
+  specifies the control observation. Receipt consumes the
   out-of-band descriptor even if the origin cursor is exhausted. A
   missing descriptor is a storage error and takes precedence.
 -/

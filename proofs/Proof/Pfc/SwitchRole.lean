@@ -29,8 +29,8 @@ in-flight traffic for which the receiver needs space.
   “Threshold and occupancy transitions”, defines the mask, admission
   veto and edge conditions. `evidence/P16/pfcperf/report.md` §2 gives
   the indexed FIFO invariant and the eligible order of other queues.
-* `docs/content/docs/configuration/l2.mdx`, “Days PFC”, and
-  `docs/content/docs/components/packet.mdx`, “Time and order”, define
+* `docs/content/docs/network/pfc.mdx`, “Step by step”, and
+  `docs/content/docs/design/events.mdx`, “The key of an event”, define
   priorities and service. The traffic classifier is LeanGuard's
   `TailDropLog.derivePfcPriority`. The class of an ACK or NACK
   can differ from that of the data on its flow.

@@ -27,10 +27,14 @@ def Selects (im : image.SimulationImage) (plan : spray.SprayImage) (f : spray.Sp
     | .Random => ∃ m, pathCount plan f = some m ∧ selectRandom im.seed.val f.flow_key.val m j = some (value, j + 1)
     | .Permute => ∃ m, pathCount plan f = some m ∧ selectPermute im.seed.val f.flow_key.val m j = some (value, j + 1)
     | .Ecmp => selectEcmp im.seed.val f.flow_key.val plan.config.entropy_count.val j = some (value, j + 1)
+    | .Adaptive => value = 0
     | .Feedback | .Static => False
 
-/-- The number of ordinals that a draw of the flow counts: a flow with PLB counts none. -/
-def ordinals (f : spray.SprayFlowState) : Nat := if f.plb.isSome = true then 0 else 1
+/-- The number of ordinals that a draw of the flow counts: PLB and adaptive routing count none. -/
+def ordinals (plan : spray.SprayImage) (f : spray.SprayFlowState) : Nat :=
+  if f.plb.isSome = true then 0 else match plan.config.mode with
+    | .Adaptive => 0
+    | _ => 1
 
 variable {f g : spray.SprayFlowState}
 
@@ -42,12 +46,18 @@ theorem plain_aimed (aims : aim g = aim f) : g.plb = none ↔ f.plb = none := by
   · exact Option.map_eq_none_iff.mp eq.symm
   · exact Option.map_eq_none_iff.mp eq
 
-theorem ordinals_aimed (aims : aim g = aim f) : ordinals g = ordinals f := by
+theorem ordinals_aimed (aims : aim g = aim f) : ordinals plan g = ordinals plan f := by
   have := plain_aimed aims
   unfold ordinals
   cases one : g.plb <;> cases two : f.plb <;> simp_all
 
-theorem ordinals_plain (plain : f.plb = none) : ordinals f = 1 := by unfold ordinals; rw [plain]; rfl
+theorem ordinals_plain (plain : f.plb = none) (mode : plan.config.mode ≠ .Adaptive) : ordinals plan f = 1 := by
+  unfold ordinals
+  rw [plain]
+  cases h : plan.config.mode <;> first | rfl | exact (mode h).elim
+
+theorem ordinals_adaptive (on : plan.config.mode = .Adaptive) : ordinals plan f = 0 := by
+  simp [ordinals, on]
 
 /-- Only the constant part of an entry and its row of PLB matter. -/
 theorem Selects.aimed {j value : Nat} (is : Selects im plan f j value) (eq : aim g = aim f) (row : g.plb = f.plb) : Selects im plan g j value := by
@@ -59,7 +69,7 @@ theorem Selects.aimed {j value : Nat} (is : Selects im plan f j value) (eq : aim
 theorem Picks.selects (wired : ∃ ep, SprayProof.FabricWired plan.fabric ep)
     (inside : f.src_slot.val < plan.fabric.host_switch.val.length ∧ f.dst_slot.val < plan.fabric.host_switch.val.length)
     (mode : plan.config.mode ≠ .Feedback ∨ f.plb ≠ none) {value : U32} {next : U64} (picks : Picks plan im.seed f value next) :
-    Selects im plan f f.send_ordinal.val value.val ∧ next.val = f.send_ordinal.val + ordinals f := by
+    Selects im plan f f.send_ordinal.val value.val ∧ next.val = f.send_ordinal.val + ordinals plan f := by
   obtain ⟨ep, wired⟩ := wired
   unfold Picks at picks
   unfold ordinals
@@ -75,6 +85,10 @@ theorem Picks.selects (wired : ∃ ep, SprayProof.FabricWired plan.fabric ep)
   unfold Selects
   rw [row]
   cases kind : plan.config.mode with
+  | Adaptive =>
+    rw [kind] at picks
+    obtain ⟨rfl, rfl⟩ := picks
+    exact ⟨rfl, rfl⟩
   | Feedback => exact absurd kind (mode.resolve_right fun off => off row)
   | Static => rw [kind] at picks; exact picks.elim
   | Random =>
@@ -106,14 +120,14 @@ theorem entry_aimed {x : Rust} (choosing : Choosing x) (net : x.image = im) (has
   exact ⟨f, by simp only [entryNow, is, Option.bind_some, dense, found], eq⟩
 
 /-- **The turn of the packet `d`.** The packet has no choice yet. If its flow is sprayed, the packet gets a choice, and the flow counts one ordinal, or none
-    if it has PLB. In the modes other than `Feedback`, and for each flow with PLB, it is the choice of the specification for the ordinal that the flow had. No other packet and no other flow changes. If the
+    if it uses PLB or adaptive routing. In the modes other than `Feedback`, and for each flow with PLB, it is the choice of the specification for the ordinal that the flow had. No other packet and no other flow changes. If the
     flow is not sprayed, nothing changes. -/
 inductive NextDraw (im : image.SimulationImage) (plan : spray.SprayImage) (x y : Rust) (d : image.PacketDescriptor) : Prop
   | plain (off : ∀ f, entryNow x d.flow = some f → usesPaths f ≠ true) (flows : ∀ flow, entryNow y flow = entryNow x flow)
       (choices : ∀ p, drawnFor y p = drawnFor x p)
   | draws (f f' : spray.SprayFlowState) (value : U32) (fresh : drawnFor x d.id = none) (was : entryNow x d.flow = some f) (routed : usesPaths f = true)
       (is : entryNow y d.flow = some f') (aims : aim f' = aim f) (row : f'.plb = f.plb)
-      (counts : f'.send_ordinal.val = f.send_ordinal.val + ordinals f)
+      (counts : f'.send_ordinal.val = f.send_ordinal.val + ordinals plan f)
       (has : drawnFor y d.id = some value) (spec : plan.config.mode ≠ .Feedback ∨ f.plb ≠ none → Selects im plan f f.send_ordinal.val value.val)
       (others : ∀ other : event.FlowId, UScalar.cast .Usize other ≠ UScalar.cast .Usize d.flow → entryNow y other = entryNow x other)
       (choices : ∀ p, p ≠ d.id → drawnFor y p = drawnFor x p)
@@ -161,14 +175,14 @@ private theorem next_draw (woven : Woven im plan) (has : im.spray = some plan) {
   · obtain ⟨f, here, routed⟩ := on
     obtain ⟨value, next, f', picks, drawn, there, ordinal, eq, kept⟩ := I.drew plan f (by rw [netW, net]; exact has) ((readX _).trans here) routed
     have picks : Picks plan im.seed f value next := by rw [netW, net] at picks; exact picks
-    have counts : next.val = f.send_ordinal.val + ordinals f ∧ (plan.config.mode ≠ .Feedback ∨ f.plb ≠ none → Selects im plan f f.send_ordinal.val value.val) := by
+    have counts : next.val = f.send_ordinal.val + ordinals plan f ∧ (plan.config.mode ≠ .Feedback ∨ f.plb ≠ none → Selects im plan f f.send_ordinal.val value.val) := by
       by_cases blocks : plan.config.mode = .Feedback ∧ f.plb = none
       · obtain ⟨mode, plain⟩ := blocks
         unfold Picks at picks
         rw [plain] at picks
         obtain ⟨_, _, picks⟩ := picks
         rw [mode] at picks
-        exact ⟨by unfold ordinals; rw [plain]; exact picks, fun other => absurd mode (other.resolve_right fun off => off plain)⟩
+        exact ⟨by unfold ordinals; rw [plain, mode]; exact picks, fun other => absurd mode (other.resolve_right fun off => off plain)⟩
       · have mode : plan.config.mode ≠ .Feedback ∨ f.plb ≠ none := by
           by_cases mode : plan.config.mode = .Feedback
           · exact .inr fun plain => blocks ⟨mode, plain⟩
@@ -286,7 +300,7 @@ private theorem turns_cons (flow : event.FlowId) (d : image.PacketDescriptor) (p
 /-- One turn: the flow of the packet counts one ordinal if it is sprayed, and no other flow does. -/
 private theorem NextDraw.counts' {d : image.PacketDescriptor} (h : NextDraw im plan x z d) {flow : event.FlowId} {f : spray.SprayFlowState}
     (here : entryNow x flow = some f) : ∃ g, entryNow z flow = some g ∧ aim g = aim f ∧ g.plb = f.plb ∧
-      g.send_ordinal.val = f.send_ordinal.val + if usesPaths f = true ∧ UScalar.cast .Usize d.flow = UScalar.cast .Usize flow then ordinals f else 0 := by
+      g.send_ordinal.val = f.send_ordinal.val + if usesPaths f = true ∧ UScalar.cast .Usize d.flow = UScalar.cast .Usize flow then ordinals plan f else 0 := by
   have same : UScalar.cast .Usize d.flow = UScalar.cast .Usize flow → ∀ v, entryNow v flow = entryNow v d.flow := fun eq v => by
     unfold entryNow; rw [eq]
   cases h with
@@ -302,7 +316,7 @@ private theorem NextDraw.counts' {d : image.PacketDescriptor} (h : NextDraw im p
 /-- **A sprayed flow counts one ordinal for each of its packets**, and a flow with PLB or another flow counts none. -/
 theorem Drawing.counts {ps : List image.PacketDescriptor} {flow : event.FlowId} : ∀ {x : Rust} {f : spray.SprayFlowState}, Drawing im plan x y ps →
     entryNow x flow = some f → ∃ g, entryNow y flow = some g ∧ aim g = aim f ∧ g.plb = f.plb ∧
-      g.send_ordinal.val = f.send_ordinal.val + if usesPaths f = true then turns flow (ps.map (Trace.descriptor HostArm.kindOf)) * ordinals f else 0 := by
+      g.send_ordinal.val = f.send_ordinal.val + if usesPaths f = true then turns flow (ps.map (Trace.descriptor HostArm.kindOf)) * ordinals plan f else 0 := by
   induction ps with
   | nil => exact fun rest here => ⟨_, (same_entries rest flow).trans here, rfl, rfl, by simp [turns]⟩
   | cons d ps more =>
@@ -310,7 +324,7 @@ theorem Drawing.counts {ps : List image.PacketDescriptor} {flow : event.FlowId} 
     obtain ⟨g, there, aims, row, one⟩ := turn.counts' here
     obtain ⟨g', after, aims', row', two⟩ := more rest there
     refine ⟨g', after, aims'.trans aims, row'.trans row, ?_⟩
-    rw [two, one, (aim_fields aims).1, show ordinals g = ordinals f by unfold ordinals; rw [row], List.map_cons, turns_cons]
+    rw [two, one, (aim_fields aims).1, show ordinals plan g = ordinals plan f by unfold ordinals; rw [row], List.map_cons, turns_cons]
     by_cases on : usesPaths f = true
     · simp only [on, true_and, ite_true]; split <;> simp only [Nat.add_mul, Nat.one_mul, Nat.zero_mul] <;> omega
     · simp [on]
@@ -352,7 +366,9 @@ theorem Drawing.place {ps : List image.PacketDescriptor} : ∀ {x : Rust}, Drawi
       cases plb : f.plb with
       | some label => unfold Selects at this ⊢; rw [plb] at this ⊢; exact this
       | none =>
-      rw [one, show ordinals f = 1 by unfold ordinals; rw [plb]; rfl] at this
+      by_cases on : plan.config.mode = .Adaptive
+      · simpa only [Selects, plb, on] using this
+      rw [one, ordinals_plain plb on] at this
       rw [List.take_succ_cons, List.map_cons, turns_cons]
       simp only [routed, true_and] at this
       rw [Nat.add_comm (turns _ _), ← Nat.add_assoc]; exact this

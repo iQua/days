@@ -5,7 +5,9 @@ use std::env;
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() != 2 {
-        panic!("Please provide the path to the toml configuration file: cargo run -- <path>");
+        panic!(
+            "Please provide the path to the toml configuration file: cargo run --release -p days-legacy -- <path>"
+        );
     }
 
     let path = args[1].clone();

@@ -53,7 +53,7 @@ async function ready(page, address) {
     await page.locator('#diagram canvas').evaluate(c => ({ width: c.width, height: c.height })),
     size,
   )
-  assert.match(await text(page, 'sourceName'), /Scalar/i)
+  assert.match(await text(page, 'sourceName'), /Serial/i)
   assert.equal(await page.locator('#siteList option').count(), 11)
 }
 

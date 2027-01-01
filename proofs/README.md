@@ -1,7 +1,8 @@
 # Rust protocol proofs
 
-[Packets & Events, “Time and order”](../docs/content/docs/components/packet.mdx#time-and-order)
-specifies the link formula, event ordering and payload IDs. The Time group checks
+[Events and their order](../docs/content/docs/design/events.mdx#the-key-of-an-event)
+specifies the event ordering (“The key of an event”), the link formula (“Whole
+nanoseconds”) and payload IDs (“Random choices”). The Time group checks
 the Rust entries in [roots](Proof/Time/roots) against the live Days Lean
 libraries. [Time's manifest](Proof/Time/group.toml) lists the 75 selected results carried over
 from the protocol campaign at `97493f6f`.
@@ -62,15 +63,27 @@ image that the shipped validator accepted
   saved flow that has sent before, `accepted_nscc_with_history`,
   `accepted_falcon_with_history` and `accepted_bbr_with_history` take its
   earlier history as a premise.
+- **Adaptive routing.** `accepted_adaptive_on_spec`
+  ([RunAdaptive](Proof/Accept/RunAdaptive.lean)) compares every choice of an
+  uplink, and the new memory of the switch, with `AdaptiveSpec.Switch.step`. For
+  this choice, `accepted_on_spec` and `accepted_swift_on_spec` only name the
+  extracted `adaptive_choice`. They do compare the queue, the scheduler, the
+  marks and the unchanged neighbouring ports with their specifications. If a
+  saved state contains packets whose path is already partly chosen,
+  `accepted_adaptive_with_history` takes the earlier choices as a premise.
 - **Spraying.** `accepted_spraying_on_spec`
   ([SprayOnSpec](Proof/Accept/SprayOnSpec.lean)) is about the path choices of a
-  sprayed run, in all four modes. Each call draws exactly for the data packets
+  run with a spray plan. Each call draws exactly for the data packets
   that it sends for the first time, once for each and in the order in which it
   makes them. In the modes `random`, `permute` and `ecmp` this fixes the path
   of each packet. In the mode `feedback` it fixes the number and the order of
   the draws, and each value is one that the specification gives at the time of
   the event. It does not fix which packet of the call gets which value. The
   image can start with blocked values, as a checkpoint does.
+  PLB flows use labels. With adaptive routing, each new packet, also a reply,
+  starts at rank zero, and the switches change the rank as they choose uplinks.
+  Every decoded path agrees with the current rank. Only in the other modes does
+  it stay equal to the original path.
   The validator refuses spraying together with HPCC, and a Swift flow
   without PLB in a sprayed run. The scenario compiler also refuses spraying
   together with Falcon and BBR.
@@ -95,12 +108,9 @@ The theorems do not say everything about a run:
 `Accepted` lists what the validator checked. Each of its fields has the returns
 of extracted checks, for a table or for each of its rows. That the loops
 of `validate.rs` make each call for each row is read, not proved. No field
-states a comparison that stands only in this text. One field comes from the
-scenario compiler alone: in an image with a spray plan (per-packet spraying or
-PLB), the fixed return route of each flow is the one of rank zero
-(`SprayRows.back`). The validator checks this for the forward route only. So the
-theorems also cover checkpoints and edited images that the validator accepts, as
-long as these return routes are unchanged. The other premises are
+states a comparison that stands only in this text, and none comes from the
+scenario compiler alone. So the theorems also cover checkpoints and edited
+images that the validator accepts. The other premises are
 about the driver and its tables, which are reviewed, and about the containers of
 the event queue and the memory, which are contracts. The ledgers of
 [Accept](Proof/Accept/ASSUMPTIONS.md) and
@@ -146,7 +156,8 @@ prove that the multicore engine returns the result of the serial engine.
   without an error, then their two `RunResult`s are equal, in each field and
   in the order of each list. The number of workers and the order in which
   messages of different threads arrive do not matter.
-- The runs can have Swift, HPCC, per-packet spraying or PLB, and TCP with SACK,
+- The runs cover the combinations the validator accepts, including Adaptive,
+  Swift, HPCC, per-packet spraying, PLB, TCP with SACK,
   ports that trim and ports that mark at departure.
 - `Local` proves for each event handler that a call on the state of one
   worker does what the serial call does: the same events, the same records,
@@ -158,10 +169,15 @@ prove that the multicore engine returns the result of the serial engine.
   that each worker makes from its shares, the loop of each worker, the
   coordinator, the messages and the result.
 
-Four concrete runs meet the premises of `accepted_multicore`
+Five concrete runs meet the premises of `accepted_multicore`
 ([Multicore](Proof/Round/Multicore.lean)), the theorem about the last state of
-the workers: `reno_multicore`, `swift_multicore`, `hpcc_multicore` and
-`spray_multicore`. `same_result` does not say that the multicore engine
+the workers. They are `reno_multicore`, `swift_multicore`, `hpcc_multicore`,
+`spray_multicore` and [`sack_multicore`](Proof/Round/SackShort/Rounds.lean).
+[`adaptive_same`](Proof/Round/Adaptive/Same.lean) applies `same_result` to
+two packets that use different uplinks of one leaf. The serial and worker
+results agree, including their live packet ranks and all switch memories.
+
+`same_result` does not say that the multicore engine
 returns when the serial engine does, and it does not cover a run over several
 partitions. Like the theorems about Scalar, it leaves out a release build that
 would fail a debug assertion. The channels between the threads and the code that

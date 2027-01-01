@@ -67,7 +67,7 @@ n = 4294967299
 
 #[test]
 fn two_by_two_torus_lowers_all_four_hosts() {
-    // configuration/topology.mdx permits positive n in each of dimensions 1, 2 and 3.
+    // network/topologies.mdx, "Torus", permits positive n in each of dimensions 1, 2 and 3.
     let topology = r#"
 [topology]
 category = "Torus"

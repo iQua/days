@@ -56,7 +56,7 @@ include c
 theorem completes (other : Else run p id slot a input)
     (call : Completes run.image (ports finishing) arm (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Handled run p u b id slot a mark input res := by
-  obtain ⟨pr, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, eq⟩ := call
+  obtain ⟨pr, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, eq⟩ := (Completes.one (completes_host call)).mp call
   have all : ∀ e ∈ res.children, e.kind = .txReady := by
     intro e mem
     rw [eq] at mem
@@ -177,7 +177,10 @@ theorem turn {write} (other : Else run p id slot a input) (row : HostTurns run w
 theorem serves {write} (keeps : Spares write) (other : Else run p id slot a input)
     (call : Serves run.image (writing write run.port) arm (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Handled run p u b id slot a mark input res := by
-  obtain ⟨priv, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
+  have single := serves_host call
+  obtain ⟨priv, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := (Serves.one single).mp call
+  change priv.layout = none at single
+  simp only [idleFrame, Private.spend, single] at pick
   split at pick
   · obtain ⟨_, eq⟩ := pick
     exact c.finish (by rw [eq]; intro e mem; cases mem) (by rw [eq]; intro e mem; cases mem) (fun _ => other) (by rw [eq]; exact c.quiet other)
@@ -185,7 +188,8 @@ theorem serves {write} (keeps : Spares write) (other : Else run p id slot a inpu
   obtain ⟨s, due, arr, next, leaves, _, _, eq⟩ := pick
   obtain ⟨stamp, packet, there, _⟩ := leaves.packet
   have named : packet.id.val = s.payload.val := Falcon.selected_id c.step there leaves.at'
-  have busy : res.nextState.committedService = [s.payload.val] := by rw [eq]; rfl
+  have busy : res.nextState.committedService = [s.payload.val] := by
+    rw [eq]; simp only [serveFrame, Private.engage, single]
   refine ⟨b, ⟨⟨_, [], .still, fun home _ _ => ⟨a, mark, rfl, other.means home⟩, fun home _ _ => ⟨_, [], ?_, .nil, by rw [List.append_nil]⟩⟩, fun off => ⟨rfl, other.departs mark, c.position.quiet c.step off⟩⟩,
     fun on => ⟨fun home => ?_, c.idle (asks := []) (κ := .other) (out := []) .still (fun e mem is => ?_) (fun _ _ _ mem => by cases mem), ?_, ?_⟩,
     fun e child remote d carried on => ?_⟩

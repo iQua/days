@@ -1,5 +1,6 @@
 //! Load-time validation for backend-neutral simulation images.
 
+pub mod adaptive;
 mod bbr;
 mod broadcast;
 pub(crate) mod card;
@@ -74,10 +75,10 @@ impl Backend {
 impl fmt::Display for Backend {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Scalar => formatter.write_str("Scalar"),
-            Self::Cpu { .. } => formatter.write_str("Cpu"),
+            Self::Scalar => formatter.write_str("serial"),
+            Self::Cpu { .. } => formatter.write_str("multicore"),
             Self::Metal => formatter.write_str("Metal"),
-            Self::Cuda => formatter.write_str("Cuda"),
+            Self::Cuda => formatter.write_str("CUDA"),
         }
     }
 }
@@ -826,7 +827,7 @@ fn validate_passes(
     crate::phase_marks::mark("validation_pipeline", 0);
     if matches!(backend, Backend::Cpu { workers: 0 }) {
         return Err(ValidationError::new(
-            "parallel backend Cpu requires at least one worker",
+            "parallel backend multicore requires at least one worker",
         ));
     }
     // A run ends one nanosecond after its stop time, and every engine keeps that end in 64 bits.
@@ -4935,7 +4936,7 @@ fn validate_packets_and_derive_delays(
     };
     let hops = |flow: &FlowDescriptor, reply| image.route_hops(flow, reply).collect();
     let way = |packet: &crate::PacketDescriptor, flow: &FlowDescriptor| {
-        let path = spray::live_sprayed_path(image, packet);
+        let path = spray::settled_path(image, packet);
         match path {
             Some(path) => packets::Way::Chosen(path),
             None if spray::is_sprayed_packet(image, packet) => {
@@ -5255,8 +5256,12 @@ fn validate_owned_service_state(
         Ok(())
     };
     let (nodes, links, switches) = (&image.nodes, &image.links, &image.switch_states);
-    ports::check(nodes, links, switches, &room, &mut claim, &service)
-        .map_err(|refusal| refusal.report(nodes, links, switches))?;
+    if image.has_adaptive() {
+        ports::check_switches(nodes, links, switches, &room, &mut claim, &service)
+    } else {
+        ports::check(nodes, links, switches, &room, &mut claim, &service)
+    }
+    .map_err(|refusal| refusal.report(nodes, links, switches))?;
 
     for link_id in possible_emission_links(image) {
         let link = link(image, link_id).expect("route validation established the link");
@@ -5633,7 +5638,7 @@ fn index_drr_residents(image: &SimulationImage, bounds: &mut DrrFrameBounds) {
             return;
         }
         let flow = flow(image, packet.flow).expect("validated packet flow");
-        if let Some(decoded) = spray::live_sprayed_path(image, packet) {
+        if let Some(decoded) = spray::settled_path(image, packet) {
             let links = &decoded.links[..decoded.len as usize];
             if let Some(hop) = links
                 .iter()
@@ -5650,6 +5655,18 @@ fn index_drr_residents(image: &SimulationImage, bounds: &mut DrrFrameBounds) {
         }
         let links = packet_route(flow, packet.kind);
         if links.is_empty() {
+            return;
+        }
+        if image.has_adaptive() {
+            // The packet can still take any way on.
+            for &link_id in image
+                .link_union(flow, !packet.kind.travels_forward())
+                .iter()
+            {
+                if let Some(class) = bounds.class_mut(link_id, flow.id) {
+                    class.resident_max = class.resident_max.max(packet.size_bytes);
+                }
+            }
             return;
         }
         let Some(route) = routes
@@ -7496,7 +7513,12 @@ fn validate_global_time_capacity(
 }
 
 fn validate_service_event_consistency(image: &SimulationImage) -> Result<(), ValidationError> {
-    placement::service_events(
+    let check = if image.has_adaptive() {
+        placement::switch_service_events
+    } else {
+        placement::service_events
+    };
+    check(
         &image.nodes,
         &image.host_states,
         &image.switch_states,
@@ -8719,7 +8741,7 @@ fn possible_emission_links(image: &SimulationImage) -> BTreeSet<LinkId> {
         .filter(|packet| !packet.kind.is_control_frame())
     {
         if let Some(flow) = flow(image, packet.flow) {
-            if let Some(decoded) = spray::live_sprayed_path(image, packet) {
+            if let Some(decoded) = spray::settled_path(image, packet) {
                 links.extend(decoded.links[..decoded.len as usize].iter().copied());
             } else if spray::is_sprayed_packet(image, packet) {
                 let reply = !packet.kind.travels_forward();

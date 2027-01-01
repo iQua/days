@@ -42,7 +42,7 @@ theorem label_step {x y : scalar.TransitionState} {flow : event.FlowId} {ack : p
       f'.send_ordinal = f.send_ordinal → KeepsPaths x { x with spray := some { rt with flows := back (some (f', c)) } } := by
     intro f c eq f' aims ordinal
     have table : Choosing x → Choosing { x with spray := some { rt with flows := back (some (f', c)) } } := fun before => by
-      refine ⟨fun rt' eq' => by cases eq'; exact before.table rt has, ?_⟩
+      refine ⟨fun rt' eq' => by cases eq'; exact before.table rt has, ?_, Remembers.kept before.memory rfl (by rw [has]; rfl)⟩
       obtain ⟨flows, caches, dense, size, _, cached⟩ := before.steered plan rt is has
       rw [dense] at lent
       obtain ⟨none', _⟩ | ⟨g, d, some', atF, atC, put⟩ := flow_borrowed size lent

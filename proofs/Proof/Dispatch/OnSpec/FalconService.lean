@@ -76,7 +76,10 @@ theorem service (step : Crossing run m (hostFrame id slot a mark input res) u)
       input.privateState.waiting res.nextState.privateState.waiting ∧
     Outbox p awake u res.nextState.privateState.rest.bitmaps res.nextState.privateState.waiting ∧
     Departures p awake run res := by
-  obtain ⟨priv, q, marks, _, _, kind, _, _, _, rfl, _, _, _, pick⟩ := call
+  have single := serves_host call
+  obtain ⟨priv, q, marks, _, _, kind, _, _, _, rfl, _, _, _, pick⟩ := (Serves.one single).mp call
+  change priv.layout = none at single
+  simp only [idleFrame, Private.spend, single] at pick
   have old := before.later step (fun x => x)
   refine ⟨kind, ?_⟩
   split at pick
@@ -86,7 +89,8 @@ theorem service (step : Crossing run m (hostFrame id slot a mark input res) u)
   obtain ⟨s, due, arr, next, leaves, _, _, eq⟩ := pick
   obtain ⟨stamp, packet, there, _⟩ := leaves.packet
   have named : packet.id.val = s.payload.val := selected_id step there leaves.at'
-  have busy : res.nextState.committedService = [s.payload.val] := by rw [eq]; rfl
+  have busy : res.nextState.committedService = [s.payload.val] := by
+    rw [eq]; simp only [serveFrame, Private.engage, single]
   refine ⟨?_, ?_, fun e child remote d carried => ?_⟩
   · rw [eq]
     exact .same rfl rfl rfl (fun _ _ mem _ => List.mem_of_mem_eraseIdx mem)

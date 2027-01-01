@@ -268,7 +268,7 @@ theorem Shipped.keeps_token (E : Shipped r t SWIFT) (T : Taken r SWIFT s before 
 /-- **Each handler does the same at the worker**, in a run with Swift. -/
 theorem Shipped.agree_swift (E : Shipped r t true) (pinned : Pinned r pin) (pairs : SwiftPairs r) :
     AgreeOff r.c.marks r.SPRAY true r.TRIM (Left r) pin (Stands r true) := by
-  intro n s k y l l' cs R R' P form stands owner idle keeps call₀ call call'
+  intro n s k y l l' cs R R' P form stands owner idle count clear keeps call₀ call call'
   obtain ⟨before, b, f, T⟩ := stands
   have first : First r := E.ends rfl
   have on : r.SPRAY = k.spray.isSome := by rw [R.alike.spray]; exact E.sprayer T
@@ -309,7 +309,7 @@ theorem Shipped.agree_swift (E : Shipped r t true) (pinned : Pinned r pin) (pair
       · exact .switch is
       · exact .done is
       · exact .source is
-    exact E.usual T member owner R R' P steering idle branch kids (LocalProof.Handles.common common other serial) (LocalProof.Handles.common common other local') which
+    exact E.usual T member owner R R' P steering count clear idle branch kids (LocalProof.Handles.common common other serial) (LocalProof.Handles.common common other local') which
   simp only [not_or] at which
   have host : n.kind = .Host := by cases i : n.kind <;> [rfl; exact absurd i which.1]
   have settled := E.settled' T

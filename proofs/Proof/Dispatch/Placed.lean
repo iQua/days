@@ -327,6 +327,43 @@ theorem served_iff {waiting : List Id} {served : Option Id} {p : Nat} :
     (p, false) ∈ held waiting served ↔ ∃ q, served = some q ∧ q.val = p := by
   cases served <;> simp [held, eq_comm]
 
+/-- The count and last payload of one (host or switch) port identify
+    precisely its pending completion. -/
+theorem Counts.served {nodes : Slice image.NodeDescriptor} {events : Slice Ev} {counts : List Service}
+    {s : Service} {served : Option Id} {j : Nat} (inside : j < nodes.val.length)
+    (counts' : Counts events.val counts) (count : counts[j]? = some s) (serves : Serves s served)
+    (id : nodes.val[j].id.val = j) (declared : ∀ e ∈ events.val, e.target.val < nodes.val.length) (p : Nat) :
+    (∃ q, served = some q ∧ q.val = p) ↔
+      ∃ e ∈ events.val, e.kind = .TxComplete ∧ e.target.val = nodes.val[j].id.val ∧ e.payload.val = p := by
+  have mem (e : Ev) : e ∈ pending events.val j ↔
+      e ∈ events.val ∧ e.kind = .TxComplete ∧ e.target.val = nodes.val[j].id.val := by
+    simp only [pending, List.mem_filter, Bool.and_eq_true, completes_iff, decide_eq_true_eq, id]
+    refine and_congr_right fun inside' => and_congr_right fun _ => ?_
+    have small := declared e inside'
+    rw [cast_usize e.target nodes.len (by simpa using small)]
+  constructor
+  · rintro ⟨q, rfl, rfl⟩
+    have size := counts'.count j s count
+    rw [serves.1] at size
+    obtain ⟨e, alone⟩ := List.length_eq_one_iff.mp size.symm
+    have last := counts'.last j s e count (by rw [alone]; rfl)
+    obtain ⟨inside', kind, target⟩ := (mem e).mp (by rw [alone]; exact List.mem_cons_self)
+    exact ⟨e, inside', kind, target, by rw [← last, serves.2]⟩
+  · rintro ⟨e, inside', kind, target, rfl⟩
+    have here := (mem e).mpr ⟨inside', kind, target⟩
+    have size := counts'.count j s count
+    cases served with
+    | none =>
+      rw [serves] at size
+      rw [List.length_eq_zero_iff.mp size.symm] at here; cases here
+    | some q =>
+      rw [serves.1] at size
+      obtain ⟨f, alone⟩ := List.length_eq_one_iff.mp size.symm
+      rw [alone] at here
+      obtain rfl := List.mem_singleton.mp here
+      have last := counts'.last j s e count (by rw [alone]; rfl)
+      exact ⟨q, rfl, by rw [← last, serves.2]⟩
+
 /-- **An LP serves a packet exactly if a completion of it is pending there**,
     from a successful `service_events`. -/
 theorem service_events {nodes : Slice image.NodeDescriptor} {hosts : Slice image.HostState}
@@ -366,35 +403,7 @@ theorem service_events {nodes : Slice image.NodeDescriptor} {hosts : Slice image
       simp only [nodeHeld, kind, read, Option.elim_some, switchHeld, shape, List.flatMap_cons, List.flatMap_nil,
         List.append_nil]
       exact served_iff
-  have mem (e : Ev) : e ∈ pending events.val j ↔
-      e ∈ events.val ∧ e.kind = .TxComplete ∧ e.target.val = nodes.val[j].id.val := by
-    simp only [pending, List.mem_filter, Bool.and_eq_true, completes_iff, decide_eq_true_eq, id]
-    refine and_congr_right fun inside' => and_congr_right fun _ => ?_
-    have small := declared e inside'
-    rw [cast_usize e.target nodes.len (by simpa using small)]
-  rw [view]
-  constructor
-  · rintro ⟨q, rfl, rfl⟩
-    have size := counts'.count j s count
-    rw [serves.1] at size
-    obtain ⟨e, alone⟩ := List.length_eq_one_iff.mp size.symm
-    have last := counts'.last j s e count (by rw [alone]; rfl)
-    obtain ⟨inside', kind, target⟩ := (mem e).mp (by rw [alone]; exact List.mem_cons_self)
-    exact ⟨e, inside', kind, target, by rw [← last, serves.2]⟩
-  · rintro ⟨e, inside', kind, target, rfl⟩
-    have here := (mem e).mpr ⟨inside', kind, target⟩
-    have size := counts'.count j s count
-    cases served with
-    | none =>
-      rw [serves] at size
-      rw [List.length_eq_zero_iff.mp size.symm] at here; cases here
-    | some q =>
-      rw [serves.1] at size
-      obtain ⟨f, alone⟩ := List.length_eq_one_iff.mp size.symm
-      rw [alone] at here
-      obtain rfl := List.mem_singleton.mp here
-      have last := counts'.last j s e count (by rw [alone]; rfl)
-      exact ⟨q, rfl, by rw [← last, serves.2]⟩
+  exact view.trans (counts'.served (nodes := nodes) (events := events) inside count serves id declared p)
 
 /-! ## One position per packet -/
 

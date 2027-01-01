@@ -405,7 +405,7 @@ theorem paused_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
       good { rest with queues := [{ q with pfc := withPfc q.pfc { control with paused_by_controller := sets } }], order := order })
     {x y : Rust} {node : RustTime.image.NodeDescriptor} {a : Raw} {R : Row Kept}
     {e : StoreSpec.Entry RustTime.image.PacketDescriptor} {header : RustTime.image.PfcHeader}
-    {blank out : Children} (real : Real (hostStorage fix.sent) x)
+    {blank out : Children} (real : Real (hostStorage fix.sent) x) (ordinary : Routing.adaptive x.image = false)
     (faces : Facing SPRAY x.image good fix x a node.state_slot.val R e) (is : e.descriptor.kind = .Pfc header)
     (run : scalar.switch.TransitionState.switch_pfc_remote_arrival x node a header blank = ok (.Ok (), y, out)) :
     ∃ N l seq, Touched image course fits fix.sent good x y ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq
@@ -428,14 +428,14 @@ theorem paused_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
     obtain ⟨state, read, home⟩ := bound home
     cases same home
     exact ⟨by simp, looked read⟩
-  obtain ⟨q, one⟩ := List.length_eq_one_iff.mp (real.single s (List.mem_of_getElem? atState))
+  obtain ⟨q, one⟩ := List.length_eq_one_iff.mp (real.one ordinary s (List.mem_of_getElem? atState))
   simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, uncurry] at run
   -- The row of the switch.
   rw [slotV] at atState
   have R1 : R = row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image node.state_slot.val s :=
     Option.some.inj (faces.old.symm.trans (row_at (sentBits := fix.sent) (hosts := HostArm.hosts fix.sent) atState))
   have busyR : R.busy = q.in_service.map (·.val) := by rw [R1]; simp only [row, one]; rfl
-  have wakeR : R.wake = q.tx_ready_pending := by rw [R1]; simp only [row, one, List.head?_cons, Option.any_some]
+  have wakeR : R.wake = q.tx_ready_pending := by rw [R1]; simp only [row, one, Row.wake, portRow, List.map_cons, List.head?_cons, Option.any_some]
   have orderR : R.rest.order = orderAt x.switch_pfc_orders node.state_slot.val := by rw [R1]; rfl
   have queuesR : R.rest.queues = [erase q] := by rw [R1]; simp only [row, one]; rfl
   have netR : R.rest.net = x.image := by rw [R1]; rfl
@@ -473,7 +473,7 @@ theorem paused_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
     rw [seenR, ← queueR]
     have c := faces.named
     unfold Named at c
-    rw [Row.wire, show seenIn x (_ ++ _) = seenIn x _ ++ seenIn x _ from List.map_append, List.map_append, List.map_append] at c
+    rw [Row.wire, Row.committed_one _ (switch_layout real ordinary faces.old), show seenIn x (_ ++ _) = seenIn x _ ++ seenIn x _ from List.map_append, List.map_append, List.map_append] at c
     exact (List.append_inj c (by simp [seenIn])).1
   have lined : Lined x.image (orderAt x.switch_pfc_orders slot.val) R.cursor (seenOf x q.queue.contents) := by
     have := faces.lines.classes (erase q) control queuesR (by simp only [erase, pfcOf_unrecorded]; exact pfc)
@@ -544,7 +544,7 @@ theorem paused_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
       exact (orders _).trans (ite_eq_left rfl)
     have later : R.cursor ≤ step.cursor.val := by rw [cursorR, (HostArm.token_sent sends).1]; omega
     obtain ⟨N, touched⟩ := ended (image := image) (course := course) (fits := fits) (y := y) (next := next) (wake := step.ready)
-      (control := port1) rfl faces real.single atState one (by rw [eqY, whole]; exact slotV ▸ statesV) rfl queuesV rfl records
+      (control := port1) rfl faces real.single ordinary atState one (by rw [eqY, whole]; exact slotV ▸ statesV) rfl queuesV rfl records
       (optionsOf_withPfc pfc _) (high_withPfc pfc _) (tuningOf_withPfc pfc _ rfl rfl) mix1
       (fun id is => by
         subst is
@@ -579,7 +579,7 @@ theorem paused_took {SPRAY : Bool} {image : SimulationImage (family (Role H))} {
       rw [this, busyR]
       cases q.in_service <;> cases change.released <;> cases q.tx_ready_pending <;> rfl
     have bare : pfcOf (unrecorded q.pfc) = some control := by rw [pfcOf_unrecorded]; exact pfc
-    simp only [pauses, content, decode, queuesR, is, erase, bare, link, ite_true, commanded_of commands]
+    simp only [pauses, content, switch_decode (switch_layout real ordinary faces.old), queuesR, is, erase, bare, link, ite_true, commanded_of commands]
     have waiting : R.queue.map (fun p => ((hostStorage fix.sent).table x p).map Resident.seen) = seenIn x R.queue := rfl
     simp only [waiting, wakeR, order', netR, rung]
     rw [control1]

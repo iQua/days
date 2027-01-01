@@ -579,13 +579,12 @@ theorem reply_sent {reply ready} (run : scalar.host.TransitionState.send_reply t
   walk w' (parent.key.time_ns) silent
 
 /-- Both TCP receivers reply to a segment and copy its choice. With a SACK row the reply also carries the blocks of the row. -/
-theorem segment_copies {DCTCP SACK : Bool} {header} (may : asks.drop) (drawn : x.spray_packet_choice packet.id = ok (some value))
+theorem segment_copies {DCTCP SACK : Bool} {header} (may : asks.drop) (drawn : scalar.host.TransitionState.echoed_choice true x packet.id = ok (some value))
     (run : scalar.host.TransitionState.tcp_data_with true DCTCP SACK x node parent packet header old = ok (.Ok (), y, children)) :
     Copied parent.key.time_ns asks node packet value x y := by
   unfold scalar.host.TransitionState.tcp_data_with at run
   obtain ⟨echoed, read, run⟩ := Completion.bound run
-  unfold scalar.host.TransitionState.echoed_choice at read
-  rw [ite_eq_left rfl, drawn] at read
+  rw [drawn] at read
   cases Completion.same read
   dsimp only at run
   obtain ⟨count, many, run⟩ := Completion.bound run
@@ -722,7 +721,7 @@ theorem segment_copies {DCTCP SACK : Bool} {header} (may : asks.drop) (drawn : x
     Moved.scalar.host.TransitionState.activate_causes w _ silent _ _ _ _ _ _ after rfl _ run⟩
 
 /-- The receiver of a trimmed packet answers with a NACK, which gets the choice of that packet. -/
-theorem trimmed_copies {header state back state' nack ready} (may : asks.drop) (drawn : x.spray_packet_choice packet.id = ok (some value))
+theorem trimmed_copies {header state back state' nack ready} (may : asks.drop) (drawn : scalar.host.TransitionState.echoed_choice true x packet.id = ok (some value))
     (host : x.host_state_mut node = ok (.Ok state, back))
     (replies : scalar.selective.trimmed_reply state node.id (UScalar.cast .U64 (alloc.vec.Vec.len x.image.nodes)) packet header =
       ok (.Ok (some (nack, ready)), state'))
@@ -740,8 +739,7 @@ theorem trimmed_copies {header state back state' nack ready} (may : asks.drop) (
   | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
   | Continue _ =>
   obtain ⟨echoed, read, run⟩ := Completion.bound run
-  unfold scalar.host.TransitionState.echoed_choice at read
-  rw [ite_eq_left rfl, drawn] at read
+  rw [drawn] at read
   cases Completion.same read
   dsimp only at run
   obtain ⟨nodes, is, run⟩ := Completion.bound run
@@ -773,7 +771,7 @@ theorem trimmed_copies {header state back state' nack ready} (may : asks.drop) (
   obtain ⟨z, w, insert, copy, after⟩ := reply_sent (Moved.passed went ▸ sent)
   exact ⟨nack, u, z, w, answers, .state host (Moved.scalar.host.TransitionState.counts _) rfl number, moved, insert, copy, after⟩
 
-theorem selective_copies {header state index back receiver receiver' put arrival} (may : asks.drop) (drawn : x.spray_packet_choice packet.id = ok (some value))
+theorem selective_copies {header state index back receiver receiver' put arrival} (may : asks.drop) (drawn : scalar.host.TransitionState.echoed_choice true x packet.id = ok (some value))
     (host : x.host_parts_mut node = ok (.Ok (state, index), back))
     (serves : scalar.selective.find_receiver_mut state.roce_selective packet.flow = ok (some receiver, put))
     (arrives : scalar.selective.arrive receiver.1 packet header = ok (.Ok arrival, receiver')) (wants : arrival.outcome.reply ≠ none)
@@ -781,8 +779,7 @@ theorem selective_copies {header state index back receiver receiver' put arrival
     Copied parent.key.time_ns asks node packet value x y := by
   unfold scalar.host.TransitionState.host_roce_selective_data_arrival at run
   obtain ⟨echoed, read, run⟩ := Completion.bound run
-  unfold scalar.host.TransitionState.echoed_choice at read
-  rw [ite_eq_left rfl, drawn] at read
+  rw [drawn] at read
   cases Completion.same read
   dsimp only at run
   obtain ⟨count, many, run⟩ := Completion.bound run
@@ -849,7 +846,7 @@ theorem selective_copies {header state index back receiver receiver' put arrival
 
 /-- A Swift receiver that replies copies the choice of its packet. -/
 theorem swift_copies {header view index back table position receiver put count full} {out : scalar.swift.DataOut} {rest}
-    (may : asks.drop) (drawn : x.spray_packet_choice packet.id = ok (some value))
+    (may : asks.drop) (drawn : scalar.host.TransitionState.echoed_choice true x packet.id = ok (some value))
     (many : U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from (alloc.vec.Vec.len x.image.nodes) = ok count)
     (observes : scalar.ObservationMode.Insts.CoreCmpPartialEqObservationMode.eq x.observation_mode scalar.ObservationMode.Full = ok full)
     (host : x.host_parts_mut node = ok (.Ok (view, index), back)) (rows : view.swift_receivers = some table)
@@ -889,8 +886,11 @@ theorem swift_copies {header view index back table position receiver put count f
   dsimp only at run
   have same' := Moved.scalar.host.TransitionState.host_parts_same _ host
   obtain ⟨echoed, read, run⟩ := Completion.bound run
-  unfold scalar.host.TransitionState.echoed_choice at read
-  rw [ite_eq_left rfl, Moved.scalar.host.TransitionState.choice_same (same' _).2, drawn] at read
+  have old (b) : scalar.host.TransitionState.echoed_choice true (back b) packet.id =
+      scalar.host.TransitionState.echoed_choice true x packet.id := by
+    unfold scalar.host.TransitionState.echoed_choice scalar.TransitionState.spray_packet_choice
+    rw [(same' b).1, (same' b).2]
+  rw [old, drawn] at read
   cases Completion.same read
   obtain ⟨⟨r, u⟩, delivered, run⟩ := Completion.bound run
   dsimp only [uncurry] at run
@@ -922,7 +922,7 @@ theorem swift_copies {header view index back table position receiver put count f
 
 /-- **The call for a data packet copies the choice of this packet to the reply.** -/
 theorem arrival_copies {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (replies : Replies false x node parent packet)
-    (drawn : x.spray_packet_choice packet.id = ok (some value))
+    (drawn : scalar.host.TransitionState.echoed_choice true x packet.id = ok (some value))
     (run : scalar.host.TransitionState.host_remote_arrival HPCC true x node parent old = ok (.Ok (), y, children)) :
     Copied parent.key.time_ns asks node packet value x y := by
   unfold scalar.host.TransitionState.host_remote_arrival at run
@@ -1044,7 +1044,7 @@ theorem arrival_copies {HPCC : Bool} (may : asks.drop) (there : x.packet parent.
 /-- The same of the call of the dispatcher. -/
 theorem dispatch_copies {HPCC SWIFT TRIM_OR_DEPARTURE : Bool} (may : asks.drop) (enters : parent.kind = .RemoteArrival)
     (there : x.packet parent.payload = ok (.Ok packet)) (replies : Replies SWIFT x node parent packet)
-    (drawn : x.spray_packet_choice packet.id = ok (some value))
+    (drawn : scalar.host.TransitionState.echoed_choice true x packet.id = ok (some value))
     (run : (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true SWIFT TRIM_OR_DEPARTURE).dispatch_into x node .HostRemoteArrival parent old =
       ok (.Ok (), y, children)) : Copied parent.key.time_ns asks node packet value x y := by
   have common : (match packet.kind with

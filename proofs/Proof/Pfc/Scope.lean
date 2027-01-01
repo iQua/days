@@ -11,9 +11,10 @@ two resources in order gives the channel dependency relation of
 We use only the finite graph criterion.
 
 The Days rule is in days-gpu `plans/mechanism-api-v1.md` lines 138–139 and
-`evidence/P10c/pfc-deadlock.md`, “Dependency graph”. The checkpoint rule
-for generic feedback is in `docs/content/docs/configuration/l2.mdx`,
-“On checkpoint import”, with the reverse-route suffix worked out in
+`evidence/P10c/pfc-deadlock.md`, “Dependency graph”. In a checkpoint, generic
+feedback follows the reverse route at the data priority (the priorities of
+acknowledgments are in `docs/content/docs/network/pfc.mdx`, “Step by step”),
+with the reverse-route suffix worked out in
 `executor/tests/pfc_semantics/feedback.rs`, the AB → BC → CA example.
 
 ## Differences from the standard

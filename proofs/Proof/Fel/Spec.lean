@@ -3,8 +3,8 @@ import DaysExecutor.Execution
 /-!
 # The Scalar future-event set
 
-Sources: Days, *Packets & Events*, “Time and order”
-(`docs/content/docs/components/packet.mdx`), and `executor/src/event.rs`,
+Sources: Days, *Events and their order*, “The key of an event”
+(`docs/content/docs/design/events.mdx`), and `executor/src/event.rs`,
 `EventKey`. The lexicographic key consists of time, phase, origin node and
 origin sequence. The specification uses the very same `MachineState.pending`
 type and `CanonicalPending` invariant as `DaysExecutor.Execution`, together

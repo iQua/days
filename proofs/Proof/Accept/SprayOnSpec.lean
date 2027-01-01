@@ -34,12 +34,14 @@ theorem accepted_spraying_on_spec (a : Accepted HPCC true SWIFT TRIM im last')
           Synced r.image r.shape z t → z.spray = visit.shown.spray → packet.id = p → SwitchArm.packets z p.val = some e →
           Alike e.descriptor packet →
           (∀ way, HostArm.decodes true z packet = ok (some way) →
-            ∃ g, entryOf plan packet.flow = some g ∧ HostArm.pathsOf r.values.chosen p = some way ∧ Routes im plan g value (HostArm.forward packet.kind) way) ∧
+            ∃ g, entryOf plan packet.flow = some g ∧ (plan.config.mode ≠ .Adaptive → HostArm.pathsOf r.values.chosen p = some way) ∧ Routes im plan g value (HostArm.forward packet.kind) way) ∧
           (plan.config.mode = .Ecmp ∨ plan.config.mode = .Feedback ∨ plan.config.mode = .Static → HostArm.sprays im packet = true →
             ∃ g way, entryOf plan packet.flow = some g ∧ HostArm.pathsOf r.values.chosen p = some way ∧ Routes im plan g value (HostArm.forward packet.kind) way) := by
   obtain ⟨plan, has⟩ := Option.isSome_iff_exists.mp (flags_of a.driven a.unmixed).spray.symm
   refine ⟨plan, has, spraying_on_spec (r := (Start.first HPCC true TRIM c d sides im x log).setting) rfl ops (a.spraying.woven plan has) has (by simpa using ((plan_fits_iff _ _).mp (a.fits has)).2)
-    (fun _ => (plan_checked (a.planned plan has)).2.2.1) (fun b mem => ?_) made run⟩
+    (fun _ => (plan_checked (a.planned plan has).1).2.2.1)
+    (fun active => ⟨(a.adaptive _ has active).1, Bool.eq_false_iff.mpr fun on => by
+      cases ((flags_of a.driven a.unmixed).alone on).1⟩) (fun b mem => ?_) made run⟩
   rw [init.1, canonicalizeEvents] at mem
   have mem : b ∈ (Start.first HPCC true TRIM c d sides im x log).setting.image.initialEvents := by simpa using (mem_insertEvents_iff ..).mp mem
   obtain ⟨e, inE, rfl⟩ := List.mem_map.mp mem

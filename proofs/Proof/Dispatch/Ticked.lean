@@ -1,3 +1,4 @@
+import Proof.Dispatch.PortCompletion
 import Proof.Dispatch.Stamps
 import Proof.Dispatch.Ways
 
@@ -5,7 +6,7 @@ import Proof.Dispatch.Ways
 
 `Paced` says what the validator checks of a WFQ port, in terms of the packets of the
 image, and `Imports.ticking` proves `Ticking` from it: each switch LP starts with a valid
-clock that counts exactly the packets of the LP, and no clock is ahead of a pending event.
+clock that counts exactly the packets of each port, and no clock is ahead of a pending event.
 
 `Stamped` ([Stamps.lean](Stamps.lean)) is about the returns of `validate::wfq`. That
 `validate_scheduler_state` makes these calls for each port is not extracted. -/
@@ -102,90 +103,89 @@ section Machine
 variable (h : Imports bits im c net) (owned : ExactStateOwnership net) (one : OneQueue im) (stands : Stands im via)
   (paced : Paced im)
 
+/-- A held packet on a port has a descriptor, including one that has already started service. -/
+theorem port_stored {s : image.SwitchState} {q : image.SwitchQueueState} {slot : U32} {id : event.NodeId}
+    (present : (⟨id, .Switch, slot⟩ : image.NodeDescriptor) ∈ im.nodes.val)
+    (found : im.switch_states.val[slot.val]? = some s) (inside : q ∈ s.queues.val)
+    (stands : Stands im via) : ∀ p ∈ portPackets q, ∃ r ∈ imported im, r.id = p := by
+  intro p mp
+  have held : ∃ w, (p.val, w) ∈ heldAt im ⟨id, .Switch, slot⟩ := by
+    simp only [heldAt, Owners.nodeHeld, found, Option.elim_some, Owners.switchHeld]
+    rcases List.mem_append.mp mp with waits | serves
+    · exact ⟨true, List.mem_flatMap.mpr ⟨q, inside, List.mem_append_left _ (List.mem_map_of_mem waits)⟩⟩
+    · exact ⟨false, List.mem_flatMap.mpr ⟨q, inside, List.mem_append_right _ (List.mem_map_of_mem serves)⟩⟩
+  obtain ⟨w, held⟩ := held
+  obtain ⟨r, mr, eq, _⟩ := stands.held _ present _ held
+  have eq : r.id = p := UScalar.eq_of_val_eq eq
+  exact ⟨r, held_import stands.raised mr (eq ▸ held), eq⟩
+
 include h owned one stands paced in
 /-- **`Ticking` holds at the start.** -/
 theorem Imports.ticking : Ticking net (prepared net fallback) := by
-  -- A switch LP of the image has one queue, and its state is the row of that queue.
-  have port {n : NodeDescriptor} (mem : n ∈ net.nodes) :
-      (∃ d ∈ im.nodes.val, ∃ s ∈ im.switch_states.val, ∃ q, s.queues.val = [q] ∧ ∃ same' : n.kind = .switch,
-        (∀ p ∈ portPackets q, ∃ w, (p.val, w) ∈ heldAt im d) ∧
-        ∃ i, same' ▸ (prepared net fallback).localState n = decode (k := .switch) (R := Role HostArm.Kept) (imageTable im)
-          (row bits c.bytes c.orders im i s)) ∨ n.kind = .host := by
-    obtain ⟨s, here⟩ := declared_state owned mem
-    have local' : (prepared net fallback).localState n = s := by simp [prepared, here]
-    rw [local']
-    obtain ⟨d, own, rfl, r, at', rfl⟩ := h.toProjects.state mem here
-    have wires := row_at one at'
-    obtain ⟨id, kind, slot⟩ := d
-    cases kind with
-    | Host => exact .inr rfl
-    | Switch =>
-      obtain ⟨s, found, rfl⟩ := indexed (f := row bits c.bytes c.orders im) at'
-      obtain ⟨q, lone⟩ := List.length_eq_one_iff.mp (one s (List.mem_of_getElem? found))
-      refine .inl ⟨_, own, s, List.mem_of_getElem? found, q, lone, rfl, fun p holds => ?_, _, rfl⟩
-      have waiting {i : Nat} : (row bits c.bytes c.orders im i s).queue = (Completion.waitingPackets q).map (·.val) := by simp [row, lone]
-      have serving {i : Nat} : (row bits c.bytes c.orders im i s).busy = q.in_service.map (·.val) := by simp [row, lone]
-      rw [wires, waiting, serving]
-      rcases List.mem_append.mp holds with waits | serves
-      · exact ⟨true, List.mem_append_left _ (List.mem_map_of_mem (List.mem_map_of_mem waits))⟩
-      · exact ⟨false, List.mem_append_right _ (List.mem_map_of_mem (by simp at serves; simp [serves]))⟩
-  have scheduled {s : image.SwitchState} {q : image.SwitchQueueState} {i : Nat} {w : WfqProof.State Library.Finish}
-      (lone : s.queues.val = [q]) (is : wfqOf (row bits c.bytes c.orders im i s).rest = some w) :
+  have scheduled {s : image.SwitchState} {q : image.SwitchQueueState} {i j : Nat} {w : WfqProof.State Library.Finish}
+      (read : s.queues.val[j]? = some q) (is : wfqOf (atPort (row bits c.bytes c.orders im i s) j) = some w) :
       q.scheduler = .WeightedFairQueue w := by
     obtain ⟨q', queues, kind⟩ := wfqOf_some is
-    simp only [row, lone, List.map_cons, List.map_nil, List.cons.injEq, and_true] at queues
-    rw [← queues] at kind
+    rw [(atPort_read read).1] at queues
+    obtain rfl := List.singleton_inj.mp queues
     exact kind
   constructor
   · intro n mem
-    rcases port mem with ⟨d, own, s, ms, q, lone, kind, holds, i, is⟩ | kind
-    · generalize (prepared net fallback).localState n = st at is
-      obtain ⟨id, k, slot⟩ := n
-      cases kind
-      cases is
-      have stored : ∀ p ∈ portPackets q, ∃ r ∈ imported im, r.id = p := fun p mp => by
-        obtain ⟨w, held⟩ := holds p mp
-        obtain ⟨r, mr, id, _⟩ := stands.held d own _ held
-        have id : r.id = p := UScalar.eq_of_val_eq id
-        exact ⟨r, held_import stands.raised mr (id ▸ held), id⟩
+    obtain ⟨st, here⟩ := declared_state owned mem
+    have local' : (prepared net fallback).localState n = st := by simp [prepared, here]
+    rw [local']
+    obtain ⟨d, own, rfl, r, at', rfl⟩ := h.toProjects.state mem here
+    obtain ⟨id, kind, slot⟩ := d
+    cases kind with
+    | Host => trivial
+    | Switch =>
+      obtain ⟨s, found, rfl⟩ := indexed (f := row bits c.bytes c.orders im) at'
+      apply (EachPort.decode_iff (P := fun k _ ids w b => Clock k ids (w ++ b))).mpr
+      intro j port has
+      simp only [row, List.getElem?_map] at has
+      obtain ⟨q, read, rfl⟩ := Option.map_eq_some_iff.mp has
+      have ms := List.mem_of_getElem? found
+      have lone' := List.mem_of_getElem? read
+      have stored := port_stored own found lone' stands
       obtain ⟨ds, ids, known, sees⟩ := seen_packets stored
-      have queue : (row bits c.bytes c.orders im i s).queue ++ (row bits c.bytes c.orders im i s).busy.toList =
-          (portPackets q).map (·.val) := by
-        cases busy : q.in_service <;> simp [row, lone, portPackets, busy]
-      have sight : (decode (k := .switch) (R := Role HostArm.Kept) (imageTable im) (row bits c.bytes c.orders im i s)).privateState.waiting ++
-          (decode (k := .switch) (R := Role HostArm.Kept) (imageTable im) (row bits c.bytes c.orders im i s)).privateState.serving =
+      let p := portRow bits slot.val q
+      have queue : p.queue ++ p.busy.toList = (portPackets q).map (·.val) := by
+        cases busy : q.in_service <;> simp [p, portRow, portPackets, busy]
+      have sight : (p.queue.map fun p => (imageTable im p).map Resident.seen) ++ (p.busy.toList.map fun p => (imageTable im p).map Resident.seen) =
           ds.map fun d => some (none, { d with ecn_marked := false }) := by
-        change ((row bits c.bytes c.orders im i s).queue.map fun p => (imageTable im p).map Resident.seen) ++
-          ((row bits c.bytes c.orders im i s).busy.toList.map fun p => (imageTable im p).map Resident.seen) = _
+        change (p.queue.map fun p => (imageTable im p).map Resident.seen) ++
+          (p.busy.toList.map fun p => (imageTable im p).map Resident.seen) = _
         rw [← List.map_append, queue, List.map_map]
         exact sees
       have packets : descriptors (ds.map fun d => some (none, { d with ecn_marked := false })) =
           ds.map fun d => { d with ecn_marked := false } := by
         induction ds <;> simp_all [descriptors, List.filterMap_map]
-      have lone' : q ∈ s.queues.val := by rw [lone]; exact List.mem_singleton_self q
-      suffices main : Clock (row bits c.bytes c.orders im i s).rest ((portPackets q).map (·.val))
+      suffices main : Clock (atPort (row bits c.bytes c.orders im slot.val s) j) ((portPackets q).map (·.val))
           (ds.map fun d => some (none, { d with ecn_marked := false })) by
         rw [← queue, ← sight] at main; exact main
-      refine ⟨by rw [← ids]; simp [Function.comp_def], fun w is => paced.valid s ms q lone' w (scheduled lone is),
+      refine ⟨by rw [← ids]; simp [Function.comp_def], fun w is => paced.valid s ms q lone' w (scheduled read is),
         fun w is e me => ?_, fun w is k inside => ?_⟩
       · rw [packets] at me
         obtain ⟨r, mr, rfl⟩ := List.mem_map.mp me
-        exact paced.tagged s ms q lone' w (scheduled lone is) r.id (ids ▸ List.mem_map_of_mem mr)
-      · rw [packets, paced.counted s ms q lone' w (scheduled lone is) ds ids known k inside, List.countP_map]
+        exact paced.tagged s ms q lone' w (scheduled read is) r.id (ids ▸ List.mem_map_of_mem mr)
+      · rw [packets, paced.counted s ms q lone' w (scheduled read is) ds ids known k inside, List.countP_map]
         rfl
-    · obtain ⟨id, k, slot⟩ := n
-      cases kind; trivial
   · intro n mem b pending
     obtain ⟨e, me, rfl⟩ := h.pending pending
-    rcases port mem with ⟨d, own, s, ms, q, lone, kind, holds, i, is⟩ | kind
-    · generalize (prepared net fallback).localState n = st at is
-      obtain ⟨id, k, slot⟩ := n
-      cases kind
-      cases is
-      intro w is
-      exact paced.behind s ms q (by rw [lone]; exact List.mem_singleton_self q) w (scheduled lone is) e me
-    · obtain ⟨id, k, slot⟩ := n
-      cases kind; trivial
+    obtain ⟨st, here⟩ := declared_state owned mem
+    have local' : (prepared net fallback).localState n = st := by simp [prepared, here]
+    rw [local']
+    obtain ⟨d, own, rfl, r, at', rfl⟩ := h.toProjects.state mem here
+    obtain ⟨id, kind, slot⟩ := d
+    cases kind with
+    | Host => trivial
+    | Switch =>
+      obtain ⟨s, found, rfl⟩ := indexed (f := row bits c.bytes c.orders im) at'
+      apply (EachPort.decode_iff (P := fun k _ _ _ _ => ∀ w, wfqOf k = some w → w.last_updated_ns.val ≤ _)).mpr
+      intro j port has w is
+      simp only [row, List.getElem?_map] at has
+      obtain ⟨q, read, rfl⟩ := Option.map_eq_some_iff.mp has
+      exact paced.behind s (List.mem_of_getElem? found) q (List.mem_of_getElem? read) w (scheduled read is) e me
 
 end Machine
 

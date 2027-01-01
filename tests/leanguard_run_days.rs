@@ -405,6 +405,44 @@ hop_ns = 0
     }
 }
 
+/// Runs a file of the repository that must be accepted without `left_out`; returns stderr.
+fn run_leaving_out(config: &str, left_out: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("logs");
+    let output = cargo_bin_cmd!("leanguard-run")
+        .arg("--config")
+        .arg(repo_path(config))
+        .arg("--log-path")
+        .arg(&logs)
+        .arg("--checker-dir")
+        .arg(checker_dir())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["accept"], true, "{summary}");
+    assert!(output.status.success(), "{stderr}");
+    assert!(!logs.join(left_out).exists(), "{stderr}");
+    assert!(logs.join("taildrop_events.csv").is_file(), "{stderr}");
+    assert!(stderr.contains(left_out), "{stderr}");
+    stderr
+}
+
+#[test]
+fn dctcp_skips_only_the_tcp_certificate() {
+    let stderr = run_leaving_out("configs/dctcp.toml", "tcp_events.csv");
+    assert!(stderr.contains("DCTCP"), "{stderr}");
+}
+
+#[test]
+fn clear_to_send_skips_only_the_collective_certificate() {
+    let stderr = run_leaving_out(
+        "configs/collective_rendezvous.toml",
+        "collective_events.csv",
+    );
+    assert!(stderr.contains("clear-to-send"), "{stderr}");
+}
+
 #[test]
 fn selective_collective_with_loss_skips_only_the_collective_certificate() {
     let tmp = tempfile::tempdir().unwrap();
@@ -787,5 +825,70 @@ fn days_mechanisms_spray_accepts_real_trace_and_rejects_mutation() {
         bad_gbn.status.code() == Some(1)
             && String::from_utf8_lossy(&bad_gbn.stderr).contains("REJECT:"),
         "spray checker must reject Go-Back-N RoCE"
+    );
+}
+
+/// The checkers take the scenario's stop time, which no CSV records. Check-only reads it from
+/// the scenario and passes it as the run that wrote the files does.
+#[test]
+fn check_only_passes_the_stop_time_of_the_scenario() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log_path = tmp.path().join("logs");
+    let config = repo_path("configs/leanguard/taildrop_roce.toml");
+    let name = "days_roce_check:trace";
+    let argv = |summary: &Value| -> Vec<String> {
+        let argv = find_checker(summary, name)["argv"].as_array().unwrap();
+        argv.iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let full = run_days(&config, &log_path, &[], 0);
+    let checked = run_days(&config, &log_path, &["--mode", "check-only"], 0);
+    assert_eq!(argv(&checked), argv(&full));
+
+    // The same files against a scenario that stops earlier: the pacers were armed past its stop.
+    let shorter = tmp.path().join("shorter.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    assert!(text.contains("duration = 0.005"));
+    fs::write(
+        &shorter,
+        text.replace("duration = 0.005", "duration = 0.000001"),
+    )
+    .unwrap();
+    let rejected = run_days(&shorter, &log_path, &["--mode", "check-only"], 1);
+    let checker = find_checker(&rejected, name);
+    assert_eq!(checker["status"], "reject", "{rejected}");
+
+    // The full mode's arguments with that stop time are rejected too, for the same reason.
+    let mut args = argv(&full);
+    *args.last_mut().unwrap() = "1000".to_owned();
+    let direct = std::process::Command::new(checker_dir().join("days_roce_check"))
+        .args(&args[1..])
+        .output()
+        .unwrap();
+    assert_eq!(direct.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&direct.stderr).trim(),
+        checker["stderr"].as_str().unwrap().trim()
+    );
+}
+
+#[test]
+fn the_help_text_counts_the_tables_of_the_witness_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log_path = tmp.path().join("logs");
+    let config = repo_path("configs/leanguard/taildrop_roce.toml");
+    run_days(&config, &log_path, &["--witness-checker", "schema"], 0);
+    let tables = fs::read_dir(log_path.join("witnesses")).unwrap().count();
+
+    let help = cargo_bin_cmd!("leanguard-run")
+        .arg("--help")
+        .assert()
+        .success();
+    let help = String::from_utf8_lossy(&help.get_output().stdout);
+    assert!(
+        help.contains(&format!("{tables}-table witness directory")),
+        "{tables} files, but the help text is:\n{help}"
     );
 }

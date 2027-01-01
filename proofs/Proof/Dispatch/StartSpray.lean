@@ -1,3 +1,4 @@
+import Proof.Dispatch.PathTransmission
 import Proof.Dispatch.RoceFeedback
 import Proof.Dispatch.Selecting
 import Proof.Dispatch.Setup
@@ -9,7 +10,7 @@ import Proof.Dispatch.Walks
 `Passed` is about the paths of the whole run, which the image does not fix: a sprayed packet
 gets its path when its source host sends it. The validator reads the paths that the image
 already stores (`imagePath`). This file goes from the one to the other. Each path of the run is a path of the
-fabric (`Launch.decoded`), and it is the stored path, or the packet still has to arrive at its source
+fabric (`Launch.decoded`), and it retains each link committed in the image
 (`Passed.along`). -/
 
 namespace DispatchProof.Start
@@ -44,8 +45,8 @@ theorem Launch.offered {id : event.PayloadId} {way : spray.DecodedPath} (is : pa
       Wiring.fanned l.im t.flow = true ∧ ∀ f : image.FlowDescriptor, f.id = t.flow → Offered l.im f (decide (t.kind = .data)) way := by
   unfold pathsOf at is
   have at' := Option.join_eq_some_iff.mp is
-  obtain ⟨z, _, read⟩ := List.exists_of_findSome?_eq_some
-    (show (l.x :: l.log.map Visit.shown).findSome? (fixedChoice l.setting.facts l.x l.log · id.val) = some (some way) from at')
+  obtain ⟨z, _, read⟩ := chosenRoute_source (image := l.setting.image) (events := l.setting.events)
+    (reads := l.setting.facts) (x := l.x) (log := l.log) (p := id.val) at'
   obtain ⟨⟨still, same'⟩, chosen⟩ := fixedChoice_iff.mp read
   obtain ⟨e, stored, chosen⟩ := Option.bind_eq_some_iff.mp (show chosenPath l.SPRAY z id.val = some (some way) from chosen)
   have run : decodes l.SPRAY z e.descriptor = ok (some way) := by
@@ -155,9 +156,11 @@ theorem Passed.identity {q : Packet} (mem : q ∈ imported l.im) : l.setting.val
   exact identified_iff.mpr ⟨by unfold first; rw [List.findSome?_cons, show l.setting.facts.identity l.setting.x₀ q.id.val = _ from here], .inl here⟩
 
 include moded p start in
-/-- **A path that the image stores is the packet's path in the run**, and a packet that is not sprayed never gets one. -/
-theorem Passed.keeps {q : Packet} (mem : q ∈ imported l.im) (has : sprays l.im q = true → imagePath l.im q.id ≠ none) :
-    pathsOf l.setting.values.chosen q.id = imagePath l.im q.id := by
+/-- Every commitment made before the start is retained by the path of
+    the run. Only an Adaptive path can have a different future. -/
+theorem Passed.retains {q : Packet} (mem : q ∈ imported l.im) (has : sprays l.im q = true → imagePath l.im q.id ≠ none) :
+    ∀ k, (Trip.initial l.setting.image l.x l.setting.events).asks q.id.val k →
+      Trip.Matches (Trip.Shares l.im) k (imagePath l.im q.id) (pathsOf l.setting.values.chosen q.id) := by
   have known := p.identity start mem
   have own := image_packet mem
   obtain ⟨e, stored, own'⟩ := start.stored mem
@@ -180,11 +183,32 @@ theorem Passed.keeps {q : Packet} (mem : q ∈ imported l.im) (has : sprays l.im
     refine Eq.trans ?_ known.symm
     change (SwitchArm.packets l.x q.id.val).map _ = _
     rw [stored, ← own']; rfl
-  unfold pathsOf
-  have : l.setting.values.chosen q.id.val = some (imagePath l.im q.id) := by
-    change first (fixedChoice l.setting.facts l.x l.log) l.x l.log q.id.val = _
-    unfold first; rw [List.findSome?_cons, settles]
-  rw [this]; rfl
+  obtain ⟨u, value, agree⟩ := chosenRoute_initial (image := l.setting.image) (events := l.setting.events) settles
+  change l.setting.values.chosen q.id.val = some u at value
+  simp only [pathsOf, value, Option.join_some]
+  exact agree
+
+include moded p start in
+/-- If the delay check used one path, the packet cannot later choose another. -/
+theorem Passed.keeps {q : Packet} (mem : q ∈ imported l.im) (has : sprays l.im q = true → settledPath l.im q.id ≠ none) :
+    pathsOf l.setting.values.chosen q.id = settledPath l.im q.id := by
+  have stored : sprays l.im q = true → imagePath l.im q.id ≠ none := by
+    intro on; have yes := has on
+    unfold settledPath at yes; split at yes
+    · exact absurd rfl yes
+    · exact yes
+  have same := p.retains moded start mem stored .origin (.inl rfl)
+  cases off : Routing.adaptive l.im with
+  | false => rw [settled_off off]; exact (Trip.unchanged off same).symm
+  | true =>
+    have empty : imagePath l.im q.id = none := by
+      by_contra some'
+      have on := imagePath_sprays p.packets (image_packet mem) some'
+      exact has on (by simp [settledPath, off])
+    rw [empty] at same
+    rcases same with eq | ⟨_, _, _, eq, _⟩
+    · simp [← eq, settledPath, off]
+    · cases eq
 
 end Along
 
@@ -214,40 +238,76 @@ theorem Offered.leaves {im : Image} (placing : Placing im) (joining : Joining im
     Wiring.link_read (links := im.links.deref) (by rw [slice_val]; exact look) own, from']
   simp [event.NodeId.Insts.CoreCmpPartialEqNodeId.eq]
 
+/-- A held packet is in the model arena used to settle the path. -/
+theorem Passed.holds {via : Wiring.Choices} (p : Passed l.im via)
+    {d : image.NodeDescriptor} (own : d ∈ l.im.nodes.val) {payload : Nat} {waits : Bool}
+    (held : (payload, waits) ∈ heldAt l.im d) :
+    (Trip.initial l.setting.image l.x l.setting.events).asks payload (.outgoing d.id.val) := by
+  let rs := imageRows l.setting.values.sent l.im (caches l.x)
+  have inside : d.state_slot.val ∈ Slots.named d.kind l.im.nodes.val :=
+    List.mem_filterMap.mpr ⟨d, own, by simp⟩
+  have low : d.state_slot.val < (rs (role d.kind)).length := by
+    cases kd : d.kind <;> rw [kd] at inside
+    · exact lt_of_lt_of_eq ((p.exact.1.2 _).mp inside) List.length_mapIdx.symm
+    · exact lt_of_lt_of_eq ((p.exact.2.2 _).mp inside) List.length_mapIdx.symm
+  let r := (rs (role d.kind))[d.state_slot.val]
+  have at' : (rs (role d.kind))[d.state_slot.val]? = some r := List.getElem?_eq_getElem low
+  have mem : descriptor d ∈ l.setting.image.nodes := List.mem_map_of_mem own
+  refine .inr (.inr ⟨descriptor d, mem, decode (k := role d.kind) (imageTable l.im) r, ?_, ?_, rfl⟩)
+  · unfold stateAt?
+    rw [list_get]
+    change ((rs (role d.kind)).map (decode (R := Role HostArm.Kept) (k := role d.kind)
+      (imageTable l.im)))[d.state_slot.val]? = some (decode (R := Role HostArm.Kept) (k := role d.kind) (imageTable l.im) r)
+    rw [List.getElem?_map, at']; rfl
+  · rw [(row_at p.one at').mem_iff] at held
+    cases waits <;> simp [RoleState.wireCopies, decode] at held ⊢
+    · exact .inr held
+    · exact .inl held
+
 theorem Passed.along (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable l.im) (p : Passed l.im (imagePath l.im))
     (start : Starts l.im mode l.x) (tabled : Wiring.Tabled l.setting.d l.setting.image l.im t)
     (nodes : l.setting.d.nodes = l.im.nodes.deref) : Passed l.im (pathsOf l.setting.values.chosen) := by
-  have keeps := fun {q : Packet} (mem : q ∈ imported l.im) => p.keeps moded start mem
-  -- The packets at the LPs have their paths.
+  -- Retain the egress of each held packet, including one already in service.
   have at' : ∀ d ∈ l.im.nodes.val, ∀ y ∈ heldAt l.im d, ∀ q ∈ l.im.initial_packets.val, q.id.val = y.1 →
-      pathsOf l.setting.values.chosen q.id = imagePath l.im q.id := by
+      Trip.Matches (Trip.Shares l.im) (.outgoing d.id.val) (imagePath l.im q.id)
+        (pathsOf l.setting.values.chosen q.id) := by
     rintro d own ⟨_, w⟩ held q mem rfl
-    exact keeps (held_import p.stands.raised mem held) (spraying.lively.paths q mem (.inl ⟨d, own, w, held⟩))
+    exact p.retains moded start (held_import p.stands.raised mem held)
+      (spraying.lively.paths q mem (.inl ⟨d, own, w, held⟩)) _ (p.holds own held)
   refine { p with places := ?_, stands := { p.stands with held := ?_, brought := ?_ } }
   · obtain ⟨T1, siblings, s1, places, pairs⟩ := p.places
     refine ⟨T1, siblings, s1, places, fun a ma kind b both => ?_⟩
     obtain ⟨q, mem, id, way⟩ := pairs a ma kind b both
     obtain ⟨d, own, target⟩ : ∃ d ∈ l.im.nodes.val, d.id.val = a.target.val :=
       ⟨_, List.getElem_mem (p.targets a ma), p.nodes _ _ (List.getElem?_eq_getElem (p.targets a ma))⟩
-    have held := (completions_match p.services p.nodes p.targets p.one).1 a ma kind d own target
-    exact ⟨q, mem, id, by rw [at' d own _ held q mem (congrArg UScalar.val id)]; exact way⟩
+    have held := (completions_match p.services p.owners p.exact.2 p.nodes p.targets p.one).1 a ma kind d own target
+    have same := at' d own _ held q mem (congrArg UScalar.val id)
+    rw [target] at same
+    exact ⟨q, mem, id, Trip.siblings same way⟩
   · intro d own y held
     obtain ⟨q, mem, id, way⟩ := p.stands.held d own y held
-    exact ⟨q, mem, id, by rw [at' d own y held q mem id]; exact way⟩
+    exact ⟨q, mem, id, Trip.queued (at' d own y held q mem id) way⟩
   · intro e me comes
     obtain ⟨q, mem, id, over⟩ := p.stands.brought e me comes
     refine ⟨q, mem, id, fun lane => ?_⟩
     obtain ⟨path, terminal, way, some', target⟩ := over lane
     have inside := placed_import mem (id ▸ brought_placed me comes)
-    by_cases has : sprays l.im q = true → imagePath l.im q.id ≠ none
-    · exact ⟨path, terminal, by rw [keeps inside has]; exact way, some', target⟩
-    obtain ⟨on, none'⟩ := Classical.not_imp.mp has
-    have none' := not_not.mp none'
-    -- The packet has no path yet, so it arrives at its source.
-    have kind : e.kind = .PacketArrival := comes.resolve_left fun kind =>
-      spraying.lively.paths q mem (.inr ⟨e, me, kind, id.symm⟩) on none'
+    have retains := p.retains moded start inside
+    rcases comes with remote | kind
+    · have agree := retains (spraying.lively.paths q mem (.inr ⟨e, me, remote, id.symm⟩))
+      exact Trip.arriving (agree _ (.inr (.inl ⟨e, me, remote, congrArg UScalar.val id.symm, rfl⟩)))
+        (agree _ (.inl rfl)) ⟨path, terminal, way, some', target⟩
+    -- A packet arrival at its source need not have a rank until injection.
     cases is : pathsOf l.setting.values.chosen q.id with
-    | none => exact ⟨path, terminal, by rw [← none']; exact way, some', target⟩
+    | none =>
+      have empty : imagePath l.im q.id = none := by
+        by_contra has
+        have same := retains (fun _ => has) .origin (.inl rfl)
+        rw [is] at same
+        rcases same with eq | ⟨_, _, _, _, eq, _⟩
+        · exact has eq
+        · cases eq
+      exact ⟨path, terminal, by rw [← empty]; exact way, some', target⟩
     | some decoded =>
       obtain ⟨u, known, _, _, _, each⟩ := Launch.offered is
       cases (p.identity start inside).symm.trans known

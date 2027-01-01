@@ -1,5 +1,6 @@
 import Proof.Dispatch.OnSpec.SwitchCredits
 import Proof.Dispatch.OnSpec.SwitchStep
+import Proof.Dispatch.OnSpec.SwitchLayout
 import Proof.Dispatch.StartArms
 import Proof.Dispatch.Frames
 
@@ -23,6 +24,15 @@ def Monitored (net : image.SimulationImage) : ∀ n : NodeDescriptor, RoleState 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {a : Raw} {seq : U64} {mark : Bool} {rows : List Recorded}
   {req : Option scalar.SupersededTimer} {id slot : Nat} {input : RoleState Rows .switch} {res : TransitionResult Rows .switch}
   {h : model.TransitionHandler}
+
+/-- At a multiplexed switch there is no singleton monitor to check. The number
+    of ports must agree with the image on *both* sides of the frame. -/
+theorem Monitored.many {net : image.SimulationImage} {after : RoleState Rows .switch}
+    (before : Layout net ⟨id, .switch, slot⟩ input) (output : Layout net ⟨id, .switch, slot⟩ after)
+    (many : input.privateState.layout ≠ none) : Monitored net ⟨id, .switch, slot⟩ after := by
+  refine ⟨output.1, fun q _ single _ => (many (before.2.2.mpr ?_)).elim⟩
+  rw [← output.2.1, single]
+  rfl
 
 /-- The kinds of a port. -/
 theorem kinds (off : r.HPCC = false) (kept : Kept) : Plain r.HPCC kept ∨ Metered r.HPCC kept ∨ Funded r.HPCC kept := by
@@ -178,12 +188,16 @@ theorem monitored_of {B : model.TransitionHandler → Body Rows} {im : image.Sim
   · intro f mem old
     obtain ⟨member, h, a, mark, seq, rows, req, parent, _, called, _⟩ := run.loop.called f mem
     obtain ⟨x, s, sync, pending, eq⟩ := run.shown f mem
+    have output := layouts run f mem
     obtain ⟨⟨id, role, slot⟩, e, input, res⟩ := f
-    simp only at member parent called pending eq
+    simp only at member parent called pending eq output
     subst parent eq
     cases role with
     | host => trivial
-    | switch => exact Monitored.step off (port sync member pending) (phased sync pending) p.routed.classed (at_switch rfl (sub called)) old
+    | switch =>
+      by_cases one : (s.localState ⟨id, .switch, slot⟩).privateState.layout = none
+      · exact Monitored.step off (port sync member pending one) (phased sync pending) p.routed.classed (at_switch_one one (sub called)) old
+      · exact Monitored.many (layout_of sync _ member) output one
 
 /-- **The PFC state of each switch is sound in every state of a run.** -/
 theorem monitored {im : image.SimulationImage} {via : Wiring.Choices} {mode : scalar.ObservationMode} {c : Containers HeapT M A}

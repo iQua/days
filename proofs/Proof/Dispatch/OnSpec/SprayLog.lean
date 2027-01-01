@@ -1,11 +1,11 @@
 import Proof.Dispatch.Production
 import Proof.Dispatch.OnSpec.SprayDraw
-import Proof.Dispatch.OnSpec.SprayStart
+import Proof.Dispatch.OnSpec.SprayPrefix
 
 /-! # The calls of a sprayed run
 
 `SprayCall` says what one call of the dispatcher does to the sprayer, and `calls_stepped` proves it for each call of a driver that starts with a good
-table. `ChoiceOf` traces a choice back to the draw or to the image it comes from. `held_routes` and `path_exists` say which links the engine
+table. `ChoiceOf` traces a choice through switch decisions to its draw, reply or image. `held_routes` and `path_exists` say which links the engine
 decodes for a packet with a choice. None of this reads the run of the model. [SprayModes.lean](SprayModes.lean) puts both together. -/
 
 namespace DispatchProof.OnSpec
@@ -35,9 +35,18 @@ structure SprayCall (SWIFT : Bool) (d : Driver A Rust Y) (im : image.SimulationI
   target : scalar.dispatch_target d.nodes visit.parent = ok (.Ok (node, handler))
   ran : ∃ old, d.ops.dispatch_into z node handler visit.parent old = ok (.Ok (), visit.shown, visit.children)
   table : SprayTable im plan visit.parent.key.time_ns.val z
-  /-- The call changes the sprayer only by steps of the specification at the time of the event. `Permits` ties each copy and each
-      congestion note to the packet of the event. -/
-  steps : SpraySteps im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) z visit.shown
+  /-- A switch may compare before admission. Everything afterwards is an
+      ordinary step. The memory and all other choices survive until a drop
+      or the installation of an answer with that exact packet number. -/
+  steps : ∃ w, BeforeMoves plan z node handler visit.parent w ∧
+    SpraySteps im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) w visit.shown ∧
+    memories visit.shown = memories w ∧
+    (∀ p value, choiceNow w p = some value → choiceNow visit.shown p = some value ∨
+      ∃ u v, SpraySteps im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) w u ∧
+        Rewrites (Permits z node visit.parent.payload) u v p ∧
+        SpraySteps im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) v visit.shown) ∧
+    ∀ p value, Held visit.shown p value → Held w p value ∨ DrawnBy im plan visit.parent.key.time_ns p value ∨
+      ∃ reply, reply.id = p ∧ (Permits z node visit.parent.payload) reply value
   /-- **The call draws for the packets that it sends for the first time, for each once and in the order of the record**, and it draws for no other packet
       (`InOrder`). These are the data packets of the record without the packet that the event brings from a link or takes to one. -/
   order : InOrder im plan z visit.shown frame.parent frame.result.observedPackets
@@ -51,57 +60,56 @@ structure SprayCall (SWIFT : Bool) (d : Driver A Rust Y) (im : image.SimulationI
     (∃ g, entryOf plan packet.flow = some g ∧ usesPaths g = true) →
     Hears im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) packet value z visit.shown
   /-- If a data packet with a choice arrives at a host and its receiver replies (`Replies`), then the call stores the reply, and after the call the reply has
-      the choice of the data packet. -/
+      rank zero in Adaptive and the choice of the data packet otherwise. -/
   answers : handler = .HostRemoteArrival → ∀ packet value, z.packet visit.parent.payload = ok (.Ok packet) → Replies SWIFT z node visit.parent packet →
-    choiceNow z packet.id = some value → Replied im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) node packet value z visit.shown
-  /-- Each other choice stays: a choice changes only if its packet is no longer stored, or if a reply with the same number gets one. -/
-  stays : ∀ p value, choiceNow z p = some value → choiceNow visit.shown p = some value ∨
-    ∃ u w, SpraySteps im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) z u ∧ Rewrites (Permits z node visit.parent.payload) u w p ∧
-      SpraySteps im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) w visit.shown
+    choiceNow z packet.id = some value → Replied im plan visit.parent.key.time_ns (Permits z node visit.parent.payload) node packet (replyRank im value) z visit.shown
 
 theorem calls_stepped {HPCC SWIFT TRIM : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true SWIFT TRIM)
-    (woven : Woven im plan) (has : im.spray = some plan) {q last : Queue HeapT M} {x final : Rust} {y : Y} {old ts}
+    (woven : Woven im plan) (has : im.spray = some plan)
+    (checked : plan.config.mode = .Adaptive → AdaptiveProof.Initial.Passed im plan ∧ HPCC = false) {q last : Queue HeapT M} {x final : Rust} {y : Y} {old ts}
     {log : List (Visit HeapT M Rust)} (calls : Calls c d q x y old ts log last final) :
-    ∀ {T : Nat}, SprayTable im plan T x → (∀ v ∈ log, T ≤ v.parent.key.time_ns.val) →
+    LiveLog d x log → RowsFit plan x → ∀ {T : Nat}, SprayTable im plan T x → (∀ v ∈ log, T ≤ v.parent.key.time_ns.val) →
       log.Pairwise (fun v w => v.parent.key.time_ns.val ≤ w.parent.key.time_ns.val) →
       ∀ i visit, log[i]? = some visit → ∃ z node handler, StartsAt d x log i z ∧
         (∀ {S : StateFamily} (frame : Frame S), (frame.parent.payload = visit.parent.payload.val ∧ frame.parent.kind = EventProof.kind visit.parent.kind) →
-          InOrder im plan z visit.shown frame.parent frame.result.observedPackets → SprayCall SWIFT d im plan z visit node handler frame) ∧
-        ∀ p value, Held visit.shown p value → Held z p value ∨ DrawnBy im plan visit.parent.key.time_ns p value ∨
-          ∃ packet reply, reply.id = p ∧ ReplyChoice z node visit.parent.payload packet reply value := by
+          InOrder im plan z visit.shown frame.parent frame.result.observedPackets → SprayCall SWIFT d im plan z visit node handler frame) := by
   induction calls with
-  | done => exact fun _ _ _ i visit at' => by simp at at'
+  | done => intro _ _ T _ _ _ i visit at'; simp at at'
   | @step q x y old timers a popped node h shown children y' next requests mid out rest last final _ _ target dispatch _ take _ _ _ ih =>
-    intro T table low sorted i visit at'
+    intro live fits T table low sorted i visit at'
     obtain ⟨first, sorted⟩ := List.pairwise_cons.mp sorted
     have here := table.later (low _ List.mem_cons_self)
     have dispatch' := dispatch
     have take' := take
     rw [ops] at dispatch' take'
-    have weaker : (Echo x node a.payload).Weaker (Permits x node a.payload) :=
-      ⟨fun _ _ ⟨packet, there, origin⟩ => ⟨packet, origin.imp
-          (fun ⟨data, had, answers, number⟩ => ⟨there, data, here.reads had, answers, number⟩) (fun held => ⟨there, held⟩)⟩,
-        fun _ _ ⟨packet, there, tells, had, flow⟩ => ⟨packet, there, tells, here.reads had, flow⟩, fun _ _ => id, id⟩
-    have moved : SprayMoves a.key.time_ns (Permits x node a.payload) x shown := (dispatch_moves dispatch').mono weaker
+    obtain ⟨w, firstStep, moved⟩ := dispatch_prefix ops here fits has checked (live 0 _ _ rfl rfl) target dispatch
+    obtain ⟨midTable, midFits⟩ := firstStep.table here has fits
     obtain ⟨net, same'⟩ := taken_still take'
-    obtain ⟨_, steps, made⟩ := moved.stepped here woven has
-    obtain ⟨after, _, _⟩ := (moved.still net same').stepped here woven has
+    obtain ⟨_, steps, made⟩ := moved.stepped midTable woven has
+    have rest := moved.still net same'
+    obtain ⟨after, _, _⟩ := rest.stepped midTable woven has
     cases i with
     | zero =>
       obtain rfl := Option.some.inj at'
-      refine ⟨x, node, h, rfl, fun {_} frame event order => ⟨event, target, ⟨old, dispatch⟩, here, steps, order, ?_, ?_, ?_, fun p value => moved.choice_stays here woven has⟩, fun p value held => (made p value held).imp_right fun o => o.imp_right ?_⟩
+      refine ⟨x, node, h, rfl, fun {_} frame event order =>
+        ⟨event, target, ⟨old, dispatch⟩, here,
+          ⟨w, firstStep, steps, moved.memory, fun _ _ => moved.choice_stays midTable woven has, made⟩,
+          order, ?_, ?_, ?_⟩⟩
       · rintro rfl packet there data sprayed none'
         exact (dispatch_injects ((target_kind target).1 rfl) there data dispatch').draws here woven has sprayed none'
       · rintro rfl packet value there heeds had sprayed
         exact (dispatch_hears (asks := Permits x node a.payload) trivial ((target_kind target).2 rfl) there heeds (here.reads_iff.mpr had) dispatch').hears here woven has sprayed
           ⟨packet, there, heeds.congested, had, rfl⟩
       · rintro rfl packet value there replies had
-        exact (dispatch_copies (asks := Permits x node a.payload) trivial ((target_kind target).2 rfl) there replies (here.reads_iff.mpr had) dispatch').replied here woven has
-          fun reply answers number => ⟨packet, .inl ⟨there, replies.data, had, answers, number⟩⟩
-      · rintro ⟨reply, is, packet, answers⟩; exact ⟨packet, reply, is, answers⟩
+        have label : replyLabel x.image (choiceNow x packet.id) = some (replyRank im value) := by
+          rw [here.net, had, replyLabel, replyRank]
+          split <;> rfl
+        exact (dispatch_copies (asks := Permits x node a.payload) trivial ((target_kind target).2 rfl) there replies
+          (here.echo.mpr label) dispatch').replied here woven has
+          fun reply answers number => ⟨packet, .inl ⟨there, replies.data, label, answers, number⟩⟩
     | succ i =>
-      obtain ⟨z, node, handler, entry, call, held⟩ := ih after first sorted i visit at'
-      refine ⟨z, node, handler, ?_, call, held⟩
+      obtain ⟨z, node, handler, entry, call⟩ := ih (live.tail take) (midFits.kept rest.memory) after first sorted i visit at'
+      refine ⟨z, node, handler, ?_, call⟩
       cases i with
       | zero => cases entry; exact ⟨_, timers, requests, rfl, take⟩
       | succ i => exact entry
@@ -118,7 +126,17 @@ inductive ChoiceOf (d : Driver A Rust Y) (im : image.SimulationImage) (plan : sp
       (source : LabelledReply z node u.parent.payload packet reply value) : ChoiceOf d im plan x log n reply.id value
   | copied {n j u z node handler packet reply value} (before : j < n) (at' : log[j]? = some u) (entry : StartsAt d x log j z)
       (target : scalar.dispatch_target d.nodes u.parent = ok (.Ok (node, handler))) (answers : CopyFor z node u.parent.payload packet reply value)
-      (origin : ChoiceOf d im plan x log j packet.id value) : ChoiceOf d im plan x log n reply.id value
+      (ordinary : Routing.adaptive z.image = false) (origin : ChoiceOf d im plan x log j packet.id value) :
+      ChoiceOf d im plan x log n reply.id value
+  | restart {n j u z node handler packet reply} (before : j < n) (at' : log[j]? = some u) (entry : StartsAt d x log j z)
+      (target : scalar.dispatch_target d.nodes u.parent = ok (.Ok (node, handler)))
+      (active : plan.config.mode = .Adaptive) (answers : CopyFor z node u.parent.payload packet reply 0#u32) :
+      ChoiceOf d im plan x log n reply.id 0#u32
+  | refined {n j u z w node p value old} (before : j < n) (at' : log[j]? = some u) (entry : StartsAt d x log j z)
+      (target : scalar.dispatch_target d.nodes u.parent = ok (.Ok (node, .SwitchRemoteArrival)))
+      (active : plan.config.mode = .Adaptive) (id : p = u.parent.payload)
+      (change : Compared plan z w node p old value) (origin : ChoiceOf d im plan x log j p old) :
+      ChoiceOf d im plan x log n p value
 
 theorem ChoiceOf.later {x : Rust} {log : List (Visit HeapT M Rust)} {n m : Nat} {p : event.PayloadId} {value : U32} (h : ChoiceOf d im plan x log n p value)
     (le : n ≤ m) : ChoiceOf d im plan x log m p value := by
@@ -126,37 +144,48 @@ theorem ChoiceOf.later {x : Rust} {log : List (Visit HeapT M Rust)} {n m : Nat} 
   | image mem => exact .image mem
   | drawn before at' drawn => exact .drawn (by omega) at' drawn
   | labelled before at' entry target source => exact .labelled (by omega) at' entry target source
-  | copied before at' entry target answers origin => exact .copied (by omega) at' entry target answers origin
+  | copied before at' entry target answers off origin => exact .copied (by omega) at' entry target answers off origin
+  | restart before at' entry target mode answers => exact .restart (by omega) at' entry target mode answers
+  | refined before at' entry target mode id change origin => exact .refined (by omega) at' entry target mode id change origin
 
 theorem choices_traced {S : StateFamily} {HPCC SPRAY SWIFT TRIM : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM) {x : Rust}
-    {log : List (Visit HeapT M Rust)} (start : ∀ p value, Held x p value → ⟨p, value⟩ ∈ plan.packet_choices.val)
-    (calls : ∀ i visit, log[i]? = some visit → ∃ z node handler, ∃ frame : Frame S, StartsAt d x log i z ∧ SprayCall SWIFT d im plan z visit node handler frame ∧
-      ∀ p value, Held visit.shown p value → Held z p value ∨ DrawnBy im plan visit.parent.key.time_ns p value ∨
-        ∃ packet reply, reply.id = p ∧ ReplyChoice z node visit.parent.payload packet reply value) :
+    {log : List (Visit HeapT M Rust)} (has : im.spray = some plan) (start : ∀ p value, Held x p value → ⟨p, value⟩ ∈ plan.packet_choices.val)
+    (calls : ∀ i visit, log[i]? = some visit → ∃ z node handler, ∃ frame : Frame S, StartsAt d x log i z ∧ SprayCall SWIFT d im plan z visit node handler frame) :
     ∀ i visit, log[i]? = some visit → ∀ p value, Held visit.shown p value → ChoiceOf d im plan x log (i + 1) p value := by
   intro i
-  induction i with
-  | zero =>
+  induction i using Nat.strong_induction_on with
+  | ind i ih =>
     intro visit at' p value held
-    obtain ⟨z, node, handler, _, rfl, call, made⟩ := calls 0 visit at'
-    rcases made p value held with old | drawn | ⟨packet, reply, rfl, answers | source⟩
-    · exact .image (start p value old)
-    · exact .drawn Nat.zero_lt_one at' drawn
-    · exact .copied Nat.zero_lt_one at' rfl call.target answers (.image (start _ _ (.inl answers.had)))
-    · exact .labelled Nat.zero_lt_one at' rfl call.target source
-  | succ i ih =>
-    intro visit at' p value held
-    obtain ⟨z, node, handler, _, entry, call, made⟩ := calls (i + 1) visit at'
-    obtain ⟨u, ts, ts', there, take⟩ := entry
-    rw [ops] at take
-    have same' := (taken_still take).2
-    have back : ∀ p value, Held z p value → ChoiceOf d im plan x log (i + 1) p value := fun p value h =>
-      ih u there p value (by unfold Held choiceNow at h ⊢; rw [← same']; exact h)
-    rcases made p value held with old | drawn | ⟨packet, reply, rfl, answers | source⟩
-    · exact (back p value old).later (Nat.le_succ _)
+    obtain ⟨z, node, handler, _, entry, call⟩ := calls i visit at'
+    have back : ∀ p value, Held z p value → ChoiceOf d im plan x log i p value := by
+      intro p value h
+      cases i with
+      | zero => cases entry; exact .image (start _ _ h)
+      | succ i =>
+        obtain ⟨u, ts, ts', there, take⟩ := entry
+        rw [ops] at take
+        have eq := (taken_still take).2
+        exact ih _ (Nat.lt_succ_self i) u there p value (by unfold Held choiceNow at h ⊢; rw [← eq]; exact h)
+    obtain ⟨w, first, _, _, _, made⟩ := call.steps
+    rcases made p value held with old | drawn | ⟨reply, rfl, packet, copy | label⟩
+    · rcases first.traces old with same | ⟨rfl, active, id, r, change⟩
+      · exact (back p value same).later (Nat.le_succ _)
+      exact .refined (Nat.lt_succ_self _) at' entry call.target active id change (back _ _ (.inl change.frame.1))
     · exact .drawn (Nat.lt_succ_self _) at' drawn
-    · exact .copied (Nat.lt_succ_self _) at' ⟨u, ts, ts', there, by rw [ops]; exact take⟩ call.target answers (back _ _ (.inl answers.had))
-    · exact .labelled (Nat.lt_succ_self _) at' ⟨u, ts, ts', there, by rw [ops]; exact take⟩ call.target source
+    · have had := copy.had
+      unfold replyLabel at had
+      cases mode : Routing.adaptive z.image with
+      | false =>
+        simp only [mode, Bool.false_eq_true, ↓reduceIte] at had
+        exact .copied (Nat.lt_succ_self _) at' entry call.target copy mode (back _ _ (.inl had))
+      | true =>
+        simp only [mode, ↓reduceIte, Option.some.injEq] at had
+        subst value
+        rw [call.table.net] at mode
+        obtain ⟨_, is, active⟩ := Routing.adaptive_iff.mp mode
+        cases is.symm.trans has
+        exact .restart (Nat.lt_succ_self _) at' entry call.target active copy
+    · exact .labelled (Nat.lt_succ_self _) at' entry call.target label
 
 /-- The state from which a call starts is the same but for the timers that the driver took. -/
 theorem starts_same {HPCC SPRAY SWIFT TRIM : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC SPRAY SWIFT TRIM) {x : Rust}
@@ -260,7 +289,7 @@ theorem held_routes (woven : Woven im plan) (has : im.spray = some plan) {z : Ru
 theorem path_exists (woven : Woven im plan) (has : im.spray = some plan) {z : Rust} (still : HostArm.Still im z) {packet : image.PacketDescriptor}
     (sprayed : sprays im packet = true) {value : U32} (drawn : drawnFor z packet.id = some value)
     (low : ∀ g m, entryOf plan packet.flow = some g → ways plan g = ok m → g.plb = none →
-      plan.config.mode = .Random ∨ plan.config.mode = .Permute → value.val < m.val) :
+      plan.config.mode = .Random ∨ plan.config.mode = .Permute ∨ plan.config.mode = .Adaptive → value.val < m.val) :
     ∃ g way, entryOf plan packet.flow = some g ∧ decodes true z packet = ok (some way) ∧ Routes im plan g value (HostArm.forward packet.kind) way := by
   obtain ⟨data, plan', g, has', entry, routed⟩ := sprays_iff.mp sprayed
   cases has.symm.trans has'

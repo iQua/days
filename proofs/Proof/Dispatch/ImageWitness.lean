@@ -186,7 +186,7 @@ theorem routed : Routed compiled :=
 
 theorem homed : Homed compiled :=
   ⟨Unit, Unit, Unit, Unit, answers _ _ (.Ok ()), answers' _ _ (.Ok ()), answers _ _ (.Ok ()), (), (), (), (), by
-    evaluate [answers', answers]⟩
+    evaluate [answers', answers, Routing.adaptive]⟩
 
 theorem carried : Carried compiled :=
   ⟨Unit, Unit, Unit, Unit, Unit, Unit, answers _ _ false, answers _ _ true, answers _ _ (.Ok ()), answers _ _ .Fixed,
@@ -482,7 +482,7 @@ theorem walks : Wiring.Walks notebook walkedHops compiled := by
   have still (q : image.PacketDescriptor) : HostArm.sprays compiled q = false := Bool.and_false _
   constructor
   · intro q mq travels _
-    rw [imagePath_off (im := compiled) rfl]
+    rw [settled_off (im := compiled) rfl, imagePath_off (im := compiled) rfl]
     look [] at mq
     rcases mq with rfl | rfl
     · exact (forward_walked _).more (by decide)
@@ -587,6 +587,9 @@ theorem approved : Approved false false compiled where
   attended := attended
   flowIds := flow_ids
   packetIds := packet_ids
+  uncontrolled := by intro on; cases on
+  tallied := by intro on; cases on
+  adaptive := by intro plan has; cases has
   nodeIds := node_ids
   linkIds := link_ids
   scan := scanned

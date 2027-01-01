@@ -241,7 +241,7 @@ theorem row_resends {HeapT M A Y : Type} {r : Setting HeapT M A Y} {seq : U64} {
     obtain ⟨_, _, _, _, _, _, _, _, last, spec, _⟩ := row
     exact absurd (ends spec).1 last
   | reply told _ => rw [kind] at told; exact told.elim
-  | tally told _ => rw [kind] at told; simp [Tallied] at told
+  | tally told _ => rw [kind] at told; simp [HostArm.Tallied] at told
   | delivered told _ => rw [kind] at told; exact told.elim
   | _ is => cases kind.symm.trans is
 

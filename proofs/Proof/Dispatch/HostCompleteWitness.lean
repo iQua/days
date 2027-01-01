@@ -21,7 +21,7 @@ def event (time : U64) (phase : U16) (seq : U64) (kind : event.EventKind) (paylo
 /-- A port with `queue` waiting and `payload` in service. -/
 def before (departed cursor : Nat) (queue : List Nat) (seen : List Seen) (payload : Nat) (served : Seen) :
     RoleState (family (Role Kept)) .host :=
-  ⟨⟨false, departed, cursor, seen, [served], kept⟩, queue, [payload], []⟩
+  ⟨⟨false, departed, cursor, seen, [served], kept, none⟩, queue, [payload], []⟩
 
 variable {kept}
 
@@ -33,10 +33,10 @@ theorem admitted (mem : host ∈ image.nodes) (a b c : Seen)
     ∃ rows r, Completes image (ports finishing) .HostTxComplete host
       (event 1#u64 1#u16 4#u64 .TxComplete 0#u64) false (before kept 0 6 [5, 10] [b, c] 0 a) 6#u64 rows
       none r := by
-  refine ⟨_, _, _, _, _, some 0#u64, _, mem, rfl, rfl, rfl, rfl, ⟨?_, ordered⟩, rfl, rfl, ?_, ?_, rfl, rfl,
-    rfl, rfl⟩
+  refine ⟨_, _, (Completes.one rfl).mpr ⟨_, _, _, some 0#u64, _, mem, rfl, rfl, rfl, rfl, ⟨?_, ordered⟩, rfl, rfl, ?_, ?_, rfl, rfl,
+    rfl, rfl⟩⟩
   · intro _; change 6 < U64.max; scalar_tac
-  · exact ⟨by change [5, 10].Nodup; decide, by change 0 ∉ [5, 10]; decide, List.nodup_nil,
+  · exact (Holds.one rfl rfl).mpr ⟨by change [5, 10].Nodup; decide, by change 0 ∉ [5, 10]; decide, List.nodup_nil,
       fun _ mem => absurd mem List.not_mem_nil⟩
   · simp [ports, finishing, host, takes', event]
 
@@ -61,8 +61,8 @@ theorem observed {rows : List Recorded} {req : Option scalar.SupersededTimer}
       req r) :
     rows.map Recorded.event = [event 1#u64 2#u16 6#u64 .TxReady 0#u64] ∧ req = none ∧
       r.nextState.serviceQueue = [5, 10] ∧ r.nextState.committedService = [] ∧
-      r.nextState.privateState = ⟨true, 1, 7, [b, c], [], kept⟩ := by
-  obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, shape, _, _, named, rfl, rfl, rfl, rfl⟩ := call
+      r.nextState.privateState = ⟨true, 1, 7, [b, c], [], kept, none⟩ := by
+  obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, shape, _, _, named, rfl, rfl, rfl, rfl⟩ := (Completes.one rfl).mp call
   obtain ⟨rfl, rfl, _, rfl⟩ := RoleState.mk.inj shape
   obtain rfl : next = some 0#u64 := by
     cases next with
@@ -80,8 +80,8 @@ theorem silent {rows : List Recorded} {req : Option scalar.SupersededTimer}
     (call : Completes image (ports finishing) .HostTxComplete host
       (event 3#u64 1#u16 10#u64 .TxComplete 10#u64) false (before kept 2 12 [] [] 10 a) 12#u64 rows
       req r) :
-    rows.map Recorded.event = [] ∧ r.nextState.privateState = ⟨false, 3, 12, [], [], kept⟩ := by
-  obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, shape, _, _, named, rfl, rfl, rfl, rfl⟩ := call
+    rows.map Recorded.event = [] ∧ r.nextState.privateState = ⟨false, 3, 12, [], [], kept, none⟩ := by
+  obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, shape, _, _, named, rfl, rfl, rfl, rfl⟩ := (Completes.one rfl).mp call
   obtain ⟨rfl, rfl, _, rfl⟩ := RoleState.mk.inj shape
   obtain rfl : next = none := by
     cases next with

@@ -8,7 +8,7 @@ const numbers = new Intl.NumberFormat('en-US')
 const fmt = value => (value == null ? '—' : numbers.format(value))
 const hash = value => '0x' + value.toString(16).padStart(16, '0')
 const range = gap => '[' + gap.first + ', ' + gap.next + ')'
-const backends = ['Synthetic', 'Scalar', 'CPU', 'Metal', 'CUDA', 'Partitioned']
+const backends = ['Synthetic', 'Serial', 'Multicore', 'Metal', 'CUDA', 'Partitioned']
 function text(el, value) {
   if (el.textContent !== value) el.textContent = value
 }

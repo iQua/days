@@ -92,12 +92,12 @@ theorem InRun.only {reads : Reads S X T V W} {course : Course} {fix : Fixed T V 
     (into : ∀ {x y s m a old out seq rows req r}, reached x s → Call d image fix.marks reads.timers x y s m arm a old out →
       on x m a → part arm (descriptor m) a (fix.marks a) (s.localState (descriptor m)) seq rows req r →
       body arm (descriptor m) a (fix.marks a) (s.localState (descriptor m)) seq rows req r) : InRun (d.only on) image reads course fix arm part reached :=
-    { mode := run.mode, label := fun r c => run.label r c.whole.2, cuts := fun r c => run.cuts r c.whole.2, known := run.known, made := fun r c => run.made r c.whole.2, drew := fun r c => run.drew r c.whole.2, released := fun r c => run.released r c.whole.2
+    { mode := run.mode, observe := fun r c => run.observe r c.whole.2, cuts := fun r c => run.cuts r c.whole.2, known := run.known, made := fun r c => run.made r c.whole.2, drew := fun r c => run.drew r c.whole.2, released := fun r c => run.released r c.whole.2
       still := run.still, opening := run.opening, booked := run.booked, fits := run.fits, waits := run.waits, chosen := run.chosen, flying := run.flying
       marked := fun r c => run.marked r c.whole.2, quiet := run.quiet, sent := fun r c => run.sent r c.whole.2
       hands := fun r c => run.hands r c.whole.2
       comes := run.comes, carries := run.carries, begins := run.begins
-      tokens := run.tokens, blank := run.blank, bare := run.bare, valid := run.valid, arrived := run.arrived, spent := run.spent
+      tokens := run.tokens, blank := run.blank, bare := run.bare, valid := run.valid, arrived := run.arrived, incoming := run.incoming, spent := run.spent
       unnoted := run.unnoted
       brings := fun r c => run.brings r c.whole.2
       begun := fun r c call => run.begun r c.whole.2 (into r c.whole.2 c.whole.1 call)

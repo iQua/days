@@ -1,13 +1,13 @@
 import Proof.Dispatch.Accepted
 import Proof.Dispatch.Assembly
 import Proof.Dispatch.Mapped
-import Proof.Dispatch.SwitchRemote
-import Proof.Dispatch.SwitchSelect
+import Proof.Dispatch.RemotePorts
+import Proof.Dispatch.ReadyPorts
 
 /-! # The two switch handlers in one run
 
-[SwitchSelect.lean](SwitchSelect.lean) proves `switch_tx_ready` for any storage, and
-[SwitchRemote.lean](SwitchRemote.lean) `switch_remote_arrival`. Here they are arms of a run.
+[ReadyPorts.lean](ReadyPorts.lean) proves `switch_tx_ready` for any storage, and
+[RemotePorts.lean](RemotePorts.lean) `switch_remote_arrival`. Here they are arms of a run.
 `Setting.port` is the transmit port of the run: `hostPort` at a host and `gated` at a switch,
 so both ready arms have one `choice`. At a switch it names the packet by the specification of
 the discipline (`disciplined`), and F4 says that this packet leaves. -/
@@ -28,7 +28,7 @@ def closed : Port (Role HostArm.Kept) where
 
 /-- The switch ports of a run. `host` is the host part of the port. -/
 noncomputable abbrev gated (HPCC TRIM : Bool) (values : Values) (host : Port (Role HostArm.Kept)) : Port (Role HostArm.Kept) :=
-  switchPort HPCC TRIM values.carried (pathsOf values.chosen) (disciplined (pathsOf values.chosen)) host
+  switchPort HPCC TRIM values.carried (pathsOf values.chosen) (disciplined (pathsOf values.chosen)) host values.slot
 
 /-- **The transmit port of a run**, at its hosts and its switches. -/
 noncomputable def Setting.port (r : Setting HeapT M A Y) : Port (Role HostArm.Kept) :=
@@ -43,6 +43,8 @@ theorem Setting.port_eq (r : Setting HeapT M A Y) :
 /-- **What `switch_tx_ready` still needs**, and the arrival with it. `ported` is what the arms of a switch
     assume of each port. -/
 structure Switching (r : Setting HeapT M A Y) : Prop where
+  uncontrolled : Routing.Uncontrolled r.net
+  alone : r.HPCC = true → r.SPRAY = false
   /-- The flag of the driver says whether the image has a sprayed fabric. -/
   sprayed : r.net.spray.isSome = r.SPRAY
   ported : r.good = Ported r.HPCC r.TRIM r.image r.net
@@ -122,6 +124,7 @@ structure Receiving (r : Setting HeapT M A Y) : Prop where
   rooted : SwitchArrive.Rooted r.image r.net
   /-- The size of a data packet of a selective pair follows from its place in the flow. -/
   attempts : Edges.Attempts r.net r.fits
+  prepared : AdaptiveArm.Prepared r.net r.fits
 
 /-- **`switch_tx_ready` is an arm of every run**: FIFO, static priority, WFQ, DRR and WRR,
     each without link control, with PFC and with credits. HPCC and per-packet spraying may
@@ -144,7 +147,8 @@ theorem switch_ready (m : Machine r) (s : MachineState Rows) (given : Accepted r
   obtain ⟨c, d, image, net, HPCC, SPRAY, TRIM, fits, good, course, x₀, events, log⟩ := r
   change good = Ported HPCC TRIM image net at ported
   subst ported
-  exact ported_arm (HostArm.portOf net HPCC _ closed) m.owned m.ids m.oracle m.distinct calls wired listed
+  exact ported_arm (HostArm.portOf net HPCC _ closed) m.owned m.ids m.oracle m.distinct
+    o.sprayed o.alone o.uncontrolled calls wired listed
     controls run tuned filled moded w.buffer w.held w.rest
 
 /-- **`switch_remote_arrival` is an arm of every run**: the five disciplines,
@@ -153,10 +157,10 @@ theorem switch_ready (m : Machine r) (s : MachineState Rows) (given : Accepted r
 theorem switch_arrival (m : Machine r) {choice : Choice Rows} (s : MachineState Rows) (given : Accepted r)
     (listed : HostArm.Listed r.image r.values.identity) {t : Tables r.d r.image} (mapped : Mapped r t) (o : Switching r)
     (p : Receiving r) :
-    Shares r choice .SwitchRemoteArrival (Lands r.image (SwitchArrive.landings (pathsOf r.values.chosen) r.values.content r.values.carried)) := by
+    Shares r choice .SwitchRemoteArrival (Lands r.image (SwitchArrive.landingsAt (pathsOf r.values.chosen) r.values.content r.values.carried r.values.slot)) := by
   refine .of_arm (Lands.protocol m.ids m.oracle) (Lands.lawful s) fun w run => ?_
   have still : ∀ {x s}, r.During x s → HostArm.Still r.net x := fun there => run.still there
-  have calls : Routes w.d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival r.HPCC r.SPRAY r.TRIM) :=
+  have calls : Routes w.d .SwitchRemoteArrival (Routing.arrive r.HPCC r.SPRAY r.TRIM) :=
     w.routed Into.switch_arrival
   have controls := o.controls given mapped
   have filled := fun {x s} (there : r.During x s) => given.filled (bits := r.values.sent) (still there)
@@ -172,6 +176,7 @@ theorem switch_arrival (m : Machine r) {choice : Choice Rows} (s : MachineState 
   change good = Ported HPCC TRIM image net at ported
   subst ported
   exact SwitchArrive.remote_arm m.owned m.ids m.oracle m.distinct calls listed controls classes roads
-    rooted tuned attempts run filled w.buffer w.held w.rest
+    rooted tuned attempts o.sprayed o.alone o.uncontrolled p.prepared mapped.course
+    run filled w.buffer w.held w.rest
 
 end DispatchProof.Assembly

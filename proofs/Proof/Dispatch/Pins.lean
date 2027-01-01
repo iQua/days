@@ -71,7 +71,7 @@ theorem Passed.spare_iff {d : Packet} (mem : d ∈ imported l.im) :
       ∃ n ∈ l.im.nodes.val, descriptor n = m ∧ (d.id.val ∈ v.serviceQueue ↔ (d.id.val, true) ∈ heldAt l.im n) := by
     intro m declared v here
     obtain ⟨n, own, rfl, r, at', rfl⟩ := h.toProjects.state declared here
-    exact ⟨n, own, rfl, by rw [row_at p.one at']; simp [decode]⟩
+    exact ⟨n, own, rfl, by simp only [(row_at p.one at').mem_iff]; simp [decode]⟩
   have arrival {e : Raw} : Arrives (project (bitOf l.im) e) ↔ e.kind = .RemoteArrival ∨ e.kind = .PacketArrival := brings
   constructor
   · rintro ⟨_, off, still⟩

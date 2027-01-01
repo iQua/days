@@ -23,8 +23,8 @@ standards below and the documented Days rules, not from the Rust code.
   up to SND.NXT are "sent but unacknowledged", so the queue must hold every one of them.
   RFC 1122 §4.2.2.15 calls this "a segment retransmission queue", in which segments are queued
   as they are originally sent "until they are acknowledged".
-* **Days rules.** `docs/content/docs/configuration/collectives.mdx` (inbound predecessors:
-  "Retransmitted or out-of-order bytes count only once the frontier covers them") and the
+* **Days rules.** Inbound predecessors (`docs/content/docs/workloads/collectives.mdx`, "Stages"):
+  retransmitted or out-of-order bytes count only once the frontier covers them. Also the
   validator's finite-run bounds (`executor/src/validate.rs`, the TCP timer and attempt
   bounds): from the earliest pending event through the inclusive stop time, the serialized
   return link delivers at most one ACK per nanosecond instant; each imported ACK beyond those

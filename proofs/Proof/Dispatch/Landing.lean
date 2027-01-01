@@ -325,15 +325,16 @@ theorem landing {image : SimulationImage (family (Role Kept))} {arm : model.Tran
           shown.image) = x.switch_states.val.mapIdx (SwitchArm.row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image)
         rw [F.switches.1, F.switches.2.1, F.switches.2.2, F.net]
       same := by
-        have busy : N.busy = R.busy := by simp only [N, R, row, F.busy]
-        have sent : N.sent = R.sent := by simp only [N, R, row, F.busy]
+        have busy : N.busy = R.busy := by simp only [N, R, row, F.busy]; rfl
+        have sent : N.sent = R.sent := by simp only [N, R, row, F.busy]; rfl
         have departed : N.departed = R.departed := by simp only [N, R, row, F.departed]
         have cursor : N.cursor = s.next_origin_seq.val + ops.length := count
-        change N = { R with queue := l.1, wake := N.wake, cursor := s.next_origin_seq.val + ops.length, rest := N.rest }
+        change N = Row.one l.1 R.busy R.sent N.wake R.departed (s.next_origin_seq.val + ops.length) N.rest
         rw [← queue.1, ← cursor, ← busy, ← sent, ← departed]
+        rfl
       start := rfl
       whole := F.whole.trans real.whole.symm
-      single := F.switches.1 ▸ real.single
+      single := by rw [F.switches.1, F.net]; exact real.single
       store := F.store
       net := F.net
       intact := fun p inside => by

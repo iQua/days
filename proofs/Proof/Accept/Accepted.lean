@@ -1,3 +1,5 @@
+import Proof.Accept.HighBytes
+import Proof.Accept.AdaptivePorts
 import Proof.Accept.Checked
 import Proof.Accept.TcpData
 import Proof.Accept.FalconPackets
@@ -17,6 +19,23 @@ theorem Accepted.falcon_boot (a : Accepted HPCC SPRAY SWIFT TRIM im last) (activ
     OnSpec.Falcon.Boot im :=
   a.falcons.boot active (a.reservations active) a.checked.toHostsStart a.events a.sends a.flowIds
     a.lone ⟨a.dense, a.hosts.1⟩ a.flows.routed
+
+/-- With Adaptive the plan has no PLB labels. The spray check therefore
+    excludes Swift and all Falcon packets, including pacing tokens. -/
+theorem Accepted.adaptive (a : Accepted HPCC SPRAY SWIFT TRIM im last)
+    (plan : spray.SprayImage) (has : im.spray = some plan) (mode : plan.config.mode = .Adaptive) :
+    AdaptiveProof.Initial.Passed im plan ∧ Assembly.OrdinaryImage im := by
+  have h : AdaptiveProof.Initial.Passed im plan :=
+    ⟨has, mode, (a.planned plan has).1, (a.planned plan has).2⟩
+  obtain ⟨labels, is, without, _⟩ := (plan_checked h.basic).1
+  have initial := a.falcons.no_packets a.lone (without (Start.same (is.symm.trans h.switches.1))).1
+  refine ⟨h, ?_, initial⟩
+  intro s host g member handle kind
+  obtain ⟨d, given, _, _, _, falcon⟩ := Senders.tokens a.tokened s host g member
+    handle.pacing_timer_payload (by simp [Start.tokenOf, kind])
+  have no := initial d given
+  rw [falcon _ kind] at no
+  cases no
 
 /-- **The premises of `whole_run` about the image.** -/
 theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Admissible HPCC SPRAY SWIFT im ∧ Staging im (marked im) := by
@@ -39,6 +58,9 @@ theorem Accepted.premises (a : Accepted HPCC SPRAY SWIFT TRIM im last) : Admissi
       bound := a.bounds
       sequenced := a.sequenced
       spraying := a.spraying
+      uncontrolled := a.planned.uncontrolled
+      tallied := fun _ => a.arrivals.queued.tallied
+      adaptive := a.adaptive
       few := fun plan is => by simpa using ((plan_fits_iff _ _).mp (a.fits is)).2
       scan := a.events
       routed := a.flows.routed

@@ -365,6 +365,7 @@ pub(crate) fn plan_hpcc_region(
         }
     }
 
+    let ports = crate::device_ports::PortRows::new(image);
     let mut live_caps = vec![0_usize; node_count];
     let mut out_caps = vec![0_usize; node_count];
     for node in &image.nodes {
@@ -396,7 +397,8 @@ pub(crate) fn plan_hpcc_region(
         if !has_state {
             continue;
         }
-        let q_cap = queue_caps.get(lp).copied().unwrap_or(0);
+        let q_cap = (ports.of(node.id).filter_map(|row| queue_caps.get(row)))
+            .fold(0_usize, |sum, cap| sum.saturating_add(*cap));
         let fel_cap = fel_caps.get(lp).copied().unwrap_or(0);
         let in_cap = inbound_channel_sum[lp];
         let live_bound = q_cap
@@ -813,6 +815,48 @@ mod tests {
     use super::*;
     use crate::RocePacer;
     use crate::hpcc::HpccConfig;
+
+    #[test]
+    fn sack_table_counts_all_switch_ports() {
+        let mut image = crate::device_credit::tests::sample_credit_image();
+        image.host_states[0].pfc = None;
+        image.switch_states[0].queues[0].pfc = None;
+        let mut second = image.switch_states[0].queues[0].clone();
+        second.egress_link = Some(LinkId(2));
+        image.enable_sack(FlowId(0)).unwrap();
+
+        let slots = |image: &SimulationImage, queues: &[usize]| {
+            plan_hpcc_region(image, queues, &[], &[], &[], true)
+                .unwrap()
+                .unwrap()
+                .live_caps
+        };
+        // Hosts 0 and 2 and switch 1 each use their own row.
+        assert_eq!(slots(&image, &[1, 5, 1]), [8, 16, 8]);
+
+        image.switch_states[0].queues.push(second);
+        // The planner reads only the routing policy from the spray image.
+        image.spray = Some(Box::new(crate::SprayImage {
+            config: crate::SprayConfig::ADAPTIVE,
+            fabric: crate::SprayFabric {
+                kind: crate::SprayFabricKind::Rail,
+                param_a: 1,
+                param_b: 0,
+                host_switch: vec![0, 0],
+                host_uplink: vec![],
+                host_downlink: vec![LinkId(2), LinkId(1)],
+                link_a: vec![],
+                link_b: vec![],
+                link_c: vec![],
+                link_d: vec![],
+            },
+            flows: vec![],
+            packet_choices: vec![],
+            switches: vec![Default::default()],
+        }));
+        // Rows 3 and 4 need 64 slots together. Either alone gives 32, including row 1 gives 128.
+        assert_eq!(slots(&image, &[1, 5, 1, 12, 13]), [8, 64, 8]);
+    }
 
     fn sample_hpcc_generator() -> HpccGenerator {
         let config = HpccConfig {

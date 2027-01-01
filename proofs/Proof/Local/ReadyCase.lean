@@ -112,9 +112,9 @@ theorem ready_case : ∃ g' l' c, start r n₃ ready (vec []) none = ok (.Ok fal
     Part n₃ g' l' ∧ Part n₂ g' k₂ := by
   obtain ⟨g', c, serial, plain⟩ := start_serial
   obtain ⟨l', c', local'⟩ := start_local
-  obtain ⟨rfl, z, moved, T⟩ := switch_tx_ready_same ready₃ rfl (needless rfl) (by decide) uncut serial local'
+  obtain ⟨rfl, z, moved, T⟩ := switch_tx_ready_same ready₃ rfl (needless rfl) (fun _ old => old.1 rfl) (by decide) uncut serial local'
   cases (moved.handed T.whole).bare plain
-  obtain ⟨z, moved, P⟩ := switch_tx_ready_elsewhere ready₂ ready₃ ⟨by decide, fun _ => by simp [home, n₂, n₃]⟩ rfl (needless rfl) (by decide) uncut ready_share
+  obtain ⟨z, moved, P⟩ := switch_tx_ready_elsewhere ready₂ ready₃ ⟨by decide, fun _ => by simp [home, n₂, n₃]⟩ rfl (needless rfl) (fun _ old => old.1 rfl) (by decide) uncut ready_share
     (fun p mem y here => nomatch (ready_away p mem).symm.trans here) (fun p mem here => absurd (ready_away p mem) here) serial local'
   cases (moved.handed P.whole).bare plain
   exact ⟨g', l', c, serial, local', T.part, P⟩

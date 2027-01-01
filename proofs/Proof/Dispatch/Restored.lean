@@ -260,10 +260,23 @@ theorem Starts.metered {i : Nat} {s : image.SwitchState} (own : x.switch_states.
   exact ⟨row, node, boxed ▸ at', size, fun j q here => each j q here (by
     have := (List.getElem?_eq_some_iff.mp here).1; omega)⟩
 
+private theorem copies_at {α β : Type} {r : α → β → Prop} {xs : List α} {ys : List β} {i : Nat} {a : α} {b : β}
+    (copies : List.Forall₂ r xs ys) (left : xs[i]? = some a) (right : ys[i]? = some b) : r a b := by
+  obtain ⟨_, each⟩ := List.forall₂_iff_get.mp copies
+  obtain ⟨low, eq⟩ := List.getElem?_eq_some_iff.mp left
+  obtain ⟨low', eq'⟩ := List.getElem?_eq_some_iff.mp right
+  simpa only [List.get_eq_getElem, eq, eq'] using each i low low'
+
+include h in
+theorem Starts.copyAt {i j : Nat} {s s' : image.SwitchState} {q q' : image.SwitchQueueState}
+    (left : im.switch_states.val[i]? = some s) (right : x.switch_states.val[i]? = some s')
+    (before : s.queues.val[j]? = some q) (after : s'.queues.val[j]? = some q') : QueueCopy q q' :=
+  copies_at (copies_at h.switches left right).2 before after
+
 include h in
 /-- **A class order at the start is the one of its queue**, and the queue starts with a paused class. -/
-theorem Starts.ordered {i : Nat} {o : Order} (has : orderAt x.switch_pfc_orders i = some o) :
-    ∃ s q left right node m, x.switch_states.val[i]? = some s ∧ s.queues.val[0]? = some q ∧
+theorem Starts.orderedAt {i j : Nat} {o : Order} (has : orderAt x.switch_pfc_orders i j = some o) :
+    ∃ s q left right node m, x.switch_states.val[i]? = some s ∧ s.queues.val[j]? = some q ∧
       scalar.restore_queue x.packets node q = ok (.Ok (m, true)) ∧
       alloc.collections.vec_deque.VecDeque.as_slices q.queue = ok (left, right) ∧
       scalar.class_order x.image x.packets (left, right) = ok (.Ok o) := by
@@ -279,13 +292,21 @@ theorem Starts.ordered {i : Nat} {o : Order} (has : orderAt x.switch_pfc_orders 
   have all := orders_built _ rfl (by intro e mem; cases mem) build
   rw [is] at has
   obtain ⟨e, found, rfl⟩ := Option.map_eq_some_iff.mp (show (map.entries.find? _).map _ = some o from has)
-  obtain ⟨one, two⟩ : e.1.1.val = i ∧ e.1.2.val = 0 := by simpa using List.find?_some found
+  obtain ⟨one, two⟩ : e.1.1.val = i ∧ e.1.2.val = j := by simpa using List.find?_some found
   obtain ⟨mem, s, q, left, right, own, port, cut, made⟩ := all e (List.mem_of_find?_eq_some found)
   obtain ⟨s', q', node, m, own', port', paused'⟩ := listed e.1 (by simpa [alloc.vec.Vec.deref, Slice.from_val] using mem)
   rw [whole] at own own'
   obtain rfl := Option.some.inj (own.symm.trans own')
   obtain rfl := Option.some.inj (port.symm.trans port')
   exact ⟨s, q, left, right, node, m, one ▸ own, two ▸ port, paused', cut, made⟩
+
+include h in
+theorem Starts.ordered {i : Nat} {o : Order} (has : orderAt x.switch_pfc_orders i = some o) :
+    ∃ s q left right node m, x.switch_states.val[i]? = some s ∧ s.queues.val[0]? = some q ∧
+      scalar.restore_queue x.packets node q = ok (.Ok (m, true)) ∧
+      alloc.collections.vec_deque.VecDeque.as_slices q.queue = ok (left, right) ∧
+      scalar.class_order x.image x.packets (left, right) = ok (.Ok o) := by
+  exact h.orderedAt (j := 0) has
 
 end Starts
 

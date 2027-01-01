@@ -10,6 +10,8 @@ open LeanGuard.Days.RoceEventLog
 def usage : String :=
   "usage: days_roce_check witnesses <directory>\n" ++
   "       days_roce_check receiver <roce_receiver.csv>\n" ++
+  "       days_roce_check selective-receiver <roce_receiver.csv>\n" ++
+  "       days_roce_check selective-trace <roce_sender.csv> <roce_receiver.csv> <dcqcn.csv>\n" ++
   "       days_roce_check sender <roce_sender.csv> <dcqcn.csv> [--horizon-ns <ns>] [<stop_time_ns>]\n" ++
   "       days_roce_check trace <roce_sender.csv> <roce_receiver.csv> <dcqcn.csv> [--horizon-ns <ns>] [--collective <collective.csv>] [<stop_time_ns>]\n" ++
   "  <dcqcn.csv> is the dcqcn_transitions_csv of the same run: each queue pair's controller\n" ++

@@ -45,6 +45,21 @@ theorem Change.visible_eq {q : List Nat} (change : Change old next p.val before 
   · simp [visible, h, change.other k (fun eq => away (eq ▸ h))]
   · simp [visible, h]
 
+/-- The reply table is shared by all ports, but each port sees only
+    the entries for the packets waiting there. -/
+theorem Change.more {qs : List image.SwitchQueueState} (change : Change old next p.val before after)
+    (away : ∀ q ∈ qs, p.val ∉ (waitingPackets q).map (·.val)) (orders : Option scalar.PfcClassOrders)
+    (slot : Nat) :
+    qs.mapIdx (fun j => portInfo orders slot next (j+1)) =
+      qs.mapIdx (fun j => portInfo orders slot old (j+1)) := by
+  refine List.ext_getElem? fun j => ?_
+  rw [List.getElem?_mapIdx, List.getElem?_mapIdx]
+  cases read : qs[j]? with
+  | none => rfl
+  | some q =>
+    have same := change.visible_eq (away q (List.mem_of_getElem? read))
+    simp only [Option.map_some, portInfo, same]
+
 theorem inserted (run : alloc.collections.btree.map.BTreeMap.insert
     alloc.alloc.Global.Insts.CoreAllocAllocatorClone event.PayloadId.Insts.CoreCmpOrd old p v = ok (none, next)) :
     Change old next p.val none (some v) := by
@@ -80,7 +95,7 @@ structure Wrote (bits : SentBits) (x y : Rust) (n : NodeDescriptor) (p : Nat) (b
   fields : ∃ hs ss, y = { x with hosts := hs, switch_states := ss } ∧ tabled hs = tabled x.hosts
   rows : hosts bits y = hosts bits x
   switches : (hostStorage bits).rows y .switch = (hostStorage bits).rows x .switch
-  single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
+  single : Routing.Inventory y.image y.switch_states.val
   was : (held x n p).read bit = before
   now : (held y n p).read bit = after
   telemetry : (held y n p).1 = (held x n p).1
@@ -88,7 +103,7 @@ structure Wrote (bits : SentBits) (x y : Rust) (n : NodeDescriptor) (p : Nat) (b
 
 theorem live {bit : Bool} {back : core.result.Result ReplyTable scalar.ExecutionError → Rust}
     (whole : x.local_node = none)
-    (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
+    (single : Routing.Inventory x.image x.switch_states.val)
     (away : Absent bits x (descriptor node) p.val)
     (run : scalar.sack.TransitionState.live_sack x node bit = ok (.Ok old, back))
     (change : Change old next p.val before after) :
@@ -110,9 +125,9 @@ theorem live {bit : Bool} {back : core.result.Result ReplyTable scalar.Execution
     have E := entered enter
     have here := E.state
     rw [slotted] at here
-    have gone : p.val ∉ h.queue.contents.map (·.val) := away _ (by
+    have gone : p.val ∉ h.queue.contents.map (·.val) := by
       have atRow := row_at (sentBits := bits) E.state
-      rw [slotted] at atRow; exact atRow)
+      rw [slotted] at atRow; exact away _ atRow
     cases bit with
     | true =>
       simp only [ite_true] at run
@@ -178,7 +193,6 @@ theorem live {bit : Bool} {back : core.result.Result ReplyTable scalar.Execution
     rw [slotted] at here
     obtain ⟨⟨q, putQ⟩, enterQ, run⟩ := bound run
     obtain ⟨hereQ, wroteQ⟩ := taken enterQ
-    obtain ⟨zero, lone⟩ := lone (single s (List.mem_of_getElem? here)) hereQ
     obtain ⟨egress, scheduler, capacity, mark, control, waiting, serving, wake⟩ := q
     rcases control with _ | (_ | _ | _ | _ | _ | _ | table)
     all_goals first
@@ -187,13 +201,23 @@ theorem live {bit : Bool} {back : core.result.Result ReplyTable scalar.Execution
     let q : image.SwitchQueueState :=
       ⟨egress, scheduler, capacity, mark, some (.Sack table), waiting, serving, wake⟩
     have port : q.pfc = some (.Sack table) := rfl
-    change s.queues.val = [q] at lone
+    change s.queues.val[0]? = some q at hereQ
+    obtain ⟨tail, lone⟩ : ∃ tail, s.queues.val = q :: tail := by
+      cases eq : s.queues.val <;> simp [eq] at hereQ ⊢
+      exact hereQ
     let q' := { q with pfc := some (.Sack { table with live := next }) }
-    have write : (putQ q').val = [q'] := by rw [wroteQ, lone]; rfl
-    have gone : p.val ∉ (waitingPackets q).map (·.val) := by
-      have absent := away _ (SwitchArm.row_at (hosts := HostArm.hosts bits)
-        (slot := slot) (by simpa using here))
-      simpa [SwitchArm.row, lone] using absent
+    have write : (putQ q').val = q' :: tail := by rw [wroteQ, lone]; rfl
+    have absent := away _ (SwitchArm.row_at (hosts := HostArm.hosts bits)
+      (slot := slot) (by simpa using here))
+    have clear : ∀ u ∈ q :: tail, p.val ∉ (waitingPackets u).map (·.val) := by
+      intro u mem present
+      apply absent
+      change (p.val ∈ PortRow.waiting (s.queues.val.map (portRow bits slot)))
+      rw [PortRow.waiting_eq, lone]
+      exact List.mem_flatMap.mpr ⟨_, List.mem_map_of_mem mem, present⟩
+    have gone := clear q List.mem_cons_self
+    have all := change.more (qs := tail) (fun u mem => clear u (List.mem_cons_of_mem q mem))
+      x.switch_pfc_orders slot
     have queue : waitingPackets q' = waitingPackets q := by simp [waitingPackets, q', port, high]
     have stored := wrote { s with queues := putQ q' }
     rw [slotted] at stored
@@ -201,16 +225,13 @@ theorem live {bit : Bool} {back : core.result.Result ReplyTable scalar.Execution
     · change List.mapIdx (SwitchArm.row bits x.switch_queue_bytes x.switch_pfc_orders x.image) _ = _
       rw [stored]
       refine set_same here ?_
-      simp only [SwitchArm.row, write, lone, List.head?_cons, Option.map_some, Option.bind_some,
-        Option.getD_some, List.map_cons, List.map_nil, queue]
+      simp only [SwitchArm.row, replies, write, lone, List.head?_cons, Option.map_some,
+        Option.bind_some, Option.getD_some, List.map_cons, List.tail_cons, portRow, queue]
       simp only [SwitchArm.erase, q', port, SwitchArm.recordsOf, SwitchArm.optionsOf, SwitchArm.unrecorded,
-        change.visible_eq gone]
-      rfl
-    · intro t mem
-      rw [stored] at mem
-      rcases List.mem_or_eq_of_mem_set mem with was | rfl
-      · exact single t was
-      · simp [write]
+        change.visible_eq gone, all]
+    · change Routing.Inventory x.image (put _).val
+      rw [stored]
+      exact single.write here hereQ (by rw [write, lone]; rfl) (q' := q') rfl
     · simpa only [held, descriptor, role, here, Option.bind_some, lone, List.head?_cons, port,
         SwitchArm.optionsOf, SideRecords.read_port] using change.was
     · simp only [held, descriptor, role]
@@ -229,7 +250,7 @@ theorem live {bit : Bool} {back : core.result.Result ReplyTable scalar.Execution
         exact change.other r fun same => ne ⟨same, kind, at'⟩
 
 theorem put (whole : x.local_node = none)
-    (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
+    (single : Routing.Inventory x.image x.switch_states.val)
     (away : Absent bits x (descriptor node) p.val)
     (run : scalar.sack.TransitionState.put_sack x node p v = ok (.Ok (), y)) :
     Wrote bits x y (descriptor node) p.val (tagged v) none (some v) := by
@@ -246,7 +267,7 @@ theorem put (whole : x.local_node = none)
     exact live whole single away read (inserted insert)
 
 theorem take {bit : Bool} (whole : x.local_node = none)
-    (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
+    (single : Routing.Inventory x.image x.switch_states.val)
     (away : Absent bits x (descriptor node) p.val)
     (run : scalar.sack.TransitionState.take_sack x node p bit = ok (.Ok v, y)) :
     Wrote bits x y (descriptor node) p.val bit (some v) none := by
@@ -267,7 +288,7 @@ theorem take {bit : Bool} (whole : x.local_node = none)
 /-- The whole-image dispatcher transfers the exact reply to the LP
 selected by the packet route. A local dispatcher sends it separately. -/
 theorem forwarded {packet : image.PacketDescriptor} {t : event.NodeId} (whole : x.local_node = none)
-    (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
+    (single : Routing.Inventory x.image x.switch_states.val)
     (gone : Absent bits x (descriptor node) packet.id.val)
     (away : ∀ n ∈ x.image.nodes.val, n.id = t → Absent bits x (descriptor n) packet.id.val)
     (run : scalar.sack.TransitionState.forward_sack x node (.Ok t) packet = ok (.Ok (), y)) :

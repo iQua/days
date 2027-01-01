@@ -391,7 +391,11 @@ pub fn run_partitioned(
     }
     if partitions > 1 && image.has_spray() {
         return Err(PartitionError::Execution(ExecutionError::InvalidPartition(
-            "partitioned execution does not support per-packet spraying",
+            if image.has_adaptive() {
+                "partitioned execution does not support Adaptive routing"
+            } else {
+                "partitioned execution does not support per-packet spraying"
+            },
         )));
     }
     if partitions == 1 {

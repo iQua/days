@@ -5,7 +5,7 @@ if (params[P_SPRAY_OFFSET + 1] != 0) {
     uint arrives = kind == ROCE_TRIMMED_PACKET ? TRIM_ARRIVES_TRIMMED :
         (kind == DATA_PACKET || kind == TCP_DATA_PACKET || kind == ROCE_DATA_PACKET)
             ? TRIM_ARRIVES_DATA : TRIM_ARRIVES_CONTROL;
-    ulong high = node + params[P_NODE_COUNT];
+    ulong high = QUEUE_ROW(node) + HIGH_ROWS;
     bool selective = kind == ROCE_DATA_PACKET &&
         roce_selective_tx_offset(event[PK_FLOW], params, tcp_state) != NONE;
     TrimArrival next = trim_arrive(

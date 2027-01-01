@@ -1,3 +1,4 @@
+import Proof.Dispatch.PortRows
 import Proof.Dispatch.Initial
 import Proof.Dispatch.Egress
 
@@ -50,21 +51,71 @@ def Resident.seen (r : Resident) : Option Nat × image.PacketDescriptor := (r.st
     the LP, and packet. A run fixes it (`InRun.lean`). -/
 abbrev SentBits := NodeKind → Nat → Nat → Bool
 
-/-- One role state of either kind. A switch LP owns exactly one queue. `sent` is
-    the CE bit of the packet in service. It is not in the packet table: all LPs
-    share that table, and on a link without propagation delay the next switch can
-    mark a packet there before the sender's completion runs. -/
+/-- A role owns a port for each of its egress links. A host has one port.
+    The departure counter and origin cursor are shared by all the ports of
+    this node. -/
 structure Row (T : Type) where
-  queue : List Nat
-  busy : Option Nat
-  sent : Bool
-  wake : Bool
+  ports : List PortRow
   departed : Nat
   cursor : Nat
   rest : T
 
-/-- The private part. `waiting` and `serving` are the packets of the queue
-    and of the wire, in order. -/
+namespace Row
+
+variable {T : Type}
+
+def one (q : List Nat) (b : Option Nat) (sent wake : Bool) (departed cursor : Nat) (rest : T) : Row T :=
+  ⟨[⟨q, b, sent, wake⟩], departed, cursor, rest⟩
+
+def queue (r : Row T) := PortRow.waiting r.ports
+
+/-- These three projections are used by the single-port bodies. -/
+def busy (r : Row T) := r.ports.head?.bind PortRow.busy
+def sent (r : Row T) := r.ports.head?.any PortRow.sent
+def wake (r : Row T) := r.ports.head?.any PortRow.wake
+
+def committed (r : Row T) : List Nat :=
+  match r.ports with
+  | [p] => p.busy.toList
+  | ps => PortRow.committed ps
+
+theorem committed_eq (r : Row T) : r.committed = PortRow.committed r.ports := by
+  unfold committed
+  split
+  · rename_i eq
+    rw [eq, PortRow.committed_one]
+  · rfl
+
+/-- Single-port layout is implicit in the ordinary role state. Otherwise
+    store the queue boundaries, busy slots and reservation bits. -/
+def layout (r : Row T) : Option (List PortRow) :=
+  match r.ports with
+  | [_] => none
+  | ps => some ps
+
+theorem single (r : Row T) {p : PortRow} (h : r.ports = [p]) :
+    r.queue = p.queue ∧ r.busy = p.busy ∧ r.sent = p.sent ∧ r.wake = p.wake ∧
+      r.committed = p.busy.toList ∧ r.layout = none ∧
+      r = one p.queue p.busy p.sent p.wake r.departed r.cursor r.rest := by
+  cases r
+  cases h
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem singleton (r : Row T) (one : r.layout = none) : ∃ p, r.ports = [p] := by
+  unfold layout at one
+  split at one
+  · exact ⟨_, by assumption⟩
+  · contradiction
+
+theorem committed_one (r : Row T) (one : r.layout = none) : r.committed = r.busy.toList := by
+  obtain ⟨p, eq⟩ := r.singleton one
+  rw [(r.single eq).2.1]
+  exact (r.single eq).2.2.2.2.1
+
+end Row
+
+/-- Waiting and serving views have the order of the corresponding ids
+    in the role state. A service copy retains its launched frame. -/
 structure Private (T : Type) where
   wake : Bool
   departed : Nat
@@ -72,6 +123,11 @@ structure Private (T : Type) where
   waiting : List Seen
   serving : List Seen
   rest : T
+  layout : Option (List PortRow) := none
+
+theorem Private.single {T : Type} (p : Private T) (one : p.layout = none) :
+    p = { wake := p.wake, departed := p.departed, cursor := p.cursor, waiting := p.waiting, serving := p.serving, rest := p.rest } := by
+  cases p; cases one; rfl
 
 variable {X : Type} {R : NodeKind → Type}
 
@@ -102,26 +158,26 @@ structure Storage (X : Type) (R : NodeKind → Type) where
   /-- What a call did for the packets that the model records for its event. See `View.tells`. -/
   tells : X → X → Event → List PacketDescriptor → Prop := fun _ _ _ _ => True
 
-def Row.wire {T : Type} (r : Row T) : List Nat := r.queue ++ r.busy.toList
+def Row.wire {T : Type} (r : Row T) : List Nat := r.queue ++ r.committed
 
 def decode {k : NodeKind} (t : Table) (r : Row (R k)) :
     RoleState (family R) k where
   privateState :=
     { wake := r.wake, departed := r.departed, cursor := r.cursor
       waiting := r.queue.map fun p => (t p).map Resident.seen
-      serving := r.busy.toList.map t.serving, rest := r.rest }
+      serving := r.committed.map t.serving, rest := r.rest, layout := r.layout }
   serviceQueue := r.queue
-  committedService := r.busy.toList
-  marked := (r.queue.filter fun p => (t p).any Resident.marked) ++ r.busy.toList.filter fun _ => r.sent
+  committedService := r.committed
+  marked := (r.queue.filter fun p => (t p).any Resident.marked) ++ PortRow.marked r.ports
 
 /-- While the current entry matters to a waiting queue, the transmitter
 keeps the frame selected at service even if the receiver has cut it. -/
 structure Same {T : Type} (t u : Table) (r : Row T) : Prop where
   waits : ∀ p ∈ r.queue, t p = u p
-  serves : ∀ p ∈ r.busy.toList, t.serving p = u.serving p
+  serves : ∀ p ∈ r.committed, t.serving p = u.serving p
 
 theorem Same.of {T : Type} {t u : Table} {r : Row T} (same : ∀ p ∈ r.wire, t p = u p)
-    (served : ∀ p ∈ r.busy.toList, t.serving p = u.serving p) :
+    (served : ∀ p ∈ r.committed, t.serving p = u.serving p) :
     Same t u r :=
   ⟨fun p mem => same p (List.mem_append_left _ mem), served⟩
 
@@ -130,12 +186,32 @@ theorem decode_congr {k : NodeKind} {t u : Table} (r : Row (R k))
   have waiting : (r.queue.map fun p => (t p).map Resident.seen) =
       r.queue.map fun p => (u p).map Resident.seen :=
     List.map_congr_left fun p mem => by rw [same.waits p mem]
-  have serving : r.busy.toList.map t.serving = r.busy.toList.map u.serving :=
+  have serving : r.committed.map t.serving = r.committed.map u.serving :=
     List.map_congr_left same.serves
   have marks : (r.queue.filter fun p => (t p).any Resident.marked) =
       r.queue.filter fun p => (u p).any Resident.marked :=
     List.filter_congr fun p mem => by rw [same.waits p mem]
   simp only [decode, waiting, serving, marks]
+
+theorem Row.wire_one {T : Type} (r : Row T) {p : PortRow} (one : r.ports = [p]) :
+    r.wire = r.queue ++ r.busy.toList := by
+  rw [wire, (r.single one).2.2.2.2.1, (r.single one).2.1]
+
+theorem Same.one {T : Type} {t u : Table} {r : Row T} {p : PortRow} (one : r.ports = [p]) :
+    Same t u r ↔ (∀ i ∈ r.queue, t i = u i) ∧ (∀ i ∈ r.busy.toList, t.serving i = u.serving i) := by
+  rw [(r.single one).2.1, ← (r.single one).2.2.2.2.1]
+  exact ⟨fun h => ⟨h.waits, h.serves⟩, fun h => ⟨h.1, h.2⟩⟩
+
+theorem decode_one {k : NodeKind} (t : Table) (r : Row (R k)) {p : PortRow} (one : r.ports = [p]) :
+    decode t r =
+      { privateState :=
+          { wake := r.wake, departed := r.departed, cursor := r.cursor
+            waiting := r.queue.map fun i => (t i).map Resident.seen
+            serving := r.busy.toList.map t.serving, rest := r.rest }
+        serviceQueue := r.queue
+        committedService := r.busy.toList
+        marked := (r.queue.filter fun i => (t i).any Resident.marked) ++ r.busy.toList.filter fun _ => r.sent } := by
+  cases r; cases one; rfl
 
 /-- `next_origin_seq`, read from the role state. -/
 def origin {k : NodeKind} (st : RoleState (family R) k) : Nat := st.privateState.cursor
@@ -277,19 +353,120 @@ structure Discipline (R : NodeKind → Type) where
   token : (k : NodeKind) → R k → Raw → List Nat → List Seen → Option Nat
   finish : (k : NodeKind) → R k → List Seen → Raw → R k
 
-/-- The private state after a completion that reserves a wake or not. -/
-def completed {T : Type} (p : Private T) (rest : T) (reserve : Bool) : Private T :=
-  { p with serving := [], wake := p.wake || reserve, departed := p.departed + 1
-           cursor := p.cursor + (if reserve then 1 else 0), rest := rest }
+  /-- On a role with several ports, run the local rules on the chosen
+      port and put back just its discipline state. -/
+  focus : (k : NodeKind) → R k → Nat → R k := fun _ r _ => r
+  install : (k : NodeKind) → R k → Nat → R k → R k := fun _ _ _ r => r
 
-/-- The port facts a completion starts from: the queue holds distinct packets
-    other than the committed one, and marks name local data. The production
-    invariant `inv` owes them. -/
+namespace Private
+
+variable {T : Type}
+
+def services (p : Private T) (id : Nat) : List Nat :=
+  match p.layout with
+  | none => [id]
+  | some ps => PortRow.committed ps
+
+def remaining (p : Private T) (id : Nat) : List Nat := (p.services id).erase id
+
+def slot (ps : List PortRow) (id : Nat) : Nat :=
+  ps.findIdx fun q => q.busy == some id
+
+def awake (p : Private T) (id : Nat) : Bool :=
+  match p.layout with
+  | none => p.wake
+  | some ps => ps[slot ps id]?.any PortRow.wake
+
+theorem services_one (p : Private T) (id : Nat) (one : p.layout = none) :
+    p.services id = [id] ∧ p.remaining id = [] ∧ p.awake id = p.wake := by
+  simp [remaining, services, awake, one]
+
+end Private
+
+namespace Discipline
+
+variable (disc : Discipline R) (k : NodeKind) (p : Private (R k)) (a : Raw)
+
+/-- Index both the payload list and its descriptor list by the prefix
+    length of the preceding queues. -/
+def tokenAt (q : List Nat) : Option Nat :=
+  match p.layout with
+  | none => disc.token k p.rest a q p.waiting
+  | some ps =>
+    let i := Private.slot ps a.payload.val
+    let skip := (PortRow.waiting (ps.take i)).length
+    let ids := (ps[i]?.map PortRow.queue).getD []
+    disc.token k (disc.focus k p.rest i) a ids ((p.waiting.drop skip).take ids.length)
+
+def finishAt : R k :=
+  match p.layout with
+  | none => disc.finish k p.rest p.serving a
+  | some ps =>
+    let i := Private.slot ps a.payload.val
+    let j := (PortRow.committed (ps.take i)).length
+    disc.install k p.rest i (disc.finish k (disc.focus k p.rest i) p.serving[j]?.toList a)
+
+theorem at_one (q : List Nat) (one : p.layout = none) :
+    disc.tokenAt k p a q = disc.token k p.rest a q p.waiting ∧
+    disc.finishAt k p a = disc.finish k p.rest p.serving a := by
+  simp [tokenAt, finishAt, one]
+
+end Discipline
+
+/-- A completion edits exactly the slot of the named transmission. The
+    cursor and the departure count belong to the whole role. -/
+def completed {T : Type} (p : Private T) (rest : T) (reserve : Bool) (id : Nat) : Private T :=
+  { p with
+    serving := match p.layout with
+      | none => []
+      | some ps => p.serving.eraseIdx (PortRow.committed (ps.take (Private.slot ps id))).length
+    layout := p.layout.map fun ps => ps.modify (Private.slot ps id) (·.finish reserve)
+    wake := p.wake || (reserve && p.layout.all fun ps => Private.slot ps id == 0)
+    departed := p.departed + 1
+    cursor := p.cursor + (if reserve then 1 else 0)
+    rest := rest }
+
+theorem completed_one {T : Type} (p : Private T) (rest : T) (reserve : Bool) (id : Nat) (one : p.layout = none) :
+    completed p rest reserve id =
+      { p with serving := [], wake := p.wake || reserve, departed := p.departed + 1
+               cursor := p.cursor + (if reserve then 1 else 0), rest := rest } := by
+  simp [completed, one]
+
+/-- The pending completion names one of the distinct local copies. -/
 structure Holds {k : NodeKind} (image : SimulationImage (family R)) (st : RoleState (family R) k)
     (payload : Nat) : Prop where
-  unique : st.serviceQueue.Nodup
-  absent : payload ∉ st.serviceQueue
+  copies : st.wireCopies.Nodup
+  active : payload ∈ st.committedService
   marks : LocalMarksValid image st
+  host : k = .host → st.privateState.layout = none
+
+namespace Holds
+
+variable {k : NodeKind} {st : RoleState (family R) k} {payload : Nat}
+
+theorem unique (h : Holds image st payload) : st.serviceQueue.Nodup := (List.nodup_append.mp h.copies).1
+
+theorem absent (h : Holds image st payload) : payload ∉ st.serviceQueue :=
+  fun waits => List.disjoint_of_nodup_append h.copies waits h.active
+
+theorem one (single : st.privateState.layout = none) (held : st.committedService = [payload]) :
+    Holds image st payload ↔ st.serviceQueue.Nodup ∧ payload ∉ st.serviceQueue ∧ LocalMarksValid image st := by
+  refine ⟨fun h => ⟨h.unique, h.absent, h.marks⟩, fun h => ⟨?_, by simp [held], h.2.2, fun _ => single⟩⟩
+  simp [RoleState.wireCopies, held, List.nodup_append, h.1]
+  rintro a mem rfl
+  exact h.2.1 mem
+
+theorem release (h : Holds image st payload) :
+    st.committedService.Perm (payload :: st.committedService.erase payload) ∧
+    (st.serviceQueue ++ st.committedService.erase payload).Nodup ∧
+    payload ∉ st.serviceQueue ++ st.committedService.erase payload := by
+  have perm := List.perm_cons_erase h.active
+  have all := (perm.append_left st.serviceQueue).nodup_iff.mp h.copies
+  have moved := (List.perm_middle (a := payload) (l₁ := st.serviceQueue)
+    (l₂ := st.committedService.erase payload)).nodup_iff.mp all
+  exact ⟨perm, (List.nodup_cons.mp moved).2, (List.nodup_cons.mp moved).1⟩
+
+end Holds
 
 /-- **The body of `host_tx_complete` and `switch_tx_complete`.** Both arms
     release the committed packet, count it, and reserve one `TxReady` when
@@ -303,16 +480,54 @@ def Completes (image : SimulationImage (family R)) (disc : Discipline R) : Body 
       handler h = (n.kind, .txComplete) ∧ a.key.phase.val = 1 ∧
       ((reserve = true → seq.val < U64.max) ∧
         Egress.CompletionOrder image n a mark q seq reserve (next.getD a.payload)) ∧
+      input = ⟨p, q, p.services a.payload.val, marks⟩ ∧ marks.contains a.payload.val = mark ∧
+      Holds image input a.payload.val ∧
+      next.map (·.val) = disc.tokenAt n.kind p a q ∧ reserve = (!(p.awake a.payload.val) && next.isSome) ∧
+      rows = (if reserve then [Host.wake { a with payload := next.getD a.payload } seq] else []) ∧
+      req = none ∧
+      r = (Egress.finishFrame image n p
+        { completed p (disc.finishAt n.kind p a) reserve a.payload.val with
+          cursor := seq.val + (if reserve then 1 else 0) } q marks a seq reserve mark (next.getD a.payload)
+          (p.services a.payload.val) (p.remaining a.payload.val)).result
+
+variable {disc : Discipline R}
+
+/-- When the node owns one port, the completion rule uses its whole
+    queue, releases its sole service and tests its own wake. -/
+theorem Completes.one {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw}
+    {mark : Bool} {input : RoleState (family R) n.kind} {seq : U64} {rows : List Recorded}
+    {req : Option scalar.SupersededTimer} {r : TransitionResult (family R) n.kind}
+    (single : input.privateState.layout = none) :
+    Completes image disc h n a mark input seq rows req r ↔
+    ∃ (p : Private (R n.kind)) (q marks : List Nat) (next : Option U64) (reserve : Bool),
+      n ∈ image.nodes ∧ n.id = a.target.val ∧ a.kind = .TxComplete ∧
+      handler h = (n.kind, .txComplete) ∧ a.key.phase.val = 1 ∧
+      ((reserve = true → seq.val < U64.max) ∧
+        Egress.CompletionOrder image n a mark q seq reserve (next.getD a.payload)) ∧
       input = ⟨p, q, [a.payload.val], marks⟩ ∧ marks.contains a.payload.val = mark ∧
       Holds image input a.payload.val ∧
       next.map (·.val) = disc.token n.kind p.rest a q p.waiting ∧ reserve = (!p.wake && next.isSome) ∧
       rows = (if reserve then [Host.wake { a with payload := next.getD a.payload } seq] else []) ∧
       req = none ∧
       r = (Egress.finishFrame image n p
-        { completed p (disc.finish n.kind p.rest p.serving a) reserve with
-          cursor := seq.val + (if reserve then 1 else 0) } q marks a seq reserve mark (next.getD a.payload)).result
-
-variable {disc : Discipline R}
+        { completed p (disc.finish n.kind p.rest p.serving a) reserve a.payload.val with
+          cursor := seq.val + (if reserve then 1 else 0) } q marks a seq reserve mark (next.getD a.payload)).result := by
+  unfold Completes
+  constructor
+  all_goals
+    rintro ⟨p, q, marks, next, reserve, member, own, done, which, when', order, equal, snapshot, holds,
+      named, wake, emitted, timers, final⟩
+    have one : p.layout = none := by rw [equal] at single; exact single
+    refine ⟨p, q, marks, next, reserve, member, own, done, which, when', order, ?_, snapshot, holds, ?_, ?_,
+      emitted, timers, ?_⟩
+    · simpa only [(p.services_one a.payload.val one).1] using equal
+    · simpa only [(disc.at_one n.kind p a q one).1] using named
+    · simpa only [(p.services_one a.payload.val one).2.2] using wake
+    · have doneAt := (disc.at_one n.kind p a q one).2
+      obtain ⟨all, left, _⟩ := p.services_one a.payload.val one
+      first
+        | rw [doneAt, all, left] at final; exact final
+        | rw [doneAt, all, left]; exact final
 
 /-- The body stores the advanced cursor. -/
 theorem Completes.advances : Advances (Completes image disc) origin := by
@@ -322,10 +537,10 @@ theorem Completes.advances : Advances (Completes image disc) origin := by
   cases reserve <;> simp
 
 /-- On the stored cursor the result is `completed`, which only counts. -/
-theorem Completes.stored {T : Type} (p : Private T) (rest : T) (reserve : Bool) {seq : Nat}
+theorem Completes.stored {T : Type} (p : Private T) (rest : T) (reserve : Bool) (id : Nat) {seq : Nat}
     (start : seq = p.cursor) :
-    { completed p rest reserve with cursor := seq + (if reserve then 1 else 0) } =
-      completed p rest reserve := by
+    { completed p rest reserve id with cursor := seq + (if reserve then 1 else 0) } =
+      completed p rest reserve id := by
   subst start; rfl
 
 /-- The result is a function of the arm's inputs and the cursor. -/
@@ -353,8 +568,9 @@ theorem Completes.effects {h : model.TransitionHandler} {n : NodeDescriptor} {a 
     (machine : MachineState (family R)) :
     Effects image machine ⟨n, wire a mark, input, r⟩ := by
   obtain ⟨p, q, marks, next, reserve, _, owner, done, _, _, ⟨_, order⟩, rfl, snapshot, holds, _, _, _, _, rfl⟩ := call
-  exact Egress.finished image n p _ q marks a seq reserve mark done owner holds.unique
-    holds.absent holds.marks snapshot (oracle _).1 machine _ order
+  obtain ⟨moved, unique, absent⟩ := holds.release
+  exact Egress.finished_at image n p _ q marks a seq reserve mark done owner _ _ moved unique
+    absent holds.marks snapshot (oracle _).1 machine _ order
 
 /-- The departure carries the key of the completion, for F2, F3 and F5. -/
 theorem Completes.keys {h : model.TransitionHandler} {n : NodeDescriptor} {a : Raw} {mark : Bool}

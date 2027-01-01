@@ -15,7 +15,7 @@ imported packets only.
 `Residual` then follows from facts that the validator checks, except the
 origin cursors (`reserved`):
 
-* `services`: an LP serves at most one packet.
+* The marked packets in service come from each occupied port.
 * `oracle`: the identity of a packet has its id and its size.
 * `stores`: each LP's store lists the owners of its packets once.
 * `marks`: `Marking` says which imported packets may have the CE bit.
@@ -173,8 +173,8 @@ structure Imports (bits : SentBits) (im : Image) (c : Caches)
   bytes : ∀ p, net.payloadBytes p = (net.packetIdentity p).sizeBytes
   marked : ∀ p, net.initialCE p = (imageTable im p).any Resident.marked
   /-- A packet in service has left the queue with the bit that the image stores. -/
-  sent : ∀ k, ∀ r ∈ imageRows bits im c k, ∀ p, r.busy = some p →
-    r.sent = (imageTable im p).any Resident.marked
+  sent : ∀ k, ∀ r ∈ imageRows bits im c k,
+    PortRow.marked r.ports = r.committed.filter (fun p => (imageTable im p).any Resident.marked)
   /-- A pinned token of a timer is at a host. -/
   pinned : ∀ n ∈ net.nodes, ∀ p ∈ net.pinnedPayloads n.id, (net.packetIdentity p).kind = .rocePacingTimer →
     n.kind = .host ∧ (net.packetIdentity p).sizeBytes = 0
@@ -214,21 +214,62 @@ theorem indexed {α β : Type} {f : Nat → α → β} {l : List α} {i : Nat} {
   obtain ⟨a, found, eq⟩ := Option.map_eq_some_iff.mp here
   exact ⟨a, found, eq.symm⟩
 
+/-- The validator lists each port's queue then its service. The model
+    lists all queues then all services, in the same order within each. -/
+theorem port_holds (bits : SentBits) (slot : Nat) (qs : List image.SwitchQueueState) :
+    (qs.flatMap fun q => Owners.held (Completion.waitingPackets q) q.in_service).Perm
+      ((PortRow.waiting (qs.map (portRow bits slot))).map (·, true) ++
+       (PortRow.committed (qs.map (portRow bits slot))).map (·, false)) := by
+  rw [PortRow.waiting_eq]
+  induction qs with
+  | nil => exact .refl _
+  | cons q qs ih =>
+    rw [List.flatMap_cons, List.map_cons, List.flatMap_cons, List.map_append]
+    have holds := List.Perm.append_left (Owners.held (Completion.waitingPackets q) q.in_service) ih
+    have service : PortRow.committed (portRow bits slot q :: qs.map (portRow bits slot)) =
+        q.in_service.toList.map (·.val) ++ PortRow.committed (qs.map (portRow bits slot)) := by
+      cases busy : q.in_service <;> simp [PortRow.committed, portRow, busy]
+    rw [service, List.map_append]
+    refine holds.trans ?_
+    simp only [Owners.held, List.map_map, portRow, Function.comp_def, List.append_assoc]
+    apply List.Perm.append_left
+    rw [← List.append_assoc, ← List.append_assoc]
+    exact List.Perm.append_right _ List.perm_append_comm
+
+/-- Every occupied slot contributes the launch bit at this LP. -/
+theorem port_bits {k : NodeKind} {i : Nat} {r : Row (Role HostArm.Kept k)}
+    (at_i : (imageRows bits im c k)[i]? = some r) :
+    PortRow.marked r.ports = r.committed.filter (bits k i) := by
+  rw [Row.committed_eq]
+  cases k with
+  | host =>
+    obtain ⟨h, _, rfl⟩ := indexed (f := HostArm.row bits c.indices c.ledger im) at_i
+    cases eq : h.in_service <;> simp [HostArm.row, eq, List.filter_cons]
+  | switch =>
+    obtain ⟨s, _, rfl⟩ := indexed (f := row bits c.bytes c.orders im) at_i
+    simp only [row, PortRow.marked_eq, PortRow.committed]
+    generalize s.queues.val = qs
+    induction qs with
+    | nil => rfl
+    | cons q qs ih =>
+      cases eq : q.in_service <;> simp [portRow, PortRow.marks, eq, ih, List.filter_cons]; split <;> rfl
+
 /-- **The row of an LP holds the packets that the image places there.** -/
-theorem row_at (one : OneQueue im) {d : image.NodeDescriptor} {r : Row (Role HostArm.Kept (role d.kind))}
+theorem row_at (_one : OneQueue im) {d : image.NodeDescriptor} {r : Row (Role HostArm.Kept (role d.kind))}
     (here : (imageRows bits im c (role d.kind))[d.state_slot.val]? = some r) :
-    heldAt im d = r.queue.map (·, true) ++ r.busy.toList.map (·, false) := by
+    (heldAt im d).Perm (r.queue.map (·, true) ++ r.committed.map (·, false)) := by
+  rw [Row.committed_eq]
   obtain ⟨id, kind, slot⟩ := d
   cases kind with
   | Host =>
     obtain ⟨h, found, rfl⟩ := indexed (f := HostArm.row bits c.indices c.ledger im) here
     cases busy : h.in_service <;>
-      simp [heldAt, Owners.nodeHeld, found, Owners.hostHeld, Owners.held, HostArm.row, busy, Function.comp_def]
+      simp [heldAt, Owners.nodeHeld, found, Owners.hostHeld, Owners.held, HostArm.row, Row.queue,
+        Row.committed_eq, busy, Function.comp_def]
   | Switch =>
     obtain ⟨s, found, rfl⟩ := indexed (f := row bits c.bytes c.orders im) here
-    obtain ⟨q, shape⟩ := List.length_eq_one_iff.mp (one s (List.mem_of_getElem? found))
-    cases busy : q.in_service <;>
-      simp [heldAt, Owners.nodeHeld, found, Owners.switchHeld, Owners.held, row, shape, busy, Function.comp_def]
+    simp only [heldAt, Owners.nodeHeld, found, Option.elim_some]
+    exact port_holds bits slot.val s.queues.val
 
 theorem Projects.state (projects : Projects bits im c net) {n : NodeDescriptor} (mem : n ∈ net.nodes)
     {s : RoleState (family (Role HostArm.Kept)) n.kind} (here : stateAt? net n = some s) :
@@ -249,7 +290,7 @@ theorem Projects.once (projects : Projects bits im c net) (one : OneQueue im)
   obtain ⟨d, own, rfl, r, at', rfl⟩ := projects.state mem here
   rw [Owners.allHeld, List.map_flatMap] at claims
   have part := (List.nodup_flatMap.mp claims).1 d own
-  rw [show Owners.nodeHeld _ _ d = _ from row_at one at'] at part
+  have part := ((row_at one at').map Prod.fst).nodup_iff.mp part
   simpa [RoleState.wireCopies, decode, Function.comp_def] using part
 
 /-! ## The residual conditions -/
@@ -304,16 +345,8 @@ theorem owner_of (owned : ExactStateOwnership net) {k : NodeKind} {s : RoleState
 theorem Imports.marks_iff (h : Imports bits im c net) {k : NodeKind} {r : Row (Role HostArm.Kept k)}
     (row : r ∈ imageRows bits im c k) {p : Nat} : p ∈ (decode (imageTable im) r).marked ↔
       p ∈ r.wire ∧ (imageTable im p).any Resident.marked = true := by
-  have bit (served : p ∈ r.busy.toList) : r.sent = (imageTable im p).any Resident.marked :=
-    h.sent _ r row p (by simpa using served)
-  simp only [decode, Row.wire, List.mem_append, List.mem_filter]
-  constructor
-  · rintro (⟨waits, mark⟩ | ⟨served, mark⟩)
-    · exact ⟨.inl waits, mark⟩
-    · exact ⟨.inr served, bit served ▸ mark⟩
-  · rintro ⟨waits | served, mark⟩
-    · exact .inl ⟨waits, mark⟩
-    · exact .inr ⟨served, (bit served).trans mark⟩
+  rw [decode]
+  simp only [Table.initial, h.sent k r row, Row.wire, List.mem_append, List.mem_filter, or_and_right]
 
 /-- The imported descriptor is the copy that the first service sees. -/
 theorem Imports.entries (h : Imports bits im c net)
@@ -395,7 +428,10 @@ theorem Imports.residual (h : Imports bits im c net) (one : OneQueue im) (owned 
     rw [h.arena] at mem
     obtain ⟨r, row, rfl⟩ := List.mem_map.mp mem
     have marks {p : Nat} := h.marks_iff (p := p) row
-    refine ⟨⟨List.Nodup.sublist (List.Sublist.append List.filter_sublist List.filter_sublist) wires,
+    have sub : (decode (imageTable im) r).marked.Sublist (decode (imageTable im) r).wireCopies := by
+      simp only [decode, RoleState.wireCopies, h.sent _ r row]
+      exact List.Sublist.append List.filter_sublist List.filter_sublist
+    refine ⟨⟨List.Nodup.sublist sub wires,
       fun p inside => ?_⟩, fun p inside => ?_⟩
     · obtain ⟨wire, mark⟩ := marks.mp inside
       exact ⟨wire, carries mark⟩

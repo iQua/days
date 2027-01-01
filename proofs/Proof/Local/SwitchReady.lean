@@ -68,8 +68,8 @@ theorem record_marked_agree {p p' : Packet} (T : Twin n A o g l) (near : Near p 
       rw [two] at h
       unfold SwitchReady.marking at h
       split at h
-      · obtain ⟨y, was, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl ⟨y, was, rfl, rfl⟩
-      · exact .inl ⟨z, h, rfl, rfl⟩) (calm := fun q _ idle => .inr (by
+      · obtain ⟨y, was, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl ⟨y, was, rfl, rfl, id⟩
+      · exact .inl ⟨z, h, rfl, rfl, id⟩) (calm := fun q _ idle => .inr (by
       obtain ⟨y, h, zero⟩ := idle
       rw [two]; unfold SwitchReady.marking
       split
@@ -155,7 +155,7 @@ variable {K₁ : Packet → Prop}
     steered := { T.steered with }, switches := T.switches.back K v
     rests := T.rested K rfl rfl fun x mem => .inl ⟨(gone x mem).1, fun busy => busy.resolve_left (gone x mem).2⟩ }
 
-@[agree] theorem serve_high_agree {S : Bool} {head : event.PayloadId} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (ready : Ready n A o)
+@[agree] theorem serve_high_agree {S : Bool} {head : event.PayloadId} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (clear : CaughtUp o) (ready : Ready n A o)
     (once : (queued l).Nodup) (fits : Suits l K₁) (waits : head.val ∈ queued l) :
     Agree (Step fun a b x y => Served K₁ (some a) (some b) ∧ Twin n A o x y)
       (scalar.switch.TransitionState.serve_high S g parent ⟨home n, q, e⟩ head)
@@ -164,6 +164,7 @@ variable {K₁ : Packet → Prop}
   have single : ∀ {s b b'}, Kept n vec g.switch_states l.switch_states s b b' → (lined s).Nodup := fun K => by
     unfold queued at once; rw [K.was] at once; exact once
   walk <;> first
+    | exact Or.inr (clear _)
     | exact .some (by assumption) (fits _ waits _ (by assumption))
     | (refine lined_take (u := ?_) (c := ?_) (i := ?_) (u' := ?_) (single (by assumption)) ?_ ?_ ?_
        pick_goal 5; assumption; pick_goal 2; rfl; exact high_left rfl (by assumption) (by assumption) (chosen_head (by assumption)) rfl rfl)
@@ -445,12 +446,13 @@ theorem ingresses_back {H : Bool} {c : Option image.SwitchLinkControl} {z s back
   | none => simp only [lift, bind_ok] at run; cases same run; cases now; exact pfc_back lent _
   | some _ => simp only [lift, bind_ok] at run; cases same run; cases now; exact pfc_back lent _
 
-@[agree] theorem serve_round_agree {H S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (free : ∀ p, ¬A.busy p) (ready : Ready n A o) (once : (queued l).Nodup) (fits : Suits l K₁) :
+@[agree] theorem serve_round_agree {H S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (clear : CaughtUp o) (free : ∀ p, ¬A.busy p) (ready : Ready n A o) (once : (queued l).Nodup) (fits : Suits l K₁) :
     Agree (Step fun a b x y => Served K₁ a b ∧ Twin n A o x y)
       (scalar.switch.TransitionState.serve_round_robin H S g n parent ⟨home n, q, e⟩)
       (scalar.switch.TransitionState.serve_round_robin H S l n parent ⟨0#usize, q, e⟩) := by
   unfold scalar.switch.TransitionState.serve_round_robin
   walk <;> first
+    | exact Or.inr (clear _)
     | exact near_deref ‹_›
     | exact (Kept.left ‹(queued _).Nodup› (by assumption) (by assumption) (by assumption) (by assumption) (by rfl) rfl ((removed_some (by assumption) (by assumption)).leaves (ingresses_back (by assumption) (by assumption)))).lined
     | exact (Kept.left ‹(queued _).Nodup› (by assumption) (by assumption) (by assumption) (by assumption) (by rfl) rfl ((removed_some (by assumption) (by assumption)).leaves (ingresses_back (by assumption) (by assumption)))).out (by assumption) rfl
@@ -462,7 +464,7 @@ theorem ingresses_back {H : Bool} {c : Option image.SwitchLinkControl} {z s back
   unfold scalar.switch.TransitionState.observe_service
   walk
 
-@[agree] theorem serve_agree {H S C : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (free : ∀ p, ¬A.busy p) (ready : Ready n A o) (once : (queued l).Nodup) (fits : Suits l K₁) :
+@[agree] theorem serve_agree {H S C : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (clear : CaughtUp o) (free : ∀ p, ¬A.busy p) (ready : Ready n A o) (once : (queued l).Nodup) (fits : Suits l K₁) :
     Agree (Step fun a b x y => Served K₁ a b ∧ Twin n A o x y)
       (scalar.switch.TransitionState.serve H S C g n parent ⟨home n, q, e⟩)
       (scalar.switch.TransitionState.serve H S C l n parent ⟨0#usize, q, e⟩) := by
@@ -488,13 +490,14 @@ theorem round_not_head (here : vec l.switch_states 0 = some s) (at' : alloc.vec.
   cases same head
 
 set_option maxHeartbeats 1000000 in
-@[agree] theorem switch_credit_ready_agree {H S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (free : ∀ p, ¬A.busy p) (ready : Ready n A o) (once : (queued l).Nodup) (fits : Suits l K₁) (boxes : Boxes H out out') :
+@[agree] theorem switch_credit_ready_agree {H S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (clear : CaughtUp o) (free : ∀ p, ¬A.busy p) (ready : Ready n A o) (once : (queued l).Nodup) (fits : Suits l K₁) (boxes : Boxes H out out') :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2.1 = y.2.1 ∧ Boxed H out out' x.2.2 y.2.2)
       (scalar.switch.TransitionState.switch_credit_tx_ready H S g n parent ⟨home n, q, e⟩ children out)
       (scalar.switch.TransitionState.switch_credit_tx_ready H S l n parent ⟨0#usize, q, e⟩ children out') := by
   unfold scalar.switch.TransitionState.switch_credit_tx_ready
   have reads := fun p waits => @waiting_read_agree n A o g l K₁ p T free fits waits
   walk <;> first
+    | exact Or.inr (clear _)
     | exact stands_in (by assumption) (by assumption) (head_waits (by assumption))
     | exact T.at_rest free (by assumption) (by assumption) (data_waits (by assumption))
     | (refine .put (u := ?_) (c := ?_) (i := ?_) (u' := ?_) ?_ ?_ ?_

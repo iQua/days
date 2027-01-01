@@ -31,7 +31,7 @@ theorem path_noted {SPRAY : Bool} {x y : Rust} {packet : image.PacketDescriptor}
       KeepsPaths x { x with spray := some { rt with flows := fs } } := by
     intro rt fs has steers counts
     have choosing : Choosing x → Choosing { x with spray := some { rt with flows := fs } } := fun before =>
-      ⟨fun _ eq => by cases eq; exact before.table rt has, steers before.steered⟩
+      ⟨fun _ eq => by cases eq; exact before.table rt has, steers before.steered, Remembers.kept before.memory rfl (by rw [has]; rfl)⟩
     exact ⟨choosing, fun before d _ _ => path_congr (x := x) (y := { x with spray := some { rt with flows := fs } }) rfl
       before (choosing before) (by change some _ = Option.map _ x.spray; rw [has]; rfl), by simp [has],
       fun _ p drawn => .inl (by simpa [drawnFor, has, choiceAt] using drawn), fun before => counts before.steered,

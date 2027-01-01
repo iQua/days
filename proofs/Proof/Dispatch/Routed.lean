@@ -1,4 +1,5 @@
 import Proof.Dispatch.Into
+import Proof.Dispatch.ArrivalStep
 import Proof.Dispatch.HostReady
 import Proof.Dispatch.SwitchReady
 
@@ -81,7 +82,8 @@ theorem host_arrival (enters : Enters d (shipped HPCC SPRAY TRIM)) :
     Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY) := direct enters
 
 theorem switch_arrival (enters : Enters d (shipped HPCC SPRAY TRIM)) :
-    Routes d .SwitchRemoteArrival (scalar.switch.TransitionState.switch_remote_arrival HPCC SPRAY TRIM) := direct enters
+    Routes d .SwitchRemoteArrival (Routing.arrive HPCC SPRAY TRIM) :=
+  routes enters fun _ _ _ _ => arm (Routing.selected ..)
 
 theorem timeout (enters : Enters d (shipped HPCC SPRAY TRIM)) :
     Routes d .HostRetransmissionTimeout

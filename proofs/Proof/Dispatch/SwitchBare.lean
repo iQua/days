@@ -1,4 +1,4 @@
-import Proof.Dispatch.SwitchReadyArm
+import Proof.Dispatch.SwitchReadyBase
 import Proof.Dispatch.SwitchRound
 
 /-! # `switch_tx_ready` at every port without PFC or credits
@@ -33,7 +33,8 @@ variable {sentBits : SentBits} {HPCC SPRAY TRIM : Bool}
 
 /-- **The effect at a port without PFC or credits.** -/
 theorem bare_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
-    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x) (switch : node.kind = .Switch)
+    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x) (ordinary : Routing.adaptive x.image = false)
+    (switch : node.kind = .Switch)
     (fitted : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → Fitted TRIM r.rest)
     (good : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → Bare r.rest)
     (single : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
@@ -44,14 +45,14 @@ theorem bare_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event
   swap
   · simp only [not_forall] at low
     obtain ⟨R', here', full⟩ := low
-    obtain ⟨R, N, T⟩ := high_took real switch fitted (fun r here => by
+    obtain ⟨R, N, T⟩ := high_took real ordinary switch fitted (fun r here => by
       obtain rfl := Option.some.inj (here'.symm.trans here); exact full) single ahead run
     obtain rfl := Option.some.inj (here'.symm.trans T.moved.old)
     exact ⟨_, N, T.policy (by simp only [trimmed, full, ite_false]) (by simp only [trimmed, full, ite_false])
       (by simp only [trimmed, full, ite_false]) (by simp only [trimmed, full, ite_false])⟩
   by_cases head : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
       byHead r.rest = true
-  · obtain ⟨R, N, T⟩ := head_took real switch fitted low (fun r here q one => by
+  · obtain ⟨R, N, T⟩ := head_took real ordinary switch fitted low (fun r here q one => by
       obtain ⟨noPfc, noCredit, _⟩ := good r here q one
       have := head r here
       simp only [byHead, one] at this
@@ -63,7 +64,7 @@ theorem bare_at {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event
   · simp only [not_forall] at head
     obtain ⟨R', here', round⟩ := head
     have round : byHead R'.rest = false := by simpa using round
-    obtain ⟨R, N, T⟩ := round_took real switch fitted low (fun r here q one => by
+    obtain ⟨R, N, T⟩ := round_took real ordinary switch fitted low (fun r here q one => by
       obtain rfl := Option.some.inj (here'.symm.trans here)
       obtain ⟨noPfc, noCredit, unordered⟩ := good _ here q one
       simp only [byHead, one] at round

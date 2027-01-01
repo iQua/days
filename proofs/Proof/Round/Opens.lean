@@ -82,7 +82,7 @@ theorem held_at {d : Node} {q : Nat} {w : Bool} : (q, w) ∈ heldAt im d ↔ (w 
 theorem arrives {HPCC SPRAY TRIM : Bool} {last : DispatchProof.Accept.Notes} (a : DispatchProof.Accept.Accepted HPCC SPRAY SWIFT TRIM im last) : Arriving im := by
   obtain ⟨_, V⟩ := a.passed
   intro n mem p sends
-  obtain ⟨e, listed, kind, _, id⟩ := (Start.completions_match V.services V.nodes V.targets V.one).2 n mem p.val (held_at.mpr (.inr ⟨rfl, List.mem_map_of_mem sends⟩))
+  obtain ⟨e, listed, kind, _, id⟩ := (Start.completions_match V.services V.owners V.exact.2 V.nodes V.targets V.one).2 n mem p.val (held_at.mpr (.inr ⟨rfl, List.mem_map_of_mem sends⟩))
   obtain ⟨f, arrival, comes, same⟩ := a.arriving e listed kind
   exact ⟨f, arrival, comes, same.trans (UScalar.eq_of_val_eq id)⟩
 

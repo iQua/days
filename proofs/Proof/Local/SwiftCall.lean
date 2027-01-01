@@ -230,7 +230,12 @@ theorem Handles.common {F h} (is : Common x n parent) (other : h ≠ .HostTxRead
     obtain ⟨⟨_, _, _, out⟩, run, eq⟩ := bound run
     cases same eq
     suffices out = none from this ▸ run
-    cases h <;> simp only [scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, bind_ok, ne_eq, not_true_eq_false] at run other
+    cases h
+    case SwitchRemoteArrival =>
+      rw [Routing.selected] at run
+      obtain ⟨⟨_, _, _⟩, _, run⟩ := bound run
+      cases same run; rfl
+    all_goals simp only [scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, bind_ok, ne_eq, not_true_eq_false] at run other
     case SwitchTxReady =>
       obtain ⟨⟨r, _, _, _⟩, call, run⟩ := bound run
       have none := switch_out _ call

@@ -18,7 +18,7 @@ variable {image : SimulationImage (family (Role H))} {course : Course} {fits : S
 set_option maxHeartbeats 1600000 in
 /-- The packet joins the queue, and the port may wake. -/
 theorem credited_kept
-    (real : Real (hostStorage fix.sent) x) (owner : node.id = a.target)
+    (real : Real (hostStorage fix.sent) x) (ordinary : Routing.adaptive x.image = false) (owner : node.id = a.target)
     (F : Facing SPRAY x.image good fix x a node.state_slot.val R e) (port : Funded HPCC image x.image R.rest)
     (suited : Suited image TRIM a.target.val R.rest) (goes : (factsOf e.descriptor).travels)
     {slot zero : Usize} {s : RustTime.image.SwitchState} {q : RustTime.image.SwitchQueueState}
@@ -67,13 +67,13 @@ theorem credited_kept
   have bareHigh : high q.pfc = [] := high_paid which
   have flat : waitingPackets q = q.queue.contents := no_high_credit which
   have queueR : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).queue =
-      q.queue.contents.map (·.val) := by rw [← flat]; simp [row, lone]
+      q.queue.contents.map (·.val) := by rw [← flat]; simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have busyR : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).busy =
-      q.in_service.map (·.val) := by simp [row, lone]
+      q.in_service.map (·.val) := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have wakeR : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).wake =
-      q.tx_ready_pending := by simp [row, lone]
+      q.tx_ready_pending := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have queues : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.queues =
-      [erase q] := by simp [row, lone]
+      [erase q] := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   obtain ⟨c0, which0, _, _⟩ := port.1 _ queues
   have controlQ : creditOf (erase q).pfc = some c := (creditOf_unrecorded _).trans which
   have seenQ : ∀ {kept : Kept} (l : List Seen), SwitchArm.headers kept = 0 → behind kept l = l := fun l none' => by
@@ -86,7 +86,7 @@ theorem credited_kept
     have := F.lines.order; rwa [seenQ _ headersR, queueR] at this
   obtain ⟨_, departs, _⟩ := suited _ queues
   have clock := F.clock
-  rw [Row.wire, queueR, busyR] at clock
+  rw [Row.wire, Row.committed_one _ (switch_layout real ordinary F.old), queueR, busyR] at clock
   -- The state so far, and the records.
   obtain ⟨states, bytes, rfl⟩ := T.frame
   have statesT : states.val = x.switch_states.val.set slot.val s' := T.states
@@ -144,7 +144,7 @@ theorem credited_kept
     rw [waits, List.map_insertIdx, F.id]
   have length : i ≤ (q.queue.contents.map (·.val)).length := by rw [List.length_map]; exact within
   have absent := F.absent
-  rw [Row.wire, queueR, busyR] at absent
+  rw [Row.wire, Row.committed_one _ (switch_layout real ordinary F.old), queueR, busyR] at absent
   -- The packets that wait after the decision.
   let mine : Seen := some (e.sourceTime, { e.descriptor with ecn_marked := false })
   have seen1 : ∀ z : Rust, z.packets = ps →
@@ -209,7 +209,7 @@ theorem credited_kept
   have ordersY : y.switch_pfc_orders = x.switch_pfc_orders := by rw [yEq]
   have netY : y.image = x.image := by rw [yEq]
   have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
-    (fun _ _ => by rw [yEq]) (by rw [queues2]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
+    (fun _ _ => by rw [yEq]) (by rw [queues2]; rfl) real.single ordinary (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
     (by rw [yEq]) (.of (by rw [yEq]) (by rw [yEq])) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
   have heldY : ∀ m k, HostArm.held y m k = HostArm.held x m k := fun m k =>
     HostArm.held_switch read statesY (by rw [yEq])
@@ -280,11 +280,6 @@ theorem credited_kept
       wires := by
         simp only [HostArm.wiresOf, rest1, queues, List.map_cons, List.map_nil, tuningOf_erase, tuned]
         simp only [erase, q', egressJ, unrecorded_isSome, isSomeJ] }, ?_⟩
-  · have last2 : s2.next_origin_seq = last := by rw [shape2]
-    have arrived2 : s2.arrived_packets = s'.arrived_packets := by rw [shape2]
-    have dropped2 : s2.dropped_packets = s.dropped_packets := by rw [shape2]; exact drops
-    simp only [Landing.queue, queueR, contentsN, bytesN, rest1, last2, arrived2, dropped2, List.length_map, count', q']
-    rfl
   · -- The wake names the packet, or a packet that waits.
     obtain ⟨id, mem', rfl⟩ := List.mem_map.mp mem
     left
@@ -293,6 +288,11 @@ theorem credited_kept
     rcases rung id (Option.mem_toList.mp mem') with rfl | waits'
     · rw [contentsN]; exact (List.mem_insertIdx length).mpr (.inl rfl)
     · exact List.mem_map_of_mem waits'
+  · have last2 : s2.next_origin_seq = last := by rw [shape2]
+    have arrived2 : s2.arrived_packets = s'.arrived_packets := by rw [shape2]
+    have dropped2 : s2.dropped_packets = s.dropped_packets := by rw [shape2]; exact drops
+    simp only [Landing.queue, queueR, contentsN, bytesN, rest1, last2, arrived2, dropped2, List.length_map, count', q']
+    rfl
   · have := clock_join (kept' := rest1) (i := i) (stamp := e.sourceTime)
       (d := { e.descriptor with ecn_marked := false }) (packet := e.descriptor) (now := a.key.time_ns) clock
       (seenIn_length _ _) length (by rw [F.id]; exact absent) rfl rfl (by
@@ -332,7 +332,7 @@ theorem credited_kept
 set_option maxHeartbeats 1600000 in
 /-- The port drops the packet. -/
 theorem credited_dropped
-    (real : Real (hostStorage fix.sent) x) (owner : node.id = a.target)
+    (real : Real (hostStorage fix.sent) x) (ordinary : Routing.adaptive x.image = false) (owner : node.id = a.target)
     (F : Facing SPRAY x.image good fix x a node.state_slot.val R e) (port : Funded HPCC image x.image R.rest)
     (suited : Suited image TRIM a.target.val R.rest) (goes : (factsOf e.descriptor).travels)
     {slot zero : Usize} {s : RustTime.image.SwitchState} {q : RustTime.image.SwitchQueueState}
@@ -356,13 +356,13 @@ theorem credited_dropped
   have bareHigh : high q.pfc = [] := high_paid which
   have flat : waitingPackets q = q.queue.contents := no_high_credit which
   have queueR : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).queue =
-      q.queue.contents.map (·.val) := by rw [← flat]; simp [row, lone]
+      q.queue.contents.map (·.val) := by rw [← flat]; simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have busyR : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).busy =
-      q.in_service.map (·.val) := by simp [row, lone]
+      q.in_service.map (·.val) := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have wakeR : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).wake =
-      q.tx_ready_pending := by simp [row, lone]
+      q.tx_ready_pending := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   have queues : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.queues =
-      [erase q] := by simp [row, lone]
+      [erase q] := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   obtain ⟨c0, which0, _, _⟩ := port.1 _ queues
   have controlQ : creditOf (erase q).pfc = some c := (creditOf_unrecorded _).trans which
   have seenQ : ∀ {kept : Kept} (l : List Seen), SwitchArm.headers kept = 0 → behind kept l = l := fun l none' => by
@@ -374,7 +374,7 @@ theorem credited_dropped
       (seenIn x (q.queue.contents.map (·.val))) := by
     have := F.lines.order; rwa [seenQ _ headersR, queueR] at this
   have clock := F.clock
-  rw [Row.wire, queueR, busyR] at clock
+  rw [Row.wire, Row.committed_one _ (switch_layout real ordinary F.old), queueR, busyR] at clock
   -- The state so far, and the records.
   obtain ⟨states, bytes, rfl⟩ := T.frame
   have statesT : states.val = x.switch_states.val.set slot.val s' := T.states
@@ -420,7 +420,7 @@ theorem credited_dropped
   rw [bit'] at table
   have unmarked : StoreProof.specOf StoreProof.storeView ps = packets x := table.trans (marking_false _ _)
   have M := moved_of (sentBits := fix.sent) read statesY (by rw [bytesY]; exact bytesO)
-    (fun _ _ => by rw [yEq]) (by change queues3.val.length = 1; rw [one3]; rfl) real.single (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
+    (fun _ _ => by rw [yEq]) (by change queues3.val.length = 1; rw [one3]; rfl) real.single ordinary (by rw [yEq]) (by rw [yEq]) (by rw [yEq])
     (by rw [yEq]) (drop_paths keeps rfl rfl (by rw [yEq]) (by rw [yEq]) (by rw [yEq]) unmarked) ⟨by rw [yEq], by rw [yEq], by rw [yEq]⟩
   have heldY := held_drop (node := ⟨a.target.val, .switch, slot.val⟩) rfl rfl read lone statesY (by rw [yEq]) one3 others3
   have rowN := row_after (sentBits := fix.sent) (bytes := x.switch_queue_bytes) (bytes' := bytes)
@@ -490,7 +490,7 @@ theorem credited_dropped
 
 /-- **An arrival at a port with credits does what `creditedArrival` says**: at FIFO, strict
     priority, WFQ, DRR and WRR, with tail drop and with the ECN ramp. -/
-theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id = a.target)
+theorem credited_touched (real : Real (hostStorage fix.sent) x) (ordinary : Routing.adaptive x.image = false) (owner : node.id = a.target)
     (F : Facing SPRAY x.image good fix x a node.state_slot.val R e) (port : Funded HPCC image x.image R.rest)
     (suited : Suited image TRIM a.target.val R.rest) (goes : (factsOf e.descriptor).travels)
     (run : scalar.switch.TransitionState.queued_arrival HPCC SPRAY TRIM x node a e.descriptor before = ok (.Ok (), y, out)) :
@@ -498,13 +498,13 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧
       (creditedArrival (HostArm.pathsOf fix.chosen) R.rest R.wake R.busy.isNone (seenIn x R.queue) (some (e.sourceTime, e.descriptor)) a seq).map
         (·.bring a.payload.val (fix.carried a.payload.val a.target.val)) = some l := by
-  obtain ⟨slot, zero, s, q, slotted, first, read, lone, credit, look, steps, _⟩ := arrival_steps real.whole real.single run
+  obtain ⟨slot, zero, s, q, slotted, first, read, lone, credit, look, steps, _⟩ := arrival_steps real.whole (real.one ordinary) run
   have old := F.old
   rw [← slotted] at old
   obtain rfl : row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s = R :=
     Option.some.inj ((row_at read).symm.trans old)
   have queues : (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s).rest.queues =
-      [erase q] := by simp [row, lone]
+      [erase q] := by simp [row, lone, Row.queue, Row.busy, Row.wake, portRow]
   obtain ⟨c, which, told, _⟩ := port.1 _ queues
   have adm : QueueRole.Admitted q.drop_mark := show QueueRole.Admitted (erase q).drop_mark from port.2 _ queues
   replace which : creditOf q.pfc = some c := (creditOf_unrecorded _).symm.trans which
@@ -544,7 +544,7 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
   cases hold : QueueSpec.kept act with
   | true =>
     simp only [T.kept, hold, ite_true] at run
-    exact credited_kept real owner F port suited goes slotted first read lone which T log1 record hold run
+    exact credited_kept real ordinary owner F port suited goes slotted first read lone which T log1 record hold run
   | false =>
     simp only [T.kept, hold, Bool.false_eq_true, ite_false] at run
     obtain ⟨⟨r, z4⟩, drop, run⟩ := bound run
@@ -559,6 +559,6 @@ theorem credited_touched (real : Real (hostStorage fix.sent) x) (owner : node.id
     rw [quiet] at run
     obtain ⟨_, ends⟩ := Prod.mk.inj (same run)
     obtain ⟨yEq, same'⟩ := Prod.mk.inj ends
-    exact credited_dropped real owner F port suited goes slotted first read lone which T log1 record hold drop ⟨yEq.symm, same'.symm⟩
+    exact credited_dropped real ordinary owner F port suited goes slotted first read lone which T log1 record hold drop ⟨yEq.symm, same'.symm⟩
 
 end DispatchProof.SwitchArrive

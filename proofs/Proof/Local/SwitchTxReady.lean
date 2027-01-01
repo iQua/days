@@ -178,23 +178,24 @@ theorem switch_over {r} (store : StoreProof.StoreInv StoreProof.payloadOf x.pack
   walk
 
 set_option maxHeartbeats 1600000 in
-theorem switch_start_agree (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (free : ∀ p, ¬A.busy p) (ready : Ready n A o) (once : (queued l).Nodup) (fits : Suits l (Departs A o)) (boxes : Boxes H out out') :
+theorem switch_start_agree (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (clear : CaughtUp o) (free : ∀ p, ¬A.busy p) (ready : Ready n A o) (once : (queued l).Nodup) (fits : Suits l (Departs A o)) (boxes : Boxes H out out') :
     Agree (Step fun _ _ x y => Twin n A o x.1 y.1 ∧ x.2.1 = y.2.1 ∧ Boxed H out out' x.2.2 y.2.2)
       (switchOf (closing H) H S C g n parent children out) (switchOf (closing H) H S C l n parent children out') := by
+  have due : Available A o parent.payload.val := .inr (clear _)
   unfold switchOf
   cases C <;> simp only [if_true, Bool.false_eq_true, if_false]
   · walk
   · walk
 
 /-- A worker keeps the blocks, so its start is a start without the handover. -/
-theorem switch_start_same {r r' w w'} (P : Part n g l) (kind : n.kind = .Switch) (ready : Ready n nothing (g, l)) (once : (queued l).Nodup) (dry : ∀ p, saved g.packets p = 0#u32) (boxes : Boxes H out out')
+theorem switch_start_same {r r' w w'} (P : Part n g l) (kind : n.kind = .Switch) (ready : Ready n nothing (g, l)) (clear : CaughtUp (g, l)) (once : (queued l).Nodup) (dry : ∀ p, saved g.packets p = 0#u32) (boxes : Boxes H out out')
     (serial : scalar.switch.TransitionState.switch_tx_ready_with H S C g n parent children out = ok (.Ok r, g', c, w))
     (local' : scalar.switch.TransitionState.switch_tx_ready_with H S C l n parent children out' = ok (.Ok r', l', c', w')) :
     c = c' ∧ Boxed H out out' w w' ∧ ∃ z, Switched H C n parent g children c z g' ∧ Twin n (leaving l) (g, l) z l' := by
   have T := P.twin (leaving l) fun _ h => h.elim
   obtain ⟨z, serial, _, over⟩ := switch_over T.store serial
   obtain ⟨z', local', over', _⟩ := switch_over T.lstore local'
-  have ⟨T', e, box⟩ := switch_start_agree T kind (fun _ => id) dry (fun _ => id) ready once
+  have ⟨T', e, box⟩ := switch_start_agree T kind (fun _ => id) dry clear (fun _ => id) ready once
     (fun p mem d ⟨y, here, same⟩ => by
       cases same
       have ids : y.descriptor.id = p := UScalar.eq_of_val_eq ((P.twin nothing fun _ h => h.elim).asked here).1
@@ -205,18 +206,18 @@ theorem switch_start_same {r r' w w'} (P : Part n g l) (kind : n.kind = .Switch)
 /-- **The start of a transmission at switch `n` does the same on the state of its worker**: the same events and the same records. The worker's
     state is the part of the serial state before the handover of the SACK blocks (`z`), and `Switched` says which blocks the serial engine then
     handed over. `ready`: each packet of a sprayed flow at the switch has its path choice. `once`: no packet waits twice at the switch.
-    `dry`: no packet has a saved length. -/
-theorem switch_tx_ready_same {r r'} (P : Part n g l) (kind : n.kind = .Switch) (ready : Ready n nothing (g, l)) (once : (queued l).Nodup)
+    `dry`: no packet has a saved length. `clear`: every simultaneous upstream completion has run. -/
+theorem switch_tx_ready_same {r r'} (P : Part n g l) (kind : n.kind = .Switch) (ready : Ready n nothing (g, l)) (clear : CaughtUp (g, l)) (once : (queued l).Nodup)
     (dry : ∀ p, saved g.packets p = 0#u32)
     (serial : scalar.switch.TransitionState.switch_tx_ready_with false S C g n parent children none = ok (.Ok r, g', c, none))
     (local' : scalar.switch.TransitionState.switch_tx_ready_with false S C l n parent children none = ok (.Ok r', l', c', none)) :
     c = c' ∧ ∃ z, Switched false C n parent g children c z g' ∧ Twin n (leaving l) (g, l) z l' :=
-  have ⟨e, _, over⟩ := switch_start_same P kind ready once dry .off serial local'
+  have ⟨e, _, over⟩ := switch_start_same P kind ready clear once dry .off serial local'
   ⟨e, over⟩
 
 /-- **A start at another switch keeps the part of `n`**, until the handover of the SACK blocks. `alone`: `n` has a packet that waits at the other
     switch only while it transmits it. `bits`: the call changes no header of a packet of `n`, up to the congestion bit. -/
-theorem switch_tx_ready_elsewhere {r r'} (P : Part n g l) (Q : Part m g k) (apart : Apart m n) (kind : m.kind = .Switch) (ready : Ready m nothing (g, k)) (once : (queued k).Nodup)
+theorem switch_tx_ready_elsewhere {r r'} (P : Part n g l) (Q : Part m g k) (apart : Apart m n) (kind : m.kind = .Switch) (ready : Ready m nothing (g, k)) (clear : CaughtUp (g, k)) (once : (queued k).Nodup)
     (dry : ∀ p, saved g.packets p = 0#u32)
     (share : ∀ p, sent (packets l p) + sent (packets k p) ≤ sent (packets g p))
     (alone : ∀ p ∈ queued k, ∀ y, packets l p = some y → y.resident.transmitters ≠ 0)
@@ -224,7 +225,7 @@ theorem switch_tx_ready_elsewhere {r r'} (P : Part n g l) (Q : Part m g k) (apar
     (serial : scalar.switch.TransitionState.switch_tx_ready_with false S C g m parent children none = ok (.Ok r, g', c, none))
     (local' : scalar.switch.TransitionState.switch_tx_ready_with false S C k m parent children none = ok (.Ok r', k', c', none)) :
     ∃ z, Switched false C m parent g children c z g' ∧ Part n z l := by
-  obtain ⟨_, z, W, T⟩ := switch_tx_ready_same Q kind ready once dry serial local'
+  obtain ⟨_, z, W, T⟩ := switch_tx_ready_same Q kind ready clear once dry serial local'
   have table : packets g' = packets z := by rw [(W.handed T.whole).rowed.rest]
   exact ⟨z, W, T.keeps P apart share (fun _ h => h.elim) (fun _ h => h.elim)
     (fun p cut => absurd (dry p) cut) fun p mem y here => ⟨alone p mem y here, table ▸ bits p mem (by rw [here]; nofun)⟩⟩

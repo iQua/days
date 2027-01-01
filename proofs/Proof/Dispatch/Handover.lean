@@ -340,7 +340,7 @@ structure Delivered (sentBits : SentBits) (x y : Rust) (n : NodeDescriptor) (p :
   fields : ∃ hs ss, y = { x with hosts := hs, switch_states := ss } ∧ tabled hs = tabled x.hosts
   rows : hosts sentBits y = hosts sentBits x
   switches : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch
-  single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
+  single : Routing.Inventory y.image y.switch_states.val
   held : held y n p = { HostArm.held x n p with hops := some hops }
   others : ∀ m q, HostArm.held y m q = HostArm.held x m q ∨ q = p ∧ m.kind = n.kind ∧ m.stateSlot = n.stateSlot
 
@@ -359,7 +359,7 @@ theorem set_same {α β : Type} {f : Nat → α → β} {l : List α} {i : Nat} 
 /-- **`install_hpcc_int_at` changes no row**, if the packet does not wait at the target. -/
 theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.PacketDescriptor}
     {record : hpcc.HpccPacketInt} (whole : x.local_node = none)
-    (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
+    (single : Routing.Inventory x.image x.switch_states.val) (ordinary : Routing.adaptive x.image = false)
     (absent : Absent sentBits x (descriptor n) record.payload.val)
     (run : scalar.TransitionState.install_hpcc_int_at x n packet record = ok (.Ok (), y)) :
     Delivered sentBits x y (descriptor n) record.payload.val record.hops := by
@@ -395,9 +395,10 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
     obtain ⟨mine, others⟩ := inserted insert
     have here := E.state
     rw [slotted] at here
-    have away : record.payload.val ∉ s.queue.contents.map (·.val) := absent _ (by
-      have := row_at (sentBits := sentBits) E.state
-      rw [slotted] at this; exact this)
+    have away : record.payload.val ∉ s.queue.contents.map (·.val) := by
+      have at_s := row_at (sentBits := sentBits) E.state
+      rw [slotted] at at_s
+      exact absent _ at_s
     have written := E.stored (put (some { state with live_int := v })) i
     have kept : HostArm.indices (back (some (put (some { state with live_int := v }), i))) =
         HostArm.indices x.hosts := by
@@ -436,7 +437,7 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
     · simp at run
     obtain ⟨⟨q, putQ⟩, enterQ, run⟩ := bound run
     obtain ⟨hereQ, wroteQ⟩ := taken enterQ
-    obtain ⟨zero, lone⟩ := lone (single s (List.mem_of_getElem? here)) hereQ
+    obtain ⟨zero, lone⟩ := lone ((Routing.Inventory.one ordinary).mp single s (List.mem_of_getElem? here)) hereQ
     obtain ⟨⟨o, put⟩, lend, run⟩ := bound run
     cases o with
     | none => simp at run
@@ -453,7 +454,7 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
       rw [wroteQ, lone, zero, eq]; rfl
     have away : record.payload.val ∉ (waitingPackets q).map (·.val) := by
       have := absent _ (SwitchArm.row_at (hosts := HostArm.hosts sentBits) (slot := slot) (by simpa using here))
-      simpa [SwitchArm.row, lone] using this
+      simpa [SwitchArm.row, lone, Row.queue, PortRow.waiting, portRow] using this
     have queue : waitingPackets { q with pfc := control } = waitingPackets q := by
       simp only [waitingPackets, highEq]
     have records := shown_congr (queue := (waitingPackets q).map (·.val))
@@ -464,12 +465,13 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
       rw [wrote, slotted]
       refine set_same here ?_
       simp only [SwitchArm.row, after, lone, List.head?_cons, Option.map_some, Option.bind_some,
-        Option.getD_some, List.map_cons, List.map_nil, SwitchArm.erase, calm, queue, records, options]
-      rfl
-    · intro t mem
+        Option.getD_some, List.map_cons, List.map_nil, SwitchArm.erase, calm, queue, records, options,
+        portRow, List.tail_cons, List.mapIdx_nil]
+    · apply (Routing.Inventory.one (by exact ordinary)).mpr
+      intro t mem
       rw [wrote] at mem
       rcases List.mem_or_eq_of_mem_set mem with old' | rfl
-      · exact single t old'
+      · exact (Routing.Inventory.one ordinary).mp single t old'
       · simp [after]
     · simp only [held, descriptor, wrote, slotted, List.getElem?_set_self (List.getElem?_eq_some_iff.mp here).1,
         here, Option.bind_some, after, lone, List.head?_cons, now, options]
@@ -484,7 +486,7 @@ theorem installed {x y : Rust} {n : image.NodeDescriptor} {packet : image.Packet
 theorem delivered {x y : Rust} {target : event.NodeId} {packet : image.PacketDescriptor}
     {record : hpcc.HpccPacketInt} {rest : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)}
     (whole : x.local_node = none)
-    (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
+    (single : Routing.Inventory x.image x.switch_states.val) (ordinary : Routing.adaptive x.image = false)
     (absent : ∀ n ∈ x.image.nodes.val, n.id = target → Absent sentBits x (descriptor n) record.payload.val)
     (run : scalar.TransitionState.deliver_hpcc_int x target packet record none = ok (.Ok (), y, rest)) :
     ∃ n ∈ x.image.nodes.val, n.id = target ∧
@@ -502,6 +504,6 @@ theorem delivered {x y : Rust} {target : event.NodeId} {packet : image.PacketDes
   cases same run
   obtain ⟨mem, named⟩ := node_lookup (nodes := alloc.vec.Vec.deref x.image.nodes) look
   have mem : n ∈ x.image.nodes.val := by simpa [alloc.vec.Vec.deref, Slice.from_val] using mem
-  exact ⟨n, mem, named, installed whole single (absent n mem named) install⟩
+  exact ⟨n, mem, named, installed whole single ordinary (absent n mem named) install⟩
 
 end DispatchProof.HostArm

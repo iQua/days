@@ -65,7 +65,7 @@ theorem falcon_data_arrival
     rw [stored] at gone; cases gone
   have label' : label = fix.label a := by
     rw [named] at read
-    exact (echoed_label still.choosing current read).trans (run.label there ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩).symm
+    exact (echoed_label still.choosing current read).trans (congrArg Prod.fst (run.observe there ⟨wf, sync.valid.1, live, mem, owner, role, ran⟩)).symm
   let s : RustTime.image.HostState := { t with
     stages := keptStages stages, swift_receivers := ends, received_packets := counted,
     next_payload_seq := next, sourced_packets := sourced, tx_ready_pending := wake }

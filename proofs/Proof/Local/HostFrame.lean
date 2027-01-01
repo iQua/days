@@ -185,7 +185,10 @@ theorem inject_picks {packet : Packet} {now} (T : Twin n A o g l) (own : owns o.
     obtain ⟨_, _, _, here, _⟩ := new.waits trivial
     rw [show packets { l with spray := t } packet.id.val = _ from here]; nofun
   rw [ey]
-  exact T'.pick here ▸ commit_picks T.sprays.store steered one rfl (T.net ▸ needs) (T.sprays.both ▸ on)
+  have idle : sent (packets { l with spray := t } packet.id.val) = 0 := by
+    obtain ⟨_, _, _, placed, zero, _⟩ := new.waits trivial
+    rw [show packets { l with spray := t } packet.id.val = _ from placed]; exact zero
+  exact T'.pick here idle ▸ commit_picks T.sprays.store steered one rfl (T.net ▸ needs) (T.sprays.both ▸ on)
 
 /-- Each packet that waits at the host in `y` waited in `l` too, with the same entry in the packet table, or it has its path choice. -/
 def Ripens (S : Bool) (g l y : State) : Prop := S = true → DispatchProof.Completion.Steered g → ∀ p ∈ waiting y, p ∈ waiting l ∧ packets y p = packets l p ∨

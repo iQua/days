@@ -31,7 +31,7 @@ theorem noted_at : Noted compiled written := by
   case one =>
     compute [usesPaths, railHops, answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward,
       HostArm.kindOf, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, HostArm.tcpRows,
-      no_links, noting, Notes.put, note, leastAt, imagePath, choices, StoreSpec.Map.empty]
+      no_links, noting, Notes.put, note, leastAt, settledPath, Routing.adaptive, imagePath, choices, StoreSpec.Map.empty]
     rfl
   case two =>
     compute [usesPaths, railHops, reads, answers, replyBytes, hasData, HostArm.receiversOf, HostArm.tcpRows,

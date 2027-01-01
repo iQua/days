@@ -40,9 +40,10 @@ for inside its collective.
   message as `data_size / nranks` (lines 366–367). SimAI `f5efb5a93ea9be7db25a8843f9f7ff54044f6062`,
   `astra-sim-alibabacloud/astra-sim/system/MockNcclGroup.cc` [4daf68d5]. The documents'
   excerpts are kept in days-gpu `evidence/proof/coverage/C5c/citations`.
-* **Days' semantics.** `docs/content/docs/configuration/collectives.mdx`, "Stages and
-  messages" (stage counts and the two chunk policies) and "`[[collective]]` fields" (the
-  admission rules), and `docs/content/docs/internals.mdx` on stage release.
+* **Days' semantics.** `docs/content/docs/workloads/collectives.mdx`, "Stages" and "Keys",
+  `docs/content/docs/workloads/algorithms.mdx` (the steps of each algorithm, and "Ring" for
+  the two chunk policies), and `docs/content/docs/workloads/order.mdx`, "What waits for what",
+  on release.
 
 The seeded all-to-all's per-pair bytes come from `SeededSpec.bytes` (the Seeded row). Its
 nonempty pairs are `SeededSpec.sends`.

@@ -1,4 +1,4 @@
-//! Ply declarations that must survive every graft, including the first one on an idle fabric.
+//! Declarations of the serving scheduler that must survive every graft, including the first one on an idle fabric.
 #![cfg(feature = "serving")]
 
 mod serving_helpers;

@@ -4,8 +4,9 @@ import Proof.Stage.Spec
 # Deterministic release and progress observations
 
 Sources are the Chakra parent rule and MPI 4.1 §6.1 cited in `StageSpec`,
-Days' “When a stage starts”, “RoCE stages” and “Traces” in
-`docs/content/docs/configuration/collectives.mdx`, and the ordinal and cause
+Days' “Stages” in `docs/content/docs/workloads/collectives.mdx`, “What waits
+for what” in `workloads/order.mdx` and “collective.csv” in
+`reference/transitions.mdx`, and the ordinal and cause
 contract in `LeanGuard.Days.CollectiveEventLog` (`checkOrdinals`, `checkProgress`).
 
 ## Differences from the standard

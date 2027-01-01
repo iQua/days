@@ -98,7 +98,7 @@ theorem spare_pinned (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) {mode :
       rcases use with ⟨e, _, _, _, _, eq⟩ | ⟨_, n, here, names⟩
       · cases kind : e.kind <;> simp [kind, useOf] at eq
       · have sends := List.mem_map_of_mem (f := (·.val)) (names_serves.mp names)
-        obtain ⟨e, listed, kind, target, id⟩ := (Start.completions_match V.services V.nodes V.targets V.one).2 n (List.mem_of_getElem? here) _ (held_at.mpr (.inr ⟨rfl, sends⟩))
+        obtain ⟨e, listed, kind, target, id⟩ := (Start.completions_match V.services V.owners V.exact.2 V.nodes V.targets V.one).2 n (List.mem_of_getElem? here) _ (held_at.mpr (.inr ⟨rfl, sends⟩))
         exact no ⟨j, .inl ⟨e, listed, (targets_iff here).mpr (UScalar.eq_of_val_eq target), by simp [kind], UScalar.eq_of_val_eq id, by simp [kind, useOf]⟩⟩
     · -- the serial engine keeps a TCP segment only if it is on a wire
       have on : d.id ∈ placed im := by simpa [tcp] using stored

@@ -19,12 +19,12 @@ the bytes still in transit during the reaction interval.
 
 ## Days sources
 
-* `docs/content/docs/configuration/l2.mdx`, “Days PFC”, and days-gpu
+* `docs/content/docs/network/pfc.mdx`, “Step by step” and “Keys”, and days-gpu
   `evidence/P10c/pfc-design.md`, “F4 service semantics” and “Headroom
   derivation”, define link-wide size bounds, route-selected controller
   work and node-strided control payloads.
-* `docs/content/docs/components/packet.mdx`, “Time and order”, specifies
-  serialization, phases and key order.
+* `docs/content/docs/design/events.mdx`, “Whole nanoseconds” and “The key of an
+  event”, specifies serialization, phases and key order.
 * days-gpu `evidence/proof/coverage/M9/admission/README.md` describes
   imported TCP suffixes, late replies, split priorities and pending
   assignments. `Proof.Pfc.InFlight` defines the checkpoint order test.

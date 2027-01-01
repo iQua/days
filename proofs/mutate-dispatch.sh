@@ -307,18 +307,18 @@ mutate hop-walk executor/src/validate/route.rs Covered.walk_notes \
   '        let link = link_at(links, path[step]).expect("route links were resolved before validation");' \
   '        let link = link_at(links, path[0]).expect("route links were resolved before validation");' ''
 # Starting switch service creates no departure record.
-mutate switch-ready-record executor/src/scalar/switch.rs SwitchLeave.arm_served \
+mutate switch-ready-record executor/src/scalar/switch.rs SwitchLeave.arm_served_at \
   '        self.observe_service(node, parent, queue_slot, &packet, pfc_transition, row)?;
         if TRIM_OR_DEPARTURE' \
   '        self.observe_service(node, parent, queue_slot, &packet, pfc_transition, row)?;
         record::departure(self, node.id, packet, parent.key)?;
         if TRIM_OR_DEPARTURE' 'Application type mismatch'
 # The SACK blocks of an acknowledgment go to the next LP with the packet.
-mutate sack-forward executor/src/scalar/switch.rs SwitchLeave.arm_served \
+mutate sack-forward executor/src/scalar/switch.rs SwitchLeave.arm_served_at \
   'if TRIM_OR_DEPARTURE && sack::carries_option(packet.kind) {' \
   'if TRIM_OR_DEPARTURE && matches!(packet.kind, PacketKind::TcpAck(_)) {' '`simp` made no progress'
 # A port that trims marks only data at departure.
-mutate departure-control executor/src/scalar/switch.rs SwitchLeave.arm_served \
+mutate departure-control executor/src/scalar/switch.rs SwitchLeave.arm_served_at \
   'if queue.trim_state().is_none() || packet.kind.is_data() {' \
   'if queue.trim_state().is_none() || !packet.kind.is_data() {' 'Application type mismatch'
 # A fixed path still records the links after the source.

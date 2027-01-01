@@ -24,15 +24,15 @@ and choice of thresholds below are Days policy.
 
 ## Days sources
 
-* `docs/content/docs/configuration/l2.mdx`, “Days PFC” and “Host links”,
+* `docs/content/docs/network/pfc.mdx`, “Step by step”, “Keys” and “Host links”,
   and `days-gpu/evidence/P10c/pfc-design.md`, “Threshold and occupancy
   transitions”, “Executor control channel” and “Exact reverse serialization
   and lookahead” specify capacity, the two inclusive edges and lane timing.
-* `docs/content/docs/reference/output-files.mdx`, “Priority flow control”,
+* `docs/content/docs/reference/transitions.mdx`, “pfc.csv”,
   and `LeanGuard.Days.MechanismEventLog.PfcLog.checkThreshold` define
   the transition row. The edge rule is LeanGuard's existing
   `Pfc.occupancyTransition`. Either assertion is possible inside the band.
-* `docs/content/docs/components/packet.mdx`, “Time and order”,
+* `docs/content/docs/design/events.mdx`, “The key of an event” and “Random choices”,
   `DaysExecutor.Transition` (`PfcTrigger`, `OutOfBandChildValid`),
   `DaysExecutor.Execution` (`AllocatesChildrenInOrder`) and
   `LeanGuard.Days.LinkReplay` (`monitor`, `checkOrigin`) specify the

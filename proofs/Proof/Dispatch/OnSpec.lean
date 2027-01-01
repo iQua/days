@@ -1,4 +1,5 @@
 import Proof.Dispatch.OnSpec.Checked
+import Proof.Dispatch.OnSpec.AdaptiveGroup
 import Proof.Dispatch.OnSpec.HpccReceiver
 import Proof.Dispatch.OnSpec.MeteredTakes
 import Proof.Dispatch.OnSpec.RoceReceiver
@@ -162,6 +163,9 @@ inductive OnSpec (r : Setting HeapT M A Y) (seq : U64) : Frame Rows → Prop
   /-- WFQ completes a packet at a switch. -/
   | switchEnds {id slot a mark input res} (on : a.kind = .TxComplete)
       (step : SwitchStep r a mark seq input res) (row : SwitchEnds a input res) : OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
+  /-- Each queue of a physical switch has its own policy and discipline. -/
+  | switchPorts {id slot a mark input res} (many : input.privateState.rest.queues.length ≠ 1)
+      (row : Grouped r a mark seq input res) : OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩
   /-- A step of a host without protocol work. -/
   | hostIdle {id slot a mark input res} (why : Rests r a mark seq input res) :
       OnSpec r seq ⟨⟨id, .host, slot⟩, wire a mark, input, res⟩
@@ -286,7 +290,7 @@ theorem switch_step {input : RoleState Rows .switch} {res : TransitionResult Row
     (good : Monitored r.net ⟨id, .switch, slot⟩ input)
     (call : bodies r h h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := by
-  have step := switch_whole call
+  have step := switch_whole port.layout (by obtain ⟨q, one⟩ := port.single; rw [one]; rfl) call
   cases telemetry : r.HPCC with
   | true =>
     rcases metered_step telemetry port phase classes good call with ⟨ready, row⟩ | ⟨remote, row⟩ | ⟨sent, row⟩ | ⟨why, same⟩
@@ -306,7 +310,7 @@ theorem switch_step {input : RoleState Rows .switch} {res : TransitionResult Row
       OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := fun call => by
     rcases switch_ends port call with row | ⟨why, same⟩
     exacts [.switchEnds (by obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := call; exact kind) step row, .switchIdle step why same port.lined.controls]
-  rcases at_switch rfl call with call | call | call
+  rcases at_switch_one port.layout call with call | call | call
   · exact serve call
   · exact complete call
   · have remote : a.kind = .RemoteArrival := by obtain ⟨_, _, _, _, _, call⟩ := call; exact call.remote
@@ -331,6 +335,7 @@ theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode 
     {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y} {log : List (Visit HeapT M Rust)}
     {frames : List (Frame Rows)} (start : Start.Starts im mode x)
     (run : Execution c d r.image (pinned (Dispatched (bodies r)) origin) r.shape q before x y last final log frames after)
+    (grouped : GroupedFrames r frames)
     (stands : ∀ {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
       (⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ : Frame Rows) ∈ frames →
         HostStands im input.privateState.rest ∧ Heeds r a input.privateState.rest) :
@@ -356,6 +361,13 @@ theorem steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} {mode 
     exact host_step p.single checks.stages.joined checked.controlled checks.stages.staffed (occurs sync member) old heeds hears telemetry
       (fun kind _ _ came => (brought_sized listed fits sync pending kind came).1)
       branch called
-  | switch => subst eq; exact switch_step (port sync member pending) (phased sync pending) p.routed.classed good called
+  | switch =>
+    cases layout : input.privateState.layout with
+    | none =>
+      subst eq
+      exact switch_step (port sync member pending layout) (phased sync pending) p.routed.classed good called
+    | some _ =>
+      obtain ⟨many, row⟩ := grouped mem layout called
+      exact .switchPorts many row
 
 end DispatchProof.OnSpec

@@ -316,7 +316,7 @@ theorem Shipped.passed_hpcc {g₁ y₁ : State} {V' : Way} {R : Owed} (E : Shipp
     rcases W with H | ⟨eq, off | credit⟩
     · exact start (kind_injective event) H
     · exact .inl ⟨eq, .inr (eq ▸ lacks (E.lacks (g := s.after) T.after sw off))⟩
-    · have was := (lacks_credited T.sync O.rowed sw (X.credited credit)).moved O.rowed
+    · have was := (lacks_credited E T.sync O.rowed sw (X.credited credit)).moved O.rowed
       exact .inl ⟨eq, .inr (eq ▸ lacks (lacks_along (g' := s.after) T.sync T.after was))⟩
   all_goals exact quiet (by nofun) W
 
@@ -331,7 +331,7 @@ theorem posted_added {ms rs : List scalar.hpcc.OutboundHpccInt} {out o' : alloc.
     Move the new rows at the handover and account for the new telemetry in the outbox. -/
 theorem Shipped.agree_hpcc (E : Shipped r t false) (on : r.HPCC = true) (pinned : Pinned r pin) :
     Agree r.c.marks true r.SPRAY false r.TRIM (Left r) pin horizon (Stands r false) := by
-  intro n s k l l' cs flight fs D flying near P _ stands owner idle keeps sends call works
+  intro n s k l l' cs flight fs D flying near P _ stands owner idle count clear keeps sends call works
   obtain ⟨before, b, f, T⟩ := stands
   obtain ⟨_, calm, bare⟩ := E.single on
   have A := D.alike

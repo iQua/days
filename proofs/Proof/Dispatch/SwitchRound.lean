@@ -248,7 +248,7 @@ theorem opened {Fair T : Type} {K : Type} {lanes : scalar.pfc.order.Lane K}
 
 /-- `entry_mut` at a port without a class order lends nothing and changes nothing. -/
 theorem unlisted {orders : Option scalar.PfcClassOrders} {slot queue : Usize} {o back}
-    (zero : queue.val = 0) (absent : orderAt orders slot.val = none)
+    (absent : orderAt orders slot.val queue.val = none)
     (run : scalar.PfcClassOrders.entry_mut orders slot queue = ok (o, back)) :
     o = none ∧ back none = orders := by
   unfold scalar.PfcClassOrders.entry_mut at run
@@ -261,7 +261,7 @@ theorem unlisted {orders : Option scalar.PfcClassOrders} {slot queue : Usize} {o
     unfold alloc.collections.btree.map.BTreeMap.get_mut at get
     obtain ⟨found, split, get⟩ := bound get
     have none' : found = none := by
-      have look : (map.entries.find? fun e => e.1.1.val = slot.val ∧ e.1.2.val = 0) = none := by
+      have look : (map.entries.find? fun e => e.1.1.val = slot.val ∧ e.1.2.val = queue.val) = none := by
         simpa [orderAt] using absent
       clear get
       revert found
@@ -283,7 +283,7 @@ theorem unlisted {orders : Option scalar.PfcClassOrders} {slot queue : Usize} {o
         have no : (compare slot.val a.val).then (compare queue.val b.val) ≠ .eq := by
           intro eq
           rw [Ordering.then_eq_eq, Nat.compare_eq_eq, Nat.compare_eq_eq] at eq
-          exact here (by simp only [decide_eq_true_eq]; exact ⟨eq.1.symm, by omega⟩)
+          exact here (by simp only [decide_eq_true_eq]; exact ⟨eq.1.symm, eq.2.symm⟩)
         cases order : (compare slot.val a.val).then (compare queue.val b.val) with
         | eq => exact absurd order no
         | lt =>
@@ -366,10 +366,10 @@ theorem served_round {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
     {port : scalar.switch.SwitchPort} {s : image.SwitchState} {q : image.SwitchQueueState}
     {served : Option scalar.switch.ServedPacket}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
-    (zero : port.queue_slot.val = 0)
+    (read : x.switch_states.val[port.state_slot.val]? = some s)
+    (found : s.queues.val[port.queue_slot.val]? = some q)
     (low : high q.pfc = []) (noPfc : pfcOf q.pfc = none) (fair : servesHead q = false)
-    (unordered : orderAt x.switch_pfc_orders port.state_slot.val = none)
+    (unordered : orderAt x.switch_pfc_orders port.state_slot.val port.queue_slot.val = none)
     (unique : (q.queue.contents.map (·.val)).Nodup)
     (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =
       (q.queue.contents.map (·.val)).map some)
@@ -380,7 +380,7 @@ theorem served_round {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
       ((served = none ∧ RoundSpec.choose state packets packets = .ok none) ∨
         ∃ service, RoundSpec.choose state packets packets = .ok (some service)) ∧
       ∀ service, RoundSpec.choose state packets packets = .ok service →
-        Serving SPRAY x y port.state_slot.val s q port.egress_link
+        ServingAt port.queue_slot.val SPRAY x y port.state_slot.val s q port.egress_link
           (service.map fun v => (q.queue.contents.map (·.val)).idxOf v.selected.id)
           (fun _ u q' => u = (none, none) ∧ y.switch_pfc_orders = x.switch_pfc_orders ∧ ∃ v, service = some v ∧ roundOf q'.scheduler = some v.after ∧
             q' = { q with queue := q'.queue, in_service := q'.in_service, tx_ready_pending := false
@@ -408,7 +408,7 @@ theorem served_round {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
   obtain ⟨q0, readQ, gather⟩ := bound gather
   obtain rfl : s = s0 := Option.some.inj (read.symm.trans (looked readS))
   obtain rfl : q = q0 := by
-    have := looked readQ; rw [lone, zero] at this; simpa using this
+    exact Option.some.inj (found.symm.trans (looked readQ))
   have noPfc : image.SwitchLinkControl.pfc_in HPCC q.pfc = ok none := by
     cases h : q.pfc with
     | none => rfl
@@ -439,10 +439,8 @@ theorem served_round {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
   obtain ⟨atState, writeState⟩ := taken readState
   obtain ⟨atQueue, writeQueue⟩ := taken readQueue
   obtain rfl : s = s0 := Option.some.inj (read.symm.trans atState)
-  obtain rfl : q = q0 := by
-    rw [lone, zero] at atQueue; simpa using atQueue
-  have fresh : ∀ z, (putQueue z).val = [z] := by
-    intro z; rw [writeQueue, lone, zero]; rfl
+  obtain rfl : q = q0 := Option.some.inj (found.symm.trans atQueue)
+  have fresh : ∀ z, (putQueue z).val = s.queues.val.set port.queue_slot.val z := writeQueue
   obtain ⟨⟨r, wake⟩, claim, run⟩ := bound run
   unfold scalar.pfc.egress.claim at claim
   cases free : q.in_service with
@@ -509,14 +507,14 @@ theorem served_round {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
   rw [writeState, List.getElem?_set_self inRange] at atState'
   obtain rfl := Option.some.inj atState'
   dsimp only at atQueue' writeQueue'
-  rw [fresh, zero] at atQueue'
-  obtain rfl : _ = q1 := by simpa using atQueue'
-  have fresh' : ∀ z, (putQueue' z).val = [z] := by
-    intro z; rw [writeQueue', fresh, zero]; rfl
+  rw [fresh, List.getElem?_set_self (List.getElem?_eq_some_iff.mp found).1] at atQueue'
+  obtain rfl := Option.some.inj atQueue'
+  have fresh' : ∀ z, (putQueue' z).val = s.queues.val.set port.queue_slot.val z := by
+    intro z; rw [writeQueue', fresh, List.set_set]
   obtain ⟨i, _, run⟩ := bound run
   obtain ⟨⟨ports, putPorts⟩, lend, run⟩ := bound run
   obtain ⟨⟨order, putOrder⟩, entry, run⟩ := bound run
-  obtain ⟨rfl, keepOrder⟩ := unlisted zero unordered entry
+  obtain ⟨rfl, keepOrder⟩ := unlisted unordered entry
   have ⟨portless, control⟩ : ports.val = [] ∧ ∀ p, (putPorts p).1 = q.pfc := by
     have off : image.SwitchLinkControl.pfc_in_mut HPCC q.pfc = ok (none, fun _ => q.pfc) := by
       revert noPfc
@@ -606,8 +604,8 @@ theorem served_round {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
               refine ⟨_, ?_, ?_, (writeState' _).trans (by rw [writeState, List.set_set])⟩
               · rw [fresh', control]
               · rfl
-            bytes := .inl ⟨low, v, b, buffer.bytes, putByte buffer.bytes, atBytes, by rw [zero] at atByte; exact atByte,
-              by rw [desc]; exact less, by rw [writeByte, zero], writeBytes _⟩
+            bytes := .inl ⟨low, v, b, buffer.bytes, putByte buffer.bytes, atBytes, atByte,
+              by rw [desc]; exact less, writeByte _, writeBytes _⟩
             frame := ⟨_, _, ps, _, _, rfl⟩
             orders := fun _ _ => by rw [order', keepOrder]
             stored := stored, named := by rw [desc]; exact stands.1
@@ -617,7 +615,8 @@ theorem served_round {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {
 /-- **The effect at a round-robin port** without PFC or credits. -/
 theorem round_took {SPRAY TRIM : Bool} {x y : Rust}
     {node : image.NodeDescriptor} {parent : event.Event} {before out : alloc.vec.Vec event.Event}
-    (real : Real (hostStorage sentBits) x) (switch : node.kind = .Switch)
+    (real : Real (hostStorage sentBits) x) (ordinary : Routing.adaptive x.image = false)
+    (switch : node.kind = .Switch)
     (fitted : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → Fitted TRIM r.rest)
     (low : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → headers r.rest = 0)
     (turning : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
@@ -626,7 +625,7 @@ theorem round_took {SPRAY TRIM : Bool} {x y : Rust}
       r.queue.Nodup ∧ Named x r.queue) (ahead : Ahead sentBits SPRAY x node)
     (run : step HPCC SPRAY TRIM x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits HPCC SPRAY TRIM rounds x y node parent before out node.state_slot.val R N := by
-  refine serve_took real switch fitted single (fun r here q queues => by
+  refine serve_took real ordinary switch fitted single (fun r here q queues => by
     simpa only [erase, creditOf_unrecorded] using (turning r here _ queues).2.1) ?_ ahead run
   intro port s q served y at' lone home zero _ held run
   have queues : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest.queues =
@@ -637,7 +636,7 @@ theorem round_took {SPRAY TRIM : Bool} {x y : Rust}
     have := low _ here
     simpa only [headers, queues, high_erase, List.length_eq_zero_iff] using this
   have queueR : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue =
-      q.queue.contents.map (·.val) := by simp [row, lone, waits_low empty]
+      q.queue.contents.map (·.val) := by simp [row, lone, Row.queue, portRow, waits_low empty]
   obtain ⟨unique, named⟩ := held
   obtain ⟨noPfc, _, fair, unordered⟩ := turning _ here (erase q) queues
   have seenEq : seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue =
@@ -647,12 +646,12 @@ theorem round_took {SPRAY TRIM : Bool} {x y : Rust}
     have : (erase q).scheduler = q.scheduler := rfl
     simp only [servesHead, this] at fair
     cases h : q.scheduler <;> simp_all [scalar.scheduler_serves_head]
-  rcases serve_split at' lone zero (fun _ => empty) run with ⟨_, run⟩ | ⟨_, _, _, more, _⟩
+  rcases serve_split at' (q := q) (by rw [lone, zero]; rfl) (fun _ => empty) run with ⟨_, run⟩ | ⟨_, _, _, more, _⟩
   swap
   · rw [empty] at more; cases more
   simp only [serves, bind_ok, Bool.false_eq_true, ite_false] at run
-  obtain ⟨state, round, free, answer, effect⟩ := served_round real.store at' lone zero empty
-    ((pfcOf_unrecorded _).symm.trans noPfc) fair unordered (queueR ▸ unique)
+  obtain ⟨state, round, free, answer, effect⟩ := served_round real.store at' (q := q) (by rw [lone, zero]; rfl) empty
+    ((pfcOf_unrecorded _).symm.trans noPfc) fair (by rw [zero]; exact unordered) (queueR ▸ unique)
     (by rw [← seenEq, ← queueR]; exact named) run
   have turned : ∀ service, RoundSpec.choose state
         ((descriptors (seenOf x q.queue.contents)).map RoundProof.packet)
@@ -670,6 +669,7 @@ theorem round_took {SPRAY TRIM : Bool} {x y : Rust}
     · exact ⟨_, idle⟩
     · exact ⟨_, some'⟩
   have effect := effect service chosen
+  rw [zero] at effect
   rw [seenEq]
   have picks : rounds.pick (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).rest
       (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue

@@ -13,8 +13,9 @@ open DispatchProof.Start (Image bound same)
 
 variable {im : Image}
 
-/-- `spray::plan` accepted the spray plan, if the image has one. -/
-def Planned (im : Image) : Prop := ∀ plan, im.spray = some plan → validate.spray.plan im plan = ok (.Ok ())
+/-- The two checks of a present plan in `validate_spray_image`. -/
+def Planned (im : Image) : Prop := ∀ plan, im.spray = some plan →
+  validate.spray.plan im plan = ok (.Ok ()) ∧ validate.adaptive.refusal im plan = ok none
 
 /-- **An accepted spray plan** is in an image without HPCC. With Swift the image has PLB, and then it has no credits. Without PLB its mode is not the
     static one. The plan has a valid configuration, a size that the tables hold, a valid shape, and an entry for each host and each flow. -/
@@ -141,9 +142,9 @@ theorem unmixed_of {used : Bool} (alone : validate.hpcc.alone im = ok (.Ok used)
     | false => exact is
     | true => exact nomatch same (swift.symm.trans (alone_checked alone is).2)
   · obtain ⟨plan, is⟩ := Option.isSome_iff_exists.mp on
-    exact (plan_checked (planned plan is)).2.1
+    exact (plan_checked (planned plan is).1).2.1
   · obtain ⟨plan, is⟩ := Option.isSome_iff_exists.mp on
-    obtain ⟨⟨labels, has, none', credit⟩, _⟩ := plan_checked (planned plan is)
+    obtain ⟨⟨labels, has, none', credit⟩, _⟩ := plan_checked (planned plan is).1
     cases labels with
     | true => exact ⟨has, credit rfl⟩
     | false => exact nomatch same (swift.symm.trans (none' rfl).1)

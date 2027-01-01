@@ -20,7 +20,7 @@ theorem config_valid_iff (cfg : spray.SprayConfig) :
     unfold spray.MAX_ENTROPY_COUNT maxEntropyCount; simp
   unfold spray.config_valid SpraySpec.Config.valid cfgToSpec
   cases hm : cfg.mode with
-  | Random | Static =>
+  | Random | Static | Adaptive =>
     dsimp only [modeToSpec]
     by_cases h1 : cfg.entropy_count = 0#u32
     · by_cases h2 : cfg.hold_ns = 0#u64
@@ -327,6 +327,7 @@ def CheckedPolicy (config : spray.SprayConfig) (sf : spray.SprayFlowState) (firs
   | none =>
       match config.mode with
       | .Static => False
+      | .Adaptive => sf.feedback = none ∧ sf.send_ordinal = 0#u64
       | .Feedback => ∃ fb, sf.feedback = some fb ∧
           spray.feedback_fifo_valid fb config.entropy_count config.hold_ns first = ok true
       | _ => sf.feedback = none
@@ -442,7 +443,7 @@ theorem validate_flow_spray_state_sound
             | none =>
               cases hm : config.mode <;> cases hf : sf.feedback <;>
                 simp [p, hm, hf, core.option.Option.is_none] at hok ⊢
-              exact hok
+              all_goals exact hok
             | some row =>
               simp only [p] at hok
               cases hf : sf.feedback with

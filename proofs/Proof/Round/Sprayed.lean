@@ -6,8 +6,9 @@ import Proof.Dispatch.SprayPaths
 
 /-! # What a run with spraying knows between two events
 
-Each routed data packet gets a choice at injection. Its reply gets the same choice under its own id.
-Each retains that choice until it leaves the packet table. The worker of an LP has the choices of its packets. These theorems say, for the serial run alone, which packets have a choice at each moment. -/
+Each routed data packet and each routed reply has an entry under its own id.
+In adaptive mode the entry starts at rank zero and switches can change its value.
+These theorems say, for the serial run alone, which packets have an entry at each moment. -/
 
 namespace RoundProof
 
@@ -18,20 +19,6 @@ open DispatchProof.Start hiding State Packet packets
 open Model
 
 variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {t : Tables r.d r.image} {SWIFT : Bool} {g : State} {m : MachineState Rows}
-
-/-- The table has a choice for the packet, so the sprayer has one on record. -/
-theorem noted_of {p : event.PayloadId} (some' : picked g.spray p.val ≠ none) : SwitchArm.Noted g p.val := by
-  refine ⟨p, rfl, fun no => some' ?_⟩
-  unfold Completion.drawnFor at no
-  cases h : g.spray with
-  | none => rfl
-  | some sp =>
-    rw [h] at no
-    change Completion.choiceAt sp _ = none at no
-    unfold Completion.choiceAt at no
-    split at no
-    · cases no
-    · next none' => exact none'
 
 section
 variable (E : Shipped r t SWIFT) (sync : Synced r.image r.shape g m)
@@ -75,23 +62,15 @@ theorem Shipped.lined (on : r.SPRAY = true) {n : Node} (member : n ∈ g.image.n
     (here : packets g q = some x) : Decided g.image g.spray q x.descriptor := by
   have declared := E.declared sync member
   rw [(rowed sync declared).1] at waits
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, keeps, _, _, _, chose⟩ := (during_of sync).here
-  obtain ⟨z, inside, some'⟩ := chose _ declared q waits
-  obtain ⟨w, is⟩ := Option.ne_none_iff_exists'.mp some'
-  have now := keeps z inside q w is (show (packets g q).map _ ≠ none by rw [here]; simp)
-  exact decided_of sync on here (by rw [show SwitchArm.chosenPath r.SPRAY g q = some w from now]; simp)
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, chose⟩ := (during_of sync).here
+  exact decided_of sync on here (chose _ declared q waits).present
 
 /-- **So has a packet that arrives at an LP.** -/
 theorem Shipped.comes (on : r.SPRAY = true) {e : Event} (pending : e ∈ m.pending) (kind' : e.kind = .remoteArrival) {x : StoreSpec.Entry image.PacketDescriptor}
     (here : packets g e.payload = some x) : Decided g.image g.spray e.payload x.descriptor := fun need => by
   obtain ⟨data, _⟩ := Start.sprays_iff.mp need
-  refine decided_of sync on here ((during_of sync).arrived e pending kind' ?_) need
+  refine decided_of sync on here ((during_of sync).arrived e pending kind' ?_).present need
   rw [E.lane_of sync here]; exact HostArm.choice_lane data
-
-/-- **A packet with a path choice goes over links in the service lane.** -/
-theorem Shipped.steered {p : event.PayloadId} (some' : picked g.spray p.val ≠ none) : (r.image.packetIdentity p.val).kind.deliveryLane = some .service := by
-  obtain ⟨u, known, travels⟩ := (during_of sync).steered p.val (noted_of some')
-  rw [E.shared.listed.packet known]; exact travels
 
 /-- So a pause frame, a credit return or a stage notice has none. -/
 theorem Shipped.plainly {p : event.PayloadId} {x : StoreSpec.Entry image.PacketDescriptor} (here : packets g p.val = some x) (other : control x.descriptor.kind = true) :
@@ -149,23 +128,7 @@ include E T member owner
 theorem Shipped.unrouted : ∀ c ∈ s.sent, serves s.called n c.payload.val = 0 → picked s.called.spray c.payload.val = none := by
   intro c mem idle
   by_contra some'
-  have lane := E.steered T.after some'
-  have starts := E.started T
-  have inside : project r.c.marks c ∈ f.result.children := T.called.output.1 ▸ T.output ▸ List.mem_map_of_mem (List.mem_filter.mp mem).1
-  have remote : (project r.c.marks c).kind = .remoteArrival := by
-    have away := (List.mem_filter.mp mem).2
-    have away : (project r.c.marks c).target ≠ f.node.id := fun eq => (of_decide_eq_true away) (UScalar.eq_of_val_eq (eq.trans T.called.returned.target))
-    obtain ⟨channel, declared, carries, _⟩ := T.effects.channels _ inside away
-    obtain ⟨_, _, _, _, is⟩ := E.directed channel declared
-    exact carries.2.2.1.symm.trans is
-  have carried : c.payload.val ∈ carried r.image .remoteArrival f.result.children :=
-    List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨inside, by simp only [decide_eq_true_eq]; exact ⟨remote, lane⟩⟩, rfl⟩
-  by_cases ready : s.parent.kind = .TxReady
-  · obtain ⟨_, now, _, sends⟩ := starts.ready ready
-    rw [sends, ← now] at carried
-    rw [(E.served T member owner c.payload.val).2, ite_eq_left carried] at idle
-    cases idle
-  · rw [starts.quiet ready] at carried; cases carried
+  exact (E.sends_choice T member owner c mem some').2 idle
 
 end
 

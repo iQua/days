@@ -1,4 +1,5 @@
 import Proof.Dispatch.Start
+import Proof.Accept.AdaptiveRuntime
 import Proof.Dispatch.SavedWrites
 import Proof.Dispatch.Cloned
 import Proof.Tcp.Image
@@ -849,7 +850,7 @@ theorem choices_loop {plan : spray.SprayImage} (few : plan.packet_choices.val.le
       plan.packet_choices.val.length - i.val = n → StoreInv Completion.choiceOf t → storeSize t ≤ i.val →
       storeMap Completion.choiceOf t = choices (plan.packet_choices.val.take i.val) →
       scalar.SprayRuntime.for_scalar_loop plan t i = ok r →
-      r.1 = plan.flows ∧ StoreInv Completion.choiceOf r.2 ∧ storeMap Completion.choiceOf r.2 = choices plan.packet_choices.val := by
+      r.1 = plan.flows ∧ StoreInv Completion.choiceOf r.2.2 ∧ storeMap Completion.choiceOf r.2.2 = choices plan.packet_choices.val := by
   induction n using Nat.strongRecOn with
   | _ n ih =>
     intro i t r left inv size view run
@@ -885,10 +886,11 @@ theorem for_scalar {plan : spray.SprayImage} {runtime : scalar.SprayRuntime}
         flows.val.map Completion.aim = plan.flows.val.map Completion.aim ∧ ∀ c ∈ caches.val, c.valid = false := by
   unfold scalar.SprayRuntime.for_scalar at run
   obtain ⟨t, start, run⟩ := bound run
-  obtain ⟨⟨flows, t'⟩, load, run⟩ := bound run
+  obtain ⟨⟨flows, rows, t'⟩, load, run⟩ := bound run
   obtain ⟨copy, clone, run⟩ := bound run
   obtain ⟨blank, unseen, run⟩ := bound run
   obtain ⟨caches, filled, run⟩ := bound run
+  obtain ⟨memory, kept, run⟩ := bound run
   cases same run
   have empty : t = .Small (alloc.vec.Vec.new _) := by
     unfold packet_store.PacketStore.new at start; exact (same start).symm
@@ -1039,7 +1041,8 @@ theorem new_starts {im : Image} {mode : scalar.ObservationMode} {x : State}
           rw [plan] at choose
           obtain ⟨runtime, build, choose⟩ := bound choose
           cases same choose
-          exact ⟨runtime, rfl, for_scalar (few _ plan) build⟩
+          obtain ⟨inv, view, gone, dense⟩ := for_scalar (few _ plan) build
+          exact ⟨runtime, rfl, inv, view, gone, AdaptiveProof.Initial.load_rows.1 build, dense⟩
       derived := tables unordered }
 
 /-! ## One CPU LP -/

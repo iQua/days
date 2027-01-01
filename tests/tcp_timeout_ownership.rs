@@ -191,7 +191,7 @@ fn ordinary_validation_errors_keep_their_layout_and_diagnostic() {
     let error = validate(&image, Backend::Cpu { workers: 0 }).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "parallel backend Cpu requires at least one worker"
+        "parallel backend multicore requires at least one worker"
     );
     assert!(error.source().is_none());
 }

@@ -89,7 +89,10 @@ theorem wake (call : Wakes run.image stamped (pathsOf run.values.chosen) (writin
     Host run u id res.nextState.privateState.rest.state := by
   rcases call with ⟨_, call⟩ | ⟨_, call⟩
   · exact c.turn (turns_of stamped_writes c.current.now (fun pos => c.current.stands.senders.waits pos) call)
-  obtain ⟨priv, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := call
+  have one := serves_host call
+  obtain ⟨priv, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := (Serves.one one).mp call
+  change priv.layout = none at one
+  simp only [idleFrame, Private.spend, one] at pick
   have off : a.kind ≠ .RetransmissionTimeout := by simp [ready]
   split at pick
   · obtain ⟨_, rfl⟩ := pick

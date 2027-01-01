@@ -660,7 +660,8 @@ theorem serving_counted {SPRAY : Bool} {x y : Rust} {slot : Nat} {s : RustTime.i
 
 /-- **The effect at a PFC port that serves its head.** -/
 theorem open_took {SPRAY TRIM : Bool} {via : Paths} {x y : Rust} {node : RustTime.image.NodeDescriptor} {parent : event.Event}
-    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x) (switch : node.kind = .Switch)
+    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x) (ordinary : Routing.adaptive x.image = false)
+    (switch : node.kind = .Switch)
     (fitted : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → Fitted TRIM r.rest)
     (opens : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → Opens HPCC image net r.rest)
     (single : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
@@ -669,7 +670,7 @@ theorem open_took {SPRAY TRIM : Bool} {via : Paths} {x y : Rust} {node : RustTim
       Lines r.rest r.cursor (seenIn x r.queue) ∧ Chosen SPRAY via x r.queue)
     (ahead : Ahead sentBits SPRAY x node) (run : step HPCC SPRAY TRIM x node parent before = ok (.Ok (), y, out)) :
     ∃ R N, Took sentBits HPCC SPRAY TRIM (openHeads via) x y node parent before out node.state_slot.val R N := by
-  refine serve_took real switch fitted single (fun r here q queues => by
+  refine serve_took real ordinary switch fitted single (fun r here q queues => by
     obtain ⟨⟨⟨p, is⟩, _⟩, _⟩ := (opens r here).1 _ queues
     rw [← creditOf_unrecorded]
     exact watched_free is) ?_ ahead run
@@ -683,20 +684,20 @@ theorem open_took {SPRAY TRIM : Bool} {via : Paths} {x y : Rust} {node : RustTim
   have known : Telemetric HPCC q.pfc := telemetric_unrecorded.mp told
   have low : high q.pfc = [] := high_pause (compatible_unrecorded _ |>.mp ((fitted _ old).mix _ queues)) which
   have queueR : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue =
-      q.queue.contents.map (·.val) := by simp [row, lone, waits_low low]
+      q.queue.contents.map (·.val) := by simp [row, lone, Row.queue, portRow, waits_low low]
   obtain ⟨unique, named⟩ := held
   obtain ⟨lines, chose⟩ := lined _ old
   have seenEq : seenIn x (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s).queue =
       seenOf x q.queue.contents := by rw [queueR]; simp only [seenIn, seenOf, List.map_map]; rfl
   have lined' := lines.classes _ p queues is
-  rw [seenEq] at lined'
+  erw [seenEq] at lined'
   have serves : scalar.scheduler_serves_head q.scheduler = ok true := by
     change servesHead (erase q) = true at head
     have : (erase q).scheduler = q.scheduler := rfl
     simp only [servesHead, this] at head
     cases h : q.scheduler <;> simp_all [scalar.scheduler_serves_head]
   have watches : RustTime.image.SwitchLinkControl.pfc_in HPCC q.pfc = ok (some p) := by rw [pfc_read known, which]
-  rcases serve_split at' lone zero (fun _ => low) run with ⟨_, run⟩ | ⟨_, _, _, more, _⟩
+  rcases serve_split at' (q := q) (by rw [lone, zero]; rfl) (fun _ => low) run with ⟨_, run⟩ | ⟨_, _, _, more, _⟩
   swap
   · rw [low] at more; cases more
   simp only [serves, bind_ok, ite_true, watches, core.option.Option.is_some, Option.isSome_some] at run

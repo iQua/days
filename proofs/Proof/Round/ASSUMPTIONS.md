@@ -9,8 +9,9 @@ proves that such a run ends in the state of the serial engine. The [threat model
 `Shipped.multicore` ([Rounds.lean](Rounds.lean)) is the main theorem. It takes the run of the shipped serial driver on an accepted image, at any
 point where all workers together have its state and no message is on the way. Then it takes the rounds of the workers. When `next_horizon`, the
 shipped function, returns no further horizon, the serial run is at its end too, and all workers together have its last state: the packets, the
-queues, the ports, the path choices, the pending events and the records. The theorem covers runs with Swift, runs with HPCC, runs with per-packet spraying or PLB, and runs
-with none of them. Each of them may have TCP with SACK, ports that trim, and ports that mark at departure.
+queues, the ports, the path choices, the switch memories, the pending events and the records. The theorem covers the
+combinations the validator allows, including Adaptive, per-packet spraying, PLB, Swift and HPCC. It also covers TCP with
+SACK, ports that trim and ports that mark at departure.
 
 `accepted_multicore` ([Multicore.lean](Multicore.lean)) begins at the start of a run. `scalar::TransitionState::new` returns the state of the serial engine, and
 `new_local` returns the state of the worker of each LP. If the loader gave each LP the right packets, then the workers together have the state of the serial engine
@@ -38,6 +39,11 @@ the coordinator has these processes. Its premises about the code between the loa
 - It has each packet that one of its pending events brings.
 - Each pinned packet is there, equals the packet of the serial engine, and has no path choice.
 - Each message carries a pending arrival and an exact copy of its packet with its path choice. No event is in two messages.
+- A switch holds its own memory at local slot zero. The serial memory at any index that belongs to no switch
+  still equals the image entry, including absent entries (`Whole.unowned`).
+- A transmitting worker can retain an older adaptive choice if the next switch has already processed the arrival.
+  Its completion is pending at the earliest time, within the inclusive stop (`Whole.earlier`). The new choice
+  is the one used by the worker that processed the arrival.
 - "The serial state" in this list is the serial state without what is still in a message: the SACK blocks or Falcon bitmap of a reply, and in a run with HPCC the telemetry records
   (`Behind`, [Behind.lean](Behind.lean)). When no message is on the way, it is the serial state itself.
 - The records of all workers together are those of the serial engine: the totals, the observed packets, the departures and the arrivals. Each
@@ -65,6 +71,11 @@ The main theorem joins these parts:
 - `reno_multicore` ([RenoRounds.lean](RenoRounds.lean)): the whole of `accepted_multicore` for that image. Lean evaluates the shipped code of its six workers: the states that they
   start with, and one round, in which the source handles two events and the worker of a switch port merges a message. All premises hold, and the theorem gives the last state
   of the serial engine.
+- [`sack_multicore`](SackShort/Rounds.lean) applies `accepted_multicore` to
+  [SackShort.toml](../../../tests/accept/SackShort.toml). The lookup of flow 0 returns its SACK
+  scoreboard. The source receives the resident segment and the ordinary ledger starts empty.
+  The two serial calls and the source worker start one transmission. The other workers are idle
+  until the merge delivers the message to port 3. The next event is at 1000 ns, past the stop at 499 ns.
 - `reno_loaded` ([Setup/RenoCase.lean](Setup/RenoCase.lean)): the whole of `loaded_multicore` for the same image and the same round. One worker has all six LPs. Lean evaluates the shipped loader (`shares_eq`,
   `lps_eq`): it returns six processes with the states of `reno_multicore`, and it pins no packet.
 - `spare_case` ([Setup/SpareCase.lean](Setup/SpareCase.lean)): the shipped loader on the image of `tests/accept/GoBackN.toml`. Its one packet is the timer packet of a queue pair. Nobody
@@ -221,6 +232,10 @@ These premises are left. They are read from `place_static_ownership` ([cpu.rs](.
 | arrival at a host | what the serial engine knows of selective repeat | `Backed.chosen` |
 | | a packet of a pair with go-back-N has no path choice, only with spraying | `Shipped.unchosen` |
 | arrival at a switch | the packet of a sprayed flow has its path choice | `Formed.routed` |
+| adaptive arrival | the switch slot and fabric are those of the image | `Shipped.fabric` from `Prepared.point` and `Woven.joined` |
+| | the load includes the packet in service, with the right length if it was trimmed | `Backed.service` from `Whole.counts`, `Part.switches` and `SavedCopies.single` |
+| | a simultaneous upstream transmission has a due completion | `Shipped.overlap` from `InFlight.due`, the serial service table and the least eligible event |
+| service start | every choice read here is current, including on a message for another LP | `Backed.clear` from completion phase one and ready phase two, `Shipped.sends_choice` and `Whole.earlier` |
 | | no port that trims has pause frames or telemetry as well, at a port with SACK | `Shipped.sole` |
 | | the size of a packet that a switch cuts fits in 32 bits | `Shipped.small` |
 | pacing timer | nobody transmits the packet, and it does not wait | `Whole.reason`, `Shipped.settled` |
@@ -317,10 +332,17 @@ Only runs in which each thread returns `Ok` are covered. That a run ends is not 
 [End](End) proves what `assemble_result` returns. All functions that it calls are translated. `gather` goes through the processes in the order in which the coordinator has them, which depends on
 the order of the replies. So each list is sorted afterwards.
 
+At the end of a full run the horizon exceeds the inclusive stop. A completion for an earlier choice
+would still be eligible, contradicting `Ended.quiet`. Consequently every remaining copy has exactly the
+serial choice (`Last.current`). This argument also applies to an accepted saved image. At startup
+`Opening.sprays_exact` puts the saved entries on the workers without an earlier copy. The proof makes
+no assumption about the history of those ranks.
+
 | What | Theorem |
 |---|---|
 | Each LP adds its own parts to those gathered so far | `EndCode.gather_lp_adds` ([Code.lean](End/Code.lean)) |
 | Together these are the parts of the serial state, whatever the order of the LPs | `EndCode.gathers` ([Gives.lean](End/Gives.lean)) |
+| Each adaptive switch replaces its own memory in the vector of the image, and the vector has the serial contents and length | `EndCode.AddsAll.memory_row`, `EndCode.Last.memories` ([Memory.lean](End/Memory.lean)) |
 | The sorts return the elements in the order of the serial engine. A packet that two LPs hold is kept once, and the two copies are equal | [Sorts.lean](End/Sorts.lean), [Merged.lean](End/Merged.lean), [Flows.lean](End/Flows.lean) |
 | The last state of the serial engine and the processes of the workers meet the premises of these theorems | `EndCode.accepted_last` ([Ends.lean](End/Ends.lean)) |
 | Both results are equal | `EndCode.same_result` ([Same.lean](End/Same.lean)) |
@@ -342,6 +364,13 @@ processes of the coordinator.
 - `threads_case` ([Case.lean](Threads/Case.lean)): a run that meets all premises of `ThreadCode.threads`, with two workers and the coordinator. There are two rounds, and
   one message in each direction. One worker takes the message of the other worker before the command for the round in which it was sent. Lean evaluates the calls of all three threads
   (`runs₀`, `runs₁`, `runs₂`), and each returns `Ok`. The states are made by hand and are not from an accepted image, so this is no case for `Shipped.threads`.
+- [`adaptive_same`](Adaptive/Same.lean) applies `same_result` to the ten calls of
+  [`adaptive_run`](Adaptive/Spec.lean). The coordinator assigns all six processes to one worker.
+  The first round sends two segments to the leaf. The second sends them to different spines.
+  At the stop, the four pending events include the two arrivals. The leaf and one spine both
+  hold packet 6. [Order.lean](Adaptive/Order.lean) checks that the two ranks agree and the sort
+  keeps one. Both engines return the same complete `Summary` result, with ranks 1 and 0 for
+  packets 0 and 6 and port 2 remembered after two decisions at the first leaf.
 - `reno_same` ([End/CaseSame.lean](End/CaseSame.lean)): a run that meets all premises of `same_result`. The image is the one of `reno_loaded`, and one worker has all six processes. Lean evaluates `share_all`, `deal`, `locate`, `build_owned_lps`,
   the threads of the worker and of the coordinator (`works`, `leads_run`), `finish` (`finishes`) and `assemble_result` (`assembles`). It evaluates the calls of the serial loop one by one, and `Calls.replay` joins them to the `drive` that returned. In the one round, the host sends a packet to a switch port of the same
   worker. So two processes have this packet, and three events are left. The premises therefore have a case together, and both calls return a result.

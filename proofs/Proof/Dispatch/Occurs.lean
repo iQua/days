@@ -84,10 +84,11 @@ theorem Told.cumulative {net : image.SimulationImage} {content : Sent} {a : Raw}
     of `t`, and its queue is in the order of its discipline. -/
 structure Port (t : Nat) (st : RoleState Rows .switch) : Prop where
   single : ∃ q, st.privateState.rest.queues = [q]
-  clock : ClockAt st
-  behind : BehindAt t st
-  lined : LinedAt st
+  clock : Clock st.privateState.rest st.wireCopies (st.privateState.waiting ++ st.privateState.serving)
+  behind : ∀ wfq, wfqOf st.privateState.rest = some wfq → wfq.last_updated_ns.val ≤ t
+  lined : Lines st.privateState.rest st.privateState.cursor st.privateState.waiting
   words : ∀ n ∈ st.serviceQueue, ∃ id : event.PayloadId, id.val = n
+  layout : st.privateState.layout = none
 
 /-- Each pending event has the phase of its kind. -/
 theorem phased {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s)
@@ -115,27 +116,11 @@ theorem switch_at {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s :
 /-- The state of a switch LP in the model is a state of the run. -/
 theorem port {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : MachineState Rows} (sync : Synced r.image r.shape x s)
     {id slot : Nat} (mem : (⟨id, .switch, slot⟩ : NodeDescriptor) ∈ r.image.nodes) {e : DaysExecutor.Event} (pending : e ∈ s.pending) :
-    Port e.key.timeNs (s.localState ⟨id, .switch, slot⟩) := by
+    (s.localState ⟨id, .switch, slot⟩).privateState.layout = none →
+      Port e.key.timeNs (s.localState ⟨id, .switch, slot⟩) := by
+  intro layout
   obtain ⟨arena, _, _, _, inv⟩ := sync
-  obtain ⟨real, _, _, _, ticking, _, lining, _⟩ := inv
-  refine ⟨?_, ticking.clocks _ mem, ticking.past _ mem _ pending, lining.1 _ mem, ?words⟩
-  case words =>
-    have at' := arena _ mem
-    change (((hostStorage r.values.sent).rows x .switch).map _)[slot]? = _ at at'
-    obtain ⟨R, row, eq⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ at')
-    have row : (x.switch_states.val.mapIdx (SwitchArm.row r.values.sent x.switch_queue_bytes x.switch_pfc_orders x.image))[slot]? =
-      some R := row
-    rw [List.getElem?_mapIdx] at row
-    obtain ⟨w, here, rfl⟩ := Option.map_eq_some_iff.mp row
-    rw [← eq]
-    intro n mem
-    replace mem : n ∈ (w.queues.val.head?.map fun q => (waitingPackets q).map UScalar.val).getD [] := mem
-    cases head : w.queues.val.head? with
-    | none => rw [head] at mem; cases mem
-    | some q =>
-      rw [head] at mem
-      obtain ⟨id, _, is⟩ := List.mem_map.mp mem
-      exact ⟨id, is⟩
+  obtain ⟨real, _, _, _, ticking, _, lining, trace⟩ := inv
   have at' := arena _ mem
   change (((hostStorage r.values.sent).rows x .switch).map _)[slot]? = _ at at'
   obtain ⟨R, row, eq⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ at')
@@ -143,9 +128,21 @@ theorem port {HeapT M A Y : Type} {r : Setting HeapT M A Y} {x : Rust} {s : Mach
     some R := row
   rw [List.getElem?_mapIdx] at row
   obtain ⟨w, here, rfl⟩ := Option.map_eq_some_iff.mp row
-  obtain ⟨q, one⟩ := List.length_eq_one_iff.mp (real.single w (List.mem_of_getElem? here))
-  rw [← eq]
-  exact ⟨SwitchArm.erase q, by change w.queues.val.map SwitchArm.erase = _; rw [one]; rfl⟩
+  have size : w.queues.val.length = 1 := by
+    have one := layout
+    rw [← eq] at one
+    have single := (Row.layout_length (SwitchArm.row r.values.sent x.switch_queue_bytes
+      x.switch_pfc_orders x.image slot w)).mp one
+    simpa only [SwitchArm.row, List.length_map] using single
+  obtain ⟨q, one⟩ := List.length_eq_one_iff.mp size
+  refine ⟨?_, (ClockAt.one layout).mp (ticking.clocks _ mem), (BehindAt.one layout).mp (ticking.past _ mem _ pending),
+    (LinedAt.one layout).mp (lining.1 _ mem), ?_, layout⟩
+  · rw [← eq]; exact ⟨SwitchArm.erase q, by change w.queues.val.map SwitchArm.erase = _; rw [one]; rfl⟩
+  · rw [← eq]
+    simp only [decode, SwitchArm.row, Row.queue, one, List.map_cons, List.map_nil, PortRow.waiting_one, portRow]
+    intro n inside
+    obtain ⟨v, _, equal⟩ := List.mem_map.mp inside
+    exact ⟨v, equal⟩
 
 namespace Occurs
 variable {net : image.SimulationImage} {k : HostArm.Kept} (now : Occurs net k)

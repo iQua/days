@@ -29,10 +29,10 @@ theorem Formed.kept {n : Node} {l l' : State} (form : Formed F n l) (same : swif
     (routed : n.kind = .Switch → ∀ p y, packets l' p = some y → Decided l'.image l'.spray p y.descriptor) : Formed F n l' :=
   ⟨fun off => same.trans (form.plain off), by rw [same, image]; exact form.idle, routed⟩
 
-/-- The part of the serial state has the same choice for a packet that the worker has. -/
+/-- The serial and worker tables both have a choice or both lack one for each local packet. -/
 theorem Decided.part {n : Node} {g l : State} (P : Part n g l) {p : Nat} {d : Packet} (here : packets l p ≠ none) : Decided l.image l.spray p d ↔ Decided g.image g.spray p d := by
   unfold Decided
-  rw [P.net, P.sprays.same p, ite_eq_right here]
+  rw [P.net, (P.sprays.same p).presence here]
 
 /-- **The state `k` that the workers together have in a round.** The SACK blocks on their way are those of the messages `rows`. In a run with HPCC the records on their way
     are those of the messages `recs`, and each was sent in this round. Between two calls both are the messages on their way. -/
@@ -60,6 +60,7 @@ def Agree (m : Mark) (HPCC S F T : Bool) (left : Nat → Prop) (pin : Node → N
   ∀ {n : Node} {s : Step} {k l l' : State} {cs : List Raw} {flight fs : List Mail}, During HPCC horizon s.before s.pending flight flight k → Flying m horizon s.pending flight → s.Near horizon →
     Part n k l → Formed F n l → Stands n s → n.id = s.parent.target →
     (s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) →
+    (∀ q, sent (packets l q) = serves k n q) → (s.parent.kind = .TxReady → CaughtUp (k, l)) →
     (∀ q, pin n q → packets l q ≠ none) → fs.map Mail.event = cs.filter (fun b => b.target ≠ n.id) →
     Calls HPCC S F T n s.parent s.before s.called s.children → Works HPCC S (flag HPCC l) n s.parent l l' cs fs →
     cs = s.children ∧ ∃ z y, Passed n cs z y ∧ During HPCC horizon s.called (s.next m) flight (flight ++ fs) y ∧ Handled F left n (project m s.parent) k l z l'
@@ -76,7 +77,7 @@ structure Course (m : Mark) (F : Bool) (left : Nat → Prop) (Stands : Node → 
 theorem Whole.of (W : Whole m left pin o g es flight x) {flight' : List Mail} (perm : flight.Perm flight')
     (same : ∀ n ∈ g.image.nodes.val, z n = x n) : Whole m left pin o g es flight' z := by
   have mem : ∀ e, e ∈ flight'.map (Mail.shown m) ↔ e ∈ flight.map (Mail.shown m) := fun e => (perm.map _).symm.mem_iff
-  refine ⟨fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, ?_, ?_⟩
+  refine ⟨fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, fun n h => ?_, ?_, ?_, fun n h => ?_, W.unowned⟩
   all_goals try rw [same n h]
   · exact W.part n h
   · exact W.seated n h
@@ -94,6 +95,7 @@ theorem Whole.of (W : Whole m left pin o g es flight x) {flight' : List Mail} (p
   · exact ⟨(perm.map _).nodup_iff.mp W.flies.1, fun f h => W.flies.2 f (perm.mem_iff.mpr h)⟩
   · obtain ⟨all, all', one, two, three, four⟩ := W.books
     exact ⟨all, all', one, two, three, fun n h => by rw [same n h]; exact four n h⟩
+  · exact W.earlier n h
 
 theorem head_filter {p : Event → Bool} {e : Event} {es : List Event} (first : es.head? = some e) (is : p e = true) : (es.filter p).head? = some e := by
   cases es with
@@ -200,6 +202,7 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
       have := W.counts j (inside member) s.parent.payload.val
       rw [here, A.serves] at this
       exact this.trans (settled.quiet _ due (kind'.imp (congrArg kind) (Or.imp (congrArg kind) (congrArg kind))) j member (.inl (congrArg UScalar.val owner))))
+    (W.counts j (inside member)) (fun ready q old => passes.ordered ready j q (A.image ▸ W.earlier j (inside member) q old))
     (fun q is => by obtain ⟨_, _, y, here, _⟩ := W.pins j (inside member) q is; simp [here]) hands.sends call works
   have B := D'.alike.trans passed.rowed.alike.symm
   have next : (s.on k k').next m = s.next m := by unfold Step.next Step.timers; rw [show (s.on k k').called.superseded_timers = _ from B.timers]; rfl
@@ -249,7 +252,7 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
   change Decided l₂.image l₂.spray p _
   rw [net]
   intro sprayed
-  rw [T.sprays.same p, ite_eq_right (by simp [here])]
+  rw [(T.sprays.same p).presence (by simp [here])]
   exact this sprayed
 
 /-- **A round.** At its start no message on the way is before the horizon. The serial engine takes its steps before the horizon, and the

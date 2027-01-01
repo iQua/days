@@ -1,5 +1,6 @@
 import Proof.Departure.Service
 import Proof.Dispatch.Recording
+import Proof.Dispatch.PortAddress
 import Proof.Dispatch.SwitchTelemetry
 
 /-! # What `switch_tx_ready` does between the service and the launch
@@ -19,8 +20,8 @@ private abbrev draw :=
 /-- **The CE decision of a port for a packet that leaves it**, on the bytes behind the packet: the shipped
     `mark_point::leaving`. `DepartureProof.service_decision` says that this is the decision of the specification. -/
 def marksAt (net : image.SimulationImage) (node : event.NodeId) (behind : U64) (packet : image.PacketDescriptor)
-    (policy : model.EcnRampPolicy) : Bool :=
-  match ControlFrame.result (mark_point.leaving draw policy behind (EcnProof.data packet.kind) (net, node, 0#u64, packet.id)) with
+    (policy : model.EcnRampPolicy) (slot : U64 := 0#u64) : Bool :=
+  match ControlFrame.result (mark_point.leaving draw policy behind (EcnProof.data packet.kind) (net, node, slot, packet.id)) with
   | some .Mark => true
   | _ => false
 
@@ -72,7 +73,7 @@ theorem marked_store {x y : Rust} {p : event.PayloadId} {packet wire : image.Pac
   · rfl
 
 /-- **A port that marks at departure decides and records the packet `p`**, which gets the copy `q`. -/
-structure Noted (x y : Rust) (slot : Nat) (node : event.NodeId) (policy : model.EcnRampPolicy)
+structure Noted (x y : Rust) (slot : Nat) (queue : Usize) (node : event.NodeId) (policy : model.EcnRampPolicy)
     (p q : image.PacketDescriptor) (bit : Bool) : Prop where
   packet : q = { p with ecn_marked := p.ecn_marked || bit }
   frame : ∃ ps aqm, Recorded { x with packets := ps, aqm_transitions := aqm } y
@@ -80,7 +81,8 @@ structure Noted (x y : Rust) (slot : Nat) (node : event.NodeId) (policy : model.
   lengths : saved y.packets = saved x.packets
   table : packets y = marking (packets x) p.id.val bit
   wrote : Wrote [.noted q] x y
-  bit : ∃ behind, (x.switch_queue_bytes.val[slot]?).bind (·.val[0]?) = some behind ∧ bit = marksAt x.image node behind p policy
+  bit : ∃ behind, (x.switch_queue_bytes.val[slot]?).bind (·.val[queue.val]?) = some behind ∧
+    bit = marksAt x.image node behind p policy (UScalar.cast .U64 queue)
 
 private theorem recording (m : scalar.ObservationMode) :
     scalar.ObservationMode.Insts.CoreCmpPartialEqObservationMode.eq m .Full =
@@ -96,20 +98,17 @@ private theorem flag (a : ecn_ramp.EcnRampAction) :
 
 theorem noted_leaving {x y : Rust} {parent : event.Event} {port : scalar.switch.SwitchPort}
     {p q : image.PacketDescriptor} {policy : model.EcnRampPolicy} {bit : Bool}
-    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (zero : port.queue_slot.val = 0)
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (run : scalar.switch.TransitionState.mark_leaving x parent port p policy = ok (.Ok bit, y, q)) :
-    Noted x y port.state_slot.val parent.target policy p q bit := by
+    Noted x y port.state_slot.val port.queue_slot parent.target policy p q bit := by
   unfold scalar.switch.TransitionState.mark_leaving at run
   obtain ⟨v, readV, run⟩ := bound run
   obtain ⟨behind, readB, run⟩ := bound run
   simp only [lift, bind_ok, (EcnProof.packet_kind_refines p.kind).2] at run
   obtain ⟨action, decide, run⟩ := bound run
-  have zero' : (UScalar.cast .U64 port.queue_slot : U64) = 0#u64 := UScalar.eq_of_val_eq (by simp [zero])
-  rw [zero'] at decide run
-  have at' : (x.switch_queue_bytes.val[port.state_slot.val]?).bind (·.val[0]?) = some behind := by
+  have at' : (x.switch_queue_bytes.val[port.state_slot.val]?).bind (·.val[port.queue_slot.val]?) = some behind := by
     have one := DispatchProof.Route.slice_at readV
     have two := looked readB
-    rw [zero] at two
     rw [one]; exact two
   -- In Full observation the call also records the packet, with the CE bit that it has now.
   have records : ∀ {z w : Rust} {d : image.PacketDescriptor} {act : scalar.QueueAdmissionAction} {b : Bool},
@@ -121,7 +120,7 @@ theorem noted_leaving {x y : Rust} {parent : event.Event} {port : scalar.switch.
           let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
           match cf1 with
           | core.ops.control_flow.ControlFlow.Continue _ =>
-            let atr ← scalar.queue.aqm_record parent 0#u64 behind p policy act
+            let atr ← scalar.queue.aqm_record parent (UScalar.cast .U64 port.queue_slot) behind p policy act
             let v1 ← alloc.vec.Vec.push self2.aqm_transitions atr
             ok (core.result.Result.Ok b, { self2 with aqm_transitions := v1 }, d)
           | core.ops.control_flow.ControlFlow.Break residual =>
@@ -256,14 +255,14 @@ local macro "finishes " h:ident p:term : tactic =>
       simp only [yes, Bool.false_eq_true, ite_false] at $h:ident
       launches $h note, (by simp only [Forwards, HostArm.SackTable.Pass, yes, ite_true, Bool.false_eq_true, ite_false])))
 
-theorem arm_served {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+theorem arm_served_at {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {before out : alloc.vec.Vec event.Event} (whole : x.local_node = none)
-    (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
-    (free : ∀ s q, x.switch_states.val[node.state_slot.val]? = some s → s.queues.val = [q] →
+    (free : ∀ s (i : Nat) q, x.switch_states.val[node.state_slot.val]? = some s → s.queues.val[i]? = some q →
       image.SwitchLinkControl.credit_in HPCC q.pfc = ok none)
     (run : step HPCC SPRAY TRIM x node parent before = ok (.Ok (), y, out)) :
-    ∃ port s q served z, port.state_slot.val = node.state_slot.val ∧ port.queue_slot.val = 0 ∧
-      x.switch_states.val[port.state_slot.val]? = some s ∧ s.queues.val = [q] ∧ q.egress_link = some port.egress_link ∧
+    ∃ port s q served z, port.state_slot.val = node.state_slot.val ∧
+      scalar.TransitionState.switch_port x node parent.payload = ok (.Ok (port.state_slot, port.queue_slot)) ∧
+      x.switch_states.val[port.state_slot.val]? = some s ∧ s.queues.val[port.queue_slot.val]? = some q ∧ q.egress_link = some port.egress_link ∧
       scalar.switch.TransitionState.serve HPCC SPRAY TRIM x node parent port = ok (.Ok served, z) ∧
       match served with
       | none => y = z ∧ out = before
@@ -280,14 +279,13 @@ theorem arm_served {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescr
   rcases run with ⟨⟨a, b⟩, rfl, run⟩ | ⟨e, rfl, run⟩
   swap
   · failed run
-  obtain ⟨home, zero, s, q, at', lone⟩ := port_found whole single port
+  have home := port_address whole port
   dsimp only at run
-  obtain ⟨s0, readS, run⟩ := bound run
-  obtain ⟨q0, readQ, run⟩ := bound run
-  obtain rfl : s = s0 := Option.some.inj (at'.symm.trans (looked readS))
-  obtain rfl : q = q0 := by
-    have := looked readQ; rw [lone, zero] at this; simpa using this
-  have noCredit := free s q (home ▸ at') lone
+  obtain ⟨s, readS, run⟩ := bound run
+  obtain ⟨q, readQ, run⟩ := bound run
+  have at' := looked readS
+  have found := looked readQ
+  have noCredit := free s _ q (home ▸ at') found
   cases link' : q.egress_link with
   | none => rw [link'] at run; cases (Prod.mk.inj (same run)).1
   | some egress =>
@@ -299,7 +297,7 @@ theorem arm_served {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescr
   rcases run with ⟨served, rfl, run⟩ | ⟨e, rfl, run⟩
   swap
   · failed run
-  refine ⟨⟨a, b, egress⟩, s, q, served, x1, home, zero, at', lone, link', serve, ?_⟩
+  refine ⟨⟨a, b, egress⟩, s, q, served, x1, home, port, at', found, link', serve, ?_⟩
   cases served with
   | none => cases same run; exact ⟨rfl, rfl⟩
   | some v =>
@@ -367,5 +365,23 @@ theorem arm_served {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescr
           simp only [data, Bool.false_eq_true, ite_false] at run
           refine ⟨x1, v.packet, .none fun _ s q one two => .inr (by rw [sole s q one two, trims]; exact ⟨nofun, data⟩), ?_⟩
           finishes run v.packet
+
+theorem arm_served {HPCC SPRAY TRIM : Bool} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+    {before out : alloc.vec.Vec event.Event} (whole : x.local_node = none)
+    (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
+    (free : ∀ s q, x.switch_states.val[node.state_slot.val]? = some s → s.queues.val = [q] →
+      image.SwitchLinkControl.credit_in HPCC q.pfc = ok none)
+    (run : step HPCC SPRAY TRIM x node parent before = ok (.Ok (), y, out)) :
+    ∃ port s q served z, port.state_slot.val = node.state_slot.val ∧ port.queue_slot.val = 0 ∧
+      x.switch_states.val[port.state_slot.val]? = some s ∧ s.queues.val = [q] ∧ q.egress_link = some port.egress_link ∧
+      scalar.switch.TransitionState.serve HPCC SPRAY TRIM x node parent port = ok (.Ok served, z) ∧
+      match served with
+      | none => y = z ∧ out = before
+      | some v => ∃ w packet, Decides TRIM z parent port v.packet w packet ∧ Finishes HPCC TRIM w y node parent port v packet before out := by
+  obtain ⟨port, s, q, served, z, home, selected, read, got, link, service, rest⟩ :=
+    arm_served_at whole (fun s i q read got => free s q read (lone
+      (single s (List.mem_of_getElem? read)) got).2) run
+  obtain ⟨zero, shape⟩ := lone (single s (List.mem_of_getElem? read)) got
+  exact ⟨port, s, q, served, z, home, zero, read, shape, link, service, rest⟩
 
 end DispatchProof.SwitchReady

@@ -25,7 +25,7 @@ calls hosts₁ := cpu.end.absent image.HostState (alloc.vec.Vec.len compiled.hos
 calls ports₁ := cpu.end.absent image.SwitchState (alloc.vec.Vec.len compiled.switch_states) using [solo]
 calls none₄ := scalar.RunSummary.Insts.CoreDefaultDefault.default using [solo]
 /-- The gathered parts before the first LP. -/
-noncomputable def empty₀ : cpu.end.GatheredLps := ⟨hosts₁, ports₁, none₄, v [], v [], ⟨[]⟩, v [], v [], v [], v [], v [], v [], none⟩
+noncomputable def empty₀ : cpu.end.GatheredLps := ⟨hosts₁, ports₁, none₄, v [], v [], ⟨[]⟩, v [], v [], v [], v [], v [], v [], none, v []⟩
 
 section
 variable {x : cpu.CpuLp L L} {l : List (cpu.CpuLp L L)} {all all' : cpu.end.GatheredLps} {s s' : alloc.vec.Vec scalar.SprayRuntime} {result}

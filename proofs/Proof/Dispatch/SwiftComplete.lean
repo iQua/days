@@ -126,7 +126,8 @@ theorem first_swift_run (p : SwiftApproved SPRAY im) (start : Starts im mode x)
   have inner := p.decoding start o
   have machine := Passed.machine (l := first false SPRAY TRIM c d sides im x log) passed start inner first_whole
   obtain ⟨init, whole⟩ := Passed.whole (l := first false SPRAY TRIM c d sides im x log) passed start inner first_whole
-    (options.cutting.along (l := first false SPRAY TRIM c d sides im x log) p.moded p.spraying p.toPassed start) p.once p.toScreened.steers options.choosing.mix p.paced p.flowing
+    (options.cutting.along (l := first false SPRAY TRIM c d sides im x log) p.moded p.spraying p.toPassed start
+      first_whole (Wiring.wired o.tabled (p.decoding start o).decoded).distinct) p.once p.toScreened.steers options.choosing.mix p.paced p.flowing
     (Passed.ported (l := first false SPRAY TRIM c d sides im x log) passed start inner first_whole options.choosing linking channels) fallback startup calls memory
   obtain ⟨lawful, frames, after, run⟩ := (p.arms start o ops ledger walks options short linking channels staging machine).assembled init whole
   exact ⟨_, init, lawful, frames, after, run, Passed.recorded (l := first false SPRAY TRIM c d sides im x log) p.toPassed start first_whole init run⟩

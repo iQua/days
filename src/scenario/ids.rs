@@ -25,10 +25,12 @@ pub(crate) struct LinkKey {
 ///
 /// Variant order is part of the canonical dense-ID order. A switch port is keyed by both the
 /// physical switch and its directed egress link, never by construction or enumeration order.
+/// Under adaptive routing, one process has all ports of a switch.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum LpKey {
     Host(u64),
     SwitchPort { switch: u64, egress: LinkKey },
+    Switch(u64),
 }
 
 impl LpKey {
@@ -101,8 +103,26 @@ impl StableIds {
         })
     }
 
+    /// The process of `key`. A port without a process of its own belongs to that of its switch.
     pub(crate) fn node(&self, key: LpKey) -> NodeId {
-        NodeId(self.nodes[&key])
+        NodeId(match (self.nodes.get(&key), key) {
+            (Some(&id), _) => id,
+            (None, LpKey::SwitchPort { switch, .. }) => self.nodes[&LpKey::Switch(switch)],
+            (None, _) => panic!("{key:?} has no process"),
+        })
+    }
+
+    /// The links that leave a switch, ascending.
+    pub(crate) fn links_from(&self, switch: u64) -> impl Iterator<Item = LinkId> + '_ {
+        let source = PhysicalNodeKey::Switch(switch);
+        let first = LinkKey {
+            source,
+            target: PhysicalNodeKey::Host(0),
+        };
+        self.links
+            .range(first..)
+            .take_while(move |(key, _)| key.source == source)
+            .map(|(_, &id)| LinkId(id))
     }
 
     pub(crate) fn link(&self, key: LinkKey) -> LinkId {

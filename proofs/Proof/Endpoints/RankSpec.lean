@@ -20,8 +20,8 @@ and slice `binary_search`
 * Days numbers keys from zero. One scenario shares a table across explicit
   flows, flow sets (including empty declarations) and collectives. Peers have
   identical queue-pair settings, including the control mode, feedback class,
-  reliability and window parameters. See `docs/content/docs/configuration/flows.mdx`,
-  “RoCE queue pairs” and “Without congestion control”, and
+  reliability and window parameters. See `docs/content/docs/transport/roce.mdx`,
+  “Step by step” and “Keys”, and
   `lean/LeanGuard/Days/EcmpEventLog.lean`, `TrafficInputs.ordKey`.
 * During input collection an existing key retains its slot. A new key extends
   the table without invalidating earlier references. Canonicalization replaces

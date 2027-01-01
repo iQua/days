@@ -1,3 +1,4 @@
+import Proof.Dispatch.HostPort
 import Proof.Dispatch.BuildResides
 import Proof.Dispatch.HostJoin
 
@@ -22,11 +23,11 @@ structure Launch (sentBits : SentBits) (x y : Rust) (place : Nat) (R N : Row Kep
   own : (hostStorage sentBits).rows y .host = ((hostStorage sentBits).rows x .host).set place N
   switches : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch
   free : R.busy = none
-  same : N = { R with busy := some d.packet.id.val, sent := sentBits .host place d.packet.id.val, wake := false
-                      cursor := seq.val + d.ops.length + 2, rest := d.rest }
+  same : N = Row.one R.queue (some d.packet.id.val) (sentBits .host place d.packet.id.val) false
+    R.departed (seq.val + d.ops.length + 2) d.rest
   start : R.cursor = seq.val
   whole : y.local_node = x.local_node
-  single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
+  single : Routing.Inventory y.image y.switch_states.val
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   net : y.image = x.image
   /-- The packet is new. It is sourced now, it has no mark, and its transmission has begun. -/
@@ -133,7 +134,7 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
       (before.localState ⟨id, .host, place⟩) seq rows req r →
       seq.val = before.nextOriginSeq id → children.val = rows.map Recorded.event →
       (∀ row ∈ rows, marks row.event = row.marked) → (hostStorage sentBits).timers y = req.toList →
-      Stores image (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
+      Stores image course (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
       Moves image (counters payloads) course before ⟨id, .host, place⟩ (project marks a) r →
       reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before))
     (mode : (reads (H := Kept) SPRAY net fits payloads).mode) (drives : SwitchArm.Drives SPRAY x y a.payload [D.packet])
@@ -180,7 +181,7 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
   let pair := servicePair (D.service a front) due dest next
   let result := built image (n := mid) a seq.val p R.queue bits D pair
   have readEq : before.localState mid = ⟨p, R.queue, [], bits⟩ := by
-    simp only [p, bits, here, decode, L.free, Option.toList_none]
+    simp only [p, bits, here, decode_host (host_layout L.old), L.free, Option.toList_none]
   obtain ⟨e0, stored, eq, time, alive, one⟩ := L.enter
   have notHeader : ¬IsHeader y D.packet.id.val := by
     rintro ⟨e', now, marked⟩
@@ -264,50 +265,39 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
         | switch => exact L.switches
       others := fun k i r at' _ => .of (fun q inside => L.table fun is => nowhere k i r at' (is ▸ inside))
         fun q busy => serving_kept (congrFun L.lengths q) (L.table fun is => nowhere k i r at' (is ▸ List.mem_append_right _ busy)) }
-  have queueN : N.queue = R.queue := by rw [L.same]
-  have busyN : N.busy = some D.packet.id.val := by rw [L.same]
+  have queueN : N.queue = R.queue := by rw [L.same]; rfl
+  have busyN : N.busy = some D.packet.id.val := by rw [L.same]; rfl
   have leftover : ∀ q ∈ R.queue, (hostStorage sentBits).table y q = (hostStorage sentBits).table x q :=
     fun q inside => L.table fun is => waits (is ▸ inside)
   have written : decode (R := Role Kept) (k := .host) ((hostStorage sentBits).table y) N = result.nextState := by
     have front' : R.queue.filter (fun q => ((hostStorage sentBits).table y q).any Resident.marked) = bits := by
       rw [List.filter_congr fun q inside => by rw [leftover q inside]]
-      simp only [bits, here, decode, L.free, Option.toList_none, List.filter_nil, List.append_nil]
+      simp only [bits, here, decode_host (host_layout L.old), L.free, Option.toList_none, List.filter_nil, List.append_nil]
     have shown' : (R.queue.map fun q => ((hostStorage sentBits).table y q).map Resident.seen) = p.waiting := by
       rw [List.map_congr_left fun q inside => by rw [leftover q inside]]
-      simp only [p, here, decode]
-    have left' : R.departed = p.departed := by simp only [p, here, decode]
+      simp only [p, here, decode_host (host_layout L.old)]
+    have left' : R.departed = p.departed := by simp only [p, here, decode_host (host_layout L.old)]
     rw [L.same]
     have active : ((hostStorage sentBits).table y).serving D.packet.id.val = some (some a.key.time_ns.val, D.packet) :=
       (serving_clear _ _ _ ((congrFun L.lengths _).trans (clean _))).trans L.shows
-    simp only [decode, Option.toList_some, List.map_cons, List.map_nil, active, front', shown', left', sentN,
+    have layout : p.layout = none := by rw [show p = (before.localState mid).privateState from rfl, here]; exact host_layout L.old
+    erw [decode_host_row]
+    simp only [result, built, layout,
+      Option.toList_some, List.map_cons, List.map_nil, active, front', shown', left', sentN,
       List.filter_cons, List.filter_nil, Bool.false_eq_true, ite_false, List.append_nil]
-    rfl
   have real' : Real (hostStorage sentBits) y := by
-    have count := fun q => countP_replaced (P := fun r : Row (Role Kept .host) => decide (r.busy = some q)) (b := N) L.old
-    simp only [L.free, busyN, reduceCtorEq, decide_false, Bool.false_eq_true, ite_false, Nat.add_zero, decide_eq_true_eq,
-      Option.some.injEq] at count
+    have count := host_serving L.old L.own L.switches
     refine ⟨L.whole.trans real.whole, L.single, L.store, fun q e now => ?_, fun q e now gone k r inside => ?_, fun q e now gone => ?_⟩
     · have more := count q
+      rw [L.free, busyN] at more
       by_cases new : q = D.packet.id.val
       · subst new
-        have none : ∀ k, ((hostStorage sentBits).rows x k).countP (fun r => decide (r.busy = some D.packet.id.val)) = 0 := by
-          intro k
-          rw [List.countP_eq_zero]
-          intro r inside busy
-          obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp inside
-          exact nowhere k i r at' (List.mem_append_right _ (by simpa using busy))
-        have h := none .host
-        have s := none .switch
+        have empty := no_transmissions (S := hostStorage sentBits) (x := x) nowhere
         rw [stored] at now
         obtain rfl := Option.some.inj now
-        simp only [serving, L.own, L.switches, one] at more h s ⊢
-        simp only [ite_true] at more
-        omega
+        simpa [one, empty] using more
       · rw [L.kept q new] at now
-        have old := real.counted q e now
-        rw [ite_eq_right (Ne.symm new)] at more
-        simp only [serving, L.own, L.switches] at more old ⊢
-        omega
+        simpa [real.counted q e now, Ne.symm new, new] using more
     · have old : q ≠ D.packet.id.val := by
         rintro rfl
         rw [stored] at now
@@ -320,7 +310,7 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
         rw [L.own] at inside
         rcases List.mem_or_eq_of_mem_set inside with old' | rfl
         · exact real.idle q e now gone .host r old'
-        · rw [queueN]; exact real.idle q e now gone .host R (List.mem_of_getElem? L.old)
+        · erw [queueN]; exact real.idle q e now gone .host R (List.mem_of_getElem? L.old)
     · have old : q ≠ D.packet.id.val := by
         rintro rfl
         rw [stored] at now
@@ -361,7 +351,7 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
       · rw [done] at k; cases k
       · exact ⟨owner.symm, rfl⟩
       · cases done
-  have stores : Stores image (reads SPRAY net fits payloads) x y before mid (project marks a) result :=
+  have stores : Stores image course (reads SPRAY net fits payloads) x y before mid (project marks a) result :=
     { grows := by rw [low]; exact grows
       kept := kept
       still := still.set (bits := sentBits) L.net paths.toAddsPaths L.old L.own (by rw [L.same]; exact renewed)
@@ -373,7 +363,7 @@ theorem Launch.shown {A Y : Type} {d : Driver A Rust Y} {drafts : Drafts (Role K
         · change chosenPath SPRAY x q = _ at chose
           simp [chosenPath, new, L.absent] at chose
         · have was := L.kept q new ▸ now
-          exact chosen_stays L.net still.choosing paths L.store was now (.refl _) chose
+          exact .inl (chosen_stays L.net still.choosing paths L.store was now (.refl _) chose)
       noted := fun q now => (noted q now).imp_right fun is => .inr (by rw [is]; exact direct)
       spent := spent_kept paths.toAddsPaths still.choosing
       queued := fun q inside => .inl (body.goes.1 ▸ inside)

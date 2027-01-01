@@ -33,10 +33,13 @@ pub(crate) const MECHANISM_MARK_AT_DEPARTURE: u64 = 65536;
 pub(crate) const MECHANISM_FALCON: u64 = 131_072;
 /// A TCP flow uses BBR version 3. It also has selective acknowledgments.
 pub(crate) const MECHANISM_BBR: u64 = 262_144;
+/// The switches of the image choose the paths of its packets (R27), so a switch process has several
+/// ports.
+pub(crate) const MECHANISM_ADAPTIVE: u64 = 524_288;
 
 /// The mechanisms that need a build of their own, with the macro that compiles each of them in.
 /// Every other mechanism is in all builds but the plain one.
-pub(crate) const MODULE_MACROS: [(u64, &str); 12] = [
+pub(crate) const MODULE_MACROS: [(u64, &str); 13] = [
     (MECHANISM_CREDIT, "DAYS_CREDIT"),
     (MECHANISM_ROCE_SELECTIVE, "DAYS_SELECTIVE"),
     (MECHANISM_SPRAY, "DAYS_SPRAY"),
@@ -49,6 +52,7 @@ pub(crate) const MODULE_MACROS: [(u64, &str); 12] = [
     (MECHANISM_TCP_SACK, "DAYS_SACK"),
     (MECHANISM_FALCON, "DAYS_FALCON"),
     (MECHANISM_BBR, "DAYS_BBR"),
+    (MECHANISM_ADAPTIVE, "DAYS_ADAPTIVE"),
 ];
 
 /// Spray builds before module 16 also compile selective recovery.
@@ -60,7 +64,7 @@ const SPRAY: u64 = MECHANISM_SPRAY | MECHANISM_ROCE_SELECTIVE;
 ///
 /// Admission refuses an image that combines HPCC with selective recovery, spraying or Swift, or
 /// Swift with spraying unless Swift has PLB. Modules 14 and 15 also serve departure marking.
-pub(crate) const KERNEL_MODULES: [(u64, &str); 19] = [
+pub(crate) const KERNEL_MODULES: [(u64, &str); 21] = [
     (0, "days_cuda_kernels"),
     (0, "days_cuda_kernels_mechanisms"),
     (0, "days_cuda_kernels_partitioned"),
@@ -110,6 +114,14 @@ pub(crate) const KERNEL_MODULES: [(u64, &str); 19] = [
         MECHANISM_SPRAY | MECHANISM_TCP_SACK | MECHANISM_BBR,
         "days_cuda_kernels_bbr",
     ),
+    (
+        SPRAY | MECHANISM_TRIM | MECHANISM_MARK_AT_DEPARTURE | MECHANISM_NSCC | MECHANISM_ADAPTIVE,
+        "days_cuda_kernels_adaptive",
+    ),
+    (
+        MECHANISM_SPRAY | MECHANISM_TCP_SACK | MECHANISM_ADAPTIVE,
+        "days_cuda_kernels_adaptive_sack",
+    ),
 ];
 
 /// The module of the partitioned engine in [`KERNEL_MODULES`].
@@ -129,6 +141,14 @@ pub(crate) fn kernel_module(flags: u64) -> Option<usize> {
     let mut wanted = MODULE_MACROS
         .iter()
         .fold(0, |wanted, (flag, _)| wanted | flags & flag);
+    if wanted & MECHANISM_ADAPTIVE != 0 {
+        let module = if wanted & MECHANISM_TCP_SACK != 0 {
+            20
+        } else {
+            19
+        };
+        return (wanted | KERNEL_MODULES[module].0 == KERNEL_MODULES[module].0).then_some(module);
+    }
     if wanted & MECHANISM_BBR != 0 {
         return (wanted | KERNEL_MODULES[16].0 == KERNEL_MODULES[18].0).then_some(18);
     }

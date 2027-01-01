@@ -222,6 +222,27 @@ theorem cumulative_of (recorded : Recorded im) (hosts : Slots.Exact .Host im.nod
   subst this
   exact not_recorded (fun st is' => by rw [some'] at is'; cases is'; exact order) search _ (by rw [some']; rfl) inside
 
+/-- A cumulative RoCE acknowledgment is accepted only with a peer in the receiver table. -/
+theorem Replied.receiver (replied : Replied im) {q : Packet} (mq : q ∈ im.initial_packets.val)
+    (is : (∃ h, q.kind = .RoceAck h) ∨ ∃ h, q.kind = .RoceNack h) :
+    ∃ s ∈ im.host_states.val, ∃ r ∈ (receiversOf s).roce, r.flow = q.flow := by
+  obtain ⟨g, ⟨T, f, arg, peer, call, found, run⟩ | ⟨record, receiver, trim, first, ack, run⟩⟩ := replied q mq is
+  · cases peer with
+    | some =>
+      exact found rfl
+    | none =>
+      exfalso
+      unfold validate.qp.packet at run
+      rcases is with ⟨h, is⟩ | ⟨h, is⟩ <;> cases sender : g.kind <;>
+        simp [sender, is, call, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  · exfalso
+    cases sender : g.kind with
+    | Roce r =>
+      rw [SelectiveProof.validate_selective_packet_rejects_legacy_feedback q g r record receiver trim first ack sender is] at run
+      cases same run
+    | _ => simp [validate.selective.packet, sender] at run
+
 /-- **What the validator checks of the Go-back-N feedback** gives the premise about it. -/
 theorem separate_of (recorded : Recorded im) (plain : Plain im) (replied : Replied im) {used : Bool}
     (alone : validate.hpcc.alone im = ok (.Ok used)) (hosts : Slots.Exact .Host im.nodes.val im.host_states.val.length)
@@ -233,23 +254,8 @@ theorem separate_of (recorded : Recorded im) (plain : Plain im) (replied : Repli
     exact cumulative_of recorded hosts dense (plain s mem r mr)
   sent q mq kind n ends := by
     have reply (is : (∃ h, q.kind = .RoceAck h) ∨ ∃ h, q.kind = .RoceNack h) : Edges.Cumulative im q.flow := by
-      obtain ⟨g, ⟨T, f, arg, peer, call, found, run⟩ | ⟨record, receiver, trim, first, ack, run⟩⟩ := replied q mq is
-      · cases peer with
-        | some =>
-          obtain ⟨s, ms, r, mr, flow⟩ := found rfl
-          exact flow ▸ cumulative_of recorded hosts dense (plain s ms r mr)
-        | none =>
-          exfalso
-          unfold validate.qp.packet at run
-          rcases is with ⟨h, is⟩ | ⟨h, is⟩ <;> cases sender : g.kind <;>
-            simp [sender, is, call, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
-              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-      · exfalso
-        cases sender : g.kind with
-        | Roce r =>
-          rw [SelectiveProof.validate_selective_packet_rejects_legacy_feedback q g r record receiver trim first ack sender is] at run
-          cases same run
-        | _ => simp [validate.selective.packet, sender] at run
+      obtain ⟨s, ms, r, mr, flow⟩ := replied.receiver mq is
+      exact flow ▸ cumulative_of recorded hosts dense (plain s ms r mr)
     have plainly (is : (∃ h, q.kind = .HpccAck h) ∨ ∃ h, q.kind = .HpccNack h) : Edges.Cumulative im q.flow := by
       intro s ms r is'
       have none' := List.any_eq_false.mp (alone_checked alone (used q mq is)).1 s ms

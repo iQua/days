@@ -17,9 +17,9 @@ IEEE/ACM Trans. Networking 1(3), 1993, [§III-A, p. 348](https://www.cse.iitb.ac
 We use the executable LeanGuard definitions `Wfq.advance` (a sorted list
 of fluid departures), `Wfq.enqueue`, `Wfq.least` and `Wfq.complete`.
 Their nonnegative rationals use bits as the unit of work. The packet and
-queue conventions below come from Days, `components/schedulers.mdx`
-("Service sequence" and "Disciplines"), `verification/leanguard.mdx`
-("Days WFQ and SP rows") and `internals/index.mdx` (checkpoint invariants).
+queue conventions below come from Days, `network/queues.mdx`
+("A packet arrives" and "The link becomes free"), `reference/transitions.mdx`
+("sp.csv" and "wfq.csv") and `develop/validator.mdx` ("Saved states").
 For the priority gate see IEEE 802.1Qbb-2011 §8.6.8 and `Proof.Pfc.SwitchRole`.
 
 ## Differences from the standard

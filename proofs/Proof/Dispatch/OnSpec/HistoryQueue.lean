@@ -21,9 +21,9 @@ structure AtQueue (W : image.PacketDescriptor → Prop) : Prop where
 def Shows (W : image.PacketDescriptor → Prop) (seen : Seen) : Prop :=
   ∀ time d, seen = some (time, d) → W d
 
-theorem Shows.plain (good : AtQueue W) (old : Shows W where_)
-    (call : arrival kept wake idle waiting where_ a seq = some l) : Shows W l.seen := by
-  unfold arrival at call
+theorem Shows.plain {j : Nat} (good : AtQueue W) (old : Shows W where_)
+    (call : arrivalAt j kept wake idle waiting where_ a seq = some l) : Shows W l.seen := by
+  unfold arrivalAt at call
   split at call
   · rename_i time packet _ _
     have ok := old time packet rfl
@@ -113,5 +113,17 @@ theorem Shows.lands {content : Sent} {carried : Carried} {input : RoleState Rows
     · split at joined
       · exact old.pfc good joined
       · exact old.plain good joined
+
+theorem Shows.landsAt {content : Sent} {carried : Carried} {input : RoleState Rows .switch}
+    {slot : Raw → Nat} (good : AtQueue W) (old : Shows W (content a.payload.val a.target.val))
+    (call : landingsAt via content carried slot .switch input a seq = some l) : Shows W l.seen := by
+  simp only [landingsAt] at call
+  split at call
+  · exact old.lands good call
+  · obtain ⟨p, _, call⟩ := Option.bind_eq_some_iff.mp call
+    obtain ⟨b, joined, rfl⟩ := Option.map_eq_some_iff.mp call
+    have seen := old.plain good joined
+    unfold Landing.bring
+    split <;> exact seen
 
 end DispatchProof.OnSpec.History

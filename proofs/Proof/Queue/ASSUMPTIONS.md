@@ -179,7 +179,7 @@ The `Sink` contract (`SinkOps`) and the callers:
   implementation; the contract states that the count is the length.
 - `arrive_monitored` is stated for queue slot 0, as M10's
   `Switch.AdmissionView` is. Lowering gives each switch-egress LP one queue
-  (`components/schedulers.mdx`), so slot 0 is the only slot.
+  (`network/queues.mdx`), so slot 0 is the only slot.
 - `QueueRole.Witness.monitored` takes the waiting packets, bytes, monitor
   and capacity 100 from the PFC switch capture and its fixture
   (`configs/leanguard/fifo_pfc.toml`); the TailDrop policy kind and the

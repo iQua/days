@@ -1,4 +1,6 @@
 import Proof.Dispatch.OnSpec.StageWaits
+import Proof.Dispatch.OnSpec.AdaptiveTraffic
+import Proof.Dispatch.AdaptiveFlows
 
 /-! # What the validator checks of the senders and receivers
 
@@ -15,6 +17,9 @@ open HostArm (Staffed)
     for each field what the shipped code checks, and what only the compiler guarantees. -/
 structure Checked (im : image.SimulationImage) : Prop extends HostsStart im where
   hpcc : scalar.image_has_hpcc im = ok true → HpccChecked im
+  /-- Flows on links use the fabric. Initial feedback has a rank when it travels. -/
+  fabric : ∀ plan, im.spray = some plan → plan.config.mode = .Adaptive →
+    AdaptiveArm.UsesFabric im plan ∧ (scalar.image_has_hpcc im = ok false → ∀ q ∈ im.initial_packets.val, Adaptive.Eligible q)
   /-- Each Swift receiver starts in a valid state (`Vetted.rings`). -/
   rings : ∀ s ∈ im.host_states.val, ∀ r ∈ (HostArm.receiversOf s).swift, SwiftProof.RingInv r
 

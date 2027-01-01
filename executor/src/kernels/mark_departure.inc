@@ -1,6 +1,6 @@
 // TX_READY has chosen the packet and debited its bytes. The high FIFO
 // bypasses the ramp. Observe the new descriptor even at a cut before completion.
-if (SERVICE_RING(node) == node && scheduler_state[scheduler_base + S_AQM_KIND] == AQM_ECN_DEPARTURE) {
+if (SERVICE_RING(QUEUE_ROW(node)) == QUEUE_ROW(node) && scheduler_state[scheduler_base + S_AQM_KIND] == AQM_ECN_DEPARTURE) {
     ulong kind = selected[PK_KIND] & PK_KIND_MASK;
     bool capable = kind == DATA_PACKET || kind == TCP_DATA_PACKET || kind == ROCE_DATA_PACKET;
 #if DAYS_SWIFT

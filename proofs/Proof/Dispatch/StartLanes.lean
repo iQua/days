@@ -55,35 +55,28 @@ theorem Starts.lining (start : Starts im mode x) (h : Imports bits im (caches x)
   have local' : (prepared net fallback).localState n = s := by simp [prepared, here]
   rw [local']
   obtain ⟨d, own, rfl, r, at', rfl⟩ := h.toProjects.state mem here
-  have wires := row_at one at'
   obtain ⟨id, kind, slot⟩ := d
   cases kind with
   | Host => exact trivial
   | Switch =>
     obtain ⟨s, found, rfl⟩ := DispatchProof.Start.indexed (f := row bits (caches x).bytes (caches x).orders im) at'
-    obtain ⟨q, lone⟩ := List.length_eq_one_iff.mp (one s (List.mem_of_getElem? found))
-    have inside : q ∈ s.queues.val := lone ▸ List.mem_singleton_self q
+    apply (EachPort.decode_iff (P := fun k cursor _ w _ => Lines k cursor w)).mpr
+    intro j port has
+    simp only [row, List.getElem?_map] at has
+    obtain ⟨q, read, rfl⟩ := Option.map_eq_some_iff.mp has
+    have inside := List.mem_of_getElem? read
     have stored := List.mem_of_getElem? found
     have mixed := mix s stored q inside
-    have queue {i : Nat} : (row bits (caches x).bytes (caches x).orders im i s).queue = (waitingPackets q).map (·.val) := by
-      simp [row, lone]
-    have stock : ∀ p ∈ waitingPackets q, ∃ d ∈ imported im, d.id = p := fun p waits => by
-      obtain ⟨d, md, same', _⟩ := stands.held _ own (p.val, true) (by
-        rw [wires, queue]
-        exact List.mem_append_left _ (List.mem_map_of_mem (List.mem_map_of_mem waits)))
-      have same' : d.id = p := UScalar.eq_of_val_eq same'
-      refine ⟨d, held_import stands.raised (d := ⟨id, .Switch, slot⟩) (w := true) md ?_, same'⟩
-      rw [same', wires, queue]
-      exact List.mem_append_left _ (List.mem_map_of_mem (List.mem_map_of_mem waits))
+    have stock : ∀ p ∈ waitingPackets q, ∃ d ∈ imported im, d.id = p :=
+      fun p waits => port_stored own found inside stands p (List.mem_append_left _ waits)
     obtain ⟨ds, ids, known, sees⟩ := seen_packets stock
     have table (p : Nat) : (packets x p).map resident = imageTable im p :=
       congrFun (congrArg Model.Table.current (start.table' (bits := bits))) p
     have seen : seenOf x (waitingPackets q) = ds.map fun d => some (none, { d with ecn_marked := false }) := by
       rw [← sees]; exact List.map_congr_left fun p _ => by rw [table]
-    have waiting {i : Nat} : (decode (k := .switch) (R := Role HostArm.Kept) (imageTable im)
-        (row bits (caches x).bytes (caches x).orders im i s)).privateState.waiting = seenOf x (waitingPackets q) := by
-      change ((row bits (caches x).bytes (caches x).orders im i s).queue.map fun p => (imageTable im p).map Resident.seen) = _
-      rw [queue, List.map_map]
+    have waiting : ((portRow bits slot.val q).queue.map fun p => (imageTable im p).map Resident.seen) =
+        seenOf x (waitingPackets q) := by
+      simp only [portRow, List.map_map]
       exact List.map_congr_left fun p _ => by simp only [Function.comp_apply, table]
     have packets' : descriptors (seenOf x (waitingPackets q)) = ds.map fun d => { d with ecn_marked := false } := by
       rw [seen]; clear seen sees known ids
@@ -98,7 +91,12 @@ theorem Starts.lining (start : Starts im mode x) (h : Imports bits im (caches x)
       exact ⟨f, is, flowing.classed _ f is⟩
     have named : (seenOf x (waitingPackets q)).map (fun x => x.map fun y => y.2.id.val) = ((waitingPackets q).map (·.val)).map some := by
       rw [seen, ← ids]; simp
-    have port : (row bits (caches x).bytes (caches x).orders im slot.val s).rest.queues = [erase q] := by simp [row, lone]
+    let k := atPort (row bits (caches x).bytes (caches x).orders im slot.val s) j
+    have shape := atPort_read (bits := bits) (bytes := (caches x).bytes) (orders := (caches x).orders)
+      (net := im) (slot := slot.val) read
+    have port : k.queues = [erase q] := shape.1
+    change Lines k s.next_origin_seq.val _
+    erw [waiting]
     refine ⟨?_, ?_, fun q' lone' => ?_⟩
     rotate_right
     · obtain rfl := List.singleton_inj.mp (port.symm.trans lone')
@@ -106,28 +104,20 @@ theorem Starts.lining (start : Starts im mode x) (h : Imports bits im (caches x)
     · intro q' control lone' which
       obtain rfl := List.singleton_inj.mp (port.symm.trans lone')
       have plain := no_high_pause mixed ((pfcOf_unrecorded _).symm.trans which)
-      refine Eq.mpr (congrArg (Lined im _ _) (waiting (i := slot.val))) ?_
-      rw [← start.image]
+      have opened : k.net = im := shape.2.1
+      rw [opened, ← start.image]
       refine ⟨flows, fun o has => ?_⟩
-      have has : orderAt x.switch_pfc_orders slot.val = some o := has
-      obtain ⟨s', q'', left, right, _, _, own', port, _, cut, made⟩ := start.ordered has
-      obtain ⟨sizes, copies⟩ := List.forall₂_iff_get.mp start.switches
-      obtain ⟨low, eq⟩ := List.getElem?_eq_some_iff.mp found
-      obtain ⟨low', eq'⟩ := List.getElem?_eq_some_iff.mp own'
-      have copy := (copies slot.val low low').2
-      simp only [List.get_eq_getElem, eq, eq', lone] at copy
-      have contents : q''.queue.contents = q.queue.contents := by
-        generalize s'.queues.val = qs at copy port
-        cases copy with
-        | cons first rest => simp at port; subst port; exact first.2
+      have order : k.order = orderAt x.switch_pfc_orders slot.val j := shape.2.2.1
+      rw [order] at has
+      obtain ⟨s', q'', left, right, _, _, own', port, _, cut, made⟩ := start.orderedAt has
+      have contents := (start.copyAt found own' read port).2
       unfold scalar.class_order at made
       obtain ⟨empty, fresh, build⟩ := bound made
       have is := plain.symm ▸ SwitchReady.built (orders_class x) start.store ((sliced cut).1.trans contents) fresh build
       exact (indexed_lined (old := none) (cursor := 0) s.next_origin_seq named ⟨flows, by simp⟩ is).table o rfl
-    · refine Eq.mpr (congrArg (fun seen => InOrder _ (behind _ seen)) (waiting (i := slot.val))) ?_
-      have after : behind (row bits (caches x).bytes (caches x).orders im slot.val s).rest (seenOf x (waitingPackets q)) =
+    · have after : behind k (seenOf x (waitingPackets q)) =
           seenOf x q.queue.contents := by
-        have front : SwitchArm.headers (row bits (caches x).bytes (caches x).orders im slot.val s).rest = (Completion.high q.pfc).length := by
+        have front : SwitchArm.headers k = (Completion.high q.pfc).length := by
           simp only [SwitchArm.headers, port, erase]
           rcases q.pfc with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _, _ | _⟩) <;> rfl
         rw [behind, front, waitingPackets, seenOf, seenOf, List.map_append]

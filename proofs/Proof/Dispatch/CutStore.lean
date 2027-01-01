@@ -31,6 +31,17 @@ private theorem one_counts {α : Type} {P : α → Bool} : ∀ {l : List α},
         exact absurd (one 0 (i + 1) a u rfl at' yes pu) (by simp)
       simp [none']
 
+private theorem count_ports {T : Type} {rs : List (Row T)} (p : Nat)
+    (once : ∀ r ∈ rs, r.committed.Nodup) :
+    transmissions rs p = rs.countP (fun r => decide (p ∈ r.committed)) := by
+  induction rs with
+  | nil => rfl
+  | cons r rs ih =>
+    rw [transmissions_cons, ih (fun a ha => once a (List.mem_cons_of_mem _ ha)), List.countP_cons]
+    by_cases mem : p ∈ r.committed
+    · rw [List.count_eq_one_of_mem (once r List.mem_cons_self) mem]; simp [mem, Nat.add_comm]
+    · rw [List.count_eq_zero_of_not_mem mem]; simp [mem]
+
 /-- **A packet that arrives while an LP still transmits it** has this one transmission, and its completion runs at the
     same instant, before any later event. -/
 theorem sole_sender {course : Course} {cut : Option Nat} {e : Event} (owned : ExactStateOwnership image)
@@ -53,7 +64,7 @@ theorem sole_sender {course : Course} {cut : Option Nat} {e : Event} (owned : Ex
     rw [← flight.localOrigin c memC doneC, ← flight.localOrigin b memB doneB, one, two]
   -- Each row that transmits the packet belongs to an LP with a pending completion.
   have ends : ∀ (k : NodeKind) (i : Nat) (r : Row (Role HostArm.Kept k)), ((hostStorage sentBits).rows x k)[i]? = some r →
-      r.busy = some e.payload → ∃ m ∈ image.nodes, m.kind = k ∧ m.stateSlot = i ∧
+      e.payload ∈ r.committed → ∃ m ∈ image.nodes, m.kind = k ∧ m.stateSlot = i ∧
         ∃ b ∈ s.pending, b.kind = .txComplete ∧ b.target = m.id ∧ b.payload = e.payload := by
     intro k i r there is
     obtain ⟨m, mem, rfl, rfl, _⟩ := filled.at_node owned read there
@@ -61,22 +72,35 @@ theorem sole_sender {course : Course} {cut : Option Nat} {e : Event} (owned : Ex
     have at' := read m mem
     rw [there] at at'
     rw [← Option.some.inj at']
-    change _ ∈ r.busy.toList
-    rw [is]; exact List.mem_cons_self
+    exact is
+  have copies (k : NodeKind) (r : Row (Role HostArm.Kept k)) (mem : r ∈ (hostStorage sentBits).rows x k) :
+      r.committed.Nodup := by
+    obtain ⟨i, there⟩ := List.mem_iff_getElem?.mp mem
+    obtain ⟨m, declared, rfl, rfl, _⟩ := filled.at_node owned read there
+    have at' := read m declared
+    rw [there] at at'
+    have once := sound.copies _ declared
+    rw [← Option.some.inj at'] at once
+    exact (List.nodup_append.mp once).2.1
+  have counted : serving (hostStorage sentBits) x e.payload =
+      ((hostStorage sentBits).rows x .host).countP (fun r => decide (e.payload ∈ r.committed)) +
+      ((hostStorage sentBits).rows x .switch).countP (fun r => decide (e.payload ∈ r.committed)) := by
+    rw [serving, count_ports _ (copies .host), count_ports _ (copies .switch)]
+  rw [counted] at busy ⊢
   have same : ∀ (k k' : NodeKind) (i i' : Nat) (r : Row (Role HostArm.Kept k)) (r' : Row (Role HostArm.Kept k')),
       ((hostStorage sentBits).rows x k)[i]? = some r → ((hostStorage sentBits).rows x k')[i']? = some r' →
-      r.busy = some e.payload → r'.busy = some e.payload → k = k' ∧ i = i' := by
+      e.payload ∈ r.committed → e.payload ∈ r'.committed → k = k' ∧ i = i' := by
     intro k k' i i' r r' there there' is is'
     obtain ⟨m, mem, rfl, rfl, b, memB, doneB, homeB, isB⟩ := ends k i r there is
     obtain ⟨m', mem', rfl, rfl, c, memC, doneC, homeC, isC⟩ := ends k' i' r' there' is'
     obtain rfl := alone b memB c memC doneB doneC isB isC
     obtain rfl := List.inj_on_of_nodup_map ids mem mem' (homeB.symm.trans homeC)
     exact ⟨rfl, rfl⟩
-  have count : ∀ k, ((hostStorage sentBits).rows x k).countP (fun r => decide (r.busy = some e.payload)) ≤ 1 :=
+  have count : ∀ k, ((hostStorage sentBits).rows x k).countP (fun r => decide (e.payload ∈ r.committed)) ≤ 1 :=
     fun k => one_counts fun i j a b left right pa pb =>
       (same k k i j a b left right (of_decide_eq_true pa) (of_decide_eq_true pb)).2
-  have apart : ((hostStorage sentBits).rows x .host).countP (fun r => decide (r.busy = some e.payload)) = 0 ∨
-      ((hostStorage sentBits).rows x .switch).countP (fun r => decide (r.busy = some e.payload)) = 0 := by
+  have apart : ((hostStorage sentBits).rows x .host).countP (fun r => decide (e.payload ∈ r.committed)) = 0 ∨
+      ((hostStorage sentBits).rows x .switch).countP (fun r => decide (e.payload ∈ r.committed)) = 0 := by
     by_contra both
     obtain ⟨one, two⟩ := not_or.mp both
     obtain ⟨r, inside, is⟩ := List.countP_pos_iff.mp (Nat.pos_of_ne_zero one)
@@ -86,8 +110,8 @@ theorem sole_sender {course : Course} {cut : Option Nat} {e : Event} (owned : Ex
     exact absurd (same .host .switch i i' r r' there there' (of_decide_eq_true is) (of_decide_eq_true is')).1 nofun
   have host := count .host
   have switch := count .switch
-  refine ⟨by unfold serving at busy ⊢; omega, ?_⟩
-  obtain ⟨k, r, inside, is⟩ : ∃ k, ∃ r ∈ (hostStorage sentBits).rows x k, r.busy = some e.payload := by
+  refine ⟨by omega, ?_⟩
+  obtain ⟨k, r, inside, is⟩ : ∃ k, ∃ r ∈ (hostStorage sentBits).rows x k, e.payload ∈ r.committed := by
     by_contra none'
     refine busy (Nat.add_eq_zero_iff.mpr ⟨?_, ?_⟩) <;>
       exact List.countP_eq_zero.mpr fun r inside is => none' ⟨_, r, inside, of_decide_eq_true is⟩

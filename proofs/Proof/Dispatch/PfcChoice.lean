@@ -129,7 +129,15 @@ variable {H : Type}
 /-- `Lines` at a switch LP. A host's own row covers its queue. -/
 def LinedAt : {k : DaysExecutor.NodeKind} → DaysExecutor.RoleState (family (Role H)) k → Prop
   | .host, _ => True
-  | .switch, st => Lines st.privateState.rest st.privateState.cursor st.privateState.waiting
+  | .switch, st => EachPort (fun k cursor _ w _ => Lines k cursor w) st
+
+theorem LinedAt.one {st : DaysExecutor.RoleState (family (Role H)) .switch} (one : st.privateState.layout = none) :
+    LinedAt st ↔ Lines st.privateState.rest st.privateState.cursor st.privateState.waiting :=
+  EachPort.one (P := fun k cursor _ w _ => Lines k cursor w) one
+
+theorem Lines.later {k : Kept} {cursor : Nat} {later : U64} {w : List Seen} (lined : Lines k cursor w)
+    (le : cursor ≤ later.val) : Lines k later.val w :=
+  ⟨lined.classes.later le (fun q eq => ⟨q, eq, rfl⟩) rfl rfl, lined.order, lined.controls⟩
 
 /-- **Every switch LP's queue is in order, and its class order agrees with it.** Each arm owes
     `LinedAt` of its next state. -/
@@ -265,9 +273,9 @@ decreasing_by omega
 
 /-! ## The choice -/
 
-theorem order_read {x : Rust} {slot queue : Usize} {o} (zero : queue.val = 0)
+theorem order_read_at {x : Rust} {slot queue : Usize} {o}
     (run : TransitionState.pfc_order x slot queue = ok o) :
-    o = orderAt x.switch_pfc_orders slot.val := by
+    o = orderAt x.switch_pfc_orders slot.val queue.val := by
   unfold TransitionState.pfc_order at run
   cases orders : x.switch_pfc_orders with
   | none => rw [orders] at run; cases same run; rfl
@@ -276,7 +284,7 @@ theorem order_read {x : Rust} {slot queue : Usize} {o} (zero : queue.val = 0)
     have find : ∀ es : List ((Usize × Usize) × Order),
         Entries.find (core.borrow.Borrow.Blanket (Usize × Usize)).borrow
           (Pair.Insts.CoreCmpOrd core.cmp.OrdUsize core.cmp.OrdUsize).cmp (slot, queue) es =
-        ok ((es.find? fun e => e.1.1.val = slot.val ∧ e.1.2.val = 0).map (·.2)) := by
+        ok ((es.find? fun e => e.1.1.val = slot.val ∧ e.1.2.val = queue.val).map (·.2)) := by
       intro es
       induction es with
       | nil => rfl
@@ -288,9 +296,9 @@ theorem order_read {x : Rust} {slot queue : Usize} {o} (zero : queue.val = 0)
           cases compare slot.val a.val <;> rfl
         rw [Entries.find, show (core.borrow.Borrow.Blanket (Usize × Usize)).borrow (a, b) =
           ok (a, b) from rfl, bind_ok, step, bind_ok]
-        by_cases here : a.val = slot.val ∧ b.val = 0
+        by_cases here : a.val = slot.val ∧ b.val = queue.val
         · obtain ⟨one, two⟩ := here
-          simp [one, two, zero]
+          simp [one, two]
         · have no : (compare slot.val a.val).then (compare queue.val b.val) ≠ .eq := by
             intro eq
             rw [Ordering.then_eq_eq, Nat.compare_eq_eq, Nat.compare_eq_eq] at eq
@@ -301,6 +309,12 @@ theorem order_read {x : Rust} {slot queue : Usize} {o} (zero : queue.val = 0)
         (Pair.Insts.CoreCmpOrd core.cmp.OrdUsize core.cmp.OrdUsize).cmp (slot, queue) map.entries =
         ok o := run
     exact same (run.symm.trans (find _))
+
+theorem order_read {x : Rust} {slot queue : Usize} {o} (zero : queue.val = 0)
+    (run : TransitionState.pfc_order x slot queue = ok o) :
+    o = orderAt x.switch_pfc_orders slot.val := by
+  simpa only [zero] using order_read_at run
+
 
 abbrev readOps :=
   switch.TransitionState.pfc_first_eligible.closure.Insts.CoreOpsFunctionFnTuplePayloadIdResultPacketDescriptorExecutionError
@@ -515,14 +529,14 @@ theorem find_at {α : Type} {p : α → Bool} : ∀ {l : List α} {a : α}, l.fi
 
 /-- **The decision under PFC is the specification's**: the first queued packet
     whose class is not paused, with its position. -/
-theorem first_open {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
+theorem first_open_at {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
     {q : image.SwitchQueueState} {control : image.PfcQueueState} {first reads} {cursor : Nat}
     (run : switch.TransitionState.pfc_first_eligible x node slot queue q control =
-      ok (.Ok (first, reads))) (zero : queue.val = 0)
+      ok (.Ok (first, reads)))
     (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =
       (q.queue.contents.map (·.val)).map some)
-    (lined : Lined x.image (orderAt x.switch_pfc_orders slot.val) cursor (seenOf x q.queue.contents)) :
+    (lined : Lined x.image (orderAt x.switch_pfc_orders slot.val queue.val) cursor (seenOf x q.queue.contents)) :
     first.map (·.2.val) =
       firstOpen x.image control.paused_by_controller (seenOf x q.queue.contents) ∧
       ∀ hit, first = some hit → q.queue.contents[hit.1.val]? = some hit.2 := by
@@ -531,7 +545,7 @@ theorem first_open {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
   have kept : Stored (alloc.collections.vec_deque.VecDeque.contents (A := alloc.alloc.Global)) order xs := by
     rcases which with rfl | read
     · intro v mem; cases mem
-    · rw [order_read zero read]; exact stored all lined
+    · rw [order_read_at read]; exact stored all lined
   -- Read the queue's head, then the sizes of the controller sets.
   have ids := described inv all
   have looked := run
@@ -616,6 +630,23 @@ theorem first_open {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
         List.find?_congr agree
       rw [found]
       rfl
+
+
+
+theorem first_open {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
+    {q : image.SwitchQueueState} {control : image.PfcQueueState} {first reads} {cursor : Nat}
+    (run : switch.TransitionState.pfc_first_eligible x node slot queue q control =
+      ok (.Ok (first, reads))) (zero : queue.val = 0)
+    (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =
+      (q.queue.contents.map (·.val)).map some)
+    (lined : Lined x.image (orderAt x.switch_pfc_orders slot.val) cursor (seenOf x q.queue.contents)) :
+    first.map (·.2.val) =
+      firstOpen x.image control.paused_by_controller (seenOf x q.queue.contents) ∧
+      ∀ hit, first = some hit → q.queue.contents[hit.1.val]? = some hit.2 := by
+  apply first_open_at run inv named
+  rw [zero]
+  exact lined
 
 theorem chosen {x : Rust} {node : image.NodeDescriptor} {slot queue : Usize}
     {q : image.SwitchQueueState} {control : image.PfcQueueState} {first reads} {cursor : Nat}

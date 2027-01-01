@@ -48,6 +48,9 @@ pub fn run_cpu(
         Some(_) if image.has_plb() => Err(ExecutionError::InvalidCpuConfig(
             "the viewer does not support PLB",
         )),
+        Some(_) if image.has_adaptive() => Err(ExecutionError::InvalidCpuConfig(
+            "the viewer does not support Adaptive routing",
+        )),
         Some(_) if image.trim_config().is_some() => Err(ExecutionError::InvalidCpuConfig(
             "the viewer does not support switch.trim",
         )),

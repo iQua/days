@@ -1,3 +1,4 @@
+import Proof.Dispatch.LaunchView
 import Proof.Dispatch.OnSpec.History
 import Proof.Dispatch.OnSpec.StageWaits
 
@@ -35,13 +36,22 @@ theorem Crossing.identity (step : Crossing r s f t) (listed : Listed r.image r.v
   obtain ⟨_, _, sync, stored, rfl⟩ := step.carried child remote carried
   exact identity_of listed sync.valid.2.2.2.2.2.2.2.2.2 stored
 
+theorem Crossing.service_count (step : Crossing r s f t) :
+    f.input.privateState.serving.length = f.input.committedService.length := by
+  obtain ⟨x, sync⟩ := step.source
+  have at' := sync.arena _ step.member
+  change (((hostStorage r.values.sent).rows x f.node.kind).map (decode ((hostStorage r.values.sent).table x)))[f.node.stateSlot]? = _ at at'
+  obtain ⟨row, _, eq⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ at')
+  rw [step.input, ← eq]
+  simp only [decode, List.length_map]
+
 /-- The stamp and the words of the selected packet, at the point its link
     takes them. This works for a host turn as well as for either queue. -/
-theorem Crossing.served (step : Crossing r s f t) (child : e ∈ f.result.children)
+theorem Crossing.served_at (step : Crossing r s f t) (child : e ∈ f.result.children)
     (remote : e.kind = .remoteArrival) (carried : Carries r e p)
-    (busy : f.result.nextState.committedService = [e.payload])
+    {j : Nat} (busy : f.result.nextState.committedService[j]? = some e.payload)
     {time : Option Nat} {d : image.PacketDescriptor}
-    (packet : f.result.nextState.privateState.serving = [some (time, d)]) :
+    (packet : f.result.nextState.privateState.serving[j]? = some (some (time, d))) :
     ∃ y, d = unmarked (transmitted y e.payload p) := by
   obtain ⟨y, entry, sync, stored, rfl⟩ := step.carried child remote carried
   have at' := sync.arena _ step.member
@@ -49,12 +59,20 @@ theorem Crossing.served (step : Crossing r s f t) (child : e ∈ f.result.childr
   obtain ⟨row, _, eq⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ at')
   rw [step.here] at eq
   rw [← eq] at busy packet
-  change row.busy.toList = _ at busy
-  change row.busy.toList.map _ = _ at packet
-  rw [busy] at packet
-  change [(packets y e.payload).map (active y e.payload)] = _ at packet
+  change row.committed[j]? = _ at busy
+  change (row.committed.map _)[j]? = _ at packet
+  rw [List.getElem?_map, busy, Option.map_some] at packet
+  change some ((packets y e.payload).map (active y e.payload)) = _ at packet
   rw [stored] at packet
-  exact ⟨y, congrArg Prod.snd (Option.some.inj (List.cons.inj packet).1).symm⟩
+  exact ⟨y, congrArg Prod.snd (Option.some.inj (Option.some.inj packet)).symm⟩
+
+theorem Crossing.served (step : Crossing r s f t) (child : e ∈ f.result.children)
+    (remote : e.kind = .remoteArrival) (carried : Carries r e p)
+    (busy : f.result.nextState.committedService = [e.payload])
+    {time : Option Nat} {d : image.PacketDescriptor}
+    (packet : f.result.nextState.privateState.serving = [some (time, d)]) :
+    ∃ y, d = unmarked (transmitted y e.payload p) := by
+  exact step.served_at child remote carried (j := 0) (by rw [busy]; rfl) (by rw [packet]; rfl)
 
 /-- A source arrival of a flow owned by a generator can only be at the
     host of that generator. The course begins at the source in the image. -/

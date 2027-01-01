@@ -91,19 +91,18 @@ theorem ended {S : Storage Rust (Role H)} {image : SimulationImage (family (Role
         rw [free] at none'
         have here := read n mem
         obtain ⟨row, at', eq⟩ := Option.map_eq_some_iff.mp here
-        have busy : row.busy = some e.payload := by
+        have busy : e.payload ∈ row.committed := by
           rcases List.mem_append.mp holds with waits | serves
           · exact absurd waits (away n mem)
           · rw [← eq] at serves
             simpa [decode] using serves
-        have inside := List.mem_of_getElem? at'
         have total : 0 < serving S x e.payload := by
           unfold serving
           clear eq here holds mem
           obtain ⟨i, k, j⟩ := n
           cases k
-          · exact Nat.add_pos_left (List.countP_pos_iff.mpr ⟨row, inside, by simpa using busy⟩) _
-          · exact Nat.add_pos_right _ (List.countP_pos_iff.mpr ⟨row, inside, by simpa using busy⟩)
+          · exact Nat.add_pos_left (transmission_pos at' busy) _
+          · exact Nat.add_pos_right _ (transmission_pos at' busy)
         omega
       · left; simp [StoreSpec.Map.put, old, resident]
     · left

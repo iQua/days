@@ -6,8 +6,8 @@ namespace PfcControl
 open DaysExecutor LeanGuard.Days.MechanismEventLog LeanGuard.Days.Semantics
 
 /-- Typed projection to the control variant of `PfcLog.Row`. See Days
-`docs/content/docs/reference/output-files.mdx`, “Priority flow control”,
-and `configuration/l2.mdx`, “Host links”. Each LP owns one egress slot. -/
+`docs/content/docs/reference/transitions.mdx`, “pfc.csv”,
+and `network/pfc.mdx`, “Host links”. Each LP owns one egress slot. -/
 def Record.toRow (r : Record) (line : Nat) : PfcLog.Row :=
   { key := r.frame.event.key, nodeId := r.frame.node, queueId := 0, kind := .control
     controlledLink := r.frame.header.controlledLink, controller := some r.frame.controller

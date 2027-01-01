@@ -75,7 +75,9 @@ pub(super) fn resolve(
     for (lp, _) in ids.nodes() {
         let key = match lp {
             LpKey::Host(id) => Host(id),
-            LpKey::SwitchPort { switch, .. } => Switch(switch & u64::from(u32::MAX)),
+            LpKey::SwitchPort { switch, .. } | LpKey::Switch(switch) => {
+                Switch(switch & u64::from(u32::MAX))
+            }
         };
         nodes.entry(key).or_default();
     }

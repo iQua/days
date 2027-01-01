@@ -164,6 +164,7 @@ structure Tidy (x s : Sprayer) (a : Nat → Option Entry) (mode : scalar.Observa
   store : ∀ r, s = some r → StoreInv choiceOf r.packets
   keeps : ∀ p, picked s p = if a p = none then none else picked x p
   recorded : ∀ p, Recorded mode x p ↔ Recorded mode s p
+  memory : memoryAt s = memoryAt x
 
 theorem archived_at {r : scalar.SprayRuntime} {p : event.PayloadId} :
     Archived (some r) p.val ↔ Completion.newest r.departed.val p ≠ none := by
@@ -174,7 +175,7 @@ theorem archived_at {r : scalar.SprayRuntime} {p : event.PayloadId} :
   · exact fun hit => ⟨_, rfl, _, rfl, hit⟩
 
 theorem Tidy.refl {x : Sprayer} {a mode} (store : ∀ r, x = some r → StoreInv choiceOf r.packets) (lack : ∀ p, a p = none → picked x p = none) : Tidy x x a mode :=
-  ⟨rfl, store, fun p => by split; exacts [lack p ‹_›, rfl], fun _ => .rfl⟩
+  ⟨rfl, store, fun p => by split; exacts [lack p ‹_›, rfl], fun _ => .rfl, rfl⟩
 
 theorem Tidy.on {x s : Sprayer} {a mode} (t : Tidy x s a mode) : s.isSome = x.isSome := by simpa using congrArg Option.isSome t.flows
 theorem Tidy.flow {x s : Sprayer} {a mode} (t : Tidy x s a mode) (f) : flowed s f = flowed x f := by
@@ -183,7 +184,8 @@ theorem Tidy.flow {x s : Sprayer} {a mode} (t : Tidy x s a mode) (f) : flowed s 
 
 /-- How a store changed: each entry was there, for a packet that needs a path if it needs one now, or it is new. Then it is no data packet, unless `n` is a host. -/
 def Comes (n : Node) (net : image.SimulationImage) (a b b' : Nat → Option Entry) : Prop := ∀ p y, b' p = some y →
-  (∃ x, b p = some x ∧ sprays net y.descriptor = sprays net x.descriptor ∧ SwitchArm.ordinaryReply net y.descriptor = SwitchArm.ordinaryReply net x.descriptor) ∨ a p = none ∧ b p = none ∧ (n.kind = .Switch → sprays net y.descriptor = false)
+  (∃ x, b p = some x ∧ sprays net y.descriptor = sprays net x.descriptor ∧ SwitchArm.ordinaryReply net y.descriptor = SwitchArm.ordinaryReply net x.descriptor ∧
+    (y.resident.transmitters = 0 → x.resident.transmitters = 0)) ∨ a p = none ∧ b p = none ∧ (n.kind = .Switch → sprays net y.descriptor = false)
 
 /-- A packet that waits at the switch, and that the worker does not transmit, stays so in the table `b'`. -/
 def Calm (A : Owned) (l : State) (b' : Nat → Option Entry) : Prop :=
@@ -210,28 +212,40 @@ theorem Twin.restore {ps ps' s t} (T : Twin n A o g l) (inv : StoreInv payloadOf
     store := inv, lstore := inv', held, moved, bare
     books := have ⟨es, fs, all, a, b, known⟩ := T.books; ⟨es, fs, all, a, b, fun f mem => (known f mem).elim .inl fun h => h.elim (.inr ∘ .inl) (left _)⟩
     rests := fun p mem => (T.rests p mem).elim .inl (calm p mem)
+    prior := fun p old => by
+      unfold Earlier at old
+      rw [tidy'.keeps, tidy.keeps] at old
+      by_cases localGone : specOf storeView ps' p = none
+      · exact (old.1 (ite_eq_left localGone)).elim
+      rw [ite_eq_right localGone, ite_eq_right (here localGone)] at old
+      exact T.prior p old
     sprays := {
+      memory := by
+        unfold OwnMemory
+        rw [tidy.memory, tidy'.memory]
+        exact T.sprays.memory
       archive := fun p old => by
         apply (tidy.recorded p).mp
         rcases (tidy'.recorded p).mpr (.inl old) with past | ⟨mode, has⟩
         · exact T.sprays.archive p past
         · refine .inr ⟨T.mode.symm.trans mode, fun gone => has ?_⟩
-          rw [T.sprays.same p, gone]; split <;> rfl
+          exact (T.sprays.same p).missing gone
       both := tidy'.on.trans (T.sprays.both.trans tidy.on.symm), store := tidy.store, lstore := tidy'.store
       lack := fun p gone => (tidy.keeps p).trans (ite_eq_left gone)
       same := fun p => by
         rw [tidy'.keeps p]
         split
-        · rfl
-        rename_i some'
-        rw [tidy.keeps p, ite_eq_right (here some'), T.sprays.same p]
-        split
-        · rename_i none'
-          obtain ⟨y, h⟩ := Option.ne_none_iff_exists'.mp some'
-          rcases comes p y h with ⟨_, was, _⟩ | ⟨gone, _⟩
-          · cases none'.symm.trans was
-          · exact (T.sprays.lack p gone).symm
-        · rfl
+        · next gone => exact .inl (ite_eq_left gone).symm
+        next some' =>
+        rw [tidy.keeps p, ite_eq_right (here some')]
+        obtain ⟨y, h⟩ := Option.ne_none_iff_exists'.mp some'
+        rcases comes p y h with ⟨z, was, _, _, still⟩ | ⟨gone, empty, _⟩
+        · refine (T.sprays.same p).kept (by rw [was]; nofun) some' (fun active idle => active ?_)
+          change sent (specOf storeView ps' p) = 0 at idle
+          rw [h] at idle
+          rw [was]
+          exact still idle
+        · exact .inl (by rw [ite_eq_right some', (T.sprays.same p).absent empty, T.sprays.lack p gone])
       flows := fun f mine => by rw [tidy'.flow, tidy.flow]; exact T.sprays.flows f mine }
     steered := {
       on := tidy.on.trans T.steered.on
@@ -245,6 +259,7 @@ theorem Twin.restore {ps ps' s t} (T : Twin n A o g l) (inv : StoreInv payloadOf
           · exact ⟨(M.mine mine x₀ was).elim id fun ⟨_, some', _⟩ => (by cases gone.symm.trans some'), .inl mine⟩
           · exact (M.other mine x₀ was).elim (fun h => ⟨h.2.1, .inr ⟨x₀, was, h.2.2⟩⟩) fun ⟨_, some', _⟩ => (by cases gone.symm.trans some')
         · exact T.steered.kept p x₀ was
+      outside := fun i h => (congrFun tidy.memory i).trans (T.steered.outside i h)
       others := fun f fit away => (tidy.flow f).trans (T.steered.others f fit away)
       recorded := fun p h => by
         have before := T.steered.recorded p h
@@ -262,7 +277,7 @@ theorem Twin.restore {ps ps' s t} (T : Twin n A o g l) (inv : StoreInv payloadOf
           · exact absurd need (by simp [plain at'])
           · obtain ⟨_, some', _⟩ := (T.moved p).stays other y₀ was idle; cases none'.symm.trans some'
       routed := fun ready p y some' read => by
-        rcases comes p y some' with ⟨x, was, eq, ordinary⟩ | ⟨_, none', plain⟩
+        rcases comes p y some' with ⟨x, was, eq, ordinary, _⟩ | ⟨_, none', plain⟩
         · have := T.steered.routed ready p x was read
           unfold Decided at this ⊢
           rw [eq, ordinary, tidy.keeps p, ite_eq_right (here fun none' => by cases some'.symm.trans none')]; exact this
@@ -281,7 +296,7 @@ theorem Twin.restore' {ps ps'} (T : Twin n A o g l) (inv : StoreInv payloadOf ps
     (stay : ∀ p, specOf storeView ps p = none → packets g p = none) (stay' : ∀ p, specOf storeView ps' p = none → packets l p = none) :
     Twin n A o { g with packets := ps } { l with packets := ps' } :=
   T.restore inv inv' cell bare comes calm (.refl T.sprays.store fun p gone => T.sprays.lack p (stay p gone))
-    (.refl T.sprays.lstore fun p gone => (T.sprays.same p).trans (ite_eq_left (stay' p gone))) fun p here => .inr (.inr fun gone => here (stay' p gone))
+    (.refl T.sprays.lstore fun p gone => (T.sprays.same p).absent (stay' p gone)) fun p here => .inr (.inr fun gone => here (stay' p gone))
 
 /-- Both engines have changed the packet table, and packet `p` may have left it. Its choice is still there. -/
 structure Shed (n : Node) (A : Owned) (o : State × State) (p : Nat) (x y : State) : Prop where
@@ -304,7 +319,7 @@ theorem drop_tidy {x x' : State} {p : event.PayloadId} (store : ∀ r, x.spray =
   cases kind : x.spray with
   | none =>
     simp only [kind] at run; cases same run
-    exact ⟨none, by rw [← kind], rfl, nofun, fun q => by simp [picked], fun _ => .rfl⟩
+    exact ⟨none, by rw [← kind], rfl, nofun, fun q => by simp [picked], fun _ => .rfl, rfl⟩
   | some r =>
   simp only [kind] at run
   obtain ⟨ps, removed, inv, view, _⟩ := StoreProof.store_remove choiceInst choiceCopy choiceOf choice_reads r.packets (store _ kind) p
@@ -315,7 +330,7 @@ theorem drop_tidy {x x' : State} {p : event.PayloadId} (store : ∀ r, x.spray =
       (hit : Completion.newest list.val p ≠ none ↔ Completion.newest r.departed.val p ≠ none ∨
         x.observation_mode = .Full ∧ StoreProof.storeMap choiceOf r.packets p.val ≠ none) :
       Tidy (some r) (some { r with packets := ps, departed := list }) (packets x) x.observation_mode := by
-    refine ⟨rfl, fun _ h => by cases h; exact inv, fun q => ?_, fun q => ?_⟩
+    refine ⟨rfl, fun _ h => by cases h; exact inv, fun q => ?_, fun q => ?_, rfl⟩
     · have rest := rest q
       rw [kind] at rest
       simp only [picked, Option.bind_some, view, StoreSpec.Map.erase] at rest ⊢
@@ -408,17 +423,34 @@ theorem read {t : packet_store.PacketStore scalar.ResidentPacket} {p : event.Pay
       scalar.resident_packet.closure.Insts.CoreOpsFunctionFnOnceTupleShared1ResidentPacketPacketDescriptor.call_once] at run
   · exact ⟨_, rfl, run.symm⟩
 
+/-- An arrival reads the packet it owns. A service start runs after
+    the simultaneous completions and has no earlier copy to read. -/
+abbrev Available (A : Nat → Prop) (o : State × State) (p : Nat) : Prop :=
+  A p ∨ ¬Earlier o.1.spray o.2.spray p
+
+abbrev CaughtUp (o : State × State) : Prop := ∀ p, ¬Earlier o.1.spray o.2.spray p
+
+theorem Twin.current (T : Twin n A o g l) {p} (due : Available A o p) :
+    ¬Earlier g.spray l.spray p := by
+  intro old
+  rcases due with owned | clean
+  · have active := T.sprays.busy old
+    cases found : packets l p with
+    | none => exact active (by rw [found]; rfl)
+    | some y => exact active (by rw [found]; exact (T.moved p).idle owned _ found)
+  · exact clean (T.prior p old)
+
 /-- If the call may read the path of packet `d`, its sprayer has a choice for `d`, or `d` needs none. -/
-def Asked (n : Node) (A : Nat → Prop) (o : State × State) (x y : Sprayer) (d : Packet) : Prop := Ready n A o → Read n A o d.id.val → sprays o.1.image d = true → Matching x y d.id.val
+def Asked (n : Node) (A : Nat → Prop) (o : State × State) (x y : Sprayer) (d : Packet) : Prop := Ready n A o → Read n A o d.id.val → Available A o d.id.val → sprays o.1.image d = true → Matching x y d.id.val
 
 theorem Twin.asked {p : Nat} {b : Entry} (T : Twin n A o g l) (y : specOf storeView l.packets p = some b) : b.descriptor.id.val = p ∧ Asked n A o g.spray l.spray b.descriptor := by
   have id : b.descriptor.id.val = p := by
     unfold specOf at y
     obtain ⟨r, i, rfl⟩ := Option.map_eq_some_iff.mp y
     exact StoreProof.packet_store_ops.keys _ T.lstore _ r i
-  refine ⟨id, fun ready read sprayed => ?_⟩
-  rw [id]
-  refine ⟨(T.sprays.same p).trans (ite_eq_right (by rw [show packets l p = _ from y]; nofun)), ?_⟩
+  refine ⟨id, fun ready read due sprayed => ?_⟩
+  rw [id] at due ⊢
+  refine ⟨T.sprays.current (by rw [show packets l p = _ from y]; nofun) (T.current due), ?_⟩
   exact T.steered.ready ready p b y (id ▸ read) sprayed
 
 /-- Both engines read the same packet, up to a congestion bit that only the serial copy has, if no switch cut it. -/
@@ -568,11 +600,12 @@ theorem Calm.at' {b'} {p : Nat} (gone : ¬(p ∈ queued l ∧ Idle l p)) (rest :
   · rw [rest q h]; exact .inr idle
 
 /-- A write at `p` that replaces the entry by one with the same packet, or removes it. -/
-theorem Comes.at' {net a b b'} {p : Nat} {y : Entry} (was : b p = some y) (now : ∀ z, b' p = some z → z.descriptor = y.descriptor) (rest : ∀ q, q ≠ p → b' q = b q) :
+theorem Comes.at' {net a b b'} {p : Nat} {y : Entry} (was : b p = some y) (now : ∀ z, b' p = some z → z.descriptor = y.descriptor ∧
+    (z.resident.transmitters = 0 → y.resident.transmitters = 0)) (rest : ∀ q, q ≠ p → b' q = b q) :
     Comes n net a b b' := fun q z h => by
   by_cases e : q = p
-  · subst e; exact .inl ⟨y, was, congrArg _ (now z h), congrArg _ (now z h)⟩
-  · exact .inl ⟨z, (rest q e).symm.trans h, rfl, rfl⟩
+  · subst e; exact .inl ⟨y, was, congrArg _ (now z h).1, congrArg _ (now z h).1, (now z h).2⟩
+  · exact .inl ⟨z, (rest q e).symm.trans h, rfl, rfl, id⟩
 
 /-- Both engines changed the entry of `p` alone. -/
 theorem Twin.shed {ps ps'} {p : Nat} (T : Twin n A o g l) (inv : StoreInv payloadOf ps) (inv' : StoreInv payloadOf ps')
@@ -589,7 +622,7 @@ theorem Twin.shed {ps ps'} {p : Nat} (T : Twin n A o g l) (inv : StoreInv payloa
   choices := T.sprays.store
   lchoices := T.sprays.lstore
   rest q h gone := T.sprays.lack q ((rest q h).symm.trans gone)
-  lrest q h gone := (T.sprays.same q).trans (ite_eq_left ((rest' q h).symm.trans gone))
+  lrest q h gone := (T.sprays.same q).absent ((rest' q h).symm.trans gone)
   on := T.steered.on
   lon := T.sprays.both.trans T.steered.on
   goes _ _ a b := T.restore inv inv' cell bare comes calm a b fun q here => if h : q = p then h ▸ left.imp_right .inl else .inr (.inr (rest' q h ▸ here))
@@ -620,7 +653,17 @@ theorem finish_shed {at' : event.NodeId} {p : event.PayloadId} (T : Twin n A o g
   subst out; subst out'
   have F := cleared (DispatchProof.SwitchArm.finish_raw T.store one)
   have had : packets o.2 p.val ≠ none := by rw [show packets o.2 = packets l by unfold packets; rw [first], show packets l p.val = _ from hereL]; nofun
-  refine ⟨?_, T.shed inv inv' (fun q H M => ?_) (fun q => ?_) (.at' hereL (fun z h => less_same (((fy p.val).trans (ite_eq_left rfl)).symm.trans h)) fun q h => (fy q).trans (ite_eq_right h))
+  refine ⟨?_, T.shed inv inv' (fun q H M => ?_) (fun q => ?_) (.at' hereL (fun z h => by
+      have previous := ((fy p.val).trans (ite_eq_left rfl)).symm.trans h
+      refine ⟨less_same previous, ?_⟩
+      unfold less at previous
+      split at previous
+      · cases previous
+      · next no =>
+        cases previous
+        have notOne : b.resident.transmitters ≠ 1 := fun one => no ⟨one, .inr rfl⟩
+        change b.resident.transmitters - 1 = 0 → _
+        omega) fun q h => (fy q).trans (ite_eq_right h))
     (.at' (fun ⟨_, _, h, zero⟩ => by cases h.symm.trans hereL; omega) fun q h => (fy q).trans (ite_eq_right h))
     (fun q h => (fx q).trans (ite_eq_right h)) (fun q h => (fy q).trans (ite_eq_right h)) (.inr had)⟩
   · obtain ⟨_, h, C⟩ := (T.held p.val).copy b hereL
@@ -814,7 +857,7 @@ theorem Part.hands {p : event.PayloadId} {pinned : Bool} {d : Packet} {ps} (P : 
         rw [show packets { l with packets := ps } q = _ from now q]
         split
         · rename_i h
-          rw [ite_eq_left rfl]; refine (P.sprays.same q).trans ?_; rw [h.2, bare]; split <;> rfl
+          exact .inl (by rw [ite_eq_left rfl]; exact (P.sprays.same q).missing (h.2.symm ▸ bare))
         · exact P.sprays.same q } }, y, here, rfl, fun zero free => by rw [now, ite_eq_left ⟨⟨zero, free⟩, rfl⟩]⟩
 
 end LocalProof

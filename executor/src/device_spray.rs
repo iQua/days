@@ -8,6 +8,8 @@
 //!   `send_ordinal` and epoch cache). A labelled row has tag 2 and no feedback FIFO.
 //!   Its two epoch words instead hold the PLB block offset and immutable reverse key.
 //! - PLB blocks of six words (multipliers, attempts, acked, congested, rounds, moves)
+//! - under adaptive routing two words per switch (its last choice plus one or 0, and the number of
+//!   its decisions), then one word per link (its row of `device_ports`)
 //! - per-flow feedback blocks (only for routed flows in `Feedback` mode: 4-word header + `3 * E`
 //!   words for `blocked_until`, `fifo_prev`, `fifo_next`)
 //!
@@ -22,6 +24,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::device_ports::PortRows;
 use crate::spray::{
     SprayFeedbackState, SprayFlowState, SprayMode, SprayPacketChoice, SprayRunState,
 };
@@ -69,7 +72,16 @@ pub(crate) fn spray_region_words(image: &SimulationImage) -> Option<usize> {
         .checked_add(host_words)?
         .checked_add(link_words)?
         .checked_add(flow_words)?
-        .checked_add(extra)
+        .checked_add(extra)?
+        .checked_add(if spray.adaptive() {
+            spray
+                .switches
+                .len()
+                .checked_mul(2)?
+                .checked_add(image.links.len())?
+        } else {
+            0
+        })
 }
 
 /// Appends the spray region to `tcp_state` and returns its base offset (`None` on static images).
@@ -159,8 +171,20 @@ pub(crate) fn append_spray_region(image: &SimulationImage, words: &mut Vec<u64>)
     words[base + 15] = link_d_off as u64;
     words[base + 16] = flow_table_off as u64;
     words[base + 17] = fb_table_off;
-    words[base + 18] = 0;
-    words[base + 19] = 0;
+    if spray.adaptive() {
+        // Two words per switch, one word per link, and the number of port rows.
+        let ports = PortRows::new(image);
+        words[base + 17] = words.len() as u64;
+        for state in &spray.switches {
+            words.extend([
+                state.memory.map_or(0, |port| u64::from(port) + 1),
+                state.decisions,
+            ]);
+        }
+        words[base + 18] = words.len() as u64;
+        words.extend(ports.link_words());
+        words[base + 19] = ports.count() as u64;
+    }
     Some(base)
 }
 
@@ -183,13 +207,11 @@ pub(crate) fn decode_spray_bits(kind_word: u64) -> Option<u32> {
         .then_some(((kind_word >> PK_SPRAY_SHIFT) & 0xFFFF_FFFF) as u32)
 }
 
-/// The choice in a departure or arrival row of a data packet or reply, from its `PK_KIND` word.
-pub(crate) fn observed_choice(
-    packet: &crate::PacketDescriptor,
-    kind_word: u64,
-) -> Option<(PayloadId, u32)> {
-    let value = decode_spray_bits(kind_word)?;
-    Some((packet.id, value))
+/// Records a value of `payload`. Under adaptive routing the rows and queues that hold a packet can
+/// know different values, since each switch refines the rank of its path. The largest is the last.
+pub(crate) fn keep_choice(choices: &mut BTreeMap<PayloadId, u32>, payload: PayloadId, value: u32) {
+    let known = choices.entry(payload).or_insert(value);
+    *known = value.max(*known);
 }
 
 /// Reads back the updated `SprayRunState` from the device spray region slice (starting at
@@ -257,6 +279,17 @@ pub(crate) fn decode_spray_region(
             feedback,
         });
     }
+    let mut switches = orig.switches.clone();
+    if orig.adaptive() {
+        let off = (region[17] as usize).checked_sub(base_offset)?;
+        for (state, words) in switches
+            .iter_mut()
+            .zip(region.get(off..)?.as_chunks::<2>().0)
+        {
+            state.memory = words[0].checked_sub(1).map(|port| port as u32);
+            state.decisions = words[1];
+        }
+    }
     let list = |choices: BTreeMap<PayloadId, u32>| {
         choices
             .into_iter()
@@ -267,5 +300,6 @@ pub(crate) fn decode_spray_region(
         flows,
         packet_choices: list(live_choices),
         observed_choices: list(observed_choices),
+        switches,
     }))
 }

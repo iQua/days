@@ -155,7 +155,7 @@ What happens when the browser connects (reload the tab to run again):
      Attempt 0 and sends INVALIDATE (capacity restart), erasing Attempt 0's
      tentative scene and counters in the browser.
   3. Attempt 1 restarts from round 0 with grown capacity and
-     switches to Confirmed at END (25,000 rounds, Scalar FNV
+     switches to Confirmed at END (25,000 rounds, serial FNV
      0xb7d5c8ffe96a70b2).
   4. After END, the confirmed-only winning recording (never containing
      Attempt 0 or INVALIDATE) is atomically saved to:

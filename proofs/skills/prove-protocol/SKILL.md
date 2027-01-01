@@ -7,7 +7,7 @@ description: Prove that a Days protocol implementation equals its Lean specifica
 
 The claim this work supports: **the shipped Rust code of each protocol computes exactly what an executable Lean specification of that protocol computes, for every input the simulator admits.**
 
-The proofs live in `proofs/`. `./proofs/check.sh` extracts the registered Rust crates with Charon and Aeneas, rebuilds the generated Lean, replays the proofs in a fresh kernel and audits the axioms. CI runs it on every pull request.
+The proofs live in `proofs/`. `./proofs/check.sh` extracts the registered Rust crates with Charon and Aeneas, rebuilds the generated Lean, replays the proofs in a fresh kernel and audits the axioms. CI does not run it: run it by hand on the exact state that will be merged, before the merge.
 
 ## The workflow, in order
 
@@ -37,7 +37,7 @@ The proofs live in `proofs/`. `./proofs/check.sh` extracts the registered Rust c
 
 6. **Run the per-row checks for every row you mark Proved.**
    - **Assumption ledger:** list exactly which boundary contracts, admission preconditions and modelled types the row's theorems rely on.
-   - **Vacuity:** a witness from a real run (the fingerprint corpus) must satisfy the preconditions, checked in CI. A theorem no real input reaches proves nothing.
+   - **Vacuity:** a witness from a real run (the fingerprint corpus) must satisfy the preconditions, checked by `check.sh`. A theorem no real input reaches proves nothing.
    - **Mutation:** apply small semantic mutations to the shipped step (flip a comparison, drop a clamp, swap two outputs); `check.sh` must fail for each.
    - **Threat model:** record the row's trusted parts and known holes in its `ASSUMPTIONS.md`. Update `proofs/THREAT_MODEL.md` for changes to the shared trust boundary.
 
@@ -45,7 +45,7 @@ The proofs live in `proofs/`. `./proofs/check.sh` extracts the registered Rust c
 
 - **Always:**
   - fingerprints byte-identical on Scalar, CPU-1, CPU-16, Metal and CUDA;
-  - `cargo fmt`, Clippy with warnings denied, and the four default test packages (`docs/content/docs/testing.mdx`);
+  - `cargo fmt`, Clippy with warnings denied, and the four default test packages (`docs/content/docs/develop/tests.mdx`);
   - `./proofs/check.sh`.
 - **Speed:** spec-only or proof-only changes need no timing. A change to shipped code on the hot path needs **one** quiet A/B pass on CPU-1 and CPU-16, with repeats only when a case the change touches is more than 2% slower. A change off the hot path needs at most a lowering spot check.
 - **Cache hygiene:** never take a verdict from cached results of our own proofs. Caching dependencies (Mathlib, packages, tools) is fine.

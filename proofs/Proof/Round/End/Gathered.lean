@@ -33,6 +33,7 @@ structure Blank (im : image.SimulationImage) (all : cpu.end.GatheredLps) : Prop 
   departures : all.departures.val = []
   arrivals : all.arrivals.val = []
   events : all.pending_events.val = []
+  memory : all.switches.val = (im.spray.map (·.switches.val)).getD []
 
 /-- A state that has recorded nothing. Both constructors return one. -/
 structure Unrecorded (x : State) : Prop where
@@ -67,6 +68,9 @@ structure Last (c : Containers H M A) (left : Nat → Prop) (pin : Node → Nat 
   spare : ∀ q, left q → packets g q ≠ none → ∃ n ∈ g.image.nodes.val, pin n q
   /-- The sprayer has no path choice for a packet that is not there. -/
   lack : ∀ q, packets g q = none → picked g.spray q = none
+  /-- A full stop drains the simultaneous completions. Every worker
+      that still has a live choice has the current one. -/
+  current : ∀ n ∈ g.image.nodes.val, ∀ p, ¬Earlier g.spray (z n).state.spray p
   /-- Each flow with sent segments starts at a node of the image. -/
   sources : ∀ e ∈ g.tcp_sent_segments.entries, e.2.entries ≠ [] → ∃ n ∈ g.image.nodes.val, owns g.image n e.1 = true
 

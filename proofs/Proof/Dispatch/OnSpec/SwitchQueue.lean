@@ -62,12 +62,12 @@ def trimPacket (net : image.SimulationImage) (packet : image.PacketDescriptor) (
 
 /-- A header and control bypass the data decision. The data policy reads the size and capability, independently
     of the incoming mark. -/
-private theorem tells {kept : SwitchArm.Kept} {q : image.SwitchQueueState} {bytes : U64} {n : Nat}
+private theorem tells {j : Nat} {kept : SwitchArm.Kept} {q : image.SwitchQueueState} {bytes : U64} {n : Nat}
     {packet : image.PacketDescriptor} {a : Raw} {ask : trim.TrimArrival} {p : TrimSpec.Port} (mark : Bool)
-    (asks : SwitchArrive.asked kept.net (decides kept q bytes n packet a) packet = some ask)
+    (asks : SwitchArrive.asked kept.net (decidesAt j kept q bytes n packet a) packet = some ask)
     (length : p.data.length = n) (depth : TrimSpec.bytesOf p.data = bytes.val) :
     TrimProof.Tells (QueueRole.policyOf q.drop_mark q.queue_capacity_packets)
-      (QueueSpec.variate kept.net.seed.val a.target.val 0 a.payload.val) p (QueueRole.markPoint q.drop_mark)
+      (QueueSpec.variate kept.net.seed.val a.target.val j a.payload.val) p (QueueRole.markPoint q.drop_mark)
       (trimPacket kept.net packet mark) ask := by
   unfold SwitchArrive.asked at asks
   split at asks
@@ -75,7 +75,7 @@ private theorem tells {kept : SwitchArm.Kept} {q : image.SwitchQueueState} {byte
     obtain ⟨act, decision, rfl⟩ := Option.map_eq_some_iff.mp asks
     refine ⟨SwitchArrive.selective kept.net packet, act, by simp [trimPacket, data], ?_, rfl, fun h => by simp [h]⟩
     rw [length, depth]
-    unfold decides at decision
+    unfold decidesAt at decision
     cases rule : q.drop_mark <;>
       simpa [rule, QueueRole.onEntry, QueueRole.packetOf, QueueRole.markPoint, QueueRole.policyOf,
         QueueSpec.Policy.decide, trimPacket, TrimSpec.Packet.asData, data] using decision
@@ -86,9 +86,9 @@ private theorem tells {kept : SwitchArm.Kept} {q : image.SwitchQueueState} {byte
 
 /-- The same outcome determines the port update and the position in the two classes. For each matching port
     the high FIFO, its bytes and its trim count follow the specification while the count fits in a word. -/
-def Admission (kept : SwitchArm.Kept) (q : image.SwitchQueueState) (bytes : U64) (n : Nat)
+def AdmissionAt (j : Nat) (kept : SwitchArm.Kept) (q : image.SwitchQueueState) (bytes : U64) (n : Nat)
     (packet : image.PacketDescriptor) (a : Raw) (mark : Bool) (out : Gate) : Prop :=
-  let decision := decides kept q bytes n packet a
+  let decision := decidesAt j kept q bytes n packet a
   SwitchArrive.gate kept.net q decision packet = some out ∧
   match trimOf q.pfc with
   | none => ∃ act, decision = some act ∧ out = .low act
@@ -101,15 +101,15 @@ def Admission (kept : SwitchArm.Kept) (q : image.SwitchQueueState) (bytes : U64)
         let x := trimPacket kept.net packet mark
         let after := TrimProof.after cfg last p x result
         TrimSpec.arrive cfg (QueueRole.policyOf q.drop_mark q.queue_capacity_packets) last
-            (QueueSpec.variate kept.net.seed.val a.target.val 0 a.payload.val) p x (QueueRole.markPoint q.drop_mark) =
+            (QueueSpec.variate kept.net.seed.val a.target.val j a.payload.val) p x (QueueRole.markPoint q.drop_mark) =
           some after ∧ TrimProof.Holds next after.1 ∧ next.config = port.config ∧
           ∀ size, result = .Trimmed size → size.val = (TrimSpec.trim cfg last x).bytes
 
 /-- The decision that the arriving packet sees is the decision of the two classes of the port. -/
-theorem admission {kept : SwitchArm.Kept} {q : image.SwitchQueueState} {bytes : U64} {n : Nat}
+theorem admission_at {j : Nat} {kept : SwitchArm.Kept} {q : image.SwitchQueueState} {bytes : U64} {n : Nat}
     {packet : image.PacketDescriptor} {a : Raw} {out : Gate} (mark : Bool)
-    (decided : SwitchArrive.gate kept.net q (decides kept q bytes n packet a) packet = some out) :
-    Admission kept q bytes n packet a mark out := by
+    (decided : SwitchArrive.gate kept.net q (decidesAt j kept q bytes n packet a) packet = some out) :
+    AdmissionAt j kept q bytes n packet a mark out := by
   refine ⟨decided, ?_⟩
   unfold SwitchArrive.gate at decided
   cases which : trimOf q.pfc with
@@ -128,16 +128,26 @@ theorem admission {kept : SwitchArm.Kept} {q : image.SwitchQueueState} {bytes : 
     cases same (run.symm.trans ran)
     exact spec
 
+abbrev Admission := AdmissionAt 0
+
+theorem admission {kept : SwitchArm.Kept} {q : image.SwitchQueueState} {bytes : U64} {n : Nat}
+    {packet : image.PacketDescriptor} {a : Raw} {out : Gate} (mark : Bool)
+    (decided : SwitchArrive.gate kept.net q (decides kept q bytes n packet a) packet = some out) :
+    Admission kept q bytes n packet a mark out := by
+  exact admission_at mark decided
+
 /-- The data decision reads only the data class, disabling CE on entry for a departure ramp.
     The trimming gate may instead keep a header or drop a packet at the high limit. -/
-def SwitchTakes (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (input : RoleState Rows .switch)
+def SwitchTakesAt (j : Nat) (content : Nat → Nat → Option Content) (a : Raw) (mark : Bool) (input : RoleState Rows .switch)
     (res : TransitionResult Rows .switch) : Prop :=
   let kept := input.privateState.rest
   let line := behind kept input.privateState.waiting
   ∃ q time packet v bytes arrived out, kept.queues = [q] ∧ content a.payload.val a.target.val = some (time, packet) ∧
     kept.bytes = some v ∧ v.val[0]? = some bytes ∧ arrived.val = kept.arrived.val + 1 ∧
-    Admission kept q bytes line.length packet a mark out ∧
+    AdmissionAt j kept q bytes line.length packet a mark out ∧
     AtQueue a mark input res q time packet v bytes arrived out
+
+abbrev SwitchTakes := SwitchTakesAt 0
 
 /-- The WFQ specification of an arrival, with any packets waiting. -/
 theorem enqueue_waiting {before after : WfqSpec.Port} {rate now : Nat} {x : LeanGuard.Days.Semantics.Packet} {start finish : Rat}
@@ -200,7 +210,7 @@ theorem sum_of {x y z : U64} (add : U64.checked_add x y = some z) : z.val = x.va
   exact this.2.1
 
 section
-variable {p : Private (Role HostArm.Kept .switch)} {queue : List Nat} {busy : Option Nat} {marks : List Nat}
+variable {p : Private (Role HostArm.Kept .switch)} {queue : List Nat} {busy : List Nat} {marks : List Nat}
   {l : Landing (Role HostArm.Kept .switch)} {q : image.SwitchQueueState}
 
 /-- **A packet that is no pause frame at a PFC port and no credit return at a credited port joins the queue.** -/
@@ -209,14 +219,14 @@ theorem joining (one : p.rest.queues = [q])
       pfcOf q.pfc = none)
     (credit : ∀ time packet, r.values.content a.payload.val a.target.val = some (time, packet) → ∀ header, packet.kind = .CreditReturn header →
       creditOf q.pfc = none)
-    (does : landings (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried .switch ⟨p, queue, busy.toList, marks⟩ a seq = some l) :
-    ∃ l0, queueing (HostArm.pathsOf r.values.chosen) p.rest p.wake busy.toList.isEmpty p.waiting
+    (does : landings (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried .switch ⟨p, queue, busy, marks⟩ a seq = some l) :
+    ∃ l0, queueing (HostArm.pathsOf r.values.chosen) p.rest p.wake busy.isEmpty p.waiting
       (r.values.content a.payload.val a.target.val) a seq = some l0 ∧
         l0.bring a.payload.val (r.values.carried a.payload.val a.target.val) = l := by
   change (match (r.values.content a.payload.val a.target.val).map fun c => c.2.kind with
     | some (RustTime.image.PacketKind.Pfc _) => pauses r.values.content .switch _ a seq
     | some (RustTime.image.PacketKind.CreditReturn _) => repays r.values.content .switch _ a seq
-    | _ => (queueing _ p.rest p.wake busy.toList.isEmpty p.waiting (r.values.content a.payload.val a.target.val) a seq).map
+    | _ => (queueing _ p.rest p.wake busy.isEmpty p.waiting (r.values.content a.payload.val a.target.val) a seq).map
           (·.bring a.payload.val (r.values.carried a.payload.val a.target.val))) = some l at does
   split at does
   · rename_i header kind
@@ -232,8 +242,8 @@ theorem joining (one : p.rest.queues = [q])
   · exact Option.map_eq_some_iff.mp does
 
 /-- The CE bit of the arriving packet after a step that queues it. -/
-theorem marks_of {marked : Bool} {l : Landing (Role HostArm.Kept .switch)} {place : Nat} (absent : a.payload.val ∉ queue ++ busy.toList)
-    (valid : LocalMarksValid r.image (⟨p, queue, busy.toList, marks⟩ : RoleState Rows .switch)) (joins : l.place = some place)
+theorem marks_of {marked : Bool} {l : Landing (Role HostArm.Kept .switch)} {place : Nat} (absent : a.payload.val ∉ queue ++ busy)
+    (valid : LocalMarksValid r.image (⟨p, queue, busy, marks⟩ : RoleState Rows .switch)) (joins : l.place = some place)
     (bit : l.mark = marked)
     (mem : ∀ {u}, u ∈ l.queue a queue ↔ (l.place.isSome = true ∧ u = a.payload.val) ∨ u ∈ queue) :
     a.payload.val ∈ (landed (R := Role HostArm.Kept) (n := ⟨id, .switch, slot⟩) r.image a mark seq.val p queue busy marks l).nextState.marked ↔
@@ -265,7 +275,7 @@ theorem switch_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Plain
   have plain (via) : queueing via p.rest = arrival p.rest := by
     unfold queueing; rw [show onCredit p.rest = false from credit, show SwitchReady.paused p.rest = false from pfc]; rfl
   rw [plain] at arrive
-  unfold arrival at arrive
+  unfold arrival arrivalAt at arrive
   rw [one] at arrive
   split at arrive
   rotate_left

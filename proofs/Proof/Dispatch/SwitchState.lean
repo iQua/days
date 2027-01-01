@@ -1,3 +1,4 @@
+import Proof.Dispatch.PortInventory
 import Proof.Dispatch.Draws
 import Proof.Dispatch.Recording
 import Proof.Dispatch.RecordedMark
@@ -148,10 +149,15 @@ structure Tuning where
   sacks : Bool
   /-- The most bytes of a packet that it cuts. -/
   cut : Option U64
+  /-- It can mark a packet as it joins this queue. -/
+  arrives : Bool
+  /-- The presence of a pause monitor or a credit counter is immutable. -/
+  controlled : Bool
 
 def tuningOf (q : image.SwitchQueueState) : Tuning :=
   ⟨(atDeparture q.drop_mark).isSome, (trimOf q.pfc).isSome, match q.pfc with | some (.Sack _) => true | _ => false,
-    (trimOf q.pfc).map (·.config.size_bytes)⟩
+    (trimOf q.pfc).map (·.config.size_bytes), (match q.drop_mark with | .EcnRamp _ => true | _ => false),
+    (pfcOf q.pfc).isSome || (creditOf q.pfc).isSome⟩
 
 @[simp] theorem tuningOf_erase (q : image.SwitchQueueState) : tuningOf (erase q) = tuningOf q := by
   unfold tuningOf erase
@@ -160,8 +166,32 @@ def tuningOf (q : image.SwitchQueueState) : Tuning :=
 abbrev Order := scalar.pfc.order.PfcClassOrder (alloc.collections.vec_deque.VecDeque U64 alloc.alloc.Global)
 
 /-- The entry of an LP's queue in the map that all switches share. -/
-def orderAt (orders : Option scalar.PfcClassOrders) (slot : Nat) : Option Order :=
-  orders.bind fun map => (map.entries.find? fun e => e.1.1.val = slot ∧ e.1.2.val = 0).map (·.2)
+def orderAt (orders : Option scalar.PfcClassOrders) (slot : Nat) (port : Nat := 0) : Option Order :=
+  orders.bind fun map => (map.entries.find? fun e => e.1.1.val = slot ∧ e.1.2.val = port).map (·.2)
+
+theorem orderAt_zero (orders : Option scalar.PfcClassOrders) (slot : Nat) :
+    orderAt orders slot 0 =
+      (orders.bind fun map => (map.entries.find? fun e => e.1.1.val = slot ∧ e.1.2.val = 0).map (·.2)) := rfl
+
+/-- Queue-local tables not kept by the scheduler. -/
+structure PortInfo where
+  order : Option Order
+  records : Nat → Option Hops
+  options : Nat → Option image.SackReply
+
+/-- A switch has one table of reply options, stored with queue zero.
+    Each queue sees the entries for the packets waiting there. -/
+def replies (s : image.SwitchState) : ReplyTable :=
+  optionsOf (s.queues.val.head?.bind (·.pfc))
+
+def portInfo (orders : Option scalar.PfcClassOrders) (slot : Nat) (table : ReplyTable)
+    (i : Nat) (q : image.SwitchQueueState) : PortInfo :=
+  let ids := (waitingPackets q).map (·.val)
+  ⟨orderAt orders slot i, shown ids (recordsOf q.pfc), visible ids table⟩
+
+def portRow (sentBits : SentBits) (slot : Nat) (q : image.SwitchQueueState) : PortRow :=
+  let busy := q.in_service.map (·.val)
+  ⟨(waitingPackets q).map (·.val), busy, busy.any (sentBits .switch slot), q.tx_ready_pending⟩
 
 /-- Everything of a switch LP that no `Row` field names. -/
 structure Kept where
@@ -179,13 +209,13 @@ structure Kept where
   /-- SACK blocks of queued acknowledgments. -/
   options : Nat → Option image.SackReply
 
-/-- One switch LP. An admitted LP has exactly one queue (`Real.single`). -/
+  /-- Remaining ports, in queue order. The first uses the fields above. -/
+  more : List PortInfo := []
+
+/-- One switch LP. In the adaptive layout each queue has its own port. -/
 def row (sentBits : SentBits) (bytes : Slice (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrders)
     (net : image.SimulationImage) (slot : Nat) (s : image.SwitchState) : Row Kept where
-  queue := (s.queues.val.head?.map fun q => (waitingPackets q).map (·.val)).getD []
-  busy := s.queues.val.head?.bind fun q => q.in_service.map (·.val)
-  sent := (s.queues.val.head?.bind fun q => q.in_service.map (·.val)).any (sentBits .switch slot)
-  wake := s.queues.val.head?.any (·.tx_ready_pending)
+  ports := s.queues.val.map (portRow sentBits slot)
   departed := s.departed_packets.val
   cursor := s.next_origin_seq.val
   rest := ⟨s.physical_switch, s.queues.val.map erase, s.arrived_packets, s.dropped_packets,
@@ -193,7 +223,22 @@ def row (sentBits : SentBits) (bytes : Slice (alloc.vec.Vec U64)) (orders : Opti
     shown ((s.queues.val.head?.map fun q => (waitingPackets q).map (·.val)).getD [])
       (recordsOf (s.queues.val.head?.bind (·.pfc))),
     visible ((s.queues.val.head?.map fun q => (waitingPackets q).map (·.val)).getD [])
-      (optionsOf (s.queues.val.head?.bind (·.pfc)))⟩
+      (optionsOf (s.queues.val.head?.bind (·.pfc))),
+    s.queues.val.tail.mapIdx (fun i => portInfo orders slot (replies s) (i + 1))⟩
+
+theorem row_one (sentBits : SentBits) (bytes : Slice (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrders)
+    (net : image.SimulationImage) (slot : Nat) {s : image.SwitchState} {q : image.SwitchQueueState}
+    (one : s.queues.val = [q]) :
+    row sentBits bytes orders net slot s =
+      Row.one ((waitingPackets q).map (·.val)) (q.in_service.map (·.val))
+        ((q.in_service.map (·.val)).any (sentBits .switch slot)) q.tx_ready_pending
+        s.departed_packets.val s.next_origin_seq.val
+        ⟨s.physical_switch, [erase q], s.arrived_packets, s.dropped_packets, bytes.val[slot]?,
+          orderAt orders slot 0, net, shown ((waitingPackets q).map (·.val)) (recordsOf q.pfc),
+          visible ((waitingPackets q).map (·.val)) (optionsOf q.pfc), []⟩ := by
+  unfold row
+  rw [one]
+  rfl
 
 variable {H : Type}
 
@@ -326,9 +371,9 @@ def SavedLabel (x : Rust) (k : image.PacketKind) (r : image.PacketDescriptor) : 
   scalar.TransitionState.has_label x r.flow = ok true
 
 /-- A choice can only go to an answer of the same flow, from the incoming
-    packet or the Falcon receiver. -/
+    packet, rank zero for an adaptive reply, or the Falcon receiver. -/
 def Echoes (x : Rust) (p : U64) (r : RustTime.image.PacketDescriptor) : Prop :=
-  ∃ e, packets x p.val = some e ∧ r.flow = e.descriptor.flow ∧ (drawnFor x p ≠ none ∨ SavedLabel x e.descriptor.kind r)
+  ∃ e, packets x p.val = some e ∧ r.flow = e.descriptor.flow ∧ ((drawnFor x p ≠ none ∨ Routing.adaptive x.image = true) ∨ SavedLabel x e.descriptor.kind r)
 
 /-- **A call injects the packets that it sends for the first time, each once and in the order of the model's record** (`DrawsEach`), and it draws no
     other choice. Before the first injection, from `x` to `w`, no flow counts a draw, and only a reply can get a choice. Its source
@@ -409,9 +454,33 @@ def storage (sentBits : SentBits) (hosts : Rust → List (Row H)) : Storage Rust
   sees := Reports
   tells := Drew
 
-/-- How often a packet is in service, over all LPs. -/
+/-- Count each occupied port, even when several belong to one LP. -/
+def transmissions {T : Type} (rs : List (Row T)) (p : Nat) : Nat :=
+  (rs.flatMap Row.committed).count p
+
+theorem transmissions_cons {T : Type} (r : Row T) (rs : List (Row T)) (p : Nat) :
+    transmissions (r :: rs) p = r.committed.count p + transmissions rs p := by
+  simp [transmissions]
+
+theorem transmissions_one {T : Type} {rs : List (Row T)} (one : ∀ r ∈ rs, r.layout = none) (p : Nat) :
+    transmissions rs p = rs.countP (·.busy = some p) := by
+  induction rs with
+  | nil => rfl
+  | cons r rs ih =>
+    have first := r.committed_one (one r List.mem_cons_self)
+    rw [transmissions_cons, first, ih (fun a ha => one a (List.mem_cons_of_mem _ ha)), List.countP_cons]
+    cases busy : r.busy with
+    | none => simp
+    | some a => by_cases same : a = p <;> simp [same, Nat.add_comm]
+
 def serving (S : Storage Rust (Role H)) (x : Rust) (p : Nat) : Nat :=
-  (S.rows x .host).countP (·.busy = some p) + (S.rows x .switch).countP (·.busy = some p)
+  transmissions (S.rows x .host) p + transmissions (S.rows x .switch) p
+
+theorem serving_one {S : Storage Rust (Role H)} {x : Rust}
+    (one : ∀ k, ∀ r ∈ S.rows x k, r.layout = none) (p : Nat) :
+    serving S x p =
+      (S.rows x .host).countP (·.busy = some p) + (S.rows x .switch).countP (·.busy = some p) := by
+  rw [serving, transmissions_one (one .host), transmissions_one (one .switch)]
 
 /-- **What `TransitionState::new` establishes and every arm keeps.** All LPs
     share one packet table, and a completion may drop a terminal packet from
@@ -419,12 +488,16 @@ def serving (S : Storage Rust (Role H)) (x : Rust) (p : Nat) : Nat :=
     terminal packet stays only as long as an LP transmits it. -/
 structure Real (S : Storage Rust (Role H)) (x : Rust) : Prop where
   whole : x.local_node = none
-  single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1
+  single : Routing.Inventory x.image x.switch_states.val
   store : StoreProof.StoreInv StoreProof.payloadOf x.packets
   counted : ∀ p e, packets x p = some e → serving S x p = e.resident.transmitters
   idle : ∀ p e, packets x p = some e → e.resident.terminal = true →
     ∀ k, ∀ r ∈ S.rows x k, p ∉ r.queue
   leaves : ∀ p e, packets x p = some e → e.resident.terminal = true → 0 < e.resident.transmitters
+
+theorem Real.one {S : Storage Rust (Role H)} {x : Rust} (real : Real S x)
+    (ordinary : Routing.adaptive x.image = false) : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1 :=
+  (Routing.Inventory.one ordinary).mp real.single
 
 /-- `index_mut` reads one slot and writes back that slot. -/
 theorem taken {α : Type} {v : alloc.vec.Vec α} {i : Usize} {a : α} {back : α → alloc.vec.Vec α}
@@ -502,18 +575,18 @@ theorem lone {s : image.SwitchState} (single : s.queues.val.length = 1)
   rw [shape] at here ⊢
   cases i <;> simp_all
 
-/-- **What one completion does to the real state.** The LP at `slot` had one
-    queue, `q`, with the parent's packet in service. -/
+/-- **What one completion does to the real state.** The selected queue of the LP
+    at `slot` held the parent’s packet. No other queue is written. -/
 structure Effect (x y : Rust) (node : image.NodeDescriptor) (parent : event.Event)
-    (before out : alloc.vec.Vec event.Event) (slot : Nat) (s s' : image.SwitchState)
+    (before out : alloc.vec.Vec event.Event) (slot port : Nat) (s s' : image.SwitchState)
     (q q' : image.SwitchQueueState) (next : Option event.PayloadId)
     (e : StoreSpec.Entry image.PacketDescriptor) (rate : U64) : Prop where
   read : x.switch_states.val[slot]? = some s
-  lone : s.queues.val = [q]
+  found : s.queues.val[port]? = some q
   busy : q.in_service = some parent.payload
   step : Advanced q (StoreProof.sent (StoreProof.storeView x.packets parent.payload.val) e.descriptor)
     parent.key.time_ns rate node.id q'
-  queues : s'.queues.val = [freed q' next]
+  queues : s'.queues.val = s.queues.val.set port (freed q' next)
   physical : s'.physical_switch = s.physical_switch
   arrived : s'.arrived_packets = s.arrived_packets
   dropped : s'.dropped_packets = s.dropped_packets
@@ -547,7 +620,7 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
       ok (.Ok (), y, out)) :
     ∃ c x', scalar.switch.TransitionState.switch_completion x' node parent.payload = ok (.Ok c) ∧
       (∃ choices, x' = { x with packets := y.packets, spray := choices }) ∧ ∃ s s' q q' e,
-        Effect x y node parent before out c.state_slot.val s s' q q' c.next e c.rate_bps := by
+        Effect x y node parent before out c.state_slot.val c.queue_slot.val s s' q q' c.next e c.rate_bps := by
   obtain ⟨packet, x', c, state, putState, queue, putQueue, queue', finish, decide, readState,
     readQueue, step, tail⟩ := arm_split run
   obtain ⟨x1, ended, chosen, choices, rfl⟩ := finish_mode finish
@@ -559,7 +632,6 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
   have wrote := departure_wrote record
   obtain ⟨a, b, d, m, rfl⟩ := departure record
   obtain ⟨atHeld, writeHeld⟩ := taken reread
-  obtain ⟨zero, lone⟩ := lone (real.single state (List.mem_of_getElem? atState)) atQueue
   have fits := (List.getElem?_eq_some_iff.mp atState).1
   simp only [writeState, List.getElem?_set_self fits, Option.some.injEq] at atHeld
   subst atHeld
@@ -571,8 +643,8 @@ theorem effect {SPRAY : Bool} {node : image.NodeDescriptor} {parent : event.Even
   exact ⟨c, _, decide, ⟨choices, rfl⟩, state,
     { state with queues := putQueue (freed queue' c.next), departed_packets := count,
                  next_origin_seq := last }, queue, queue', e,
-    { read := atState, lone := lone, busy := serve, step := step
-      queues := by simp [writeQueue, lone, zero], physical := rfl, arrived := rfl, dropped := rfl
+    { read := atState, found := atQueue, busy := serve, step := step
+      queues := writeQueue _, physical := rfl, arrived := rfl, dropped := rfl
       departed := counted, states := by simp [writeHeld, writeState], send := send
       raw := raw
       stored := stored, sending := left, table := view, store := inv, whole := rfl, hosts := rfl
@@ -609,16 +681,46 @@ theorem countP_two (at' : l[i]? = some a) (at'' : l[j]? = some b) (ne : i ≠ j)
 theorem countP_one (at' : l[i]? = some a) (pa : P a = true) : 1 ≤ l.countP P :=
   List.countP_pos_iff.mpr ⟨a, List.mem_of_getElem? at', pa⟩
 
+variable {T : Type} {rs : List (Row T)} {r u : Row T} {p : Nat}
+
+theorem transmissions_replaced (at' : rs[i]? = some r) :
+    transmissions (rs.set i u) p + r.committed.count p = transmissions rs p + u.committed.count p := by
+  obtain ⟨xs, ys, _, read, written⟩ := PortRow.focus at'
+  rw [written, read]
+  simp only [transmissions, List.flatMap_append, List.flatMap_cons, List.count_append]
+  omega
+
+theorem transmission_pos (at' : rs[i]? = some r) (held : p ∈ r.committed) :
+    1 ≤ transmissions rs p :=
+  List.count_pos_iff.mpr (List.mem_flatMap.mpr ⟨r, List.mem_of_getElem? at', held⟩)
+
+theorem transmissions_two (at' : rs[i]? = some r) (at'' : rs[j]? = some u) (ne : i ≠ j)
+    (first : p ∈ r.committed) (second : p ∈ u.committed) : 2 ≤ transmissions rs p := by
+  induction rs generalizing i j with
+  | nil => simp at at'
+  | cons c rs ih =>
+    rw [transmissions_cons]
+    cases i <;> cases j <;> simp at at' at'' <;> try omega
+    · subst at'
+      have := transmission_pos at'' second
+      have := List.count_pos_iff.mpr first
+      omega
+    · subst at''
+      have := transmission_pos at' first
+      have := List.count_pos_iff.mpr second
+      omega
+    · have := ih at' at'' (by omega); omega
+
 end Counting
 
 section Frame
 
 variable {node : image.NodeDescriptor} {parent : event.Event} {before out : alloc.vec.Vec event.Event}
-  {slot : Nat} {s s' : image.SwitchState} {q q' : image.SwitchQueueState}
+  {slot port : Nat} {s s' : image.SwitchState} {q q' : image.SwitchQueueState}
   {next : Option event.PayloadId} {e : StoreSpec.Entry image.PacketDescriptor} {rate : U64}
 
 /-- The written row. -/
-abbrev Effect.new (_ : Effect x y node parent before out slot s s' q q' next e rate) : Row Kept :=
+abbrev Effect.new (_ : Effect x y node parent before out slot port s s' q q' next e rate) : Row Kept :=
   row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s'
 
 theorem advanced_keeps {q q' : image.SwitchQueueState} {packet : image.PacketDescriptor}
@@ -646,7 +748,7 @@ theorem advanced_tuning {q q' : image.SwitchQueueState} {packet : image.PacketDe
   · obtain ⟨_, _, rfl⟩ := step; rfl
   · subst step; rfl
 
-variable (E : Effect x y node parent before out slot s s' q q' next e rate)
+variable (E : Effect x y node parent before out slot port s s' q q' next e rate)
 include E
 
 theorem Effect.rows : (storage sentBits hosts).rows y .switch =
@@ -668,16 +770,47 @@ theorem Effect.rows : (storage sentBits hosts).rows y .switch =
 theorem Effect.old : ((storage sentBits hosts).rows x .switch)[slot]? =
     some (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s) := row_at E.read
 
-theorem Effect.busy' : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).busy =
-    some parent.payload.val := by simp [row, E.lone, E.busy]
+theorem Effect.one (one : s.queues.val.length = 1) :
+    port = 0 ∧ s.queues.val = [q] ∧ s'.queues.val = [freed q' next] := by
+  obtain ⟨zero, shape⟩ := lone one E.found
+  exact ⟨zero, shape, by simp [E.queues, shape, zero]⟩
 
-theorem Effect.free : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s').busy = none := by
-  simp [row, E.queues, freed]
+theorem Effect.assigned (assigned : Routing.Inventory x.image x.switch_states.val) :
+    Routing.Inventory y.image y.switch_states.val := by
+  rw [E.net, E.states]
+  exact assigned.write E.read E.found E.queues (advanced_link (q' := q') E.step)
+
+theorem Effect.portAt :
+    (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).ports[port]? =
+      some (portRow sentBits slot q) := by
+  rw [row, List.getElem?_map, E.found]; rfl
+
+theorem Effect.busy' :
+    parent.payload.val ∈ (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).committed := by
+  rw [Row.committed_eq]
+  exact PortRow.committed_iff.mpr
+    ⟨_, List.mem_of_getElem? E.portAt, by simp [portRow, E.busy]⟩
+
+theorem Effect.ports :
+    (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s').ports =
+      (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).ports.set port
+        ((portRow sentBits slot q).finish next.isSome) := by
+  obtain ⟨kept, wake, _, ctl⟩ := advanced_keeps E.step
+  simp [row, E.queues, List.map_set, portRow, PortRow.finish, freed, kept, wake, waitingPackets, ctl]
+
+theorem Effect.free
+    (unique : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).committed.Nodup) :
+    (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s').committed =
+      (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).committed.erase parent.payload.val := by
+  rw [Row.committed_eq] at unique
+  rw [Row.committed_eq, Row.committed_eq, E.ports]
+  exact PortRow.finish_service E.portAt (by simp [portRow, E.busy]) _ unique
 
 theorem Effect.queue : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s').queue =
     (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image slot s).queue := by
-  simp [row, E.queues, E.lone, freed, waitingPackets, (advanced_keeps E.step).1,
-    (advanced_keeps E.step).2.2.2]
+  unfold Row.queue
+  rw [E.ports]
+  exact PortRow.finish_waiting E.portAt _
 
 end Frame
 

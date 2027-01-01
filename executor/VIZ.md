@@ -1,4 +1,4 @@
-# Building a CPU or Metal application with an optional live feed
+# Building a multicore or Metal application with an optional live feed
 
 Use the split release build for a Days binary or example that implements
 both modes and the verification contract below. The stock `days` CLI
@@ -25,7 +25,7 @@ helper or extra tools.
 Choose the mode once **before lowering**. The two libraries have distinct
 Rust types, including images, configs and results. Keep each run, including
 its result processing, in its own module. For example, an application can
-use the following structure with its usual CPU driver and its live driver.
+use the following structure with its usual multicore driver and its live driver.
 
 ```rust
 mod ordinary {
@@ -53,7 +53,7 @@ fn main() {
 Declare `cfg(days_viz_split)` as an expected cfg in consumers that check
 custom cfg names during ordinary builds. The script supplies it for the
 split invocation. It does not add a flag to any CLI. Reuse the module-local
-imports throughout the ordinary path, including config loading and Scalar
+imports throughout the ordinary path, including config loading and serial-engine
 verification. Absolute imports such as `::days_executor` would bypass them.
 
 The single-library `viz::run_cpu(..., None)` and `viz::run_partitioned(...,
@@ -86,10 +86,10 @@ The helper runs the **actual split executable** twice with
 `configs/leanguard/tcp_reno.toml MODE`. It also writes the mode to stdin.
 Route through the same mode selection used for normal runs. Check the
 selected image type against the ordinary crate, execute the selected backend, compare
-its result with Scalar and check the observed feed through End. Print exactly
+its result with the serial engine and check the observed feed through End. Print exactly
 `viz-graph=ordinary` for `Off` or `viz-graph=observed` for `Detail` on
 stdout and exit successfully. Send diagnostics to stderr.
-Each verification run has a 90-second timeout on CPU. Metal gets two hours
+Each verification run has a 90-second timeout on the multicore engine. Metal gets two hours
 per mode to accommodate cold compilation of the native GPU pipelines.
 
 Only a verified executable is atomically installed under
@@ -177,7 +177,7 @@ Summary matched Scalar. That test establishes delivery only.
 
 ## Live driver
 
-**Reserve the ordinary run first.** CPU event queues and result storage
+**Reserve the ordinary run first.** Multicore event queues and result storage
 grow during execution. The executor has no reliable peak estimate for the
 ordinary run. Both channel constructors therefore give the feed zero bytes
 until the caller supplies a verified residual budget. Include every colocated
@@ -201,7 +201,7 @@ and worker reply storage, against both the grant and a host memory
 snapshot. The snapshot cannot reserve pages against concurrent workloads.
 Failed setup releases staging before ordinary execution.
 
-For a direct CPU or Metal run, `tap.with_windows()` requests samples at the first
+For a direct multicore or Metal run, `tap.with_windows()` requests samples at the first
 safe round or wave boundary, roughly every 33 ms and at Finish. A Window carries completed-byte
 deltas and queue, service and pause gauges at its right edge. A full ring
 extends the pending window and counts missed cuts. Finish has a reserved

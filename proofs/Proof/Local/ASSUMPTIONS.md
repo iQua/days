@@ -49,13 +49,23 @@ step as the serial engine for an acknowledgment, a timeout, a start and a depart
 takes a packet from the queue, and one that builds a packet, all with selective repeat; and at a host without selective repeat
 the first packet of a constant source and an arrival. These examples do not evaluate the stages of a collective.
 
-All nine cover a run with spraying. When a data packet of a sprayed flow starts, its host chooses a path and keeps the
+All nine cover a run with spraying. With a fixed path per packet, when a data packet of a sprayed flow starts, its host chooses a path and keeps the
 choice in a table. A receiver copies that choice under the id of each reply. The reply uses the rank of the data packet
 with the host slots exchanged. Each switch on the way reads the choice, and the last node drops it. The serial engine has one table of flows and one of
 choices. A worker has the flows that its host sends and the choices of the packets in its own table. `Sprays` in `Part` says how
 they belong together. [SprayCase.lean](SprayCase.lean) evaluates five calls from one state. Two constant sources choose paths for their
 packets. One already has a pending `TxReady` and the other wakes its idle link. The other calls start a packet that waits with its choice,
 deliver a packet to a switch where the choice decides the port, and deliver one to a host where the choice is dropped. No start that builds a packet of a sprayed flow is evaluated, and no call that carries the choice of a packet back in an acknowledgment.
+
+In adaptive mode the host starts data and replies at rank zero. At a switch,
+[switch_arrival_same](AdaptiveArrival.lean) includes the call to the router before admission.
+[AdaptiveReplay.lean](AdaptiveReplay.lean) identifies both draws and the remembered candidate
+from the physical switch number and its row of memory. [AdaptiveLoad.lean](AdaptiveLoad.lean)
+compares waiting bytes, the high queue and the reservation on that physical link. If the next
+switch has already cut the packet, the worker still has the sent descriptor and the serial
+engine charges the saved length. [AdaptiveStore.lean](AdaptiveStore.lean) relates the two
+updates of the rank and the row. Filtering SACK and Falcon replies in flight preserves all
+these reads ([RowsAdaptive.lean](RowsAdaptive.lean)).
 
 In a run with Swift the serial engine calls another dispatcher (`dispatch_swift_selected`), which treats four events of a host in its own way: an arrival, a
 start, a pacing timer and a timeout. [SwiftCall.lean](SwiftCall.lean) has the theorems about them. A worker calls this dispatcher only
@@ -161,6 +171,21 @@ a whole run with HPCC.
     validator checks it for the packets of the image, and a source makes only packets of its own flow.
   - `bare`, for a pacing timer, says that the packet of a stage timer has no path choice. The timer packet has never been sent.
     This follows from `unnoted` in [InRun.lean](../Dispatch/InRun.lean).
+- **Adaptive routing at a switch.** `choosing` supplies the live choice table and valid
+  memory from the serial invariant. `planned` matches the runtime to the image. The
+  `fabric` premise uses the accepted placement, switch slots, checked plan and link
+  tables. `Service.busy` comes from the counts of outstanding transmissions. The
+  saved-copy invariant gives `Service.cut`, including the shortened header and the
+  single remaining transmission. These are statements about the state at this call.
+- **Current choices at a start.** `Sprays.memory` relates row zero to the physical
+  switch and leaves a host with no row. `Tracks` keeps an exact choice for an idle
+  holder and for every ordinary route. A transmitting worker may still hold an
+  earlier rank of the same packet if a downstream adaptive call replaced the live
+  entry. Only an actual call with both entries present can witness each change
+  (`Advanced`). At an arrival the worker does not transmit the arriving packet.
+  At a switch start `clear` excludes an older choice. Round supplies this from
+  event order, since all completions at that time precede service starts. HPCC
+  has no sprayer. `Twin.prior` prevents a call from leaving its own worker behind.
 - **`absent` gives the host exclusive access to a packet starting at its source or carried by a stage timer.**
   The host may choose a path for the packet. Another worker with a copy would lack that choice.
   The packet reaches another worker only by a message after its start.
