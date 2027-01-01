@@ -27,74 +27,80 @@ private theorem compared (slot a queue b : Usize) :
   simp only [Pair.Insts.CoreCmpOrd.cmp, core.cmp.impls.OrdUsize.cmp, bind_ok]
   cases compare slot.val a.val <;> rfl
 
-/-- The order that a list of entries has for one slot. -/
-private def at' (es : List ((Usize × Usize) × Order)) (i : Nat) : Option Order :=
-  (es.find? fun e => e.1.1.val = i ∧ e.1.2.val = 0).map (·.2)
+/-- The class order at one switch and queue. -/
+private def at' (es : List ((Usize × Usize) × Order)) (i j : Nat) : Option Order :=
+  (es.find? fun e => e.1.1.val = i ∧ e.1.2.val = j).map (·.2)
 
-private theorem placed {slot queue : Usize} {o : Order} (zero : queue.val = 0) :
+private theorem placed {slot queue : Usize} {o : Order} :
     ∀ {es out : List ((Usize × Usize) × Order)}, Entries.place pairs.cmp (slot, queue) o es = ok out →
       (∀ e ∈ es, ¬(e.1.1.val = slot.val ∧ e.1.2.val = queue.val)) →
-      ∀ i, at' out i = if i = slot.val then some o else at' es i
-  | [], out, run, _, i => by
+      ∀ i j, at' out i j = if i = slot.val ∧ j = queue.val then some o else at' es i j
+  | [], out, run, _, i, j => by
     cases same run
-    by_cases eq : i = slot.val
-    · subst eq; simp [at', zero]
-    · simp [at', Ne.symm eq, eq]
-  | ⟨⟨a, b⟩, v⟩ :: es, out, run, no, i => by
+    by_cases hit : i = slot.val ∧ j = queue.val
+    · obtain ⟨rfl, rfl⟩ := hit; simp [at']
+    · have miss : ¬(slot.val = i ∧ queue.val = j) := fun eq => hit ⟨eq.1.symm, eq.2.symm⟩
+      simp [at', hit, miss]
+  | ⟨⟨a, b⟩, v⟩ :: es, out, run, no, i, j => by
     have here := no _ List.mem_cons_self
     rw [Entries.place, compared, bind_ok] at run
     split at run
     · cases same run
-      by_cases eq : i = slot.val
-      · subst eq; simp [at', zero]
-      · simp only [at', List.find?_cons, Ne.symm eq, eq, false_and, decide_false, ite_false]
+      by_cases hit : i = slot.val ∧ j = queue.val
+      · obtain ⟨rfl, rfl⟩ := hit; simp [at']
+      · have miss : ¬(slot.val = i ∧ queue.val = j) := fun eq => hit ⟨eq.1.symm, eq.2.symm⟩
+        simp only [at', List.find?_cons, miss, hit, decide_false, ↓reduceIte]
     · obtain ⟨tail, rest, run⟩ := bound run
       cases same run
-      have ih := placed zero rest (fun e mem => no e (List.mem_cons_of_mem _ mem)) i
-      by_cases hit : a.val = i ∧ b.val = 0
-      · have ne : i ≠ slot.val := fun eq => here ⟨hit.1.trans eq, hit.2.trans zero.symm⟩
+      have ih := placed rest (fun e mem => no e (List.mem_cons_of_mem _ mem)) i j
+      by_cases hit : a.val = i ∧ b.val = j
+      · have ne : ¬(i = slot.val ∧ j = queue.val) := fun eq =>
+          here ⟨hit.1.trans eq.1, hit.2.trans eq.2⟩
         simp [at', hit, ne]
       · simp only [at', List.find?_cons, hit, decide_false] at ih ⊢
         exact ih
 
-private theorem replaced {slot queue : Usize} {o : Order} (zero : queue.val = 0)
+private theorem replaced {slot queue : Usize} {o : Order}
     {front rest : List ((Usize × Usize) × Order)} {k : Usize × Usize} {w : Order} (one : k.1.val = slot.val)
-    (two : k.2.val = queue.val) (no : ∀ e ∈ front, ¬(e.1.1.val = slot.val ∧ e.1.2.val = queue.val)) (i : Nat) :
-    at' (front ++ (k, o) :: rest) i = if i = slot.val then some o else at' (front ++ (k, w) :: rest) i := by
+    (two : k.2.val = queue.val) (no : ∀ e ∈ front, ¬(e.1.1.val = slot.val ∧ e.1.2.val = queue.val)) (i j : Nat) :
+    at' (front ++ (k, o) :: rest) i j = if i = slot.val ∧ j = queue.val then some o
+      else at' (front ++ (k, w) :: rest) i j := by
   simp only [at', List.find?_append, List.find?_cons]
-  by_cases eq : i = slot.val
-  · subst eq
-    have none' : front.find? (fun e => decide (e.1.1.val = slot.val ∧ e.1.2.val = 0)) = none := by
-      rw [List.find?_eq_none]; intro e mem; simpa [zero] using no e mem
-    rw [none']; simp [one, two, zero]
-  · simp [one, Ne.symm eq, eq]
+  by_cases eq : i = slot.val ∧ j = queue.val
+  · obtain ⟨rfl, rfl⟩ := eq
+    have none' : front.find? (fun e => decide (e.1.1.val = slot.val ∧ e.1.2.val = queue.val)) = none := by
+      rw [List.find?_eq_none]; intro e mem; simpa using no e mem
+    rw [none']; simp [one, two]
+  · have miss : ¬(k.1.val = i ∧ k.2.val = j) := fun h =>
+      eq ⟨h.1.symm.trans one, h.2.symm.trans two⟩
+    simp [miss, eq]
 
 /-- **`install` writes the order of one port**, and no other. -/
-theorem order_installed {x y : Rust} {slot queue : Usize} {o : Order} (zero : queue.val = 0)
+theorem order_installed_at {x y : Rust} {slot queue : Usize} {o : Order}
     (run : scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.install
       x slot queue o = ok y) : ∃ t, y = { x with switch_pfc_orders := t } ∧
-      ∀ i, orderAt t i = if i = slot.val then some o else orderAt x.switch_pfc_orders i := by
+      ∀ i j, orderAt t i j = if i = slot.val ∧ j = queue.val then some o else orderAt x.switch_pfc_orders i j := by
   unfold scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.install at run
   dsimp only at run
   obtain ⟨table, make, run⟩ := bound run
-  obtain ⟨map, rfl, old⟩ : ∃ map, table = some map ∧ ∀ i, at' map.entries i = orderAt x.switch_pfc_orders i := by
+  obtain ⟨map, rfl, old⟩ : ∃ map, table = some map ∧ ∀ i j, at' map.entries i j = orderAt x.switch_pfc_orders i j := by
     cases have' : x.switch_pfc_orders with
     | none =>
       simp only [have', core.option.Option.is_none, Option.isNone_none, ite_true] at make
       obtain ⟨m, new, make⟩ := bound make
       cases same make
       cases same new
-      exact ⟨_, rfl, fun i => rfl⟩
+      exact ⟨_, rfl, fun i j => rfl⟩
     | some map =>
       simp only [have', core.option.Option.is_none, Option.isNone_some, Bool.false_eq_true, ite_false] at make
       cases same make
-      exact ⟨_, rfl, fun i => rfl⟩
+      exact ⟨_, rfl, fun i j => rfl⟩
   dsimp only at run
   obtain ⟨⟨was, m⟩, insert, run⟩ := bound run
   cases same run
-  refine ⟨_, rfl, fun i => ?_⟩
-  change at' m.entries i = _
-  rw [← old i]
+  refine ⟨_, rfl, fun i j => ?_⟩
+  change at' m.entries i j = _
+  rw [← old i j]
   unfold alloc.collections.btree.map.BTreeMap.insert Entries.insert at insert
   obtain ⟨⟨was', es⟩, inner, eq⟩ := bound insert
   clear insert
@@ -106,13 +112,20 @@ theorem order_installed {x y : Rust} {slot queue : Usize} {o : Order} (zero : qu
   | none =>
     obtain ⟨es', place, insert⟩ := bound insert
     cases same insert
-    exact placed zero place around i
+    exact placed place around i j
   | some hit =>
     obtain ⟨front, k, w, rest⟩ := hit
     obtain ⟨all, one, two, no⟩ := around
     cases same insert
     rw [all]
-    exact replaced zero one two no i
+    exact replaced one two no i j
+
+theorem order_installed {x y : Rust} {slot queue : Usize} {o : Order} (zero : queue.val = 0)
+    (run : scalar.TransitionState.Insts.Days_executorScalarPfcReceptionSwitchStoreBTreeSetNodeIdGlobalVecDequeU64Global.install
+      x slot queue o = ok y) : ∃ t, y = { x with switch_pfc_orders := t } ∧
+      ∀ i, orderAt t i = if i = slot.val then some o else orderAt x.switch_pfc_orders i := by
+  obtain ⟨t, eq, order⟩ := order_installed_at run
+  exact ⟨t, eq, fun i => by simpa [zero] using order i 0⟩
 
 /-! ## The order -/
 

@@ -7,6 +7,9 @@ checks = [
 ]
 imports = [
   "Proof.Adaptive.Examples",
+  "Proof.Adaptive.PfcSpec",
+  "Proof.Adaptive.PfcExamples",
+  "Proof.Adaptive.Publication",
   "Proof.Adaptive.Decision",
   "Proof.Adaptive.Candidates",
   "Proof.Adaptive.Route",
@@ -86,6 +89,9 @@ results = [
   "AdaptiveProof.Located.ends",
   "AdaptiveProof.Located.policy_on",
   "AdaptiveProof.without_policy",
+  "AdaptiveProof.Publication.send_eq",
+  "AdaptiveProof.Publication.single_queue",
+  "AdaptiveProof.control_unchanged",
   "AdaptiveProof.direct_unchanged",
   "AdaptiveProof.Comparing.remembered",
   "AdaptiveProof.Comparing.selection",

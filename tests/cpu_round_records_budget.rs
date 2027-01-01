@@ -9,7 +9,7 @@
 //! The extra millisecond adds about 1,000 rounds. Retaining 400 bytes per round
 //! would exceed the 64 KiB allowance even before counting the lists.
 //!
-//! Run `cargo test -p days --test cpu_round_records_budget` in any profile.
+//! Run `cargo test -p days-sh --test cpu_round_records_budget` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

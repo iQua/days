@@ -1,6 +1,6 @@
-import Proof.Dispatch.PortInstall
+import Proof.Dispatch.ServicePublication
 import Proof.Dispatch.SwitchHand
-import Proof.Dispatch.PfcChoice
+import Proof.Dispatch.SwitchPause
 
 /-! # The effect of `switch_tx_ready` on the rows
 
@@ -50,6 +50,13 @@ def marksLeaving (policy : Policy) (kept : Kept) (seen : List Seen) (i : Nat) (a
   | some (ramp, packet), some behind => marksAt kept.net a.target behind packet ramp slot
   | _, _ => false
 
+/-- An adaptive service must publish every selected request. An empty
+    prefix is allowed exactly when no frame survives the sibling test. -/
+def Confirmed (via : Paths) (k next : Kept) (line : List Seen) (i : Nat) (a : Raw)
+    (frame : Option Recorded) : Prop :=
+  Routing.adaptive k.net = true →
+    frame.isSome = (AdaptiveProof.Publication.publishPlan next.queues (proposal via k line i a)).isSome
+
 /-- **A switch port** under `policy`. With HPCC the port counts the bytes that
     leave, and a record goes to the next LP. With SACK the blocks of a reply go there. A port that marks at
     departure records the packet. `other` is the host's part. -/
@@ -73,6 +80,12 @@ def switchPort (HPCC TRIM : Bool) (carried : Carried) (via : Paths) (policy : Po
   ahead k := match k with
     | .host => other.ahead .host
     | .switch => fun kept seen i a seq => (policy.sends kept seen i a seq).map (·.1)
+  confirmed k := match k with
+    | .host => other.confirmed .host
+    | .switch => Confirmed via
+  aheadAt k := match k with
+    | .host => other.aheadAt .host
+    | .switch => fun r j seen i a seq => (policy.shared r j (r.focus j) seen i a seq).map (·.1)
   departure k := match k with
     | .host => other.departure .host
     | .switch => @marksLeaving policy
@@ -398,7 +411,7 @@ theorem started_took {HPCC SPRAY TRIM : Bool} {policy : Policy} {x x1 x2 x3 x4 x
     (launch : scalar.switch.TransitionState.launch HPCC x4 node parent port wire target none =
       ok (.Ok suffix, x5, bag))
     (publishes : ∀ s', x5.image = x.image → x5.switch_states.val[port.state_slot.val]? = some s' →
-      StoreProof.StoreInv StoreProof.payloadOf x5.packets →
+      s'.queues.val.length ≤ 1 → StoreProof.StoreInv StoreProof.payloadOf x5.packets →
       Published x5 y port.state_slot.val parent suffix before out s' (plan s'.next_origin_seq)) :
     ∃ R N, Took sentBits HPCC SPRAY TRIM policy x y node parent before out node.state_slot.val R N := by
   rw [← home]
@@ -505,7 +518,7 @@ theorem started_took {HPCC SPRAY TRIM : Bool} {policy : Policy} {x x1 x2 x3 x4 x
   obtain ⟨t, rfl⟩ : ∃ t, target = .Ok t := by
     rcases went with aim | rfl
     · exact aim
-    · obtain ⟨_, _, _, _, _, _, emit, _⟩ := publishes s' rfl at1 store2
+    · obtain ⟨_, _, _, _, _, _, emit, _⟩ := publishes s' rfl at1 (by rw [one]; exact le_rfl) store2
       exact targeted emit
   obtain ⟨left, D, is, quiet, sacked⟩ := depart t rfl
   obtain ⟨way, choice, path, _⟩ := clear t rfl link linked source
@@ -526,7 +539,9 @@ theorem started_took {HPCC SPRAY TRIM : Bool} {policy : Policy} {x x1 x2 x3 x4 x
     have := congrArg Row.cursor row3
     exact (UScalar.eq_of_val_eq this).trans origin
   obtain ⟨mid, cursor, last, states2, ps2, prior, emit, novel, rfl, kept, joins, lengths3, final⟩ :=
-    publishes s3 rfl at3 store2
+    publishes s3 rfl at3 (by
+      have eq := congrArg (fun r => r.rest.queues.length) row3
+      simpa only [f, row, List.length_map, List.length_singleton] using eq.le) store2
   rw [cursor3] at prior novel joins
   dsimp only at final lengths3
   have tableS : packets { x3 with hosts := hs, switch_states := ss } = fun p => if p = payload.val then
@@ -661,7 +676,9 @@ theorem serve_took {HPCC SPRAY TRIM : Bool} {policy : Policy} {x y : Rust}
     obtain ⟨x2, wire, decides, x3, x4, x5, bag, suffix, note, pass, send, publish⟩ := rest
     rw [packet] at decides
     exact started_took real ordinary switch at' lone home zero free link' (fitted _ (home ▸ old)) holds.1 ahead F picks start sends
-      settled decides (observed note) pass send fun s' net at2 inv => by rw [← net]; exact published at2 inv publish
+      settled decides (observed note) pass send fun s' net at2 single inv => by
+        rw [← net]
+        simpa only [AdaptiveProof.Publication.single_queue single] using published at2 inv publish
 
 /-- The high FIFO is the one of the part that trims. -/
 theorem high_trim (control : Option image.SwitchLinkControl) :

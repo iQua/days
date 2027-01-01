@@ -3,7 +3,7 @@
 //! The theorems about a whole run (`proofs/Proof/Accept`) take each of these facts from validation.
 //! No image of the compiler and no checkpoint of a run breaks one.
 //!
-//! Run: `cargo test -p days --test validate_facts` (default matrix, any profile).
+//! Run: `cargo test -p days-sh --test validate_facts` (default matrix, any profile).
 
 use std::path::Path;
 

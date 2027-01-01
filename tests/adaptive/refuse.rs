@@ -44,14 +44,6 @@ fn links() {
             )
             .replace("capacity = 64", "capacity = 0")
     };
-    let classes = |bytes: u32| format!("[{bytes}, {bytes}, 0, 0, 0, 0, 0, 0]");
-    let pfc = format!(
-        "mode = \"Pfc\"\n[link.pfc]\nxoff = {}\nxon = {}\nbuffer_capacity = {}\n",
-        classes(3000),
-        classes(1000),
-        classes(100_000)
-    );
-    only_here(&mode(&pfc), "PFC");
     only_here(
         &mode(
             "mode = \"Credit\"\n[link.credit]\ninitial_credits = 4\nunit_bytes = 1000\n\
@@ -280,7 +272,7 @@ fn images() {
             "mode = \"Pfc\"\n[link.pfc]\nxoff = [3000, 0, 0, 0, 0, 0, 0, 0]\n\
              xon = [1000, 0, 0, 0, 0, 0, 0, 0]\nbuffer_capacity = [100000, 0, 0, 0, 0, 0, 0, 0]\n",
         ),
-        "Adaptive routing cannot be used with PFC",
+        "invalid Adaptive state of a switch",
     );
     refused(sprayed(""), "invalid Adaptive state of a switch");
 

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::batch::{Instance, Job};
 use super::config::BLOCK_TOKENS;
 use super::fragment::Emitter;
+use super::pages::prefixes;
 use super::{
     Config, Fabric, Fragment, Marker, Outcome, Placement, PrefillRouting, Request, WorkKind, trace,
 };
@@ -15,12 +16,16 @@ pub struct Run {
     pub outcomes: Vec<Outcome>,
 }
 
+struct Transfer {
+    index: usize,
+    bytes: u64,
+}
+
 struct Driver<'a> {
     cfg: &'a Config,
     instances: Vec<Instance>,
-    by_id: BTreeMap<u64, usize>,
-    /// Request ID to observed prefill completion.
-    transferring: BTreeMap<u64, u64>,
+    prefixes: Vec<Vec<usize>>,
+    transferring: BTreeMap<u64, Transfer>,
     emitter: Emitter,
     log: Run,
 }
@@ -54,7 +59,6 @@ impl Driver<'_> {
         p[prefill].waiting.push_back(Job { index, cached: 0 });
         d[replica].outstanding_tokens += u128::from(request.output_tokens - 1);
         d[replica].outstanding_blocks += footprint(request);
-        self.by_id.insert(request.id, index);
         self.log.outcomes.push(Outcome {
             request,
             prefill,
@@ -64,17 +68,22 @@ impl Driver<'_> {
         prefill
     }
 
-    fn finish_step(&mut self, id: usize, time: u64) -> Result<(), String> {
+    fn finish_step(
+        &mut self,
+        id: usize,
+        time: u64,
+        ready: &mut BTreeSet<usize>,
+    ) -> Result<(), String> {
         let f = &self.log.fragments[id];
         // Decode instances follow all prefill instances. A prefill can release
         // a one-token request's reservation on its decoder here.
         let next = f.instance + 1;
         let (instances, later) = self.instances.split_at_mut(next);
         let instance = &mut instances[f.instance];
-        if instance.busy != Some(id) || time.saturating_sub(f.start_ns) < f.compute_ns {
+        if instance.busy != id + 1 || time.saturating_sub(f.start_ns) < f.compute_ns {
             return Err(format!("unexpected step completion for fragment {id}"));
         }
-        instance.busy = None;
+        instance.busy = 0;
         let mut work = f.batch.iter();
         instance.active.retain_mut(|job| {
             let Some(w) = work.next() else {
@@ -83,17 +92,24 @@ impl Driver<'_> {
             let outcome = &mut self.log.outcomes[job.index];
             let r = outcome.request;
             debug_assert_eq!(w.request_id, r.id);
-            job.cached += w.tokens;
+            let previous = job.cached;
+            job.cached = w.context + w.tokens;
             match w.kind {
                 WorkKind::Prefill => {
-                    instance.outstanding_tokens -= u128::from(w.tokens);
+                    instance.outstanding_tokens -= u128::from(job.cached - previous);
                     if job.cached == r.prompt_tokens {
                         outcome.token_times_ns.push(time);
+                        let d = &mut later[outcome.decode - next];
                         if r.output_tokens == 1 {
-                            later[outcome.decode - next].outstanding_blocks -= footprint(r);
+                            d.outstanding_blocks -= footprint(r);
+                        } else if let Some(transfer) = self.transferring.get(&r.id) {
+                            d.inbound_bytes += u128::from(transfer.bytes);
+                            return false;
                         } else {
-                            instance.pinned += job.cached.div_ceil(BLOCK_TOKENS);
+                            d.waiting.push_back(*job);
+                            ready.insert(outcome.decode);
                         }
+                        instance.pages.release(job.index, job.cached);
                         return false;
                     }
                 }
@@ -102,6 +118,7 @@ impl Driver<'_> {
                     outcome.token_times_ns.push(time);
                     if outcome.token_times_ns.len() as u64 == r.output_tokens {
                         instance.outstanding_blocks -= footprint(r);
+                        instance.pages.release(job.index, job.cached);
                         return false;
                     }
                 }
@@ -109,29 +126,24 @@ impl Driver<'_> {
             }
             true
         });
-        for &(request, _) in &f.kv_markers {
-            let o = &self.log.outcomes[self.by_id[&request]];
-            self.transferring.insert(request, time);
-            self.instances[o.decode].inbound_bytes +=
-                u128::from(o.request.prompt_tokens * self.cfg.kv_bytes_per_token);
-        }
         Ok(())
     }
 
     fn deliver(&mut self, request: u64, time: u64) -> Result<usize, String> {
-        if self
+        let transfer = self
             .transferring
             .remove(&request)
-            .is_none_or(|sent| sent >= time)
-        {
+            .ok_or("unknown KV marker")?;
+        let index = transfer.index;
+        let o = &self.log.outcomes[index];
+        // The first token marks prefill completion, when the send starts.
+        if o.token_times_ns.first().is_none_or(|&sent| sent >= time) {
             return Err(format!("unexpected KV completion for request {request}"));
         }
-        let index = self.by_id[&request];
-        let o = &self.log.outcomes[index];
         let prompt = o.request.prompt_tokens;
-        self.instances[o.prefill].pinned -= prompt.div_ceil(BLOCK_TOKENS);
+        self.instances[o.prefill].pages.release(index, prompt);
         let d = &mut self.instances[o.decode];
-        d.inbound_bytes -= u128::from(prompt * self.cfg.kv_bytes_per_token);
+        d.inbound_bytes -= u128::from(transfer.bytes);
         d.waiting.push_back(Job {
             index,
             cached: prompt,
@@ -145,12 +157,18 @@ impl Driver<'_> {
         time: u64,
         fabric: &mut dyn Fabric,
     ) -> Result<(), String> {
-        let state = &mut self.instances[instance];
-        if state.busy.is_some() {
+        let (instances, later) = self.instances.split_at_mut(instance + 1);
+        let state = &mut instances[instance];
+        if state.busy != 0 {
             return Ok(());
         }
         let prefill = instance < self.cfg.prefill.ranks.len();
-        let batch = state.batch(self.cfg.instance(instance).0, prefill, &self.log.outcomes);
+        let batch = state.batch(
+            self.cfg.instance(instance).0,
+            prefill,
+            &self.log.outcomes,
+            &self.prefixes,
+        );
         if batch.is_empty() {
             return Ok(());
         }
@@ -164,20 +182,29 @@ impl Driver<'_> {
                 let o = &self.log.outcomes[job.index];
                 let prompt = o.request.prompt_tokens;
                 let w = &f.batch[i];
-                if o.request.output_tokens > 1 && job.cached + w.tokens == prompt {
-                    self.emitter.transfer(
-                        self.cfg,
-                        &mut f,
-                        o.request.id,
-                        o.decode,
-                        prompt * self.cfg.kv_bytes_per_token,
-                    )?;
+                if o.request.output_tokens > 1 && w.context + w.tokens == prompt {
+                    let local = self
+                        .prefixes
+                        .get(job.index)
+                        .map_or(0, |names| later[o.decode - instance - 1].pages.stage(names));
+                    let bytes = (prompt - local) * self.cfg.kv_bytes_per_token;
+                    if bytes != 0 {
+                        self.emitter
+                            .transfer(self.cfg, &mut f, o.request.id, o.decode, bytes)?;
+                        self.transferring.insert(
+                            o.request.id,
+                            Transfer {
+                                index: job.index,
+                                bytes,
+                            },
+                        );
+                    }
                 }
             }
         }
         fabric.graft(&f)?;
         self.log.fragments.push(f);
-        state.busy = Some(id);
+        state.busy = id + 1;
         Ok(())
     }
 }
@@ -190,19 +217,37 @@ fn footprint(r: Request) -> u128 {
 /// before scheduling the next batches. Arrivals have no instance yet and sort
 /// after all instance observations, in request ID order.
 pub fn run(cfg: &Config, trace: &[Request], fabric: &mut dyn Fabric) -> Result<Run, String> {
+    run_with_prefixes(cfg, trace, &BTreeMap::new(), fabric)
+}
+
+/// Like [`run`], with a sequence of 512-token IDs keyed by request ID. Only
+/// equal leading IDs share text. The final ID may cover a shorter piece.
+/// Missing IDs leave the rest of the prompt private. Unknown requests and
+/// IDs past the end of a prompt are rejected before advancing the fabric.
+pub fn run_with_prefixes(
+    cfg: &Config,
+    trace: &[Request],
+    hash_ids: &BTreeMap<u64, Vec<u64>>,
+    fabric: &mut dyn Fabric,
+) -> Result<Run, String> {
     trace::validate_trace(trace)?;
     cfg.validate(trace)?;
     let mut arrivals = trace.to_vec();
     arrivals.sort_unstable_by_key(|r| (r.arrival_ns, r.id));
+    let prefixes = prefixes(&arrivals, hash_ids)?;
+    let arrivals_in_window = arrivals.partition_point(|r| r.arrival_ns < cfg.stop_ns);
     let mut arrivals = arrivals.into_iter().peekable();
     let count = cfg.prefill.ranks.len() + cfg.decode.ranks.len();
     let mut driver = Driver {
         cfg,
         instances: (0..count).map(|_| Instance::default()).collect(),
-        by_id: BTreeMap::new(),
+        prefixes,
         transferring: BTreeMap::new(),
         emitter: Emitter::default(),
-        log: Run::default(),
+        log: Run {
+            outcomes: Vec::with_capacity(arrivals_in_window),
+            fragments: Vec::new(),
+        },
     };
     let mut from = 0;
     while from < cfg.stop_ns {
@@ -218,8 +263,8 @@ pub fn run(cfg: &Config, trace: &[Request], fabric: &mut dyn Fabric) -> Result<R
                     (f.instance, f.batch[0].request_id)
                 }
                 Marker::Kv(id) => {
-                    let &index = driver.by_id.get(&id).ok_or("unknown KV marker")?;
-                    (driver.log.outcomes[index].decode, id)
+                    let transfer = driver.transferring.get(&id).ok_or("unknown KV marker")?;
+                    (driver.log.outcomes[transfer.index].decode, id)
                 }
             };
             events.push((obs.time_ns, instance, request, obs.marker));
@@ -236,7 +281,7 @@ pub fn run(cfg: &Config, trace: &[Request], fabric: &mut dyn Fabric) -> Result<R
             }
             while let Some((_, instance, _, marker)) = events.next_if(|e| e.0 == time) {
                 match marker {
-                    Marker::Step(id) => driver.finish_step(id, time)?,
+                    Marker::Step(id) => driver.finish_step(id, time, &mut ready)?,
                     Marker::Kv(id) => {
                         ready.insert(driver.deliver(id, time)?);
                     }

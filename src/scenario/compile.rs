@@ -2399,7 +2399,6 @@ impl SupportedModel {
                 "Adaptive" => {
                     adaptive::parse(routing)?;
                     adaptive::check_uses(adaptive::Uses {
-                        pfc: pfc.is_some(),
                         credits: credit.is_some(),
                         ..Default::default()
                     })?;
@@ -7252,6 +7251,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
     };
     if let Some(pfc) = pfc {
         let mut monitored_paths = BTreeSet::<(LinkId, NodeId)>::new();
+        // With Adaptive the process no longer identifies a single egress. Keep the
+        // possible outputs of each input, separately from the one return lane.
+        let mut adaptive_ports = BTreeSet::new();
         let mut max_frame_by_link_priority = BTreeMap::<(LinkId, usize), u64>::new();
         for (flow_idx, (descriptor, input)) in flow_descriptors.iter().zip(&flows).enumerate() {
             // Data uses the flow's class along the forward path. Receiver feedback uses the
@@ -7345,6 +7347,9 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
                         let downstream = links[to.0 as usize].source;
                         if monitored(controlled, downstream) {
                             monitored_paths.insert((controlled.id, downstream));
+                            if model.routing == RoutingPolicy::Adaptive {
+                                adaptive_ports.insert((from, to));
+                            }
                         }
                     }
                 }
@@ -7393,9 +7398,12 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             // The target LP is the switch port for the reverse direction of
             // this very cable, even when the switches share two physical links.
             let target_port = nodes[controlled.target.0 as usize].state_slot as usize;
-            let reverse_id = switch_states[target_port].queues[0]
-                .egress_link
-                .expect("each switch port owns its reverse egress");
+            let reverse_id = switch_states[target_port]
+                .queues
+                .iter()
+                .filter_map(|q| q.egress_link)
+                .find(|id| links[id.0 as usize].target == controlled.source)
+                .expect("the switch owns the reverse egress");
             let reverse = links[reverse_id.0 as usize];
             let control_channel_index = u32::try_from(channels.len()).map_err(|_| {
                 CompileError::Invalid("PFC control channel table exceeds u32".to_owned())
@@ -7434,27 +7442,31 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
             let (xoff_threshold_bytes, xon_threshold_bytes, buffer_capacity_bytes) =
                 pfc.thresholds(profile, downstream_physical, controlled.rate_bps)?;
             let downstream_slot = nodes[downstream.0 as usize].state_slot as usize;
-            let downstream_queue = switch_states[downstream_slot]
-                .queues
-                .first_mut()
-                .expect("lowered switch LP owns one queue");
-            downstream_queue
-                .pfc
-                .get_or_insert_with(|| SwitchLinkControl::Pfc(PfcQueueState::default()));
-            downstream_queue
-                .pfc_state_mut()
-                .expect("PFC queue holds PFC control state")
-                .ingresses
-                .push(PfcIngressState {
-                    controlled_link: controlled_id,
-                    control_channel_index,
-                    buffer_capacity_bytes,
-                    max_frame_bytes,
-                    xoff_threshold_bytes,
-                    xon_threshold_bytes,
-                    occupancy_bytes: [0; 8],
-                    pause_asserted: [false; 8],
-                });
+            for queue in &mut switch_states[downstream_slot].queues {
+                let out = queue.egress_link.expect("lowered switch port");
+                if model.routing == RoutingPolicy::Adaptive
+                    && !adaptive_ports.contains(&(controlled_id, out))
+                {
+                    continue;
+                }
+                queue
+                    .pfc
+                    .get_or_insert_with(|| SwitchLinkControl::Pfc(PfcQueueState::default()));
+                queue
+                    .pfc_state_mut()
+                    .expect("PFC queue holds PFC control state")
+                    .ingresses
+                    .push(PfcIngressState {
+                        controlled_link: controlled_id,
+                        control_channel_index,
+                        buffer_capacity_bytes,
+                        max_frame_bytes,
+                        xoff_threshold_bytes,
+                        xon_threshold_bytes,
+                        occupancy_bytes: [0; 8],
+                        pause_asserted: [false; 8],
+                    });
+            }
         }
     }
 

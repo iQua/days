@@ -151,7 +151,7 @@ theorem Shared.arms {m : Machine r} {t : Tables r.d r.image} (o : Shared m t) (s
   | .HostPacketArrival, _, _, _ => packet_arrival m s o.accepted o.listed o.mapped o.packetArrival
   | .HostRemoteArrival, _, _, _ => remote_arrival m o.accepted o.listed o.mapped o.remoteArrival
   | .SwitchTxReady, _, _, _ => ⟨Wakes.protocol m.ids m.oracle, Wakes.lawful unwritten s, fun w run =>
-      HandlesAt.second ((switch_ready m s o.accepted o.listed o.mapped o.switchReady fun run => (o.wired m).mono (stored run)).handles w
+      HandlesAt.second ((switch_ready m s o.accepted o.listed o.mapped o.switchReady o.switchArrival.rooted fun run => (o.wired m).mono (stored run)).handles w
         (run.second TakesSender.host)) TakesSender.host⟩
   | .SwitchRemoteArrival, _, _, _ => switch_arrival m s o.accepted o.listed o.mapped o.switchReady o.switchArrival
   | .HostRetransmissionTimeout, no, _, _ => absurd rfl no

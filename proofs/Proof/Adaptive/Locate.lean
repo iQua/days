@@ -74,14 +74,38 @@ private theorem one_way {a : Arrival} (shape : Shape a.plan.fabric)
     exact direct.resolve_left home
   exact ⟨.Switch h.first, by simp only [home, ↓reduceIte, run, bind_ok, count], .inr ⟨_, rfl⟩⟩
 
+/-- A control frame has no flow-table or rank obligation. Even a switch
+    with several uplinks keeps the complete state, including its memory. -/
+theorem control_unchanged {x : State} {n : image.NodeDescriptor} {id : event.PayloadId}
+    {slot : Usize} {d : image.PacketDescriptor}
+    (localSlot : x.local_state_slot n = ok (.Ok slot)) (packet : x.packet id = ok (.Ok d))
+    (frame : d.kind.is_control_frame = ok true) :
+    scalar.adaptive.TransitionState.choose_uplink x n id = ok (.Ok (), x) ∧
+    scalar.adaptive.TransitionState.adaptive_choice x n id = ok (.Ok (), x) := by
+  have same : scalar.adaptive.TransitionState.choose_uplink x n id = ok (.Ok (), x) := by
+    cases plan : x.image.spray <;>
+      simp only [scalar.adaptive.TransitionState.choose_uplink, plan, localSlot, packet, frame,
+        core.result.Result.Insts.CoreOpsTry.branch, bind_ok, ↓reduceIte]
+  refine ⟨same, ?_⟩
+  unfold scalar.adaptive.TransitionState.adaptive_choice
+  cases plan : x.image.spray with
+  | none => rfl
+  | some a =>
+    cases mode : a.config.mode <;> simp only [spray.SprayImage.adaptive, mode, bind_ok,
+      Bool.false_eq_true, ↓reduceIte, same]
+
 theorem direct_unchanged : DirectClaim := by
   intro a h shape direct
   obtain ⟨pkt, flow, packet, row, ends⟩ := h.ends
+  have routed : pkt.kind.is_control_frame = ok false ∨ pkt.kind.is_control_frame = ok true := by
+    cases pkt.kind <;> first | exact .inl rfl | exact .inr rfl
+  rcases routed with ordinary | frame
+  case inr => exact control_unchanged h.slot packet frame
   obtain ⟨answer, probe, kind⟩ := one_way shape direct
   rw [h.policy_on]
   rw [and_self]
   simp only [scalar.adaptive.TransitionState.choose_uplink, h.plan, h.slot, bind_ok,
-      core.result.Result.Insts.CoreOpsTry.branch, packet, lift, row, travels_forward,
+      core.result.Result.Insts.CoreOpsTry.branch, packet, ordinary, Bool.false_eq_true, ↓reduceIte, lift, row, travels_forward,
       ends, uncurry_apply_pair, h.state, readVec h.attached.2, probe]
   rcases kind with rfl | ⟨_, rfl⟩ <;> rfl
 

@@ -47,7 +47,7 @@ theorem ready_at (links : LocalPorts r a.key.time_ns.val input ps) (after : Alig
   simp only [Private.free, layout] at free
   obtain ⟨_, p, found, idle⟩ := free
   change ps[j]? = some p at found
-  obtain ⟨port, plain, policies⟩ := links.localPort j p found
+  obtain ⟨port, ⟨credit, quiet⟩, policies⟩ := links.localPort j p found
   obtain ⟨q, one⟩ := port.single
   have valid := policies q one
   let k := priv.rest.focus j
@@ -62,7 +62,8 @@ theorem ready_at (links : LocalPorts r a.key.time_ns.val input ps) (after : Alig
   · rename_i none'
     obtain ⟨_, rfl⟩ := pick
     have no : rule.pick k p.queue line = none := Option.map_eq_none_iff.mp (select.symm.trans none')
-    refine ⟨⟨p, found, idle, .inl ⟨high_empty no, fun _ _ _ single => eligible_none plain no single, ?_⟩⟩,
+    refine ⟨⟨p, found, idle, .inl ⟨high_empty no, fun _ _ _ single choose =>
+      Bool.false_ne_true (credit.symm.trans (picks_chosen single choose no).1), ?_⟩⟩,
       rest_beside layout j⟩
     simp only [idleFrame, Private.spend, layout, show r.port.slot a = j from rfl, PortRow.modify_at found]
     exact ⟨rfl, trivial, trivial, trivial⟩
@@ -84,15 +85,30 @@ theorem ready_at (links : LocalPorts r a.key.time_ns.val input ps) (after : Alig
   have wait : line[i]? = some (some (time, d)) := by
     unfold line waitingAt
     rw [List.getElem?_take_of_lt (List.getElem?_eq_some_iff.mp at_i).1, List.getElem?_drop, there]
-  obtain ⟨q', selected, started⟩ := starts_chosen (r := r) one plain localPick at_i wait a
+  have hands := leaves.handed
+  simp only [Model.Port.select, layout, show r.port.slot a = j from rfl, found, Option.map_some, Option.getD_some,
+    PortRow.offset, Nat.add_sub_cancel_left] at hands
+  have owes : (switched (HostArm.pathsOf r.values.chosen)).owes k line i a := by
+    rw [← leaves.parent]
+    exact hands.2.2
+  obtain ⟨q', started⟩ := starts_at (r := r) one (port.lined.controls _ one) credit quiet localPick at_i wait owes
   have written : res.nextState.privateState.rest.focus j = part := by
     rw [effect]
     simp only [Private.launch, layout, Model.started]
     unfold part
-    erw [started]
-    exact start_focus links found wait q'
+    rcases started with ⟨_, _, step⟩ | ⟨low, _, _, ps', lane, _, _, _, _, _, step⟩
+    · erw [step]
+      exact start_focus links found wait q' _
+    · erw [step]
+      have same := start_focus links found wait { q' with pfc := withPfc q.pfc ps' } (dequeued k.order lane)
+      change SwitchArm.headers k = 0 at low
+      dsimp only at same
+      erw [ite_eq_left low] at same
+      exact same
   refine ⟨⟨p, found, idle, .inr ⟨i, v.payload.val, v.marked, q, q', time, d, one, valid,
-    selected, at_i, wait, out, by rw [effect]; simp only [Private.launch, layout]; rfl, written.trans started, ?_, ?_⟩⟩, others⟩
+    at_i, wait, out, by rw [effect]; simp only [Private.launch, layout]; rfl, ?_, ?_, ?_⟩⟩, others⟩
+  · change StartEffect a k line i v.payload.val d q q' (res.nextState.privateState.rest.focus j)
+    rw [written]; exact started
   · rw [effect]
     have count : (PortRow.committed (ps.take j)).length = priv.before j := by simp [Private.before, layout]
     change (priv.engage j v.payload.val)[(PortRow.committed (ps.take j)).length]? = some v.payload.val

@@ -660,6 +660,8 @@ pub fn size_default_device_plan(
         }
     }
     add_port_events(image, &mut legacy_fel_capacities);
+    let mut pfc = PfcChannels::default();
+    let mut has_pfc = false;
     for (node, slot, port) in ports.each(image) {
         match node.kind {
             NodeKind::Host => {
@@ -672,6 +674,10 @@ pub fn size_default_device_plan(
                 let initial = queue.map_or(0, |queue| queue.queue.len());
                 aggregate_queue_packets[slot] = aggregate_queue_packets[slot].max(initial);
                 if let Some(queue) = queue {
+                    if let Some(state) = queue.pfc_state() {
+                        has_pfc = true;
+                        pfc.note(image, state);
+                    }
                     for payload in &queue.queue {
                         let packet = initial_by_payload.get(payload).ok_or_else(|| {
                             sizing_error(format!(
@@ -729,7 +735,7 @@ pub fn size_default_device_plan(
         0,
     );
     let queue_slots = checked_sum(&queue_capacities, "queue slots")?;
-    let mut channel_capacities = derived_channel_stream_capacities(image, &context)?;
+    let mut channel_capacities = derived_channel_stream_capacities(image, &context, &pfc)?;
     if let Some(notify) = &notify {
         for &(channel, count) in &notify.lanes {
             channel_capacities[channel] = channel_capacities[channel].saturating_add(count);
@@ -748,8 +754,8 @@ pub fn size_default_device_plan(
         generator_stream_event_slots,
     )
     .ok_or_else(|| sizing_error("stream record words overflow usize"))?;
-    let stream_state_words = stream_state_words(image)?.max(1);
-    let (inbound, _) = inbound_producers(image, notify.as_ref(), true, true);
+    let stream_state_words = stream_state_words(image, &pfc)?.max(1);
+    let (inbound, _) = inbound_producers(image, notify.as_ref(), has_pfc.then_some(&pfc), true);
     let inbound_producer_words = inbound.iter().map(BTreeSet::len).sum();
     drop(inbound);
 
@@ -2128,16 +2134,55 @@ fn flow_link_fel_bound(
     )
 }
 
-/// A reverse PFC lane can share a packet channel's link and target in either order.
-/// Only the packet channel originates at the link's source port.
+/// On an adaptive switch a data stream and a reverse PFC stream can have the
+/// same source, target and link. Index the latter while walking the ports.
+#[derive(Default)]
+pub(crate) struct PfcChannels(Vec<bool>);
+
+impl PfcChannels {
+    pub(crate) fn note(&mut self, image: &SimulationImage, pfc: &crate::PfcQueueState) {
+        if image.has_adaptive() && !pfc.ingresses.is_empty() {
+            if self.0.is_empty() {
+                self.0.resize(image.channels.len(), false);
+            }
+            for ingress in &pfc.ingresses {
+                self.0[ingress.control_channel_index as usize] = true;
+            }
+        }
+    }
+
+    /// Distinct adaptive return lanes, however many monitors share each one.
+    pub(crate) fn lanes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0
+            .iter()
+            .enumerate()
+            .filter_map(|(i, control)| control.then_some(i))
+    }
+
+    fn control(&self, channel: usize) -> bool {
+        !self.0.is_empty() && self.0[channel]
+    }
+
+    /// Tag only the outbound lookup key. The channel itself names the real target.
+    pub(crate) fn target(&self, channel: usize, target: u64) -> u64 {
+        if self.control(channel) {
+            target | (1 << 63)
+        } else {
+            target
+        }
+    }
+}
+
+/// Only packet channels reserve serialization and propagation capacity.
 pub(crate) fn packet_channel_indices(
     image: &SimulationImage,
+    pfc: &PfcChannels,
 ) -> BTreeMap<(LinkId, crate::NodeId), usize> {
     // Reserve before filtering so the map's bulk build keeps one allocation for its input.
     let mut entries = Vec::with_capacity(image.channels.len());
     for (index, channel) in image.channels.iter().enumerate() {
         let link = image.links[channel.link.0 as usize];
-        if channel.source == link.source {
+        if channel.source == link.source && !pfc.control(index) {
             entries.push(((channel.link, channel.target), index));
         }
     }
@@ -2147,8 +2192,9 @@ pub(crate) fn packet_channel_indices(
 fn derived_channel_stream_capacities(
     image: &SimulationImage,
     context: &CapacityContext,
+    pfc: &PfcChannels,
 ) -> Result<Vec<usize>, DeviceSizingError> {
-    let channels = packet_channel_indices(image);
+    let channels = packet_channel_indices(image, pfc);
     let mut packet_counts = vec![0_usize; image.channels.len()];
     let mut minimum_serialization = vec![None::<u64>; image.channels.len()];
     for (flow_index, flow) in image.flows.iter().enumerate() {
@@ -2232,7 +2278,10 @@ pub(crate) fn stream_record_words(
         })
 }
 
-fn stream_state_words(image: &SimulationImage) -> Result<usize, DeviceSizingError> {
+fn stream_state_words(
+    image: &SimulationImage,
+    pfc: &PfcChannels,
+) -> Result<usize, DeviceSizingError> {
     let node_count = image.nodes.len();
     let channel_count = image.channels.len();
     let service_stream_base = channel_count;
@@ -2274,8 +2323,9 @@ fn stream_state_words(image: &SimulationImage) -> Result<usize, DeviceSizingErro
     })?;
 
     let mut outbound_targets = vec![BTreeSet::new(); node_count];
-    for descriptor in &image.channels {
-        if !outbound_targets[descriptor.source.0 as usize].insert(descriptor.target) {
+    for (channel, descriptor) in image.channels.iter().enumerate() {
+        let target = pfc.target(channel, descriptor.target.0);
+        if !outbound_targets[descriptor.source.0 as usize].insert(target) {
             return Err(sizing_error(
                 "stream classification requires one channel per source-target LP pair",
             ));
@@ -2309,13 +2359,20 @@ fn stream_state_words(image: &SimulationImage) -> Result<usize, DeviceSizingErro
 pub(crate) fn inbound_producers(
     image: &SimulationImage,
     notify: Option<&NotifyCapacities>,
-    include_pfc: bool,
+    pfc: Option<&PfcChannels>,
     include_credit: bool,
 ) -> (Vec<BTreeSet<u64>>, Option<usize>) {
     let mut inbound = vec![BTreeSet::new(); image.nodes.len()];
-    // Index control lanes before adding data and notify lanes. Each validated
-    // target owns one egress, so its reverse producers are its controllers.
-    let max_controllers = include_pfc.then(|| {
+    let max_controllers = pfc.map(|channels| {
+        // An adaptive link has one receiving switch. Several of its ports
+        // can name the same lane, and the upstream LP may own other links.
+        if image.has_adaptive() {
+            for lane in channels.lanes() {
+                let channel = image.channels[lane];
+                inbound[channel.target.0 as usize].insert(channel.source.0);
+            }
+            return usize::from(!channels.0.is_empty());
+        }
         let mut max = 0;
         for (producer, target) in crate::device_pfc::pfc_control_lane_producers(image) {
             inbound[target].insert(producer);
@@ -2819,6 +2876,32 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_plan_only_scans_for_pfc_when_sizing_the_scheduler() {
+        use crate::device_pfc::take_pfc_state_scans_for_testing as scans;
+
+        let image = periodic_generator_image();
+        scans();
+        super::size_default_device_plan(&image).unwrap();
+        assert_eq!(scans(), 1);
+    }
+
+    #[test]
+    fn a_shared_pair_of_processes_keeps_distinct_packet_and_control_rings() {
+        let mut image = periodic_generator_image();
+        image.channels.push(image.channels[0]);
+        let context = super::CapacityContext::new(&image, &[32], &[0], None).unwrap();
+        assert!(super::stream_state_words(&image, &Default::default()).is_err());
+        for (flags, expected) in [([true, false], [2, 34]), ([false, true], [34, 2])] {
+            let controls = super::PfcChannels(flags.into());
+            super::stream_state_words(&image, &controls).unwrap();
+            assert_eq!(
+                super::derived_channel_stream_capacities(&image, &context, &controls).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn host_delivery_capacity_stays_with_the_packet_source_in_either_channel_order() {
         let mut image = periodic_generator_image();
         // Model the shared (link, target) key of a reverse PFC lane from another port.
@@ -2829,7 +2912,7 @@ mod tests {
         image.channels.insert(0, control);
         let capacities = |image: &crate::SimulationImage| {
             let context = super::CapacityContext::new(image, &[32], &[0], None).unwrap();
-            super::derived_channel_stream_capacities(image, &context).unwrap()
+            super::derived_channel_stream_capacities(image, &context, &Default::default()).unwrap()
         };
         assert_eq!(capacities(&image), [2, 34]);
         image.channels.reverse();

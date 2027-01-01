@@ -2,7 +2,7 @@
 
 use crate::adaptive::{AdaptiveState, next_hops, switch_valid};
 use crate::spray::{SprayFabric, SprayImage};
-use crate::{LinkDescriptor, LinkId, SimulationImage, SwitchQueueState, SwitchState};
+use crate::{LinkDescriptor, LinkId, SimulationImage, SwitchState};
 
 /// The first rule of adaptive routing that an image breaks. Its plan and the links of its fabric
 /// are valid. [`super::spray`] refuses Swift, HPCC, Falcon and Go-back-N.
@@ -23,9 +23,6 @@ pub(super) fn refusal(im: &SimulationImage, plan: &SprayImage) -> Option<&'stati
     if crate::device_pfc::image_has_credit(im) {
         return Some("Adaptive routing cannot be used with link credits");
     }
-    if has_pfc(&im.switch_states) {
-        return Some("Adaptive routing cannot be used with PFC");
-    }
     let fabric = &plan.fabric;
     if !uniform(&im.links, &fabric.link_a, &fabric.link_b)
         || !uniform(&im.links, &fabric.link_c, &fabric.link_d)
@@ -38,29 +35,6 @@ pub(super) fn refusal(im: &SimulationImage, plan: &SprayImage) -> Option<&'stati
         return Some("invalid Adaptive state of a switch");
     }
     None
-}
-
-/// PFC always has a monitor at a switch. A host has PFC state also for its queue pairs alone.
-fn has_pfc(switches: &[SwitchState]) -> bool {
-    let mut i = 0;
-    while i < switches.len() {
-        if monitors(&switches[i].queues) {
-            return true;
-        }
-        i += 1;
-    }
-    false
-}
-
-fn monitors(queues: &[SwitchQueueState]) -> bool {
-    let mut i = 0;
-    while i < queues.len() {
-        if queues[i].pfc_state().is_some() {
-            return true;
-        }
-        i += 1;
-    }
-    false
 }
 
 /// The cables of one stage are alike in both directions.

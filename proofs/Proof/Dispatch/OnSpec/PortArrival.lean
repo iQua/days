@@ -12,11 +12,30 @@ namespace DispatchProof.OnSpec
 open Aeneas Aeneas.Std RustTime DaysExecutor DispatchSpec EventProof FelProof.Live
 open Model Completion SwitchArm Assembly SwitchReady SwitchArrive
 
+/-- A frame addresses its controlled link. Other arrivals use the
+    output selected by the routing decision. -/
+noncomputable def receiver {H M A Y : Type} (r : Setting H M A Y) (a : Raw) (input : RoleState Rows .switch) : Nat :=
+  landingIndex input.privateState.rest.queues (r.values.slot a) (r.values.content a.payload.val a.target.val)
+
+/-- Read the control rule or the admission rule at the same port that
+    is installed below. The control decision can inspect the whole row. -/
+structure AtGate {H M A Y : Type} (r : Setting H M A Y) (a : Raw) (mark : Bool)
+    (input : RoleState Rows .switch) (res : TransitionResult Rows .switch)
+    (ps : List PortRow) (j : Nat) (p : PortRow) (b : Landing Kept) : Prop where
+  port : Port a.key.time_ns.val (localView input ps j p)
+  policy : ∀ q, (input.privateState.rest.focus j).queues = [q] → QueueRole.Admitted q.drop_mark
+  step : ∃ seq, gateAt j input.privateState.rest.queues (HostArm.pathsOf r.values.chosen) r.values.content
+    (input.privateState.rest.focus j) p (waitingAt ps j p input.privateState.waiting) a seq = some b ∧
+    res.children = b.rows.map Recorded.wire ∧ res.nextState.privateState.cursor = seq.val + b.rows.length
+  plain : headerOf (r.values.content a.payload.val a.target.val) = none →
+    SwitchReady.paused (input.privateState.rest.focus j) = false →
+    Entry j r.values.content a mark (localView input ps j p) b
+
 /-- The local result is observable at the named slot, including a drop,
     the new private state and the bit transmitted with a retained packet. -/
 def PortReceives {H M A Y : Type} (r : Setting H M A Y) (a : Raw) (mark : Bool) (input : RoleState Rows .switch)
     (res : TransitionResult Rows .switch) (ps : List PortRow) (j : Nat) : Prop :=
-  ∃ p b, ps[j]? = some p ∧ Entry j r.values.content a mark (localView input ps j p) b ∧
+  ∃ p b, ps[j]? = some p ∧ AtGate r a mark input res ps j p b ∧
     (∀ i, b.place = some i → i ≤ p.queue.length) ∧
     res.nextState.privateState.layout = some (ps.set j (b.enqueue a p)) ∧
     res.nextState.privateState.rest = input.privateState.rest.install j
@@ -96,8 +115,8 @@ theorem spread_fields {r : Row Kept} {x : SideRecords} (many : r.ports.length �
 theorem receives (ports : LocalPorts r a.key.time_ns.val input ps) (after : Aligned res.nextState)
     (call : Lands r.image (landingsAt (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried r.values.slot)
       h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
-    a.kind = .RemoteArrival ∧ PortReceives r a mark input res ps (r.values.slot a) ∧
-    Neighbours input res.nextState ps (r.values.slot a) := by
+    a.kind = .RemoteArrival ∧ PortReceives r a mark input res ps (receiver r a input) ∧
+    Neighbours input res.nextState ps (receiver r a input) := by
   obtain ⟨priv, q, busy, marks, l, call⟩ := call
   obtain rfl := call.read
   have layout : priv.layout = some ps := ports.layout
@@ -106,11 +125,18 @@ theorem receives (ports : LocalPorts r a.key.time_ns.val input ps) (after : Alig
   simp only [landingsAt, layout] at does
   obtain ⟨p, found, does⟩ := Option.bind_eq_some_iff.mp does
   obtain ⟨b, join, set⟩ := Option.map_eq_some_iff.mp does
-  let j := r.values.slot a
+  let j := landingIndex priv.rest.queues (r.values.slot a) (r.values.content a.payload.val a.target.val)
   change ps[j]? = some p at found
   obtain ⟨port, _, policy⟩ := ports.localPort j p found
-  have entry := entry_at (j := j) (content := r.values.content) (a := a) (wake := p.wake)
-    (idle := p.busy.isNone) mark port policy join
+  have entry : AtGate r a mark ⟨priv, q, busy, marks⟩ res ps j p b := by
+    refine ⟨port, policy, ⟨seq, join, ?_⟩, fun no off => ?_⟩
+    · rw [call.result, ← set]
+      cases pos : b.place <;> simp only [landed, Landing.spread, Landing.bring, pos, and_self]
+    · change SwitchReady.paused (priv.rest.focus j) = false at off
+      change gateAt j priv.rest.queues _ _ (priv.rest.focus j) p _ a seq = some b at join
+      simp only [gateAt, no, queueingAt, off, Bool.false_eq_true, ite_false] at join
+      exact entry_at (j := j) (content := r.values.content) (a := a) (wake := p.wake)
+        (idle := p.busy.isNone) mark port policy join
   obtain ⟨queue, many, _⟩ := ports.aligned ps layout
   change q = PortRow.waiting ps at queue
   obtain ⟨at', wake, place, edit, bit, seen⟩ := spread_fields

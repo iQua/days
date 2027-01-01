@@ -45,7 +45,7 @@ def seed_stale_split(root, env, libs):
     for name, alias in [("days", "ordinary_days"), ("days_executor", "ordinary_executor")]:
         lib = libs[name]
         flags.extend(["--extern", f"{alias}={lib}", "-L", f"dependency={lib.parent}"])
-    run("cargo", "rustc", "--release", "--locked", "-p", "days", "--example", EXAMPLE,
+    run("cargo", "rustc", "--release", "--locked", "-p", "days-sh", "--example", EXAMPLE,
         "--features", "days-executor/viz", "--", *flags, cwd=root, env=env)
 
 

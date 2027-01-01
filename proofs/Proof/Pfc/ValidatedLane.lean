@@ -53,7 +53,7 @@ private theorem port (u : Upstream) (forward : LinkDescriptor)
     exact (UScalar.eq_equiv _ _).mpr run
 
 variable {L S P D C : Type} {links : LinkRead L} {sites : SiteRead S}
-    {ports : PortRead P} {l : L} {s : S} {u : P} {controllers : Insert D (LinkId × NodeId)}
+    {ports : PortRead P} {l : L} {s : S} {u : LinkId → P} {controllers : Insert D (LinkId × NodeId)}
     {lanes : Insert C Usize} {before after : D} {unused used : C}
     {owner : NodeId} {m : PfcIngressState} {channels : Slice RemoteChannel}
     {controlled : LinkDescriptor} {delay : U64}
@@ -61,13 +61,13 @@ variable {L S P D C : Type} {links : LinkRead L} {sites : SiteRead S}
 /-- Dense link IDs, the physical location table and the port view read
 from the same validated node table. No connectivity assumption. -/
 structure Hardware {L S P : Type} (links : LinkRead L) (sites : SiteRead S)
-    (ports : PortRead P) (l : L) (s : S) (u : P) where
+    (ports : PortRead P) (l : L) (s : S) (u : LinkId → P) where
   descriptors : Slice LinkDescriptor
   site : Nat → Nat
-  upstream : NodeId → Upstream
+  upstream : LinkId → NodeId → Upstream
   link : ∀ id d, links.call l id = ok (some d) → d.id = id ∧ descriptors.val[id.val]? = some d
   place : ∀ n x, sites.call s n = ok x → site n.val = location x
-  attachment : ∀ n p, ports.call u n = ok p → upstream n = p
+  attachment : ∀ id n p, ports.call (u id) n = ok p → upstream id n = p
 
 def reverseChannel (c : RemoteChannel) (id : LinkId) : DaysExecutor.RemoteChannel :=
   { TimeProof.serviceChannel c with lane := .pfc id.val }
@@ -76,12 +76,12 @@ def reverseChannel (c : RemoteChannel) (id : LinkId) : DaysExecutor.RemoteChanne
 endpoints, the exact 64-byte delay and successful insertions of both
 unique keys. The reverse link may be owned by a different co-located LP. -/
 theorem lane_accepted (hw : Hardware links sites ports l s u)
-    (run : lane links sites ports controllers lanes (owner, m) channels l s u before unused =
+    (run : lane links sites ports controllers lanes (owner, m) channels l s (u m.controlled_link) before unused =
       ok (.Ok (controlled, delay), after, used)) :
     controlled.id = m.controlled_link ∧
     hw.descriptors.val[m.controlled_link.val]? = some controlled ∧
-    (hw.upstream controlled.source = .Host controlled.id true ∨
-      hw.upstream controlled.source = .Switch (some controlled.id) true) ∧
+    (hw.upstream m.controlled_link controlled.source = .Host controlled.id true ∨
+      hw.upstream m.controlled_link controlled.source = .Switch (some controlled.id) true) ∧
     controllers.call_mut before (controlled.id, owner) = ok (true, after) ∧
     lanes.call_mut unused (UScalar.cast .Usize m.control_channel_index) = ok (true, used) ∧
     ∃ c reverse, channels.val[m.control_channel_index.val]? = some c ∧
@@ -156,7 +156,7 @@ theorem lane_accepted (hw : Hardware links sites ports l s u)
         rw [lane_width] at address
         refine ⟨id, descriptor, ?_, inserted, put,
           c, reverse, address, back, not_ne_iff.mp same, timing, ?_⟩
-        · rw [hw.attachment _ _ upstream]
+        · rw [hw.attachment _ _ _ upstream]
           exact port _ _ checked
         have elapsed := TimeProof.delay_ns_refines reverse 64#u64
         simp only [TimeProof.Refines, timing, show (64#u64).val = 64 from rfl] at elapsed
@@ -180,7 +180,7 @@ structure SetWrite {T K : Type} (put : Insert T K) where
 
 /-- **A monitor watches the link of another LP**: the lane check refuses a link that starts at the monitor's own LP. -/
 theorem lane_elsewhere (hw : Hardware links sites ports l s u)
-    (run : lane links sites ports controllers lanes (owner, m) channels l s u before unused =
+    (run : lane links sites ports controllers lanes (owner, m) channels l s (u m.controlled_link) before unused =
       ok (.Ok (controlled, delay), after, used)) {forward : LinkDescriptor}
     (at' : hw.descriptors.val[m.controlled_link.val]? = some forward) : forward.source ≠ owner := by
   rw [lane] at run
@@ -202,12 +202,12 @@ def separate (a b : Ingress) : Prop :=
 
 inductive Installed {L S P D C : Type} (links : LinkRead L) (sites : SiteRead S)
     (ports : PortRead P) (controllers : Insert D (LinkId × NodeId)) (lanes : Insert C Usize)
-    (l : L) (s : S) (u : P) (channels : Slice RemoteChannel) :
+    (l : L) (s : S) (u : LinkId → P) (channels : Slice RemoteChannel) :
     D → C → List Ingress → D → C → Prop
   | nil (d : D) (c : C) : Installed links sites ports controllers lanes l s u channels d c [] d c
   | cons {d e f : D} {a b c : C} {owner : NodeId} {m : PfcIngressState}
       {forward : LinkDescriptor} {delay : U64} {xs : List Ingress}
-      (record : lane links sites ports controllers lanes (owner, m) channels l s u d a =
+      (record : lane links sites ports controllers lanes (owner, m) channels l s (u m.controlled_link) d a =
         ok (.Ok (forward, delay), e, b))
       (rest : Installed links sites ports controllers lanes l s u channels e b xs f c) :
       Installed links sites ports controllers lanes l s u channels d a ((owner, m) :: xs) f c

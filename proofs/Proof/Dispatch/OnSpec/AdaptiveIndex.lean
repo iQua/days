@@ -56,9 +56,10 @@ theorem routed (net : Network r plan)
   have valid := eligible net.woven net.checked.present net.checked.policy net.original known
   have owner : n.id = a.target := UScalar.eq_of_val_eq target
   have incoming : Incoming r x s n a mark e := ⟨sync, pending, remote, owner, stored⟩
-  exact ⟨i, v, x, w, s, n, plan, time, e.descriptor, visit, same, logged,
+  refine ⟨i, v, x, w, s, n, plan, time, e.descriptor, visit, same, logged,
     lookup.trans (Into.idle sync.valid.1), start, sync, pending, owner, switch,
-    localState, net.checked.present, net.checked.policy, incoming.named, content, choose,
-    incoming.output net point valid lookup localState many charges choose admitAt, kept⟩
+    localState, net.checked.present, net.checked.policy, incoming.named, content, choose, ?_, kept⟩
+  exact (incoming.output net point valid lookup localState charges choose admitAt).imp_right
+    fun ⟨routed, port⟩ => ⟨routed, port many⟩
 
 end DispatchProof.OnSpec.Adaptive

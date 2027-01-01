@@ -285,6 +285,7 @@ theorem published_wake {x y : Rust} {slot : Usize} {parent : event.Event} {next 
       y = { x with switch_states := states } ∧
       states.val = x.switch_states.val.set slot.val { s with next_origin_seq := last } := by
   unfold scalar.switch.TransitionState.publish_switch_children at run
+  simp only [bind_ok] at run
   obtain ⟨r0, len, run⟩ := bound run
   obtain ⟨count, unwrap, run⟩ := bound run
   obtain ⟨⟨s0, put⟩, readState, run⟩ := bound run

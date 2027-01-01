@@ -1,4 +1,4 @@
-days
+days-sh
 topos::build::endpoints::sample
 topos::build::uniform_host_count
 --start-from={impl core::cmp::Ord for crate::scenario::compile::FlowSetKey}::cmp

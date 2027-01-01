@@ -29,13 +29,13 @@
 //!
 //! How to run each case:
 //! * memory (deterministic; default matrix, any profile):
-//!   `cargo test -p days --test collective_lowering_budget`
+//!   `cargo test -p days-sh --test collective_lowering_budget`
 //! * time (explicit; release, one test thread so the memory case cannot share the CPU):
-//!   `cargo test --release -p days --test collective_lowering_budget -- --ignored --test-threads=1`
+//!   `cargo test --release -p days-sh --test collective_lowering_budget -- --ignored --test-threads=1`
 //! * path identity (default matrix): `serial_route_lowering_is_the_compile_config_image` checks
 //!   that the serial-route image equals `compile_config`'s for both budget scenarios.
 //! * both, as a scaling job runs them:
-//!   `cargo test --release -p days --test collective_lowering_budget -- --include-ignored --test-threads=1`
+//!   `cargo test --release -p days-sh --test collective_lowering_budget -- --include-ignored --test-threads=1`
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

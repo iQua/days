@@ -51,7 +51,8 @@ theorem adaptive_choice_refines : ChoiceClaim := by
   unfold Arrival.probe at probe
   unfold Arrival.measure at left right
   simp only [scalar.adaptive.TransitionState.choose_uplink, h.plan, h.toLocated.slot,
-    bind_ok, core.result.Result.Insts.CoreOpsTry.branch, packet, lift, row, travels_forward,
+    bind_ok, core.result.Result.Insts.CoreOpsTry.branch, packet, h.routed pkt packet, Bool.false_eq_true,
+    ↓reduceIte, lift, row, travels_forward,
     ends, uncurry_apply_pair, readVec h.attached.2, h.toLocated.state, probe, left, right]
   rcases memory with ⟨empty, rfl⟩ | ⟨m, last, load⟩
   · simp only [empty, pick, bind_ok, uncurry_apply_pair, old, refined.ran, write, update, after]

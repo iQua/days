@@ -213,7 +213,7 @@ One row for each packet that is selected.
 | `amount_bytes`, `occupancy_action` | How many bytes were added (`admit`) or removed (`drain`) |
 | `before_ / after_occupancy_bytes` | Bytes in the buffer |
 | `before_ / after_asserted` | Whether this port asks for a pause |
-| `control_action` | The `pause` or `resume` that was sent or has arrived |
+| `control_action` | The port’s `pause` or `resume` request on a `threshold` row, or the action that arrived on a `control` row. With adaptive routing, a crossing keeps its row and request even when the switch sends no frame |
 | `controller` | The process that sent it |
 | `before_ / after_controllers` | All processes that ask for a pause of this priority. It is paused while the list has an entry |
 

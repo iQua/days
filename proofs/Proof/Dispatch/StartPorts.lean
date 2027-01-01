@@ -42,7 +42,7 @@ theorem Granted.lanes {L P Q D C : Type} {reads : PfcControl.Validated.LinkRead 
       · exact new
       · exact fun held => ih.2 x later ((index _).mpr (.inr held))
 
-/-- **No two monitors claimed one channel.** -/
+/-- **Distinct lane claims name distinct channels.** -/
 theorem Control.apart (ran : Control image links channels control) :
     ran.owners.Pairwise fun a b => a.2.1 ≠ b.2.1 := by
   cases ran with
@@ -54,7 +54,7 @@ theorem Control.apart (ran : Control image links channels control) :
     rw [Control.owners, List.pairwise_map]
     exact (run.lanes hw claims).1.imp fun apart same => apart (UScalar.eq_of_val_eq same)
 
-/-- The lane of a channel that a monitor claimed names the link that the monitor controls. -/
+/-- Every monitor covered by a claim uses that channel for its controlled link. -/
 theorem lane_claimed {control : List (Nat × Nat)} {notify : List Nat} (apart : control.Pairwise fun a b => a.1 ≠ b.1)
     {i k : Nat} (mem : (i, k) ∈ control) : laneOf control notify i = .pfc k := by
   have : control.find? (·.1 == i) = some (i, k) := by

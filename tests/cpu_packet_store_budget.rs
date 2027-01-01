@@ -16,7 +16,7 @@
 //! | `2c97d6a8`: the slab is kept when the store empties | 10,126,178 to 10,185,114 |
 //! | the slab is dropped when the store empties | 8,936,386 to 8,993,962 |
 //!
-//! Run `cargo test -p days --test cpu_packet_store_budget` in any profile.
+//! Run `cargo test -p days-sh --test cpu_packet_store_budget` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

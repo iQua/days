@@ -3,7 +3,7 @@
 //! The loops are `monitors` and `packets` in `executor/src/validate/`. The flow, packet and port
 //! tables have their tests in `executor/tests/validate.rs`, and the replies in `validate_delays.rs`.
 //!
-//! Run: `cargo test -p days --test validate_tables` (default matrix, any profile).
+//! Run: `cargo test -p days-sh --test validate_tables` (default matrix, any profile).
 
 use std::path::Path;
 

@@ -131,6 +131,7 @@ theorem publish_keeps (K : Keeps s x.packets) (slot : Usize) (parent : event.Eve
   rintro ⟨r, y, out⟩ run a rfl
   have read := run
   unfold scalar.switch.TransitionState.publish_switch_children at read
+  obtain ⟨selected, _, read⟩ := Completion.bound read
   obtain ⟨_, _, read⟩ := Completion.bound read
   obtain ⟨_, _, read⟩ := Completion.bound read
   obtain ⟨⟨w, _⟩, look, _⟩ := Completion.bound read

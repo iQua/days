@@ -1,4 +1,4 @@
-import Proof.Dispatch.SwitchReady
+import Proof.Dispatch.ThresholdTag
 import Proof.Dispatch.ControlFrame
 import Proof.Dispatch.PfcChoice
 
@@ -65,18 +65,18 @@ theorem split_at {slot queue : Usize} {es : List ((Usize × Usize) × Order)} {f
         exact ⟨rfl, one, two, List.forall_mem_cons.mpr ⟨no, none'⟩⟩
 
 /-- **`entry_mut` lends the order of one queue** and stores what comes back. -/
-theorem lent {orders : Option scalar.PfcClassOrders} {slot queue : Usize} {o back}
-    (zero : queue.val = 0) (run : scalar.PfcClassOrders.entry_mut orders slot queue = ok (o, back)) :
-    o = orderAt orders slot.val ∧
-      ∀ o', o'.isSome = o.isSome → orderAt (back o') slot.val = o' ∧
-        ∀ i, i ≠ slot.val → orderAt (back o') i = orderAt orders i := by
+theorem lent_at {orders : Option scalar.PfcClassOrders} {slot queue : Usize} {o back}
+    (run : scalar.PfcClassOrders.entry_mut orders slot queue = ok (o, back)) :
+    o = orderAt orders slot.val queue.val ∧
+      ∀ o', o'.isSome = o.isSome → orderAt (back o') slot.val queue.val = o' ∧
+        ∀ i j, ¬(i = slot.val ∧ j = queue.val) → orderAt (back o') i j = orderAt orders i j := by
   unfold scalar.PfcClassOrders.entry_mut at run
   cases orders with
   | none =>
     cases same run
     refine ⟨rfl, fun o' none' => ?_⟩
     cases o' with
-    | none => exact ⟨rfl, fun _ _ => rfl⟩
+    | none => exact ⟨rfl, fun _ _ _ => rfl⟩
     | some _ => cases none'
   | some map =>
     dsimp only at run
@@ -88,38 +88,51 @@ theorem lent {orders : Option scalar.PfcClassOrders} {slot queue : Usize} {o bac
     cases found with
     | none =>
       cases same get
-      have absent : orderAt (some map) slot.val = none := by
+      have absent : orderAt (some map) slot.val queue.val = none := by
         simp only [orderAt, Option.bind_some, Option.map_eq_none_iff, List.find?_eq_none, decide_eq_true_eq]
         intro e mem
-        rw [← zero]; exact parts e mem
+        exact parts e mem
       refine ⟨absent.symm, fun o' none' => ?_⟩
       cases o' with
-      | none => exact ⟨absent, fun _ _ => rfl⟩
+      | none => exact ⟨absent, fun _ _ _ => rfl⟩
       | some _ => cases none'
     | some g =>
       obtain ⟨front, k, v, rest⟩ := g
       cases same get
       obtain ⟨whole, one, two, skip⟩ := parts
-      have find : ∀ (v' : Order) (i : Nat), (front ++ (k, v') :: rest).find?
-          (fun e => decide (e.1.1.val = i ∧ e.1.2.val = 0)) =
-          if i = slot.val then some (k, v') else
-            (front.find? fun e => decide (e.1.1.val = i ∧ e.1.2.val = 0)).or
-              (rest.find? fun e => decide (e.1.1.val = i ∧ e.1.2.val = 0)) := by
-        intro v' i
+      have find : ∀ (v' : Order) (i j : Nat), (front ++ (k, v') :: rest).find?
+          (fun e => decide (e.1.1.val = i ∧ e.1.2.val = j)) =
+          if i = slot.val ∧ j = queue.val then some (k, v') else
+            (front.find? fun e => decide (e.1.1.val = i ∧ e.1.2.val = j)).or
+              (rest.find? fun e => decide (e.1.1.val = i ∧ e.1.2.val = j)) := by
+        intro v' i j
         rw [List.find?_append]
         split
-        · rename_i here; subst here
-          rw [List.find?_eq_none.mpr (fun e mem => by simpa [zero] using skip e mem), Option.none_or,
-            List.find?_cons_of_pos (by simp [one, two, zero])]
+        · rename_i here; obtain ⟨rfl, rfl⟩ := here
+          rw [List.find?_eq_none.mpr (fun e mem => by simpa using skip e mem), Option.none_or,
+            List.find?_cons_of_pos (by simp [one, two])]
         · rename_i other
-          rw [List.find?_cons_of_neg (by simp only [decide_eq_true_eq, one]; exact fun h => other h.1.symm)]
+          rw [List.find?_cons_of_neg (by simp only [decide_eq_true_eq, one, two]; exact fun h => other ⟨h.1.symm, h.2.symm⟩)]
       refine ⟨?_, fun o' some' => ?_⟩
-      · simp only [orderAt, Option.bind_some, whole, find, ite_true, Option.map_some]
+      · simp only [orderAt, Option.bind_some, whole, find, and_self, ite_true, Option.map_some]
       · cases o' with
         | none => cases some'
         | some v' =>
-          refine ⟨by simp only [orderAt, Option.bind_some, find, ite_true, Option.map_some], fun i other => ?_⟩
+          refine ⟨by simp only [orderAt, Option.bind_some, find, and_self, ite_true, Option.map_some], fun i j other => ?_⟩
           simp only [orderAt, Option.bind_some, whole, find, other, ite_false]
+
+/-- The one-queue specialization. -/
+theorem lent {orders : Option scalar.PfcClassOrders} {slot queue : Usize} {o back}
+    (zero : queue.val = 0) (run : scalar.PfcClassOrders.entry_mut orders slot queue = ok (o, back)) :
+    o = orderAt orders slot.val ∧
+      ∀ o', o'.isSome = o.isSome → orderAt (back o') slot.val = o' ∧
+        ∀ i, i ≠ slot.val → orderAt (back o') i = orderAt orders i := by
+  obtain ⟨read, write⟩ := lent_at run
+  rw [zero] at read
+  refine ⟨read, fun o' present => ?_⟩
+  obtain ⟨here, others⟩ := write o' present
+  rw [zero] at here
+  exact ⟨here, fun i different => others i 0 (fun same => different same.1)⟩
 
 /-! ## The class and the incoming link -/
 
@@ -319,16 +332,15 @@ theorem egress_started {T : Type} {work : core.ops.function.FnOnce T
     {parent : event.Event} {slot : U64} {sel : scalar.PfcSelection} {order : Option Order} {bytes : U64}
     {b' : scalar.pfc.egress.Buffer Ring}
     {queue left : Library.Ids} {busy busy' : Option event.PayloadId} {payload : event.PayloadId} {update} {ctx : T}
-    (open' : lift (alloc.vec.Vec.deref_mut p.ingresses) = ok (ports, back)) (zero : slot = 0#u64)
+    (open' : lift (alloc.vec.Vec.deref_mut p.ingresses) = ok (ports, back))
     (run : scalar.pfc.egress.start ringOps Library.queueOps work parent slot sel ⟨ports, order, bytes⟩
       queue busy ctx = ok (.Ok (payload, update), b', left, busy')) :
     queue.contents[sel.position.val]? = some payload ∧
       left.contents = queue.contents.eraseIdx sel.position.val ∧ busy' = some payload ∧
       settle p parent sel.packet sel.priority sel.incoming_link =
-        some (update, { p with ingresses := back b'.ingresses }) ∧
+        some (tagged 0#u64 update, { p with ingresses := back b'.ingresses }) ∧
       b'.order = dequeued order sel.priority ∧
       U64.checked_sub bytes sel.packet.size_bytes = some b'.bytes := by
-  subst zero
   unfold scalar.pfc.egress.start at run
   obtain ⟨⟨o, q1⟩, take, run⟩ := bound run
   simp only [
@@ -360,9 +372,12 @@ theorem egress_started {T : Type} {work : core.ops.function.FnOnce T
   swap
   · failed run
   have settled : settle p parent sel.packet sel.priority sel.incoming_link =
-      some (signals, { p with ingresses := back (write o2) }) := by
+      some (tagged 0#u64 signals, { p with ingresses := back (write o2) }) := by
     dsimp only at watch
-    simp only [settle, open', bind_ok, uncurry, watch, trig, drain, ControlFrame.result_ok, Option.join_some]
+    have trig0 : scalar.pfc.egress.trigger parent 0#u64 sel.packet sel.priority =
+        ok { t with queue_id := 0#u64 } := by cases same trig; rfl
+    simp only [settle, open', bind_ok, uncurry, watch, trig0, drain_tag drain 0#u64,
+      ControlFrame.result_ok, Option.join_some]
   dsimp only at run
   simp only [lift, bind_ok] at run
   cases less : U64.checked_sub bytes sel.packet.size_bytes with
@@ -398,6 +413,11 @@ def drained (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (parent : e
     let (u, p') ← settle p parent d lane incoming
     return (lane, u, p')
   | _ => none
+
+/-- The resume request before any sibling port is examined. -/
+def proposal (via : Paths) (kept : Kept) (seen : List Seen) (i : Nat) (parent : Raw) :
+    Option scalar.PfcFramePlan :=
+  (drained via kept seen i parent).bind fun d => d.2.1.1
 
 /-- What a start changes at a PFC port, besides its own discipline. The second
     case does not arise in a call that returns. -/
@@ -471,44 +491,64 @@ theorem high_pause {control : Option image.SwitchLinkControl} {p : image.PfcQueu
 
 variable {H : Type} {sentBits : SentBits}
 
-/-- **What `serve_first` does**: the call of `serve` at a PFC port that serves its head. -/
-theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+/-- Only the priority and incoming link are read from the decoded path
+    by the service monitor. They remain fixed as the suffix evolves. -/
+def LaneChosen (sprayed : Bool) (via : Paths) (x : Rust) (ids : List Nat) (link : event.LinkId) : Prop :=
+  ∀ p ∈ ids, ∀ e, packets x p = some e → e.descriptor.id.val = p →
+    ∀ way, decodes sprayed x e.descriptor = ok way →
+      laneOf x.image way link e.descriptor = laneOf x.image (via e.descriptor.id) link e.descriptor
+
+theorem Chosen.lane {sprayed : Bool} {via : Paths} {x : Rust} {ids : List Nat} (chosen : Chosen sprayed via x ids)
+    (link : event.LinkId) : LaneChosen sprayed via x ids link := by
+  intro p mem e stored _ way decode
+  rw [chosen p mem e stored way decode]
+
+/-- A service can pop one class order, leaving all sibling orders unchanged. -/
+def OtherOrders (x y : Rust) (slot j : Nat) : Prop :=
+  ∀ i k, ¬(i = slot ∧ k = j) → orderAt y.switch_pfc_orders i k = orderAt x.switch_pfc_orders i k
+
+/-- The first eligible packet on the port named by the ready event. -/
+theorem served_first_at {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
     {port : scalar.switch.SwitchPort} {s : image.SwitchState} {q : image.SwitchQueueState}
     {p : image.PfcQueueState} {served : Option scalar.switch.ServedPacket} {cursor : Nat}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
-    (zero : port.queue_slot.val = 0) (egress : q.egress_link = some port.egress_link)
+    (read : x.switch_states.val[port.state_slot.val]? = some s)
+    (found : s.queues.val[port.queue_slot.val]? = some q) {k : Kept}
+    (queues : k.queues = [erase q]) (net : k.net = x.image)
+    (order : k.order = orderAt x.switch_pfc_orders port.state_slot.val port.queue_slot.val)
+    (egress : q.egress_link = some port.egress_link)
     (low : high q.pfc = []) (which : pfcOf q.pfc = some p) (known : Telemetric HPCC q.pfc) (unique : q.queue.contents.Nodup)
     (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =
       (q.queue.contents.map (·.val)).map some)
-    (lined : Lined x.image (orderAt x.switch_pfc_orders port.state_slot.val) cursor (seenOf x q.queue.contents))
-    (chose : Chosen SPRAY via x (q.queue.contents.map (·.val)))
+    (lined : Lined x.image (orderAt x.switch_pfc_orders port.state_slot.val port.queue_slot.val) cursor (seenOf x q.queue.contents))
+    (chose : LaneChosen SPRAY via x (q.queue.contents.map (·.val)) port.egress_link)
     (run : scalar.switch.TransitionState.serve_first HPCC SPRAY x node parent port = ok (.Ok served, y)) :
-    let R := row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s
-    q.in_service = none ∧ Serving SPRAY x y port.state_slot.val s q port.egress_link
-      ((openHeads via).pick R.rest R.queue (seenIn x R.queue)) (fun i u q' =>
-        (openHeads via).start R.rest (seenIn x R.queue) i parent =
-          { leaving R.rest (seenIn x R.queue) i with
-            queues := [erase q'], order := orderAt y.switch_pfc_orders port.state_slot.val } ∧
-        (∀ first, (openHeads via).sends R.rest (seenIn x R.queue) i parent first = frameOf x.image u.1 parent first) ∧
-        (openHeads via).owes R.rest (seenIn x R.queue) i parent)
+    let ids := q.queue.contents.map (·.val)
+    q.in_service = none ∧ ServingAt port.queue_slot.val SPRAY x y port.state_slot.val s q port.egress_link
+      ((openHeads via).pick k ids (seenIn x ids)) (fun i u q' =>
+        q'.egress_link = q.egress_link ∧ OtherOrders x y port.state_slot.val port.queue_slot.val ∧
+        (openHeads via).start k (seenIn x ids) i parent =
+          { leaving k (seenIn x ids) i with
+            queues := [erase q'], order := orderAt y.switch_pfc_orders port.state_slot.val port.queue_slot.val } ∧
+        (∀ first, (openHeads via).sends k (seenIn x ids) i parent first = frameOf x.image u.1 parent first) ∧
+        (openHeads via).owes k (seenIn x ids) i parent ∧
+        proposal via k (seenIn x ids) i parent = u.1)
       served := by
-  intro R
-  have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, Row.queue, portRow, lone, waits_low low]
-  have queues : R.rest.queues = [erase q] := by simp [R, row, lone]
+  intro ids
+  have queueR : ids = q.queue.contents.map (·.val) := rfl
   have control : pfcOf (erase q).pfc = some p := (pfcOf_unrecorded q.pfc).trans which
-  have seen : seenIn x R.queue = seenOf x q.queue.contents := by
+  have seen : seenIn x ids = seenOf x q.queue.contents := by
     rw [queueR]; simp only [seenIn, seenOf, List.map_map]; rfl
-  have choice : (openHeads via).pick R.rest R.queue (seenIn x R.queue) =
-      (firstOpen x.image p.paused_by_controller (seenOf x q.queue.contents)).map R.queue.idxOf := by
-    simp only [openHeads, queues, control, Option.bind_some, seen]; rfl
+  have choice : (openHeads via).pick k ids (seenIn x ids) =
+      (firstOpen x.image p.paused_by_controller (seenOf x q.queue.contents)).map ids.idxOf := by
+    simp only [openHeads, queues, control, Option.bind_some, seen, net]
   rw [choice]
   unfold scalar.switch.TransitionState.serve_first at run
   obtain ⟨s0, readS, run⟩ := bound run
   obtain ⟨q0, readQ, run⟩ := bound run
   obtain rfl : s = s0 := Option.some.inj (read.symm.trans (looked readS))
   obtain rfl : q = q0 := by
-    have := looked readQ; rw [lone, zero] at this; simpa using this
+    exact Option.some.inj (found.symm.trans (looked readQ))
   rw [pfc_read known, which, bind_ok] at run
   dsimp only at run
   obtain ⟨r, first, run⟩ := bound run
@@ -516,7 +556,7 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
   rcases run with ⟨⟨hit, reads⟩, rfl, run⟩ | ⟨_, rfl, run⟩
   swap
   · failed run
-  obtain ⟨eligible, placed⟩ := first_open first zero store named lined
+  obtain ⟨eligible, placed⟩ := first_open_at first store named lined
   obtain ⟨probe, _, run⟩ := bound run
   obtain ⟨⟨s0, putState⟩, readState, run⟩ := bound run
   obtain ⟨⟨q0, putQueue⟩, readQueue, run⟩ := bound run
@@ -524,9 +564,9 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
   obtain ⟨atQueue, writeQueue⟩ := taken readQueue
   obtain rfl : s = s0 := Option.some.inj (read.symm.trans atState)
   obtain rfl : q = q0 := by
-    rw [lone, zero] at atQueue; simpa using atQueue
-  have fresh : ∀ z, (putQueue z).val = [z] := by
-    intro z; rw [writeQueue, lone, zero]; rfl
+    exact Option.some.inj (found.symm.trans atQueue)
+  have fresh : ∀ z, (putQueue z).val = s.queues.val.set port.queue_slot.val z := writeQueue
+  have inside := (List.getElem?_eq_some_iff.mp found).1
   obtain ⟨⟨r, wake⟩, claim, run⟩ := bound run
   unfold scalar.pfc.egress.claim at claim
   cases free : q.in_service with
@@ -543,7 +583,7 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
   | none =>
     cases same run
     have eligible : none = firstOpen _ _ _ := eligible
-    exact ⟨by rw [← eligible]; rfl, _, _, by rw [fresh, lone]; rfl, rfl, rfl, writeState _⟩
+    exact ⟨by rw [← eligible]; rfl, _, _, by rw [fresh], rfl, rfl, writeState _⟩
   | some hit =>
   obtain ⟨position, payload⟩ := hit
   have at' : q.queue.contents[position.val]? = some payload := placed _ rfl
@@ -574,10 +614,10 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
   have fits := (List.getElem?_eq_some_iff.mp read).1
   rw [writeState, List.getElem?_set_self fits] at atState2
   obtain rfl := Option.some.inj atState2
-  rw [fresh, zero] at atQueue2
+  rw [fresh, List.getElem?_set_self inside] at atQueue2
   obtain rfl : _ = q2 := by simpa using atQueue2
-  have fresh2 : ∀ z, (putQueue2 z).val = [z] := by
-    intro z; rw [writeQueue2, fresh, zero]; rfl
+  have fresh2 : ∀ z, (putQueue2 z).val = s.queues.val.set port.queue_slot.val z := by
+    intro z; rw [writeQueue2, fresh, List.set_set]
   obtain ⟨⟨o1, putPfc⟩, pfcOf', run⟩ := bound run
   dsimp only at pfcOf'
   obtain ⟨rfl, putPfc'⟩ := pfc_lent known which pfcOf'
@@ -589,55 +629,53 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
   obtain ⟨⟨b, putByte⟩, readByte, run⟩ := bound run
   obtain ⟨atBytes, writeBytes⟩ := slice_taken readBytes
   obtain ⟨atByte, writeByte⟩ := taken readByte
-  obtain ⟨ordered, put⟩ := lent zero entry
+  obtain ⟨ordered, put⟩ := lent_at entry
   subst ordered
   obtain ⟨⟨r, b1, left, busy⟩, begin', run⟩ := bound run
   replace run := passed run
   rcases run with ⟨⟨payload', update⟩, rfl, run⟩ | ⟨_, rfl, run⟩
   swap
   · failed run
-  have slot0 : slot = 0#u64 := by
-    cases same cast
-    exact UScalar.eq_of_val_eq (by simp [zero])
-  obtain ⟨again, rest, busy', settled, order', less⟩ := egress_started open' slot0 begin'
+  obtain ⟨again, rest, busy', settled, order', less⟩ := egress_started open' begin'
   obtain rfl : payload = payload' := Option.some.inj (at'.symm.trans again)
   subst busy'
   cases same run
-  have waits : R.queue[position.val]? = some payload.val := by rw [queueR, List.getElem?_map, at']; rfl
-  have member : payload.val ∈ R.queue := List.mem_of_getElem? waits
-  have way' : way = via e.descriptor.id := chose _ (queueR ▸ member) e stored way decoded
-  have seenAt : (seenIn x R.queue)[position.val]? = some (some (e.sourceTime, { e.descriptor with ecn_marked := false })) := by
+  have waits : ids[position.val]? = some payload.val := by rw [queueR, List.getElem?_map, at']; rfl
+  have member : payload.val ∈ ids := List.mem_of_getElem? waits
+  have sameLane := chose _ member e stored (congrArg UScalar.val named') way decoded
+  have seenAt : (seenIn x ids)[position.val]? = some (some (e.sourceTime, { e.descriptor with ecn_marked := false })) := by
     simp only [seenIn, List.getElem?_map, waits, Option.map_some, stored]; rfl
-  have out : drained via R.rest (seenIn x R.queue) position.val parent =
-      some (step'.class, update, { p with ingresses := putPorts b1.ingresses }) := by
+  have out : drained via k (seenIn x ids) position.val parent =
+      some (step'.class, tagged 0#u64 update, { p with ingresses := putPorts b1.ingresses }) := by
     have lane' : laneOf x.image (via e.descriptor.id) port.egress_link { e.descriptor with ecn_marked := false } =
-        some (step'.class, step'.incoming) := way' ▸ lane
+        some (step'.class, step'.incoming) := sameLane.symm.trans lane
     have settled' : settle p parent { e.descriptor with ecn_marked := false } step'.class step'.incoming =
-        some (update, { p with ingresses := putPorts b1.ingresses }) := settled
+        some (tagged 0#u64 update, { p with ingresses := putPorts b1.ingresses }) := settled
     have egress' : (erase q).egress_link = some port.egress_link := egress
-    simp only [drained, queues, control, seenAt, Option.join_some, egress']
+    simp only [drained, queues, control, seenAt, Option.join_some, egress', net]
     change (laneOf x.image _ _ _).bind _ = _
     rw [lane']
     change (settle _ _ _ _ _).bind _ = _
     rw [settled']; rfl
-  have kept' : b1.order.isSome = (orderAt x.switch_pfc_orders port.state_slot.val).isSome := by
+  have kept' : b1.order.isSome = (orderAt x.switch_pfc_orders port.state_slot.val port.queue_slot.val).isSome := by
     rw [order']; simp [dequeued]
   obtain ⟨here, others⟩ := put b1.order kept'
   refine ⟨position.val, { q with
     pfc := withPfc q.pfc { p with ingresses := putPorts b1.ingresses }, queue := left
-    in_service := some payload, tx_ready_pending := false }, payload, e, ?_, ⟨?_, fun first => ?_, by change (drained via R.rest _ _ _).isSome = true; rw [out]; rfl⟩, rfl, ?_⟩
+    in_service := some payload, tx_ready_pending := false }, payload, e, ?_, ⟨rfl, others, ?_, fun first => ?_, by change (drained via k _ _ _).isSome = true; rw [out]; rfl,
+      by rw [proposal, out]; rfl⟩, rfl, ?_⟩
   · rw [← eligible]
-    have nodup : R.queue.Nodup := by
+    have nodup : ids.Nodup := by
       rw [queueR]; exact unique.map fun _ _ => UScalar.eq_of_val_eq
     obtain ⟨fits', at3⟩ := List.getElem?_eq_some_iff.mp waits
     simp only [Option.map_some, ← at3, nodup.idxOf_getElem]
-  · change draining via R.rest _ _ _ = _
-    have here' : orderAt (putOrder b1.order) port.state_slot.val = dequeued R.rest.order step'.class :=
-      here.trans order'
+  · change draining via k _ _ _ = _
+    have here' : orderAt (putOrder b1.order) port.state_slot.val port.queue_slot.val = dequeued k.order step'.class := by
+      rw [order]; exact here.trans order'
     simp only [draining, queues, out, here']
     simp only [erase, unrecorded_withPfc]
-  · change (drained via R.rest _ _ _).bind _ = _
-    rw [out]; rfl
+  · change (drained via k _ _ _).bind _ = _
+    rw [out, net]; rfl
   · have stays : waitingPackets { q with
         pfc := withPfc q.pfc { p with ingresses := putPorts b1.ingresses }, queue := left
         in_service := some payload, tx_ready_pending := false } = left.contents :=
@@ -650,13 +688,51 @@ theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : imag
             records := (withPfc_int which _).2, gauge := (withPfc_int which _).1
             states := by
               refine ⟨_, ?_, ?_, by rw [writeState2, writeState, List.set_set]⟩
-              · rw [fresh2, putPfc', lone]; rfl
+              · rw [fresh2, putPfc']
               · rfl
-            bytes := .inl ⟨low, v, b, b1.bytes, putByte b1.bytes, atBytes, by rw [zero] at atByte; exact atByte, less,
-              by rw [writeByte, zero], writeBytes _⟩
+            bytes := .inl ⟨low, v, b, b1.bytes, putByte b1.bytes, atBytes, atByte, less,
+              writeByte _, writeBytes _⟩
             frame := ⟨_, _, _, _, _, rfl⟩
-            orders := others
+            orders := fun i ne => others i 0 (fun h => ne h.1)
             stored := stored, named := named', store := inv, table := table
             step := fun t l link aim => step_found step link aim }
+
+/-- The original one-queue statement follows by projecting at index zero. -/
+theorem served_first {HPCC SPRAY : Bool} {via : Paths} {x y : Rust} {node : image.NodeDescriptor} {parent : event.Event}
+    {port : scalar.switch.SwitchPort} {s : image.SwitchState} {q : image.SwitchQueueState}
+    {p : image.PfcQueueState} {served : Option scalar.switch.ServedPacket} {cursor : Nat}
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
+    (zero : port.queue_slot.val = 0) (egress : q.egress_link = some port.egress_link)
+    (low : high q.pfc = []) (which : pfcOf q.pfc = some p) (known : Telemetric HPCC q.pfc) (unique : q.queue.contents.Nodup)
+    (named : (seenOf x q.queue.contents).map (fun x => x.map fun y => y.2.id.val) =
+      (q.queue.contents.map (·.val)).map some)
+    (lined : Lined x.image (orderAt x.switch_pfc_orders port.state_slot.val) cursor (seenOf x q.queue.contents))
+    (chose : Chosen SPRAY via x (q.queue.contents.map (·.val)))
+    (run : scalar.switch.TransitionState.serve_first HPCC SPRAY x node parent port = ok (.Ok served, y)) :
+    let R := row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image port.state_slot.val s
+    q.in_service = none ∧ Serving SPRAY x y port.state_slot.val s q port.egress_link
+      ((openHeads via).pick R.rest R.queue (seenIn x R.queue)) (fun i u q' =>
+        (openHeads via).start R.rest (seenIn x R.queue) i parent =
+          { leaving R.rest (seenIn x R.queue) i with
+            queues := [erase q'], order := orderAt y.switch_pfc_orders port.state_slot.val } ∧
+        (∀ first, (openHeads via).sends R.rest (seenIn x R.queue) i parent first = frameOf x.image u.1 parent first) ∧
+        (openHeads via).owes R.rest (seenIn x R.queue) i parent)
+      served := by
+  intro R
+  have queueR : R.queue = q.queue.contents.map (·.val) := by simp [R, row, Row.queue, portRow, lone, waits_low low]
+  have queues : R.rest.queues = [erase q] := by simp [R, row, lone]
+  have found : s.queues.val[port.queue_slot.val]? = some q := by rw [lone, zero]; rfl
+  have order : R.rest.order = orderAt x.switch_pfc_orders port.state_slot.val port.queue_slot.val := by rw [zero]; rfl
+  obtain ⟨free, effect⟩ := served_first_at store read found queues rfl order egress low which known unique named
+    (by rw [zero]; exact lined) (chose.lane _) run
+  refine ⟨free, ?_⟩
+  rw [zero] at effect
+  rw [queueR]
+  cases served with
+  | none => exact effect
+  | some v =>
+    obtain ⟨i, q', payload, e, picked, ⟨_, _, start, sends, owes, _⟩, packet, F⟩ := effect
+    exact ⟨i, q', payload, e, picked, ⟨start, sends, owes⟩, packet, F⟩
 
 end DispatchProof.SwitchReady

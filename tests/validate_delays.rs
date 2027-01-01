@@ -3,7 +3,7 @@
 //! One helper walks every route (`executor/src/validate/route.rs`, `delays`), and the caller names
 //! the packet. The messages for initial packets are pinned in `executor/tests/validate.rs`.
 //!
-//! Run: `cargo test -p days --test validate_delays` (default matrix, any profile).
+//! Run: `cargo test -p days-sh --test validate_delays` (default matrix, any profile).
 
 use std::path::Path;
 

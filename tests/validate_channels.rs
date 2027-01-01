@@ -5,7 +5,7 @@
 //! typed refusals and build the message on the error path. Each row breaks a lowered image and
 //! expects the first error. A row that breaks several rules fixes the order of those rules.
 //!
-//! Run: `cargo test -p days --test validate_channels` (default matrix, any profile).
+//! Run: `cargo test -p days-sh --test validate_channels` (default matrix, any profile).
 
 use std::path::Path;
 

@@ -30,17 +30,62 @@ theorem Journal.retained (j : Journal log index ctx table initial final xs) (k :
 controller-state comparison and the count of control frames. -/
 theorem Journal.replayed (j : Journal log index ctx table initial final xs)
     {B H : Type} {held : Held B} {history : History H} {b : B} {hist : H}
-    {owner : NodeId} {m : PfcIngressState} (p : Usize) (h : p.val < 8)
+    {owner : NodeId} {m : PfcIngressState} {qs : Slice SwitchQueueState} (p : Usize) (h : p.val < 8)
     {paused : Bool} {row : Slice Bool}
     (holding : held.call b (p, owner) = ok paused)
     (pending : history.call hist (m.control_channel_index, UScalar.cast .U8 p) = ok row)
     (reads : row.val = bits (log.atKey final (m.control_channel_index, UScalar.cast .U8 p)))
     (enabled : (Admission.monitors m p.val).xoff ≠ 0)
-    (run : mismatch held history owner m b hist = ok none) :
-    reconciled paused (Threshold.monitor m p h).asserted
+    (run : mismatch held history owner qs m b hist = ok none) :
+    Agrees qs m p.val paused
       (assignments table xs (m.control_channel_index, UScalar.cast .U8 p)) := by
   rw [← j.retained, ← reads]
   exact mismatch_free p h paused row holding pending enabled run
+
+/-- The validator visits every port. For a given link these visits read
+    the same upstream bit and lane history. A disabled class has no vote,
+    by the disabled-priority check of the ingress validator. -/
+theorem Journal.shared (j : Journal log index ctx table initial final xs)
+    {B H : Type} {held : Held B} {history : History H} {b : B} {hist : H}
+    {owner : NodeId} {qs : Slice SwitchQueueState} {m : PfcIngressState} {q : SwitchQueueState}
+    (p : Usize) (h : p.val < 8) {paused : Bool} {row : Slice Bool}
+    (holding : held.call b (p, owner) = ok paused)
+    (pending : history.call hist (m.control_channel_index, UScalar.cast .U8 p) = ok row)
+    (reads : row.val = bits (log.atKey final (m.control_channel_index, UScalar.cast .U8 p)))
+    (member : q ∈ qs.val) (site : atLink q m.controlled_link = some m)
+    (enabled : (Admission.monitors m p.val).xoff ≠ 0)
+    (checked : ∀ v ∈ qs.val, ∀ i, atLink v m.controlled_link = some i →
+      i.control_channel_index = m.control_channel_index ∧
+      (∃ a b c, Admission.validPriority (Admission.monitors i p.val) a b c) ∧
+      mismatch held history owner qs i b hist = ok none) :
+    reconciled paused (qs.val.any (asks m.controlled_link p.val))
+      (assignments table xs (m.control_channel_index, UScalar.cast .U8 p)) := by
+  have base := j.replayed p h holding pending reads enabled (checked q member m site).2.2
+  cases asksSome : qs.val.any (asks m.controlled_link p.val) with
+  | false =>
+    have off : (Admission.monitors m p.val).asserted = false := by
+      have no := List.any_eq_false.mp asksSome q member
+      simpa [asks, site] using no
+    rcases base with equal | shared
+    · rwa [off] at equal
+    · simp [asksSome] at shared
+  | true =>
+    obtain ⟨v, mem, vote⟩ := List.any_eq_true.mp asksSome
+    unfold asks at vote
+    cases found : atLink v m.controlled_link with
+    | none => simp [found] at vote
+    | some i =>
+      simp only [found, Option.any_some] at vote
+      obtain ⟨same, ⟨a, n, c, valid⟩, run⟩ := checked v mem i found
+      have on : (Admission.monitors i p.val).xoff ≠ 0 := by
+        intro off
+        simp [Admission.validPriority, off, vote] at valid
+      have other := j.replayed p h holding (m := i) (row := row)
+        (by rw [same]; exact pending) (by rw [same]; exact reads) on run
+      rw [same] at other
+      rcases other with equal | shared
+      · rwa [vote] at equal
+      · exact shared.1
 
 /-- Natural indices used by the count of control frames, extending by empty outside
 the representable key space. The Rust lane cast happens before lookup. -/

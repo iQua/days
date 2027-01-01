@@ -547,7 +547,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
         rw [this, ← counts]; rfl
       · intro first
         simp only [credited, settles, Option.bind_some]; rfl
-      · intro s' net at2 inv'
+      · intro s' net at2 _ inv'
         rw [← net]; exact published_return at2 inv' publish
 
 /-! ## Every port -/

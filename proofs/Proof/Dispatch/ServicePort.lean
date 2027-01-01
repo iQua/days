@@ -26,6 +26,10 @@ structure Port (R : NodeKind → Type) where
   /-- The control frame that the start sends first, with the cursor as its
       sequence number. A port without PFC and credits sends none. -/
   ahead : (k : NodeKind) → R k → List Seen → Nat → Raw → U64 → Option Recorded := fun _ _ _ _ _ _ => none
+  /-- A successful start accounts for any control frame selected for
+      publication. The new state includes the other ports. -/
+  confirmed : (k : NodeKind) → R k → R k → List Seen → Nat → Raw → Option Recorded → Prop :=
+    fun _ _ _ _ _ _ _ => True
   /-- The selected frame may acquire CE at a switch after the byte debit. -/
   departure : (k : NodeKind) → R k → List Seen → Nat → Raw → U64 → Bool := fun _ _ _ _ _ _ => false
   /-- The port marks at departure, and records the packet as it leaves. -/
@@ -38,6 +42,9 @@ structure Port (R : NodeKind → Type) where
   slot : Raw → Nat := fun _ => 0
   focus : (k : NodeKind) → R k → Nat → R k := fun _ r _ => r
   install : (k : NodeKind) → R k → Nat → R k → R k := fun _ _ _ q => q
+  /-- The publication decision at a selected port can also read sibling monitors. -/
+  aheadAt : (k : NodeKind) → R k → Nat → List Seen → Nat → Raw → U64 → Option Recorded :=
+    fun k r j => ahead k (focus k r j)
 
 variable {R : NodeKind → Type} {T : Type}
 
@@ -57,7 +64,8 @@ def select (p : Port R) (layout : Option (List PortRow)) (a : Raw) : Port R :=
       path := fun k r packet => p.path k (p.focus k r j) packet
       start := fun k r w i e => p.install k r j (p.start k (p.focus k r j) (view w) (i - skip) e)
       hands := fun k r w i s => p.hands k (p.focus k r j) (view w) (i - skip) s
-      ahead := fun k r w i e seq => p.ahead k (p.focus k r j) (view w) (i - skip) e seq
+      confirmed := fun k r out w i => p.confirmed k (p.focus k r j) out (view w) (i - skip)
+      ahead := fun k r w i e seq => p.aheadAt k r j (view w) (i - skip) e seq
       departure := fun k r w i e _ => p.departure k (p.focus k r j) (view w) (i - skip) e ⟨BitVec.ofNat _ j⟩
       notes := fun k r w i => p.notes k (p.focus k r j) (view w) (i - skip) }
 

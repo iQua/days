@@ -49,12 +49,12 @@
 //!
 //! Every timing case is `#[ignore]`d, so the default debug matrix runs only the derivation check.
 //! The CI-sized cases run in the `scaling` CI job:
-//! `cargo test --release -p days --features test --test host_scaling_budget -- --ignored --exact
+//! `cargo test --release -p days-sh --features test --test host_scaling_budget -- --ignored --exact
 //! --test-threads=1 --nocapture ci_scaling_frontier_host_phases ci_scaling_topology_host_phases
 //! ci_scaling_collective_stage_validation ci_scaling_aicb_pfc_validation`
 //! On Apple hardware, `--features test,metal` and `frontier_metal_plan_at_ci_sizes` time the Metal
 //! plan at the CI sizes. The full frontier case is an explicit run only:
-//! `cargo test --release -p days --features test,metal --test host_scaling_budget -- --ignored
+//! `cargo test --release -p days-sh --features test,metal --test host_scaling_budget -- --ignored
 //! --exact --nocapture full_frontier_host_phases`.
 //! Timing cases must run one at a time (`--test-threads=1`), or they time each other.
 #![cfg(feature = "test")]

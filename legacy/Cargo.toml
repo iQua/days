@@ -29,7 +29,7 @@ lean = []
 # source as well as by version.
 [dependencies]
 csv = "=1.4.0"
-days = { path = ".." }
+days = { package = "days-sh", path = ".." }
 env_logger = "=0.11.11"
 indicatif = "=0.18.6"
 indicatif-log-bridge = "=0.2.3"

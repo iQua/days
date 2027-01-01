@@ -113,6 +113,12 @@ def hostPort (net : RustTime.image.SimulationImage) (HPCC PORTS : Bool) (carried
   ahead k := match k with
     | .host => fun _ _ _ _ _ => none
     | .switch => other.ahead .switch
+  confirmed k := match k with
+    | .host => fun _ _ _ _ _ _ => True
+    | .switch => other.confirmed .switch
+  aheadAt k := match k with
+    | .host => fun _ _ _ _ _ _ => none
+    | .switch => other.aheadAt .switch
   departure k := match k with
     | .host => fun _ _ _ _ _ => false
     | .switch => other.departure .switch

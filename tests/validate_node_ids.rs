@@ -21,7 +21,7 @@
 //! first flow's ID instead, which the next check, `validate_flow_ids`, reports. `validate_links`
 //! then checks each link's source, target and rate, in that order.
 //!
-//! Run: `cargo test -p days --test validate_node_ids` (default matrix, any profile).
+//! Run: `cargo test -p days-sh --test validate_node_ids` (default matrix, any profile).
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

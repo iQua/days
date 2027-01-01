@@ -1,4 +1,4 @@
-crate = "days"
+crate = "days-sh"
 types = "RawTypes"
 imports = ["Proof.Endpoints.FlowWitness", "Proof.Endpoints.GuardWitness"]
 checks = [

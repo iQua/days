@@ -17,7 +17,7 @@ below is specific to Days.
   on a dedicated reverse lane with a fixed delay. At equal arrival times
   its imported commands precede its freshly numbered commands.
 * Days can import a sequence of assignments without the events that
-  produced them. The last assignment must match the monitor. An import
+  produced them. The last assignment must match the joint request. An import
   must also rule out overtaking by a new edge on the same lane and class.
 
 ## Days sources and assumptions
@@ -77,5 +77,25 @@ def Ordered (lane : Lane) (m : Monitor) (wire : Wire) : Prop :=
 def accepts (lane : Lane) (m : Monitor) (wire : Wire) : Bool :=
   decide (lane.lastDelivery ≤ lane.reverseDelay) ||
     !possible lane m wire (lane.lastDelivery - lane.reverseDelay - 1)
+
+/-- The adaptive check does not try to infer which port will be free
+    first. Even an edge at the first event must follow the imported
+    prefix. Equality is safe by the origin sequence order. -/
+def Short (first last delay : Nat) : Prop :=
+  ∀ t, first ≤ t → last ≤ t + delay
+
+theorem short_iff (first last delay : Nat) :
+    Short first last delay ↔ last - delay ≤ first := by
+  constructor
+  · intro all
+    have atFirst := all first (Nat.le_refl _)
+    omega
+  · intro safe t h
+    omega
+
+theorem Short.ordered {lane : Lane} (safe : Short lane.firstEvent lane.lastDelivery lane.reverseDelay)
+    (m : Monitor) (wire : Wire) : Ordered lane m wire := by
+  intro t possible
+  exact safe t (of_decide_eq_true (Bool.and_eq_true_iff.mp possible).1)
 
 end PfcControl.InFlight

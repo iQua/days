@@ -40,7 +40,7 @@ def Logged (r : Setting H M A Y) (plan : spray.SprayImage) (frames : List (Frame
       input = s.localState ⟨n.id.val, .switch, n.state_slot.val⟩ ∧
       scalar.adaptive.TransitionState.adaptive_choice x n v.parent.payload = ok (.Ok (), w) ∧
       memories v.shown = memories w ∧
-      (input.privateState.rest.queues.length ≠ 1 →
+      DecisionAt x w e.descriptor (input.privateState.rest.queues.length ≠ 1 →
         AtOutput r.net x w n plan e.descriptor input (r.values.slot v.parent))
 
 private theorem frame_target {f : Frame Rows}
@@ -101,11 +101,11 @@ theorem logged (net : Network r plan)
     ⟨sync, pending, remote, UScalar.eq_of_val_eq owner, stored⟩
   obtain ⟨swift, ops⟩ := net.ops
   obtain ⟨w, blank, choose, call, kept⟩ := split_call switch ops run
-  refine ⟨point, s, e, w, input, res, incoming, there, state, choose, kept, fun many => ?_⟩
+  refine ⟨point, s, e, w, input, res, incoming, there, state, choose, kept, ?_⟩
   have known : Given r.net ((factsOf e.descriptor).original r.net) ∨ r.fits ((factsOf e.descriptor).original r.net) :=
     (during.fits _ _ (SwitchArm.identity_of stored)).imp (·.2) id
   rw [net.fits] at known
   exact incoming.output net point (eligible net.woven net.checked.present net.checked.policy net.original known)
-    lookup state many charges choose call
+    lookup state charges choose call
 
 end DispatchProof.OnSpec.Adaptive

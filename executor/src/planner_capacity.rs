@@ -786,12 +786,12 @@ pub(crate) fn pack_inbound(
 
 /// Size the scheduler without discovering each row's controllers before
 /// packing. The inbound control lanes already give the widest controller set.
-/// Validation requires a unique monitor per (egress, controller) and permits
-/// only those controllers as pause holders. Thus each ingress contributes one
-/// controller word on its upstream row, irrespective of where that row lives.
+/// Each lane contributes one controller word on its upstream row. Only
+/// adaptive switches can share one lane across several ingress monitors.
 pub(crate) fn scheduler_words(
     image: &SimulationImage,
     max_controllers: Option<usize>,
+    pfc_channels: &crate::device_sizing::PfcChannels,
 ) -> Result<usize, String> {
     use crate::DropMarkPolicy;
     use crate::device_pfc::{PFC_INGRESS_WORDS, PFC_ROW_HEADER_WORDS, host_card_words};
@@ -809,7 +809,10 @@ pub(crate) fn scheduler_words(
         .count()
         .saturating_mul(SCHEDULER_NODE_WORDS)
         .saturating_add(image.nodes.len())
-        .saturating_add(image.flows.len());
+        .saturating_add(image.flows.len())
+        .saturating_add(pfc_channels.lanes().count());
+    let mut directory = None;
+    let ingress_words = PFC_INGRESS_WORDS + usize::from(!ports.split());
     let row_words = PFC_ROW_HEADER_WORDS + 8 * max_controllers.div_ceil(64);
     for (node, _, port) in ports.each(image) {
         let slot = node.state_slot as usize;
@@ -827,9 +830,13 @@ pub(crate) fn scheduler_words(
                     continue;
                 };
                 if let Some(pfc) = queue.pfc_state() {
+                    if ports.split() && directory != Some(node.id) {
+                        words = words.saturating_add(2 + ports.of(node.id).len());
+                        directory = Some(node.id);
+                    }
                     words = words
                         .saturating_add(row_words)
-                        .saturating_add(pfc.ingresses.len().saturating_mul(PFC_INGRESS_WORDS + 1));
+                        .saturating_add(pfc.ingresses.len().saturating_mul(ingress_words));
                 }
                 if matches!(
                     queue.drop_mark,

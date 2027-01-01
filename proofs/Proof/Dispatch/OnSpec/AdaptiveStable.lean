@@ -54,7 +54,7 @@ theorem Network.stable (net : Network r plan) (fresh : Fresh asks w)
 
 theorem Network.after (net : Network r plan) {T} (table : SprayTable r.net plan T x)
     (first : BeforeMoves plan x n h v.parent w) : SprayTable r.net plan T w := by
-  rcases first.change with rfl | ⟨_, active, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, step⟩
+  rcases first.change with rfl | ⟨_, active, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, step⟩
   · exact table
   have off : plan.config.mode ≠ .Feedback := by rw [active]; nofun
   obtain ⟨_, _, rfl, valid, _, _⟩ := step.installed (table.other off) (table.net ▸ net.checked.present)

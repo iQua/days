@@ -13,12 +13,12 @@ from the lane and source passes. In particular the crossing and trailing
 frames in the headroom argument can be *any* remaining route crossings,
 including two different sources or directions. -/
 theorem admitted_frames {L S P D C : Type} {links : LinkRead L} {sites : SiteRead S}
-    {ports : PortRead P} {l : L} {s : S} {u : P} {controllers : Insert D (LinkId × NodeId)}
+    {ports : PortRead P} {l : L} {s : S} {u : LinkId → P} {controllers : Insert D (LinkId × NodeId)}
     {lanes : Insert C Usize} {before after : D} {unused used : C}
     {owner : NodeId} {m : PfcIngressState} {channels : Slice RemoteChannel}
     {controlled : LinkDescriptor} {delay : U64}
     (hw : Hardware links sites ports l s u)
-    (installed : lane links sites ports controllers lanes (owner, m) channels l s u before unused =
+    (installed : lane links sites ports controllers lanes (owner, m) channels l s (u m.controlled_link) before unused =
       ok (.Ok (controlled, delay), after, used))
     {B R G I T E : Type} {ops : Limits B} (db : Maxima ops)
     {a b : B} {row reachable : Admission.Counters}

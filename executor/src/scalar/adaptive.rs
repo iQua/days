@@ -44,6 +44,10 @@ impl TransitionState<'_> {
             slot,
         };
         let packet = self.packet(payload)?;
+        // A link-local frame has no path rank and never makes a routing decision.
+        if packet.kind.is_control_frame() {
+            return Ok(());
+        }
         let ends = &plan.flows[packet.flow.0 as usize];
         let (_, end) = ends.slots(!packet.kind.travels_forward());
         let leaf = plan.fabric.host_switch[end];

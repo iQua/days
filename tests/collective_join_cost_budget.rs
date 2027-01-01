@@ -10,7 +10,7 @@
 //! a cap. The other limits have no slack. Recheck the baseline when a toolchain change
 //! affects container allocations.
 //!
-//! Run `cargo test -p days --test collective_join_cost_budget` in any profile.
+//! Run `cargo test -p days-sh --test collective_join_cost_budget` in any profile.
 //! Add `--features test,metal` on Apple platforms for the Metal planner budgets.
 #![allow(unsafe_code)]
 

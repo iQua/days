@@ -97,6 +97,8 @@ With only two links, the switch always compares both. With more, it can miss the
 
 A switch chooses for every packet, including acknowledgments. So a reply can return over another path than the packet that it answers. A switch knows only its own queues. If the congestion is behind the next switch, it does not notice it.
 
+With [priority flow control](/docs/network/pfc), the switch can still choose a paused link, and a pause or resume frame changes neither its memory nor its choice count.
+
 The draws are computed from the seed, the number of the switch and the number of its choices so far, so they are [the same on every engine](/docs/design/events#random-choices).
 
 ### What the receiver needs
@@ -113,7 +115,7 @@ The only key is `policy = "Adaptive"` in `[routing]`. The number of drawn links 
 
 - It needs a [fat tree](/docs/network/topologies#fat-tree) or a [rail fabric](/docs/network/rail-fabrics). If you describe a fat tree as a graph of your own, all links between the same two layers must have the same rate and the same delay.
 - RoCE with Go-back-N is refused, and so are [Swift](/docs/transport/swift), [HPCC](/docs/transport/hpcc), [Falcon](/docs/transport/falcon) and [BBR](/docs/transport/bbr).
-- [Priority flow control](/docs/network/pfc), [link credits](/docs/network/credits) and [protective load balancing](/docs/network/plb) are refused.
+- [Link credits](/docs/network/credits) and [protective load balancing](/docs/network/plb) are refused.
 - A run that is [divided into partitions](/docs/run/several-gpus) and the [viewer](/docs/watch/viewer) refuse it.
 
 ## Differences from its source

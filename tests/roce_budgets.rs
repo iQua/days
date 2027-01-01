@@ -9,7 +9,7 @@
 //! Each host sends one flow to its peer half a fabric away. Compare the marginal cost of
 //! those extra hosts across open-loop, TCP and RoCE traffic.
 //!
-//! Run `cargo test -p days --test roce_budgets` in any profile.
+//! Run `cargo test -p days-sh --test roce_budgets` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

@@ -6,7 +6,9 @@
 //!
 //! Region layout, as absolute word offsets from the region start `R`:
 //!
-//! - `R + node`: the node's PFC queue row offset (absolute in the plane), or [`NONE`].
+//! - `R + node`: the PFC queue row offset (absolute in the plane), or [`NONE`]. For an adaptive
+//!   switch with PFC this points to a directory: the first device port row, the port count,
+//!   then one PFC row offset or [`NONE`] per port. Host card and class offsets stay unchanged.
 //! - `R + node_count + flow`: the flow's PFC class word, `priority | ((feedback_priority ^
 //!   priority) << 8) | (slot << 16)`. Bits 0..8 hold the data class. A RoCE ACK or NACK
 //!   uses `(word ^ (word >> 8)) & 0xff` for its feedback class. Bits 16..64 hold a RoCE sender's
@@ -40,6 +42,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::device_ports::PortRows;
 use crate::validate::packet_incoming_link_at;
 use crate::{
     HostState, LinkId, NodeId, NodeKind, PacketDescriptor, PfcQueueState, SimulationImage,
@@ -48,22 +51,21 @@ use crate::{
 
 pub(crate) const NONE: u64 = u64::MAX;
 
-#[cfg(all(feature = "cuda", feature = "planner-test-hooks"))]
+#[cfg(any(test, all(feature = "cuda", feature = "planner-test-hooks")))]
 std::thread_local! {
     /// Test-only: whole-fabric PFC-state scans on this thread ([`image_has_pfc`] and
-    /// [`pfc_control_lane_producers`]). Per thread, so parallel tests never share it. Its only
-    /// reader is the CUDA planner hook, so it exists only in CUDA builds with planner test hooks.
+    /// [`pfc_control_lane_producers`]). Per thread, so parallel tests never share it.
     static PFC_STATE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Test-only: counts one whole-fabric PFC-state scan on this thread.
 fn count_pfc_state_scan() {
-    #[cfg(all(feature = "cuda", feature = "planner-test-hooks"))]
+    #[cfg(any(test, all(feature = "cuda", feature = "planner-test-hooks")))]
     PFC_STATE_SCANS.with(|scans| scans.set(scans.get() + 1));
 }
 
 /// Test-only: returns this thread's PFC-state scan count and resets it to zero.
-#[cfg(all(feature = "cuda", feature = "planner-test-hooks"))]
+#[cfg(any(test, all(feature = "cuda", feature = "planner-test-hooks")))]
 pub(crate) fn take_pfc_state_scans_for_testing() -> usize {
     PFC_STATE_SCANS.with(|scans| scans.replace(0))
 }
@@ -87,8 +89,13 @@ fn link_controllers(
 ) -> Vec<NodeId> {
     let mut controllers = BTreeSet::new();
     if let Some(egress) = egress {
-        for node in image
-            .nodes
+        // In an adaptive image the physical receiver is one LP with all its ports.
+        let candidates = if image.has_adaptive() {
+            std::slice::from_ref(&image.nodes[image.links[egress.0 as usize].target.0 as usize])
+        } else {
+            &image.nodes[..]
+        };
+        for node in candidates
             .iter()
             .filter(|node| node.kind == NodeKind::Switch)
         {
@@ -111,7 +118,7 @@ fn link_controllers(
     controllers.into_iter().collect()
 }
 
-/// One row of the PFC region: a switch LP's first queue, or a host with egress pause state.
+/// One row of the PFC region: a switch port, or a host with egress pause state.
 #[derive(Clone, Copy)]
 enum PfcRow<'a> {
     Switch(&'a SwitchQueueState),
@@ -262,24 +269,26 @@ pub(crate) fn restore_card(
     Ok(())
 }
 
-/// Every PFC row in node order: each switch LP's first queue with PFC state (the only queue a
-/// lowered LP owns and the only one the device kernels model) and each host with egress pause
-/// state. One pass over the nodes.
-fn pfc_rows(image: &SimulationImage) -> impl Iterator<Item = (usize, PfcRow<'_>)> {
-    image.nodes.iter().filter_map(|node| {
-        let lp = node.id.0 as usize;
-        match node.kind {
-            NodeKind::Switch => image.switch_states[node.state_slot as usize]
-                .queues
-                .first()
-                .filter(|queue| queue.pfc_state().is_some())
-                .map(|queue| (lp, PfcRow::Switch(queue))),
-            NodeKind::Host => image
-                .host_states
-                .get(node.state_slot as usize)
-                .filter(|state| state.pfc.is_some())
-                .map(|state| (lp, PfcRow::Host(state))),
-        }
+/// Host cards and switch queues in device port order.
+fn pfc_rows<'a>(
+    image: &'a SimulationImage,
+    ports: &'a PortRows,
+) -> impl Iterator<Item = (usize, usize, PfcRow<'a>)> {
+    ports.each(image).filter_map(|(node, _, port)| {
+        let slot = node.state_slot as usize;
+        let row = match node.kind {
+            NodeKind::Switch => {
+                let q = image.switch_states[slot].queues.get(port)?;
+                q.pfc_state()?;
+                PfcRow::Switch(q)
+            }
+            NodeKind::Host => {
+                let host = image.host_states.get(slot)?;
+                host.pfc.as_ref()?;
+                PfcRow::Host(host)
+            }
+        };
+        Some((node.id.0 as usize, port, row))
     })
 }
 
@@ -338,7 +347,13 @@ fn packets_return_credit(packets: &[crate::PacketDescriptor]) -> bool {
 /// credit region holds the cards of an image with credit. One pass over the nodes.
 pub(crate) fn image_has_pfc(image: &SimulationImage) -> bool {
     count_pfc_state_scan();
-    pfc_rows(image).next().is_some() && !image_has_credit(image)
+    (image.host_states.iter().any(|h| h.pfc.is_some())
+        || image
+            .switch_states
+            .iter()
+            .flat_map(|s| &s.queues)
+            .any(|q| q.pfc_state().is_some()))
+        && !image_has_credit(image)
 }
 
 /// `(producer, target)` LP pairs of every PFC reverse control lane.
@@ -385,38 +400,44 @@ pub(crate) fn flow_class_word(flow: &crate::FlowDescriptor) -> u64 {
 }
 
 /// Words the PFC region occupies: zero exactly when the image carries no PFC state.
-pub(crate) fn pfc_region_words(image: &SimulationImage) -> usize {
+pub(crate) fn pfc_region_words(image: &SimulationImage, ports: &PortRows) -> usize {
     if !image_has_pfc(image) {
         return 0;
     }
-    let rows = pfc_rows(image)
-        .map(|(_, row)| (row, row.controllers(image).len()))
+    let mut directory = image.nodes.len().saturating_add(image.flows.len());
+    let mut previous = None;
+    let rows = pfc_rows(image, ports)
+        .map(|(lp, _, row)| {
+            if ports.split() && matches!(row, PfcRow::Switch(_)) && previous != Some(lp) {
+                directory = directory.saturating_add(2 + ports.of(NodeId(lp as u64)).len());
+                previous = Some(lp);
+            }
+            (row, row.controllers(image).len())
+        })
         .collect::<Vec<_>>();
     let bitset_words = rows
         .iter()
         .map(|(_, controllers)| controllers.div_ceil(64))
         .max()
         .unwrap_or(0);
-    rows.iter().fold(
-        image.nodes.len().saturating_add(image.flows.len()),
-        |total, (row, controllers)| {
-            let tail = match row {
-                PfcRow::Switch(_) => row.ingress_count().saturating_mul(PFC_INGRESS_WORDS),
-                PfcRow::Host(state) => host_card_words(state),
-            };
-            total
-                .saturating_add(PFC_ROW_HEADER_WORDS)
-                .saturating_add(*controllers)
-                .saturating_add(8 * bitset_words)
-                .saturating_add(tail)
-        },
-    )
+    rows.iter().fold(directory, |total, (row, controllers)| {
+        let tail = match row {
+            PfcRow::Switch(_) => row.ingress_count().saturating_mul(PFC_INGRESS_WORDS),
+            PfcRow::Host(state) => host_card_words(state),
+        };
+        total
+            .saturating_add(PFC_ROW_HEADER_WORDS)
+            .saturating_add(*controllers)
+            .saturating_add(8 * bitset_words)
+            .saturating_add(tail)
+    })
 }
 
 /// Appends the PFC region to the scheduler plane and returns its start, or `None` (no words
 /// appended) when the image carries no PFC state.
 pub(crate) fn append_pfc_region(
     image: &SimulationImage,
+    ports: &PortRows,
     words: &mut Vec<u64>,
 ) -> Result<Option<usize>, String> {
     if !image_has_pfc(image) {
@@ -424,22 +445,35 @@ pub(crate) fn append_pfc_region(
     }
     let node_count = image.nodes.len();
     let flow_count = image.flows.len();
-    let rows = pfc_rows(image)
-        .map(|(lp, row)| (lp, row, row.controllers(image)))
-        .collect::<Vec<_>>();
-    let bitset_words = rows
-        .iter()
-        .map(|(_, _, controllers)| controllers.len().div_ceil(64))
-        .max()
-        .unwrap_or(0);
-
     let region = words.len();
     words.resize(region + node_count + flow_count, 0);
     words[region..region + node_count].fill(NONE);
     for (index, flow) in image.flows.iter().enumerate() {
         words[region + node_count + index] = flow_class_word(flow);
     }
-    for (lp, row, controllers) in rows {
+    // Allocate the port directories first. Each row then needs only its
+    // destination word, just as on a switch that owns a single output.
+    let rows = pfc_rows(image, ports)
+        .map(|(lp, port, row)| {
+            let mut entry = region + lp;
+            if ports.split() && matches!(row, PfcRow::Switch(_)) {
+                if words[entry] == NONE {
+                    let range = ports.of(NodeId(lp as u64));
+                    words[entry] = words.len() as u64;
+                    words.extend([range.start as u64, range.len() as u64]);
+                    words.resize(words.len() + range.len(), NONE);
+                }
+                entry = words[entry] as usize + 2 + port;
+            }
+            (entry, row, row.controllers(image))
+        })
+        .collect::<Vec<_>>();
+    let bitset_words = rows
+        .iter()
+        .map(|(_, _, controllers)| controllers.len().div_ceil(64))
+        .max()
+        .unwrap_or(0);
+    for (entry, row, controllers) in rows {
         let start = words.len();
         let bitsets = start + PFC_ROW_HEADER_WORDS + controllers.len();
         let tail = bitsets + 8 * bitset_words;
@@ -454,7 +488,7 @@ pub(crate) fn append_pfc_region(
             .checked_add(tail_words)
             .ok_or("PFC region overflows usize")?;
         words.resize(end, 0);
-        words[region + lp] = start as u64;
+        words[entry] = start as u64;
         words[start] = controllers.len() as u64;
         words[start + 1] = row.ingress_count() as u64;
         words[start + 2] = bitset_words as u64;
@@ -499,14 +533,23 @@ pub(crate) fn append_pfc_region(
             }
             PfcRow::Host(state) => {
                 words.truncate(tail);
+                let lp = entry - region;
                 let classes = region + node_count..region + node_count + flow_count;
                 append_card(state, classes, words)
                     .map_err(|error| format!("host LP {lp}: {error}"))?;
             }
         }
     }
-    debug_assert_eq!(words.len() - region, pfc_region_words(image));
+    debug_assert_eq!(words.len() - region, pfc_region_words(image, ports));
     Ok(Some(region))
+}
+
+fn queue_row(words: &[u64], region: usize, lp: usize, port: Option<usize>) -> u64 {
+    let row = words[region + lp];
+    match port {
+        Some(index) if row != NONE => words[row as usize + 2 + index],
+        _ => row,
+    }
 }
 
 /// The ingress record that counts a packet in the queue of `node`, or [`NONE`]. The kernels write it
@@ -518,8 +561,11 @@ pub(crate) fn packet_monitor(
     region: Option<usize>,
     packet: PacketDescriptor,
     node: NodeId,
+    port: Option<usize>,
 ) -> u64 {
-    let row = region.map_or(NONE, |region| words[region + node.0 as usize]);
+    let row = region.map_or(NONE, |region| {
+        queue_row(words, region, node.0 as usize, port)
+    });
     if row == NONE {
         return NONE;
     }
@@ -584,9 +630,10 @@ pub(crate) fn restore_pfc_queue(
     words: &[u64],
     region: usize,
     lp: usize,
+    port: Option<usize>,
     queue: &mut SwitchQueueState,
 ) -> Result<(), String> {
-    let row_word = words[region + lp];
+    let row_word = queue_row(words, region, lp, port);
     let Some(pfc) = queue.pfc_state_mut() else {
         return if row_word == NONE {
             Ok(())

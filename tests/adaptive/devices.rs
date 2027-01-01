@@ -17,6 +17,7 @@ struct Limits {
 struct Counted {
     fuller_heap: usize,
     fuller_queue: usize,
+    fuller_stream: usize,
     dispatches_again: u64,
 }
 
@@ -30,8 +31,15 @@ fn limited(image: &SimulationImage, cut: Option<u64>, limits: Limits) -> Vec<Cou
     macro_rules! device {
         ($run:ident, $config:ident, $arena:ident) => {
             let defaults = $config::default();
+            // A one-record cap can make each incoming stream retry separately.
+            let extra = if limits.caps.channel_events_per_stream == Some(1) {
+                image.channels.len()
+            } else {
+                0
+            };
             let config = $config {
                 capacity_caps: limits.caps,
+                max_capacity_retries: defaults.max_capacity_retries + extra,
                 max_transitions_per_lp_per_round: limits
                     .steps
                     .unwrap_or(defaults.max_transitions_per_lp_per_round),
@@ -48,6 +56,7 @@ fn limited(image: &SimulationImage, cut: Option<u64>, limits: Limits) -> Vec<Cou
             counted.push(Counted {
                 fuller_heap: retries($arena::Fel),
                 fuller_queue: retries($arena::Queue),
+                fuller_stream: retries($arena::ChannelInbox),
                 dispatches_again: run.continuation_relaunches,
             });
         };
@@ -205,4 +214,72 @@ sack = true
         FIFO.replace("64", "200")
     );
     limited(&lower(&text).unwrap(), None, Limits::default());
+}
+
+/// Upload and restore a mix of held ports, active monitors and control frames
+/// in transit. Exercise both delivery paths and force retries on a busy LP.
+#[test]
+fn adaptive_pfc_restarts_and_retries() {
+    let host = pfc::host_incast();
+    let pair = pfc::bidirectional();
+    let switch = pfc::switch_incast("DRR");
+    let whole = run_scalar_with_observations(&switch, None, ObservationMode::Full).unwrap();
+    let hold = whole
+        .diagnostics
+        .unwrap()
+        .mechanism_transitions
+        .iter()
+        .find_map(|r| match r {
+            MechanismTransitionRecord::PfcControl(c)
+                if c.action == PfcControlAction::Pause
+                    && switch.nodes[c.node.0 as usize].kind == NodeKind::Switch =>
+            {
+                Some(c.key.time_ns + 1)
+            }
+            _ => None,
+        })
+        .unwrap();
+    for (image, cuts) in [
+        (&host, &[1221, 1301, 1661, 1727, 1741][..]),
+        (&pair, &[3581][..]),
+        (&switch, &[hold - 1, hold][..]),
+    ] {
+        let whole = run_scalar(image, None).unwrap();
+        for &at in cuts {
+            let first = everywhere(image, Some(at), ObservationMode::Full);
+            let next = resume(image, &first);
+            let last = everywhere(&next, None, ObservationMode::Full);
+            assert_eq!(last.host_states, whole.host_states);
+            assert_eq!(last.switch_states, whole.switch_states);
+            assert_eq!(
+                last.spray.unwrap().switches,
+                whole.spray.as_ref().unwrap().switches
+            );
+            limited(
+                &next,
+                None,
+                Limits {
+                    heap_only: true,
+                    ..Default::default()
+                },
+            );
+        }
+        for heap_only in [false, true] {
+            let limits = Limits {
+                heap_only,
+                steps: Some(1),
+                caps: DeviceCapacityCaps {
+                    queue_packets_per_lp: Some(1),
+                    channel_events_per_stream: Some(1),
+                    ..one_event()
+                },
+            };
+            for counts in limited(image, None, limits) {
+                assert!(counts.fuller_heap + counts.fuller_queue > 0, "{counts:?}");
+                if !heap_only {
+                    assert!(counts.fuller_stream > 0, "{counts:?}");
+                }
+            }
+        }
+    }
 }

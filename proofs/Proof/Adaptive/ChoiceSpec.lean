@@ -60,6 +60,8 @@ def Ranks (a : Arrival) (rank : U32) : Prop :=
 A direct hop needs none of these premises. -/
 structure Comparing (a : Arrival) (ep : EndsOf) (ports : Node → QueueSpec.Port)
     (rank : U32) (hop : Nat) : Prop extends Located a where
+  /-- Only routed traffic participates in a comparison. -/
+  routed : ∀ d, a.x.packet a.id = ok (.Ok d) → d.kind.is_control_frame = ok false
   wiring : Wiring a.plan.fabric ep
   many : 1 < a.hops.length
   valid : (a.sw ports).valid (model a.plan.fabric)

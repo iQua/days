@@ -8,7 +8,7 @@
 //! Allow at most 64 additional allocations. Rebuilding the coordinator's seven
 //! vectors every round would add about 7,000.
 //!
-//! Run `cargo test -p days --test cpu_coordinator_allocations` in any profile.
+//! Run `cargo test -p days-sh --test cpu_coordinator_allocations` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

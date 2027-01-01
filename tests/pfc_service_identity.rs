@@ -9,7 +9,7 @@
 //! scheduler certificate records. Removing just the FIFO records must recover every FIFO
 //! fingerprint from before those records were included.
 //!
-//! Run `cargo test -p days --test pfc_service_identity` in the default matrix.
+//! Run `cargo test -p days-sh --test pfc_service_identity` in the default matrix.
 
 use std::fs;
 

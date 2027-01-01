@@ -171,6 +171,10 @@ fn assemble_metal(with: &[&str], output: &str) -> String {
             // The values of these macros if a switch process has one port, as in the CUDA source.
             for (name, value) in [
                 ("QUEUE_ROW(node)", "node"),
+                (
+                    "PFC_PORT_ROW(node)",
+                    "pfc_queue_row(node, params, scheduler_state)",
+                ),
                 ("HIGH_ROWS", "params[P_NODE_COUNT]"),
                 ("SPRAY_ECHO", "(PK_SPRAY_VALID | PK_SPRAY_MASK)"),
                 ("PROCESS_BASE", "node_base"),

@@ -37,18 +37,17 @@ theorem Tuned.departs {R : NodeKind → Type} {image : SimulationImage (family R
 
 variable {H : Type} {sentBits : SentBits} {hosts : Rust → List (Model.Row H)}
 
-/-- This restriction comes from the Adaptive check. The representation of
-    a port and the invariant for its queue do not depend on it. -/
+/-- Adaptive routing excludes credit returns. A pause monitor is allowed. -/
 def _root_.DispatchProof.Routing.Uncontrolled (net : RustTime.image.SimulationImage) : Prop :=
   Routing.adaptive net = true → ∀ s ∈ net.switch_states.val, ∀ q ∈ s.queues.val,
-    pfcOf q.pfc = none ∧ creditOf q.pfc = none
+    creditOf q.pfc = none
 
 theorem unmonitored {net : RustTime.image.SimulationImage} {x : Rust}
     (checked : Routing.Uncontrolled net) (on : Routing.adaptive net = true)
     (still : HostArm.Still net x)
     {s : RustTime.image.SwitchState} (mem : s ∈ x.switch_states.val)
     {q : RustTime.image.SwitchQueueState} (port : q ∈ s.queues.val) :
-    pfcOf q.pfc = none ∧ creditOf q.pfc = none := by
+    creditOf q.pfc = none := by
   have member : HostArm.wiresOf s.queues.val ∈ HostArm.wires net.switch_states.val := by
     rw [← still.switches]
     exact List.mem_map_of_mem mem
@@ -59,10 +58,10 @@ theorem unmonitored {net : RustTime.image.SimulationImage} {x : Rust}
     exact List.mem_map_of_mem port
   obtain ⟨q', at', same⟩ := List.mem_map.mp has
   have tuned : tuningOf q' = tuningOf q := (Prod.mk.inj (Prod.mk.inj same).2).2
-  have controls := congrArg Tuning.controlled tuned
-  obtain ⟨p, c⟩ := checked on _ here _ at'
-  have off : ((pfcOf q.pfc).isSome || (creditOf q.pfc).isSome) = false :=
-    controls.symm.trans (by simp only [tuningOf, p, c]; rfl)
+  have controls := congrArg (fun t => t.controlled.2) tuned
+  have free := checked on _ here _ at'
+  have off : (creditOf q.pfc).isSome = false :=
+    controls.symm.trans (by simp only [tuningOf, free]; rfl)
   simpa using off
 
 /-- A port of a reached state is one of the image. -/

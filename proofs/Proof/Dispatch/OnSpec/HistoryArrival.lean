@@ -81,13 +81,14 @@ theorem installsAt (step : Crossing r s (switchFrame id slot a mark input res) t
     simp only [landingsAt, layout] at does
     obtain ⟨p, found, does⟩ := Option.bind_eq_some_iff.mp does
     obtain ⟨b, gate, put⟩ := Option.map_eq_some_iff.mp does
+    let j := landingIndex priv.rest.queues (r.values.slot a) (r.values.content a.payload.val a.target.val)
     refine blocks_spread (r := ⟨ps, priv.departed, priv.cursor, priv.rest⟩) (a := a)
-      (j := r.values.slot a) (b := b) (rec' := r.values.carried a.payload.val a.target.val)
-      many ?_ ?_ (Falcon.options_plain gate) put.symm (fun present => ?_)
+      (j := j) (b := b) (rec' := r.values.carried a.payload.val a.target.val)
+      many ?_ ?_ (Falcon.options_gate gate) put.symm (fun present => ?_)
     · have := (List.getElem?_eq_some_iff.mp found).1
       change priv.rest.more.length = ps.length - 1 at size
-      change r.values.slot a < ps.length at this
-      change r.values.slot a ≤ priv.rest.more.length
+      change j < ps.length at this
+      change j ≤ priv.rest.more.length
       omega
     · exact fun mem => call.absent (List.mem_append_left _ (queue.symm ▸ mem))
     · have copy : l.queue a q = PortRow.waiting (l.install a ps) :=

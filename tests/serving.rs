@@ -707,3 +707,6 @@ fn seeded_ep32_replicas_reproduce_decisions_and_slos_under_page_pressure() {
     .unwrap();
     assert_eq!((m.total, m.completed, m.met_slo), (80, 80, 80));
 }
+
+#[path = "serving_helpers/prefix.rs"]
+mod prefix;

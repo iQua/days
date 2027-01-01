@@ -80,11 +80,13 @@ theorem port_idle (found : s.queues.val[j]? = some q)
 theorem StartedAt.rest (F : StartedAt j true x y slot s q q' egress i payload e target)
     (found : s.queues.val[j]? = some q) (update : u.queues.val = s.queues.val.set j q')
     (shape : u = { s with queues := u.queues }) (unique : (lineOf q).Nodup)
+    (other : OtherOrders x y slot j)
     (start : policy.start (localPort bits x slot j s) (seenIn x (lineOf q)) i parent =
       { leaving (localPort bits x slot j s) (seenIn x (lineOf q)) i with
-        bytes := counter s j y.switch_queue_bytes.val[slot]?, queues := [erase q'] }) :
+        bytes := counter s j y.switch_queue_bytes.val[slot]?, queues := [erase q']
+        order := orderAt y.switch_pfc_orders slot j }) :
     let r := row bits x.switch_queue_bytes x.switch_pfc_orders x.image slot s
-    let n := row bits y.switch_queue_bytes x.switch_pfc_orders x.image slot u
+    let n := row bits y.switch_queue_bytes y.switch_pfc_orders x.image slot u
     let k := policy.start (atPort r j) (seenIn x (lineOf q)) i parent
     n.rest = putPort r j k ∧ atPort n j = k := by
   obtain ⟨_, replies'⟩ := side_same found update F.records F.options
@@ -95,7 +97,7 @@ theorem StartedAt.rest (F : StartedAt j true x y slot s q q' egress i payload e 
   have left : lineOf q' = (lineOf q).eraseIdx i := by rw [lineOf, F.left, ← List.eraseIdx_map]
   have wait : (lineOf q)[i]? = some (e.sourceTime, { e.descriptor with ecn_marked := false }).2.id.val := by
     simp only [F.named]; exact F.position
-  have local' : atPort (row bits y.switch_queue_bytes x.switch_pfc_orders x.image slot u) j =
+  have local' : atPort (row bits y.switch_queue_bytes y.switch_pfc_orders x.image slot u) j =
       policy.start (localPort bits x slot j s) (seenIn x (lineOf q)) i parent := by
     rw [start, atPort_eq (next_port found update)]
     unfold localPort
@@ -106,12 +108,11 @@ theorem StartedAt.rest (F : StartedAt j true x y slot s q q' egress i payload e 
     congr 1
     · exact HostArm.shown_erase (packet := (e.sourceTime, { e.descriptor with ecn_marked := false })) wait unique (fun _ _ => rfl)
     · exact HostArm.visible_erase (packet := (e.sourceTime, { e.descriptor with ecn_marked := false })) wait unique (fun _ _ => rfl)
-  refine ⟨?_, local'⟩
+  refine ⟨row_replace_at found update phys replies' (fun i ne => other slot i (fun h => ne h.2.symm)) ?_ local', local'⟩
   rcases F.bytes with ⟨_, v, b, b', v', read, at', _, write, bytes'⟩ | ⟨_, eq, _⟩
   · have after : y.switch_queue_bytes.val[slot]? = some v' := by
       rw [bytes', List.getElem?_set_self (List.getElem?_eq_some_iff.mp read).1]
-    exact row_replace found update phys replies' read after at' write local'
-  · rw [eq] at local' ⊢
-    exact port_uncharged found update phys replies' local'
+    exact .inr ⟨_, _, _, _, read, after, at', write⟩
+  · exact .inl (by rw [eq])
 
 end DispatchProof.SwitchReady

@@ -158,12 +158,12 @@ def answering (node : event.NodeId) : core.ops.function.FnOnce (Option QueueSpec
 /-- **The monitor of the incoming link when a packet arrives**: the shipped admission of its
     class, with the policy's answer `d`. It gives the choice, the frame and the monitors. -/
 def gauge (p : image.PfcQueueState) (parent : event.Event) (packet : image.PacketDescriptor) (lane : Usize)
-    (incoming : Option event.LinkId) (d : Option QueueSpec.Action) :
+    (incoming : Option event.LinkId) (d : Option QueueSpec.Action) (tag : U64 := 0#u64) :
     Option (Option scalar.QueueAdmissionAction × Signals × image.PfcQueueState) :=
   (result do
     let (ports, back) ← lift (alloc.vec.Vec.deref_mut p.ingresses)
     let (watch, write) ← scalar.pfc.egress.monitor ports incoming
-    let t ← scalar.pfc.egress.trigger parent 0#u64 packet lane
+    let t ← scalar.pfc.egress.trigger parent tag packet lane
     let (r, watch') ← scalar.pfc.threshold.arrive (answering parent.target) watch t d
     match r with
     | .Ok (choice, signals) => ok (some (choice, signals, { p with ingresses := back (write watch') }))
@@ -285,9 +285,9 @@ theorem admission_keeps {node : event.NodeId} {m after : Option image.PfcIngress
 
 /-- **The monitors keep their links and channels**, and a frame is that of one of them. -/
 theorem gauge_keeps {p p' : image.PfcQueueState} {parent : event.Event} {packet : image.PacketDescriptor}
-    {lane : Usize} {incoming : Option event.LinkId} {d : Option QueueSpec.Action}
+    {lane : Usize} {tag : U64} {incoming : Option event.LinkId} {d : Option QueueSpec.Action}
     {c : Option scalar.QueueAdmissionAction} {u : Signals}
-    (run : gauge p parent packet lane incoming d = some (c, u, p')) :
+    (run : gauge p parent packet lane incoming d tag = some (c, u, p')) :
     (∀ m' ∈ p'.ingresses.val, ∃ m ∈ p.ingresses.val, Alike m m') ∧
       (∀ plan, u.1 = some plan → (c = some .Enqueue ∨ c = some .Mark) ∧ ∃ m ∈ p.ingresses.val,
         plan.channel_index = m.control_channel_index ∧ plan.header.controlled_link = m.controlled_link) ∧
@@ -355,17 +355,17 @@ def marks : Option scalar.QueueAdmissionAction → Bool
   | _ => false
 
 /-- **What the shipped arrival does to the queue of a PFC port.** -/
-theorem arrival_metered {q q' : Library.Ids} {e : event.Event} {packet : image.PacketDescriptor}
+theorem arrival_metered {q q' : Library.Ids} {e : event.Event} {tag : U64} {packet : image.PacketDescriptor}
     {flow : image.FlowDescriptor} {pol : model.DropMarkPolicy} (adm : QueueRole.Admitted pol) {cap seed bytes : U64}
     {p : image.PfcQueueState} {ports : Slice image.PfcIngressState} {back} {order : Option Order}
     {b' : scalar.pfc.egress.Buffer Ring} {incoming link : Option event.LinkId} {busy : Option event.PayloadId}
     {pending pending' : Bool} {drops drops' : U64} {place : scalar.queue.Place} {o : scalar.pfc.egress.Admission}
     (open' : lift (alloc.vec.Vec.deref_mut p.ingresses) = ok (ports, back))
-    (run : scalar.queue.arrive ringOps setOps lineOps e 0#u64 packet flow incoming pol cap seed ⟨ports, order, bytes⟩
+    (run : scalar.queue.arrive ringOps setOps lineOps e tag packet flow incoming pol cap seed ⟨ports, order, bytes⟩
       ⟨some p.paused_by_controller, link, busy⟩ pending drops q place none = ok (.Ok o, b', pending', drops', q')) :
     ∃ (count : U64) (lane : Usize), count.val = q.contents.length ∧ q.contents.length ≤ Usize.max ∧
       laneIn flow packet.kind = some lane ∧
-      gauge p e packet lane incoming (QueueRole.decision pol cap count bytes packet seed e 0#u64) =
+      gauge p e packet lane incoming (QueueRole.decision pol cap count bytes packet seed e tag) tag =
         some (o.choice, o.update, { p with ingresses := back b'.ingresses }) ∧
       o.kept = stays o.choice ∧ o.mark = marks o.choice ∧
       if o.kept = true then
@@ -422,17 +422,17 @@ theorem arrival_metered {q q' : Library.Ids} {e : event.Event} {packet : image.P
   rcases arrive with ⟨⟨choice, update⟩, rfl, arrive⟩ | ⟨_, rfl, arrive⟩
   swap
   · failed arrive
-  have call := QueueRole.decide_spec pol adm cap count bytes packet seed e 0#u64
-  have gauged : gauge p e packet lane incoming (QueueRole.decision pol cap count bytes packet seed e 0#u64) =
+  have call := QueueRole.decide_spec pol adm cap count bytes packet seed e tag
+  have gauged : gauge p e packet lane incoming (QueueRole.decision pol cap count bytes packet seed e tag) tag =
       some (choice, update, { p with ingresses := back (write watch') }) := by
     have granted : scalar.pfc.threshold.arrive (answering e.target) watch t
-        (QueueRole.decision pol cap count bytes packet seed e 0#u64) = ok (.Ok (choice, update), watch') :=
+        (QueueRole.decision pol cap count bytes packet seed e tag) = ok (.Ok (choice, update), watch') :=
       (answered (by exact call) watch t).symm.trans granted
     simp only [gauge, open', bind_ok, uncurry, look, trig, granted, ControlFrame.result_ok, Option.join_some]
   refine ⟨count, lane, size, short, lanes, ?_⟩
   have low : ∀ answer, choice = some answer → answer = .Enqueue ∨ answer = .Mark ∨ answer = .Drop := fun answer is => by
     have verdict := (gauge_keeps gauged).2.2 answer is
-    cases d : QueueRole.decision pol cap count bytes packet seed e 0#u64 with
+    cases d : QueueRole.decision pol cap count bytes packet seed e tag with
     | none => rw [d] at verdict; cases verdict
     | some act => rw [d] at verdict; cases act <;> cases verdict <;>
         first | exact .inl rfl | exact .inr (.inl rfl) | exact .inr (.inr rfl)

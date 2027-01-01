@@ -90,7 +90,7 @@ def ByPort (r : Setting HeapT M A Y) (a : Raw) (mark : Bool) (input : RoleState 
   (a.kind = .TxComplete ∧ PortEnds a input res ps (Private.slot ps a.payload.val) ∧
     Neighbours input res.nextState ps (Private.slot ps a.payload.val)) ∨
   (a.kind = .RemoteArrival ∧ Adaptive.RoutedAt r a mark input (r.values.slot a) ∧
-    PortReceives r a mark input res ps (r.values.slot a) ∧ Neighbours input res.nextState ps (r.values.slot a))
+    PortReceives r a mark input res ps (receiver r a input) ∧ Neighbours input res.nextState ps (receiver r a input))
 
 /-- The exact transition accompanies the specification at the selected
     port and the frame condition at all other ports. -/

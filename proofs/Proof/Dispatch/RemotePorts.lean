@@ -42,7 +42,7 @@ theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (fam
       (Inv fix.sent image (HostArm.hosts fix.sent) (Ported HPCC TRIM image net) course payloads reached)) :
     Arm buf image (Lands image (landingsAt (pathsOf fix.chosen) fix.content fix.carried fix.slot)) fix.marks .SwitchRemoteArrival := by
   refine ⟨Lands.protocol ids oracle, lands_handles owned ids distinct routes ?_ filled listed attempts run buf held rest'⟩
-  · rintro x y node a before out R e empty real ⟨s, there⟩ same owner switch timeless fitted _ member visits F ran
+  · rintro x y node a before out R e empty real ⟨s, there⟩ same owner switch timeless fitted present member visits F ran
     have road := roads _ member rfl _ visits
     -- A cut packet is data, so a packet without a lane shows its own kind.
     have shows : kindOf e.descriptor.kind ≠ .roceTrimmed → (image.packetIdentity a.payload.val).kind = kindOf e.descriptor.kind := by
@@ -78,8 +78,10 @@ theorem remote_arm {A Y : Type} {d : Driver A Rust Y} {payloads : RoleState (fam
           fix.slot a = j.val := fun _ _ got =>
         F.slotRead.trans (portRead_arrival ids tuned.nodes (by simp only [descriptor, owner, switch]; exact member)
           owner timeless F.kind (by exact decision) got)
+      have ways := adaptive_ingress prepared tuned.nodes owner switch member F.toBeforeArrival present choice
       obtain ⟨_, rfl⟩ := choice.frame
-      obtain ⟨N, l, seq, T, does⟩ := adaptive_took (course := course) (fits := fits) off ws tuned
+      obtain ⟨N, l, seq, T, does⟩ := adaptive_took (course := course) (fits := fits) off ws tuned rooted controls classes
+        (fun goes _ decoded _ _ found home _ flow => ways goes decoded found home flow)
         ⟨real.whole, real.single, real.store, real.counted, real.idle, real.leaves⟩ empty owner
         member input F.ports selected notice token step
       exact ⟨_, N, l, seq, choice, T, does⟩

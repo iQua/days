@@ -98,6 +98,7 @@ variable {slot : Usize} {net : image.SimulationImage}
   obtain ⟨_, _, one⟩ := bound one
   obtain ⟨_, _, one⟩ := bound one
   obtain ⟨_, _, one⟩ := bound one
+  obtain ⟨_, _, one⟩ := bound one
   obtain ⟨⟨_, _, _, _⟩, run, one⟩ := bound one
   cases same one; exact publish_carries run
 

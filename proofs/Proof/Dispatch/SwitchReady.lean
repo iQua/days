@@ -1,4 +1,5 @@
 import Proof.Dispatch.ControlFrame
+import Proof.Adaptive.Publication
 import Proof.Dispatch.SackHostSend
 
 /-! # What `switch_tx_ready` does to the real state
@@ -815,8 +816,8 @@ theorem served_high {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : s
       (trimOf (back (some high'))).isSome = true ∧ (trimOf q.pfc).isSome = true ∧
       unrecorded (back (some high')) = shortened e.descriptor.size_bytes (unrecorded q.pfc) ∧
       (match back (some high') with | some (.Sack _) => true | _ => false) = (match q.pfc with | some (.Sack _) => true | _ => false) ∧
-      ((pfcOf (back (some high'))).isSome || (creditOf (back (some high'))).isSome) =
-        ((pfcOf q.pfc).isSome || (creditOf q.pfc).isSome) ∧
+      ((pfcOf (back (some high'))).isSome, (creditOf (back (some high'))).isSome) =
+        ((pfcOf q.pfc).isSome, (creditOf q.pfc).isSome) ∧
       (trimOf (back (some high'))).map (·.config.size_bytes) = (trimOf q.pfc).map (·.config.size_bytes) := by
     clear go run
     rcases control : q.pfc with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _, _ | _⟩) <;> rw [control] at lend <;>
@@ -859,14 +860,44 @@ def Published (x y : Rust) (slot : Nat) (parent : event.Event) (suffix : scalar.
     saved ps = saved x.packets ∧
     states.val = x.switch_states.val.set slot { s with next_origin_seq := last }
 
-theorem published {x y : Rust} {slot : Usize} {parent : event.Event} {plan : Option scalar.PfcFramePlan}
+open AdaptiveProof.Publication (publishPlan requests)
+
+/-- Selection happens after the queue update. The selected plan cannot
+    silently disappear on a successful call, even if a channel is missing
+    or the cursor is exhausted. -/
+theorem published_selected {x y : Rust} {slot : Usize} {parent : event.Event} {plan : Option scalar.PfcFramePlan}
     {suffix : scalar.pfc.egress.Suffix} {before out : alloc.vec.Vec event.Event} {s : image.SwitchState}
     (read : x.switch_states.val[slot.val]? = some s)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (run : scalar.switch.TransitionState.publish_switch_children x slot parent plan suffix before =
       ok (.Ok (), y, out)) :
-    Published x y slot.val parent suffix before out s (frameOf x.image plan parent s.next_origin_seq) := by
+    let selected := publishPlan s.queues.val plan
+    let frame := frameOf x.image selected parent s.next_origin_seq
+    Published x y slot.val parent suffix before out s frame ∧ frame.isSome = selected.isSome := by
   unfold scalar.switch.TransitionState.publish_switch_children at run
+  obtain ⟨selected, pick, run⟩ := bound run
+  have choice : publishPlan s.queues.val plan = selected := by
+    cases plan with
+    | none => exact ok.injEq.mp pick
+    | some f =>
+      simp only [AdaptiveProof.readVec (i := slot) (v := x.switch_states) read, bind_ok, lift,
+        gt_iff_lt, UScalar.lt_equiv, alloc.vec.Vec.len_val, alloc.vec.Vec.length,
+        show (1#usize).val = 1 by rfl] at pick
+      split at pick
+      · rename_i multi
+        obtain ⟨n, count, pick⟩ := bound pick
+        have total := (PfcControl.pause_requests_refines _ _ _).1 n count
+        have width : (core.convert.num.FromUsizeBool.from f.header.pause).val =
+            f.header.pause.toNat := by cases f.header.pause <;> rfl
+        simp only [total, AdaptiveProof.viewVec, core.convert.num.FromUsizeU8.from_val_eq,
+          width] at pick
+        simp only [publishPlan, Option.bind_some, multi, true_and, requests]
+        split at pick <;> simp_all only [↓reduceIte, ok.injEq]
+      · rename_i single
+        rw [AdaptiveProof.Publication.single_queue (Nat.le_of_not_gt single)]
+        exact ok.injEq.mp pick
+  dsimp only
+  rw [choice]
   obtain ⟨r0, len, run⟩ := bound run
   obtain ⟨count, unwrap, run⟩ := bound run
   have counted : nodes x.image = some count := by
@@ -877,11 +908,11 @@ theorem published {x y : Rust} {slot : Usize} {parent : event.Event} {plan : Opt
   obtain ⟨⟨r, last, c, sent⟩, publish, run⟩ := bound run
   cases same run
   unfold scalar.pfc.egress.publish at publish
-  cases plan with
+  cases selected with
   | none =>
     obtain ⟨⟨r', last', sent'⟩, emit, publish⟩ := bound publish
     cases same publish
-    exact ⟨before, _, last, _, _, .nil .., emit, fun _ no => (by cases no), rfl, store, rfl, rfl, write _⟩
+    exact ⟨⟨before, _, last, _, _, .nil .., emit, fun _ no => (by cases no), rfl, store, rfl, rfl, write _⟩, rfl⟩
   | some plan =>
     obtain ⟨⟨r', cursor, ps, mid⟩, deliver, publish⟩ := bound publish
     replace publish := passed publish
@@ -896,10 +927,20 @@ theorem published {x y : Rust} {slot : Usize} {parent : event.Event} {plan : Opt
         some (frame, pfcPacket plan frame.event.payload) := by
       simp only [frameOf, Option.bind_some, spoke, Option.map_some]
     rw [spoke']
-    refine ⟨mid, cursor, last, _, _, .cons wrote (.nil ..), emit, ?_, rfl, kept, table, lengths, write _⟩
+    refine ⟨⟨mid, cursor, last, _, _, .cons wrote (.nil ..), emit, ?_, rfl, kept, table, lengths, write _⟩, rfl⟩
     intro f mem
     obtain rfl := Option.some.inj mem
     exact free
+
+theorem published {x y : Rust} {slot : Usize} {parent : event.Event} {plan : Option scalar.PfcFramePlan}
+    {suffix : scalar.pfc.egress.Suffix} {before out : alloc.vec.Vec event.Event} {s : image.SwitchState}
+    (read : x.switch_states.val[slot.val]? = some s)
+    (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
+    (run : scalar.switch.TransitionState.publish_switch_children x slot parent plan suffix before =
+      ok (.Ok (), y, out)) :
+    Published x y slot.val parent suffix before out s
+      (frameOf x.image (publishPlan s.queues.val plan) parent s.next_origin_seq) :=
+  (published_selected read store run).1
 
 /-! ## The whole call -/
 

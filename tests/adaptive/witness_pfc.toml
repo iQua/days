@@ -1,0 +1,104 @@
+# A PAUSE for link 52 reaches switch 9 at 6,234 ns, with two possible uplinks.
+seed = 2372015631
+duration = 0.02
+[topology]
+category = "FatTree"
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 2
+[routing]
+policy = "Adaptive"
+[link]
+mode = "Pfc"
+propagation_ns = 179
+[switch]
+port_rate = 8000000000
+discipline = "FIFO"
+drop = "TailDrop"
+capacity = 0
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 1
+graph = [[0, 8]]
+[flow.traffic]
+initial_delay = 0.000000002
+size = 9000
+arr_dist = { type = "Uniform", low = 0.000001000, high = 0.000001000 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 1
+graph = [[1, 8]]
+[flow.traffic]
+initial_delay = 0.000000098
+size = 8000
+arr_dist = { type = "Uniform", low = 0.000001000, high = 0.000001000 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 1
+graph = [[2, 8]]
+[flow.traffic]
+initial_delay = 0.000000096
+size = 10000
+arr_dist = { type = "Uniform", low = 0.000001000, high = 0.000001000 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 1
+graph = [[3, 8]]
+[flow.traffic]
+initial_delay = 0.000000113
+size = 10000
+arr_dist = { type = "Uniform", low = 0.000001000, high = 0.000001000 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 1
+graph = [[4, 8]]
+[flow.traffic]
+initial_delay = 0.000000139
+size = 10000
+arr_dist = { type = "Uniform", low = 0.000001000, high = 0.000001000 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 1
+graph = [[5, 8]]
+[flow.traffic]
+initial_delay = 0.000000098
+size = 11000
+arr_dist = { type = "Uniform", low = 0.000001000, high = 0.000001000 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 0
+graph = [[6, 8]]
+[flow.traffic]
+initial_delay = 0.000000005
+size = 10000
+arr_dist = { type = "Uniform", low = 0.000001000, high = 0.000001000 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 0
+graph = [[7, 9]]
+[flow.traffic]
+initial_delay = 0.000000081
+size = 11000
+arr_dist = { type = "Uniform", low = 0.000001000, high = 0.000001000 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[link.pfc]
+host_links = false
+xoff = [1500, 1500, 0, 0, 0, 0, 0, 0]
+xon = [1000, 1000, 0, 0, 0, 0, 0, 0]
+buffer_capacity = [200000, 200000, 0, 0, 0, 0, 0, 0]

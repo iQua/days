@@ -7,7 +7,7 @@
 //!
 //! This binary runs one test, because the count behind the test hook is process-wide.
 //!
-//! Run `cargo test -p days --features test --test cpu_unreferenced_packets`.
+//! Run `cargo test -p days-sh --features test --test cpu_unreferenced_packets`.
 #![cfg(feature = "test")]
 
 use std::path::Path;

@@ -40,20 +40,20 @@ set -euo pipefail
 
 LAYOUT='
 package days-executor
-package days --features test
+package days-sh --features test
 package days-legacy --features test
 package days-validation --features test
 package xtask
 lean_shard leanguard
 
 shard validation days-validation
-shard width-via-load days:width_via_load_fixtures days:aicb_scenario
-shard roce-fixtures-executor days:roce_fixtures days-executor
-shard roce-collectives days:roce_collectives days:aicb_runs days:executor_small_lookahead days:roce_window
-shard leanguard days:leanguard_invalid_certificates days:leanguard_pipeline days:leanguard_csv_validation days:leanguard_run_days days:leanguard_testgen_seeds days:leanguard_capture_manifest+ignored days:leanguard_capture_transport+ignored days:leanguard_capture_witnesses+ignored days:leanguard_switch_replay+ignored days:leanguard_roce_replay+ignored days:leanguard_transport_replay+ignored days:leanguard_collective_replay+ignored days:leanguard_witness_derivation+ignored days:leanguard_testgen_days days:rendezvous
-shard rubin-fixed-rate days:rubin_nvl72_credit days:rubin_nvl72 days:roce_fixed_rate
-shard partition-overlap days:partition_cpu days:overlap_schedule days:leanguard_certificates
-shard rest days:rest days-legacy xtask
+shard width-via-load days-sh:width_via_load_fixtures days-sh:aicb_scenario
+shard roce-fixtures-executor days-sh:roce_fixtures days-executor
+shard roce-collectives days-sh:roce_collectives days-sh:aicb_runs days-sh:executor_small_lookahead days-sh:roce_window
+shard leanguard days-sh:leanguard_invalid_certificates days-sh:leanguard_pipeline days-sh:leanguard_csv_validation days-sh:leanguard_run_days days-sh:leanguard_testgen_seeds days-sh:leanguard_capture_manifest+ignored days-sh:leanguard_capture_transport+ignored days-sh:leanguard_capture_witnesses+ignored days-sh:leanguard_switch_replay+ignored days-sh:leanguard_roce_replay+ignored days-sh:leanguard_transport_replay+ignored days-sh:leanguard_collective_replay+ignored days-sh:leanguard_witness_derivation+ignored days-sh:leanguard_testgen_days days-sh:rendezvous
+shard rubin-fixed-rate days-sh:rubin_nvl72_credit days-sh:rubin_nvl72 days-sh:roce_fixed_rate
+shard partition-overlap days-sh:partition_cpu days-sh:overlap_schedule days-sh:leanguard_certificates
+shard rest days-sh:rest days-legacy xtask
 '
 
 # Resolves the layout against the metadata on stdin into
@@ -201,7 +201,7 @@ check_lean_ordering() {
         [ -e "$file" ] || continue
         if grep -Eq 'Command::new\([^)]*lean/\.lake/build/bin|\.join\("lean/\.lake/build/bin"\)|const [A-Z0-9_]+: &str = "lean/\.lake/build/bin/|mod leanguard_transport;' "$file"; then
             name=$(basename "$file" .rs)
-            shard=$(jq -r --arg t "test:$name" '.coverage[] | select(.[1] == "days" and .[2] == $t) | .[0]' <<< "$resolved")
+            shard=$(jq -r --arg t "test:$name" '.coverage[] | select(.[1] == "days-sh" and .[2] == $t) | .[0]' <<< "$resolved")
             is_lean=$(jq -r --arg s "$shard" '.lean_shards | index($s) != null' <<< "$resolved")
             if [ "$is_lean" != "true" ]; then
                 echo "::error::test shards: $file calls lean/.lake/build/bin/* but is in non-lean shard '${shard:-none}'" >&2
@@ -236,7 +236,7 @@ inventory_backend() {
         host)
             specs=(
                 "days-executor|"
-                "days|--features test"
+                "days-sh|--features test"
                 "days-legacy|--features test"
                 "days-validation|--features test"
                 "xtask|"
@@ -245,7 +245,7 @@ inventory_backend() {
         cuda-planner)
             specs=(
                 "days-executor|--features cuda-planner-test"
-                "days|--features cuda-planner-test"
+                "days-sh|--features cuda-planner-test"
             )
             ;;
         metal)
@@ -255,7 +255,7 @@ inventory_backend() {
             fi
             specs=(
                 "days-executor|--features metal,planner-test-hooks"
-                "days|--features test,metal"
+                "days-sh|--features test,metal"
                 "days-validation|--features test,metal"
             )
             ;;
@@ -266,7 +266,7 @@ inventory_backend() {
             fi
             specs=(
                 "days-executor|--features metal-test-hooks"
-                "days|--features test,metal-test-hooks"
+                "days-sh|--features test,metal-test-hooks"
             )
             ;;
         cuda)
@@ -276,7 +276,7 @@ inventory_backend() {
             fi
             specs=(
                 "days-executor|--features cuda,planner-test-hooks"
-                "days|--features test,cuda"
+                "days-sh|--features test,cuda"
                 "days-validation|--features test,cuda"
             )
             ;;
@@ -287,7 +287,7 @@ inventory_backend() {
             fi
             specs=(
                 "days-executor|--features cuda-test-hooks"
-                "days|--features test,cuda-test-hooks"
+                "days-sh|--features test,cuda-test-hooks"
             )
             ;;
         *)

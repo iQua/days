@@ -17,10 +17,10 @@ class Registration(unittest.TestCase):
         for name in ("Zulu", "Alpha"):
             group = self.root / "Proof" / name
             group.mkdir(parents=True)
-            (group / "roots").write_text("days\nrun\n")
+            (group / "roots").write_text("days-sh\nrun\n")
             (group / "Spec.lean").write_text(f"namespace {name}\ntheorem ok : True := trivial\nend {name}\n")
             (group / "group.toml").write_text(
-                f'crate = "days"\nimports = ["Proof.{name}.Spec"]\n'
+                f'crate = "days-sh"\nimports = ["Proof.{name}.Spec"]\n'
                 f'results = ["{name}.ok"]\n'
                 f'checks = [{{ test = "{name}", expect = ["PASS 2 cases"] }}]\n'
             )
@@ -35,7 +35,7 @@ class Registration(unittest.TestCase):
         return result.stderr if fails else result.stdout
 
     def test_sorted_groups_generate_both_files_from_scratch(self):
-        self.assertEqual(self.groups("extract"), "Alpha days Types\nZulu days Types\n")
+        self.assertEqual(self.groups("extract"), "Alpha days-sh Types\nZulu days-sh Types\n")
         (self.root / "Proof/Result.lean").write_text("import Stale\n")
         self.groups("generate")
         self.assertEqual((self.root / "Proof/Result.lean").read_text(),
@@ -46,7 +46,7 @@ class Registration(unittest.TestCase):
     def test_missing_manifest_or_roots_fails(self):
         (self.root / "Proof/Alpha/roots").unlink()
         self.assertIn("Alpha", self.groups("extract", fails=True))
-        (self.root / "Proof/Alpha/roots").write_text("days\nrun\n")
+        (self.root / "Proof/Alpha/roots").write_text("days-sh\nrun\n")
         (self.root / "Proof/Zulu/group.toml").unlink()
         self.assertIn("Zulu", self.groups("generate", fails=True))
 

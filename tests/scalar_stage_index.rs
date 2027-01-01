@@ -9,7 +9,7 @@
 //! (duplicate flows, a table out of flow order, a stage releasable at load), where the index must
 //! still return the scan's answer.
 //!
-//! Run: `cargo test -p days --features test --test scalar_stage_index`.
+//! Run: `cargo test -p days-sh --features test --test scalar_stage_index`.
 #![cfg(feature = "test")]
 
 #[path = "collective_tcp.rs"]

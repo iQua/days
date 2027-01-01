@@ -8,7 +8,7 @@
 //! and, on macOS, at most 1% more process instructions measured by `proc_pid_rusage`.
 //!
 //! Keep this test in its own binary to isolate the process counters.
-//! Run `cargo test -p days --features test --test partition_single_cpu`.
+//! Run `cargo test -p days-sh --features test --test partition_single_cpu`.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

@@ -29,7 +29,7 @@ theorem Incoming.many (h : Incoming r x s n v.parent (r.c.marks v.parent) e)
     (net : Network r plan) (point : Point r.net plan n)
     (change : Compared plan x w n v.parent.payload rank value) :
     (s.localState ⟨n.id.val, .switch, n.state_slot.val⟩).privateState.rest.queues.length ≠ 1 := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, step⟩ := change
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, step⟩ := change
   have mem : descriptor n ∈ r.image.nodes := by
     rw [← net.switching.nodes]; exact List.mem_map_of_mem point.member
   have mem : (⟨n.id.val, .switch, n.state_slot.val⟩ : NodeDescriptor) ∈ r.image.nodes := by
@@ -49,12 +49,15 @@ theorem Logged.written (calls : Logged r plan frames) (net : Network r plan)
     {leaf left right port : U32} (stored : packets x v.parent.payload.val = some e)
     (id : e.descriptor.id = v.parent.payload) (flow : Start.entryOf plan e.descriptor.flow = some f)
     (found : plan.fabric.host_switch.val[(toSlot f (HostArm.forward e.descriptor.kind)).val]? = some leaf)
+    (routed : e.descriptor.kind.is_control_frame = ok false)
     (step : Write (arrival x n plan rt st e.descriptor f leaf) w left right port next rank value) :
     Fork r plan v (pair plan f e.descriptor leaf) n.state_slot rank port value := by
   have change : Compared plan x w n v.parent.payload rank value :=
-    ⟨e, f, rt, st, leaf, left, right, port, next, stored, id, flow, found, step⟩
+    ⟨e, f, rt, st, leaf, left, right, port, next, stored, id, flow, found, routed, step⟩
   obtain ⟨point, s, b, y, input, res, incoming, _, eq, _, _, ports⟩ := calls i v x n row start target
   cases stored.symm.trans incoming.stored
+  rcases ports with ⟨_, kind, _⟩ | ⟨_, ports⟩
+  · simp [kind, image.PacketKind.is_control_frame] at routed
   obtain ⟨_, _, _, _, g, runtime, initial, dest, old, new, u, z, k, out, entry, _, delivery⟩ :=
     ports (eq ▸ incoming.many net point change)
   cases entry.symm.trans flow
@@ -88,7 +91,7 @@ theorem Logged.fork (calls : Logged r plan frames) (net : Network r plan)
     (row : r.log[i]? = some v) (start : StartsAt r.d r.x₀ r.log i x)
     (target : Targeted r v n) (change : Compared plan x w n v.parent.payload rank value) :
     ∃ ends port, Fork r plan v ends n.state_slot rank port value := by
-  obtain ⟨e, f, rt, st, leaf, left, right, port, next, stored, id, flow, found, step⟩ := change
-  exact ⟨_, port, calls.written net row start target stored id flow found step⟩
+  obtain ⟨e, f, rt, st, leaf, left, right, port, next, stored, id, flow, found, routed, step⟩ := change
+  exact ⟨_, port, calls.written net row start target stored id flow found routed step⟩
 
 end DispatchProof.OnSpec.Adaptive

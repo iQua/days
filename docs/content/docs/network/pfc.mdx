@@ -79,6 +79,8 @@ A port can feed several others behind the next switch. If one of them pauses it,
 
 The number of the priority is the key `priority` of a [flow](/docs/transport/flows), which is 0 if you do not set it. Acknowledgments of a TCP flow have the priority of the flow. Those of a RoCE flow can have their own, set with `feedback_priority`.
 
+With [adaptive routing](/docs/network/adaptive-routing), the switch sends a pause frame for an incoming link and priority when the first port asks and a resume frame when the last port releases the pause.
+
 ### Room for what still arrives
 
 After the port has sent a pause, packets keep arriving until the pause works. The buffer needs room for them above `xoff`, the **headroom**. It must be at least
@@ -108,7 +110,7 @@ A priority that no flow uses on the link needs no headroom.
 
 ### How large the queue must be
 
-The thresholds hold for each link that feeds a port, but all packets share the queue of the port. If 15 links feed it, up to 15 times `buffer_capacity` can wait there. The queue still has its own limit, `capacity` in packets or `ecn_capacity_bytes` with [ECN](/docs/network/ecn), and drops what goes beyond it, even with PFC. So make this limit at least the number of links that feed a port times `buffer_capacity`. In the example, one link feeds the port, and 100 packets of 1,000 bytes are more than 54,574 bytes. A packet is also dropped if the bytes of its link would go beyond `buffer_capacity`. The headroom is there to prevent this.
+The thresholds hold for each link that feeds a port, but all packets share the queue of the port. If 15 links feed it at one priority, up to 15 times `buffer_capacity` can wait there. The queue still has its own limit, `capacity` in packets or `ecn_capacity_bytes` with [ECN](/docs/network/ecn), and drops what goes beyond it, even with PFC. Give each port room for the full `buffer_capacity` of every incoming link and priority that can feed it, even if adaptive routing can choose other ports. Days does not check that the sum of these buffers fits the queue. In the example, one link feeds the port, and 100 packets of 1,000 bytes are more than 54,574 bytes. A packet is also dropped if the bytes of its link would go beyond `buffer_capacity`. The headroom is there to prevent this.
 
 ### Host links
 
@@ -135,7 +137,7 @@ Without `host_links`, the example loses as many packets as without PFC, because 
 
 ## What it does not work with
 
-- [Link credits](/docs/network/credits), [trimming](/docs/network/trimming) and [adaptive routing](/docs/network/adaptive-routing) are refused.
+- [Link credits](/docs/network/credits) and [trimming](/docs/network/trimming) are refused.
 - A scenario with an [AICB](/docs/workloads/aicb) or Chakra trace takes PFC from `SimAI.conf` and refuses a `[link]` table.
 
 In a network with a cycle, such as a torus, ports could pause each other in a circle, so that nothing moves any more. Days looks at the paths of all flows in the scenario, and refuses it if they allow such a circle:

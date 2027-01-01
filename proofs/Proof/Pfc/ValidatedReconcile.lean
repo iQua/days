@@ -1,4 +1,5 @@
 import Proof.Pfc.ValidatedRecord
+import Proof.Pfc.Requests
 
 namespace PfcControl.Validated
 
@@ -31,13 +32,22 @@ private theorem replay (initial paused : Bool) (xs : Slice Bool)
 variable {B H : Type} {held : Held B} {history : History H} {b : B} {hist : H}
   {owner : NodeId} {m : PfcIngressState}
 
+/-- A monitor can stay below XOFF while another port is holding the
+    same link. This is the only extra case of the comparison. -/
+def Agrees (qs : Slice SwitchQueueState) (m : PfcIngressState) (p : Nat)
+    (initial : Bool) (xs : List Bool) : Prop :=
+  reconciled initial (Admission.monitors m p).asserted xs ∨
+    (reconciled initial true xs ∧ qs.val.length ≠ 1 ∧ qs.val.any (asks m.controlled_link p))
+
+variable {qs : Slice SwitchQueueState}
+
 private theorem consistent (p : Usize) (h : p.val < 8) (initial : Bool) (xs : Slice Bool)
     (holding : held.call b (p, owner) = ok initial)
     (pending : history.call hist (m.control_channel_index, UScalar.cast .U8 p) = ok xs)
     (enabled : (Admission.monitors m p.val).xoff ≠ 0)
     (i : Usize) (le : i.val ≤ p.val)
-    (run : mismatch_loop held history owner m b hist i = ok none) :
-    reconciled initial (Threshold.monitor m p h).asserted xs.val := by
+    (run : mismatch_loop held history owner qs m b hist i = ok none) :
+    Agrees qs m p.val initial xs.val := by
   have hi := le.trans_lt h
   rw [mismatch_loop] at run
   simp only [UScalar.lt_equiv, show (8#usize).val = 8 by rfl, hi, ↓reduceIte,
@@ -52,12 +62,29 @@ private theorem consistent (p : Usize) (h : p.val < 8) (initial : Bool) (xs : Sl
     simp only [ite_eq_left on, pending, bind_ok, core.slice.Slice.is_empty,
       Slice.length, decide_eq_true_eq, holding] at run
     obtain ⟨paused, pick, run⟩ := bound run
-    split at run
-    · simp at run
-    rename_i yes
     have exactBit := replay initial paused xs pick
-    rw [not_ne_iff.mp yes] at exactBit
-    exact beq_iff_eq.mpr exactBit
+    split at run
+    · split at run
+      · rename_i active
+        split at run
+        · simp at run
+        rename_i multi
+        obtain ⟨n, count, run⟩ := bound run
+        split at run
+        · simp at run
+        rename_i nz
+        have many := (pause_requests_refines qs m.controlled_link p).1 n count
+        have pos : 0 < qs.val.countP (asks m.controlled_link p.val) := by
+          rw [← many]
+          exact Nat.pos_of_ne_zero (fun z => nz ((UScalar.eq_equiv _ _).mpr z))
+        refine .inr ⟨beq_iff_eq.mpr (exactBit.trans active), ?_, ?_⟩
+        · exact fun one => multi ((UScalar.eq_equiv _ _).mpr (by rw [Slice.len_val]; exact one))
+        · exact List.any_eq_true.mpr (List.countP_pos_iff.mp pos)
+      · simp at run
+    · rename_i same
+      apply Or.inl
+      rw [Admission.monitor_at _ p h]
+      exact beq_iff_eq.mpr (exactBit.trans (not_ne_iff.mp same))
   · obtain ⟨next, inc, succ⟩ := increment i (by scalar_tac)
     have proceed := consistent p h initial xs holding pending enabled next (by omega)
     split at run
@@ -65,7 +92,15 @@ private theorem consistent (p : Usize) (h : p.val < 8) (initial : Bool) (xs : Sl
       obtain ⟨_, _, run⟩ := bound run
       obtain ⟨_, _, run⟩ := bound run
       split at run
-      · simp at run
+      · split at run
+        · split at run
+          · simp at run
+          obtain ⟨_, _, run⟩ := bound run
+          split at run
+          · simp at run
+          · simp only [inc, bind_ok] at run
+            exact proceed run
+        · simp at run
       · simp only [inc, bind_ok] at run
         exact proceed run
     · simp only [inc, bind_ok] at run
@@ -79,8 +114,8 @@ theorem mismatch_free (p : Usize) (h : p.val < 8) (initial : Bool) (xs : Slice B
     (holding : held.call b (p, owner) = ok initial)
     (pending : history.call hist (m.control_channel_index, UScalar.cast .U8 p) = ok xs)
     (enabled : (Admission.monitors m p.val).xoff ≠ 0)
-    (run : mismatch held history owner m b hist = ok none) :
-    reconciled initial (Threshold.monitor m p h).asserted xs.val :=
+    (run : mismatch held history owner qs m b hist = ok none) :
+    Agrees qs m p.val initial xs.val :=
   consistent p h initial xs holding pending enabled 0#usize (Nat.zero_le _) run
 
 end PfcControl.Validated

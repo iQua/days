@@ -65,6 +65,8 @@ imports = [
   "Proof.Accept.BbrCauses",
   "Proof.Accept.RunAdaptive",
   "Proof.Accept.Adaptive",
+  "Proof.Accept.AdaptivePfc",
+  "Proof.Accept.AdaptiveCrossings",
   "Proof.Accept.SackShort",
 ]
 checks = []
@@ -377,9 +379,11 @@ results = [
   "DispatchProof.Accept.Accepted.ticking",
   "DispatchProof.Accept.Accepted.adaptive",
   "DispatchProof.Accept.Adaptive.image_accepted",
+  "DispatchProof.Accept.AdaptivePfc.image_accepted",
+  "DispatchProof.Accept.AdaptivePfc.image_enabled",
+  "DispatchProof.Accept.AdaptivePfc.shared_crossings",
   "AdaptiveProof.Initial.Passed.no_bbr",
   "AdaptiveProof.Initial.Passed.no_credit",
-  "AdaptiveProof.Initial.Passed.no_pfc",
   "DispatchProof.Accept.no_reverse",
   "DispatchProof.Accept.SprayRows.uses",
   "DispatchProof.Accept.eligible",

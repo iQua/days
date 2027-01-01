@@ -16,6 +16,7 @@ import sys
 HOT = (
     '<days_executor::scalar::TransitionState>::dispatch_selected',
     'days_executor::cpu::pool::worker_thread',
+    'days_executor::cpu::rounds::work',
     'days_executor::cpu::pool::run',
     'days_executor::cpu::run_cpu_with_progress',
     'days_executor::cpu::end::gather_lps',
@@ -35,6 +36,16 @@ METAL_HOT = (
     '<days_executor::metal::MetalBuffers>::finish',
     'ordinary_metal::run_metal',
 )
+
+# Check the caller as well as any standalone copies. A routine inlined
+# through several wrappers can end up in the outermost entry.
+INLINED_IN = {
+    'days_executor::cpu::pool::run': ('days_executor::cpu::run_tapped',),
+    'days_executor::cpu::run_cpu_with_progress': (
+        'days_executor::cpu::run_cpu_with_observations', 'days_executor::cpu::run_cpu'),
+    'days_executor::metal::selected_round_kernel': (
+        '<days_executor::metal::MetalExecutor>::run_with_observations_mode', 'ordinary_metal::run_metal'),
+}
 
 
 def require(condition, reason):
@@ -170,19 +181,32 @@ def instance(name, method):
     return name == method or name.startswith(method + '::<')
 
 
-def missing(names, hot):
-    return [method for method in hot if not any(instance(name, method) for name in names)]
+def covers(name, method):
+    if instance(name, method):
+        return True
+    if method == 'days_executor::cpu::pool::worker_thread':
+        # Pool::start spawns the worker. Its body can land in the thread's
+        # call_once shim. Drop glue for the same closure must not count.
+        return (name.startswith('<<crossbeam_utils::thread::ScopedThreadBuilder>::spawn<'
+                                '<days_executor::cpu::pool::Pool>::start<')
+                and '>>::call_once::' in name)
+    return any(instance(name, caller) for caller in INLINED_IN.get(method, ()))
+
+
+def require_coverage(names, hot):
+    absent = [method for method in hot if not any(covers(name, method) for name in names)]
+    require(not absent, f'missing Out symbols {absent}')
 
 
 def names(path, image, hot=HOT):
     nm = llvm('llvm-nm', '--defined-only', '--numeric-sort', '--demangle', str(path))
     result = {}
     for m in re.finditer(r'^([0-9a-f]+) [Tt] (.+)$', nm, re.M):
-        if any(instance(m[2], method) for method in hot):
+        if any(covers(m[2], method) for method in hot):
             labels = image.by_addr[int(m[1], 16)]
             require(len(labels) == 1 and m[2] not in result, f'ambiguous Out symbol {m[2]}')
             result[m[2]], = labels
-    require(not missing(result, hot), f'missing Out symbols {missing(result, hot)}')
+    require_coverage(result, hot)
     return result
 
 
@@ -627,7 +651,7 @@ def elf_names(image):
     plain = subprocess.check_output(['c++filt'], input=text, text=True)
     plain = re.sub(r'\[[0-9a-f]+\]', '', plain).splitlines()  # GNU prints the hash of a crate
     return {name: method for name, method in zip(raw, plain, strict=True)
-            if any(instance(method, hot) for hot in HOT)}
+            if any(covers(method, hot) for hot in HOT)}
 
 
 def guard_elf(out_path, off_path, out_lib):
@@ -636,10 +660,7 @@ def guard_elf(out_path, off_path, out_lib):
     check_out(out, objects)
     hot = elf_names(out)
     off.function(check_graphs(off, hot))
-    absent = missing(hot.values(), HOT)
-    require(HOT[0] not in absent and HOT[1] not in absent, 'missing ordinary event handlers or worker loop')
-    for method in absent:
-        print('No standalone symbol in Out', method)
+    require_coverage(hot.values(), HOT)
     for name, method in sorted(hot.items()):
         obj = only_owner(objects, name)
         routine = obj.function(name)

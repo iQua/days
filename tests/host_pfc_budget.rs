@@ -6,7 +6,7 @@
 //! Compare image clones and one-worker CPU and Scalar runs stopped before the first event
 //! to isolate the cost of building state.
 //!
-//! Run `cargo test -p days --test host_pfc_budget` in any profile.
+//! Run `cargo test -p days-sh --test host_pfc_budget` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

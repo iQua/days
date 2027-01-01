@@ -13,6 +13,11 @@ variable {bits : SentBits} {bytes bytes' : Slice (alloc.vec.Vec U64)}
     {s u : image.SwitchState} {q q' : image.SwitchQueueState}
     {a : Raw} {l : Landing Kept} {x : Rust} {v : alloc.vec.Vec U64} {b : U64}
 
+theorem _root_.DispatchProof.SwitchReady.port_tag (j : Usize) : UScalar.cast .U64 j = (⟨BitVec.ofNat _ j.val⟩ : U64) := by
+  apply UScalar.eq_of_val_eq
+  rw [slot_back]
+  exact (Nat.mod_eq_of_lt (by have h := (UScalar.cast .U64 j : U64).bv.isLt; rw [← UScalar.val, slot_back] at h; exact h)).symm
+
 theorem side_same (found : s.queues.val[i]? = some q) (update : u.queues.val = s.queues.val.set i q')
     (records : recordsOf q'.pfc = recordsOf q.pfc) (options : optionsOf q'.pfc = optionsOf q.pfc) :
     recordsOf (u.queues.val.head?.bind (·.pfc)) = recordsOf (s.queues.val.head?.bind (·.pfc)) ∧
@@ -42,6 +47,13 @@ theorem local_counters (found : s.queues.val[i]? = some q)
   obtain ⟨w, eq, first⟩ := counter_at s found at'
   exact ⟨trivial, trivial, trivial, w, eq, eq, first⟩
 
+/-- Updating a table entry is local even when it creates a fresh order. -/
+theorem order_put {orders' : Option scalar.PfcClassOrders} {o : Option Order}
+    (found : s.queues.val[i]? = some q) (set : orderAt orders' slot i = o) :
+    atPort (row bits bytes orders' net slot s) i =
+      { atPort (row bits bytes orders net slot s) i with order := o } := by
+  rw [atPort_eq found, atPort_eq found, set]
+
 theorem joined_port {j : Nat} {records : SideRecords}
     (found : s.queues.val[i]? = some q) (update : u.queues.val = s.queues.val.set i q')
     (phys : u.physical_switch = s.physical_switch) (drops : u.dropped_packets = s.dropped_packets)
@@ -63,7 +75,7 @@ theorem joined_port {j : Nat} {records : SideRecords}
 
 theorem dropped_port (found : s.queues.val[i]? = some q) (update : u.queues.val = s.queues.val.set i q')
     (phys : u.physical_switch = s.physical_switch) (same : bytes'.val[slot]? = bytes.val[slot]?)
-    (control : q'.pfc = q.pfc) (opts : replies u = replies s) (contents : waitingPackets q' = waitingPackets q) :
+    (control : recordsOf q'.pfc = recordsOf q.pfc) (opts : replies u = replies s) (contents : waitingPackets q' = waitingPackets q) :
     let k := atPort (row bits bytes orders net slot s) i
     atPort (row bits bytes' orders net slot u) i =
       { k with queues := [erase q'], arrived := u.arrived_packets, dropped := u.dropped_packets } := by

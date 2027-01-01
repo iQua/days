@@ -15,7 +15,7 @@
 //! from the full eligible list. `tests/pfc_service_identity.rs` checks the results of all
 //! five disciplines against frozen fingerprints.
 //!
-//! Run `cargo test -p days --features test --test pfc_service_budget` in debug or release.
+//! Run `cargo test -p days-sh --features test --test pfc_service_budget` in debug or release.
 //! Add `--release -- --ignored` for the release-only HPCC case.
 #![cfg(feature = "test")]
 #![allow(unsafe_code)]

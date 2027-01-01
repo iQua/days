@@ -69,3 +69,42 @@ not only §3.2.2. "Difference n" is number n in the list at the top of
 | §3.4.3, p. 232: several cables between two switches | "imbalanced striping" | Does not occur: the fabrics have one cable per pair | |
 | §3.4.1, p. 231 and §4: failed links | "purge the failed entries from forwarding tables" | none. Difference 12 | |
 | §4, p. 232: a variant for comparison | "per-flow DRILL", which pins a flow to its first choice | not offered | |
+
+# PFC beside DRILL
+
+Lines are lines of `PfcSpec.lean`, cases are in `PfcExamples.lean`. The PFC rules themselves are
+those of `Proof/Pfc/`. IEEE Std 802.1Qbb-2011 is quoted from the text in days-gpu
+`evidence/proof/coverage/C5c/citations/ieee8021q/`.
+
+## The rule
+
+| Point | Source | Here | Case |
+|---|---|---|---|
+| Does the choice see a pause? | **Open in the source.** DRILL compares "the current minimum queue occupancy" (§3.2.2) and has no lossless network. Spectrum-X §4.1 scores "every egress port in the ECMP group by its current queue depth". htsim compares pauses only with `-ar_method pause`, `pq`, `pb` or `pqb`; its default is `compare_queuesize` | No. `choice_blind` (782) | 1a, 2a |
+| Who counts | 802.1Qbb §36.2.1: "when appropriate (e.g., when an input buffer reaches a certain threshold)" | Each port, for each incoming link and class: `State.monitor` (132). Days' own choice, as without this policy | 1 |
+| Who holds a pause | **Open in the source.** The standard has one `Priority_Paused[n]` per port (§36.1.3.2), since a link has two stations (§36.1.2). It does not divide a station | The switch, one holder for all its ports. It is the origin of the frame: `step_frame` (1063) | 1b |
+| When a frame goes out | the same | The first PAUSE and the last RESUME: `State.others` (174), `State.send` (179), `step_tells` (875) | 1b–1e |
+| When the neighbour goes on | the same | When no port of the switch asks for the class: `run_told` (1121), `neighbour_open` (1156) | 1c, 1d |
+| Incoming link of a packet | none: Days' own books | Recorded by the arrival (219), read by the start (256). `State.Ok` (437), `step_ok` (579) | 1, 4 |
+| Place in the queue | the disciplines' own specifications, and `PfcControl.Port`: "in physical order" | The arrival names it, as the answer of the discipline: `join` (192). `Switch` keeps the same packets in the order of arrival (`State.Ok`) | 3f, 3g |
+| Packet in service | 802.1Qbb §8.6.8 restricts what "is not available for transmission". It stops no transmission | It finishes: `.complete` (266) | 2b |
+| Service of a paused port | §8.6.8: "a frame of priority n is not available for transmission if that priority is paused … on that port" | `State.contenders` (137), then the discipline | 3a–3e |
+| Request to start after an arrival, a completion or a RESUME | `SwitchRole.arrival`, `SwitchRole.completion`, `PfcControl.wake`: an arrival names its own packet, the other two the first open packet in physical order | The same, under FIFO, SP, DRR, WRR and WFQ: `arrival_is_pfc` (700), `complete_is_pfc` (734), `control_is_pfc` (326) | 2b, 3f |
+| A frame at a port | `PfcControl.step` | `.control` (234), `control_is_pfc` (326) | 1, 2b |
+| Headroom | §O.1: "sufficient receive buffer to absorb the data that can continue to be received" | The reserve of the link at **every** port: `Room` (1196), `arrival_fits` (1349), `lossless` (2166) | 4 |
+| What the neighbour may send | §8.6.8 for the class; one packet at a time from the busy port | Derived: `switch_talks` (1658), `card_talks` (1769), `Net.Good.obeys` (1927). Assumed: order and times of events, and the numbers of the link (`Net.Next` (1849), `Built` (1907)) | 4 |
+| Room in the queue of the port | none: Days counts in the queue too | `port_holds` (1515). No check demands it, under any policy (`l2.mdx`) | |
+| Deadlock | Dally and Seitz, as in `Proof/Pfc/Scope.lean` | `choosable_rises` (2328), `no_deadlock` (2376) | 5 |
+
+## What stays refused beside PFC and Adaptive
+
+| Combination | Reason |
+|---|---|
+| Link credits | One link has one flow control. Credits under Adaptive are not specified |
+| Trimming | It exists for networks that lose packets. PFC refuses it under every policy |
+| Go-back-N, and with it Swift and HPCC; Falcon; BBR; PLB | They are refused under Adaptive without PFC: reordering, or paths of their own |
+| Unequal rates or delays in one stage | As under Adaptive without PFC |
+| Partitioned runs, the viewer, serving grafts, the ECMP manifest | They need one path per flow or one port per process |
+| WFQ on GPUs | No GPU runs WFQ |
+
+Without `policy = "Adaptive"` nothing changes: a port is a process, and it holds its own pauses.

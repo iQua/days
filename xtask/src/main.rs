@@ -201,9 +201,9 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     },
     AllowedFeatureGate {
         path: "device_pfc.rs",
-        predicate: r#"all(feature = "cuda", feature = "planner-test-hooks")"#,
+        predicate: r#"any(test, all(feature = "cuda", feature = "planner-test-hooks"))"#,
         count: 3,
-        purpose: "CUDA planner test hooks count both whole-fabric PFC scans in a thread-local counter that resets on read",
+        purpose: "The default plan unit test and CUDA planner test hooks count whole-fabric PFC scans in a thread-local counter that resets on read",
     },
     AllowedFeatureGate {
         path: "lib.rs",

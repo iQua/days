@@ -1,3 +1,4 @@
+import Proof.Dispatch.OnSpec.PortControl
 import Proof.Dispatch.OnSpec.HistoryPacket
 
 /-! # The packets of a history at a switch
@@ -62,9 +63,9 @@ theorem Shows.credit (good : AtQueue W) (old : Shows W where_)
     · cases call
   · cases call
 
-theorem Shows.pfc (good : AtQueue W) (old : Shows W where_)
-    (call : meteredArrival via kept wake idle waiting where_ a seq = some l) : Shows W l.seen := by
-  unfold meteredArrival at call
+theorem Shows.pfc {j : Nat} {qs : List image.SwitchQueueState} (good : AtQueue W) (old : Shows W where_)
+    (call : meteredArrivalAt j qs via kept wake idle waiting where_ a seq = some l) : Shows W l.seen := by
+  unfold meteredArrivalAt at call
   split at call
   · rename_i time packet _ _
     have ok := old time packet rfl
@@ -88,15 +89,8 @@ theorem Shows.lands {content : Sent} {carried : Carried} {input : RoleState Rows
     (call : landings via content carried .switch input a seq = some l) : Shows W l.seen := by
   simp only [landings] at call
   split at call
-  · simp only [pauses] at call
-    split at call
-    · split at call
-      · split at call
-        · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp call
-          intro _ _ eq; cases eq
-        · cases call
-      · cases call
-    · cases call
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := pause_effect call
+    intro _ _ eq; cases eq
   · simp only [repays] at call
     split at call
     · split at call
@@ -122,7 +116,15 @@ theorem Shows.landsAt {content : Sent} {carried : Carried} {input : RoleState Ro
   · exact old.lands good call
   · obtain ⟨p, _, call⟩ := Option.bind_eq_some_iff.mp call
     obtain ⟨b, joined, rfl⟩ := Option.map_eq_some_iff.mp call
-    have seen := old.plain good joined
+    have seen : Shows W b.seen := by
+      simp only [gateAt] at joined
+      split at joined
+      · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := pause_effect joined
+        intro _ _ eq; cases eq
+      · unfold queueingAt at joined
+        split at joined
+        · exact old.pfc good joined
+        · exact old.plain good joined
     unfold Landing.bring
     split <;> exact seen
 

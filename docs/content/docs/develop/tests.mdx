@@ -10,7 +10,7 @@ Most tests of Days ask one question: do all engines return the same result? The 
 Begin with the tests of the part that you changed. For the example of [PLB](/docs/develop/protocol), this is one file:
 
 ```bash
-cargo test -p days --features test --test plb
+cargo test -p days-sh --features test --test plb
 ```
 
 Then run what this table says:
@@ -18,23 +18,23 @@ Then run what this table says:
 | You changed | Run |
 | --- | --- |
 | Anything in Rust | `cargo fmt --check`<br />`cargo clippy --workspace --all-targets --features test -- -D warnings`<br />`cargo xtask audit` |
-| The rules of a protocol, a CPU engine or the validator (`executor/src/`) | `cargo test -p days-executor`, `cargo test -p days --features test`, and [the proofs](/docs/develop/proofs) |
-| The compiler or a topology (`src/`) | `cargo test -p days --features test` |
-| The Metal engine | `cargo test -p days-executor --features metal,planner-test-hooks`<br />`cargo test -p days --features test,metal` |
-| The CUDA engine | `cargo test -p days-executor --features cuda,planner-test-hooks`<br />`cargo test -p days --features test,cuda` |
-| How a GPU engine plans its memory | Also `--test planner_bit_equal` of the package `days` |
+| The rules of a protocol, a CPU engine or the validator (`executor/src/`) | `cargo test -p days-executor`, `cargo test -p days-sh --features test`, and [the proofs](/docs/develop/proofs) |
+| The compiler or a topology (`src/`) | `cargo test -p days-sh --features test` |
+| The Metal engine | `cargo test -p days-executor --features metal,planner-test-hooks`<br />`cargo test -p days-sh --features test,metal` |
+| The CUDA engine | `cargo test -p days-executor --features cuda,planner-test-hooks`<br />`cargo test -p days-sh --features test,cuda` |
+| How a GPU engine plans its memory | Also `--test planner_bit_equal` of the package `days-sh` |
 | TCP | Also `cargo test -p days-validation --features test` |
 | LeanGuard, or what it reads | `.github/test-shards.sh run leanguard` |
 | Legacy Days (`legacy/`) | `cargo test -p days-legacy --features test` |
 | The 3D view | [Its own tests](/docs/develop/viewer) |
 | Only the documentation | `bun run types:check` and `bun run build` in `docs/` |
 
-The feature `test` turns on code that only tests need. Some tests of the package `days` start LeanGuard checkers. Build these once with `bash lean/scripts/build-all-executables.sh`, for which you need Lean.
+The feature `test` turns on code that only tests need. Some tests of the package `days-sh` start LeanGuard checkers. Build these once with `bash lean/scripts/build-all-executables.sh`, for which you need Lean.
 
 A few tests look into a running GPU engine. They need the feature `metal-test-hooks` instead of `metal`, or `cuda-test-hooks` instead of `cuda`. Run the partition tests of CUDA one after the other, because some of them need to know how much memory of the GPU is free:
 
 ```bash
-cargo test --release -p days --features test,cuda \
+cargo test --release -p days-sh --features test,cuda \
   --test partition_cuda -- --test-threads=1
 ```
 
@@ -43,7 +43,7 @@ The Metal engine refuses the GPU of an M1. With `DAYS_METAL_ALLOW_APPLE7=1` it r
 Without an NVIDIA GPU and its compiler, you can still test the memory plans of CUDA:
 
 ```bash
-cargo test -p days --features cuda-planner-test --test planner_bit_equal
+cargo test -p days-sh --features cuda-planner-test --test planner_bit_equal
 ```
 
 Tests that take minutes or much memory are marked as ignored. They run only with `-- --ignored`. The largest TCP comparison is one of them:

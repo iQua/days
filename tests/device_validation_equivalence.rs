@@ -7,7 +7,7 @@
 //! three inputs Scalar accepts and devices reject. They cover a queue above `u32::MAX` packets, a
 //! fresh WFQ queue and a noncanonical WFQ checkpoint.
 //!
-//! Run `cargo test -p days --test device_validation_equivalence` in the default matrix.
+//! Run `cargo test -p days-sh --test device_validation_equivalence` in the default matrix.
 
 use std::path::{Path, PathBuf};
 

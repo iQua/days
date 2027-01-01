@@ -1,7 +1,7 @@
 //! The PFC and credit monitors of the switch ports, each with the lane that returns its frames.
 //!
 //! The Dispatch proofs extract [`pause`] and [`grants`] (`proofs/Proof/Time/roots.d/D1j`): every
-//! monitor passed its lane check (`pfc::lane`, `credit::lane`), and no two claimed one lane.
+//! monitor passed its lane check (`pfc::lane`, `credit::lane`), and different links and controllers have different lanes.
 
 use crate::{
     CreditEgressState, CreditIngressState, CreditQueueState, HostState, LinkDescriptor, LinkId,
@@ -40,8 +40,8 @@ pub(super) struct Refusal<L, E> {
     rule: Rule<L, E>,
 }
 
-/// The port that feeds a link from `id`, as PFC sees it. A switch LP has at most one queue.
-fn feeder(tables: Tables<'_>, id: NodeId) -> pfc::Upstream {
+/// The port that feeds the controlled link, even when its switch owns several ports.
+fn feeder(tables: Tables<'_>, id: NodeId, link: LinkId) -> pfc::Upstream {
     let source =
         node_at(tables.nodes, id).expect("link validation established the controlled-link source");
     let slot = source.state_slot as usize;
@@ -56,11 +56,14 @@ fn feeder(tables: Tables<'_>, id: NodeId) -> pfc::Upstream {
         }
         NodeKind::Switch => {
             let queues = &tables.switches[slot].queues;
-            if queues.is_empty() {
+            let mut i = 0;
+            while i < queues.len() && queues[i].egress_link != Some(link) {
+                i += 1;
+            }
+            if i == queues.len() {
                 pfc::Upstream::Switch(None, false)
             } else {
-                let queue = &queues[0];
-                pfc::Upstream::Switch(queue.egress_link, queue.pfc_state().is_some())
+                pfc::Upstream::Switch(Some(link), queues[i].pfc_state().is_some())
             }
         }
     }
@@ -107,6 +110,29 @@ pub(super) struct Paused<'a> {
     pub delay_ns: u64,
 }
 
+/// On a multi-port switch remember the most recent port of each link. A second
+/// port shares the first port's checked lane. A second monitor on one port is invalid.
+fn shared_lane(
+    seen: &mut Vec<(LinkId, usize, u32)>,
+    port: usize,
+    ingress: &PfcIngressState,
+) -> Result<bool, pfc::LaneError> {
+    let mut i = 0;
+    while i < seen.len() {
+        let (link, last, lane) = seen[i];
+        if link == ingress.controlled_link {
+            if last == port || lane != ingress.control_channel_index {
+                return Err(pfc::LaneError::Duplicate);
+            }
+            seen[i].1 = port;
+            return Ok(true);
+        }
+        i += 1;
+    }
+    seen.push((ingress.controlled_link, port, ingress.control_channel_index));
+    Ok(false)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paused_queue<'a, E>(
     tables: Tables<'a>,
@@ -115,6 +141,8 @@ fn paused_queue<'a, E>(
     index: usize,
     queue: &'a SwitchQueueState,
     state: &'a PfcQueueState,
+    multi: bool,
+    seen: &mut Vec<(LinkId, usize, u32)>,
     remember: &mut impl FnMut(LinkId, NodeId) -> bool,
     claim: &mut impl FnMut(usize) -> bool,
     visit: &mut impl FnMut(Paused<'a>) -> Result<(), E>,
@@ -122,18 +150,34 @@ fn paused_queue<'a, E>(
     let mut next = 0;
     while next < state.ingresses.len() {
         let ingress = &state.ingresses[next];
-        let lane = pfc::lane(
-            (owner, ingress),
-            tables.channels,
-            link,
-            move |id| location(tables.nodes, tables.switches, id),
-            move |id| feeder(tables, id),
-            remember,
-            claim,
-        );
-        let (controlled, delay_ns) = match lane {
-            Ok(found) => found,
-            Err(error) => return Err(Rule::Lane(next, error)),
+        let shared = if multi {
+            match shared_lane(seen, index, ingress) {
+                Ok(found) => found,
+                Err(error) => return Err(Rule::Lane(next, error)),
+            }
+        } else {
+            false
+        };
+        let controlled_id = ingress.controlled_link;
+        let (controlled, delay_ns) = if shared {
+            let Some(controlled) = link(controlled_id) else {
+                return Err(Rule::Lane(next, pfc::LaneError::Unknown));
+            };
+            let lane = &tables.channels[ingress.control_channel_index as usize];
+            (controlled, lane.min_delay_ns)
+        } else {
+            match pfc::lane(
+                (owner, ingress),
+                tables.channels,
+                link,
+                move |id| location(tables.nodes, tables.switches, id),
+                move |id| feeder(tables, id, controlled_id),
+                remember,
+                claim,
+            ) {
+                Ok(found) => found,
+                Err(error) => return Err(Rule::Lane(next, error)),
+            }
         };
         if let Err(error) = visit(Paused {
             owner,
@@ -161,12 +205,23 @@ fn paused_node<'a, E>(
     claim: &mut impl FnMut(usize) -> bool,
     visit: &mut impl FnMut(Paused<'a>) -> Result<(), E>,
 ) -> Result<(), (usize, Rule<pfc::LaneError, E>)> {
+    let mut seen = Vec::new();
     let mut index = 0;
     while index < queues.len() {
         let queue = &queues[index];
         if let Some(state) = queue.pfc_state() {
             if let Err(rule) = paused_queue(
-                tables, link, owner, index, queue, state, remember, claim, visit,
+                tables,
+                link,
+                owner,
+                index,
+                queue,
+                state,
+                queues.len() > 1,
+                &mut seen,
+                remember,
+                claim,
+                visit,
             ) {
                 return Err((index, rule));
             }

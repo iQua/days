@@ -29,7 +29,7 @@ def Junction (r : Setting H M A Y) (a : Raw) (input : RoleState Rows .switch) (b
     b.x.spray = some runtime ∧ runtime.switches.val[n.state_slot.val]? = some st ∧
     r.values.content a.payload.val a.target.val = some (time, d) ∧ Start.entryOf plan d.flow = some f ∧
     plan.fabric.host_switch.val[(toSlot f (HostArm.forward d.kind)).val]? = some leaf ∧
-    1 < b.hops.length ∧ input.privateState.rest.queues[r.values.slot a]? = some q ∧
+    d.kind.is_control_frame = ok false ∧ 1 < b.hops.length ∧ input.privateState.rest.queues[r.values.slot a]? = some q ∧
     q.egress_link = some l ∧ endsOf r.net l = (.switch n.state_slot.val, .switch p.val)
 
 private theorem saved {next : adaptive.AdaptiveState} {rank : U32} {w : Rust} {v : Visit H M Rust}
@@ -49,12 +49,14 @@ theorem Junction.compared (here : Junction r a input b p)
     (step : RoutedAt r a mark input (r.values.slot a)) :
     (∃ i j next ports, Comparison b i j p next ports) ∧ remembered r a b.node.state_slot.val = some p := by
   obtain ⟨_, v, x, w, _, n, plan, t, d, _, _, logged, before, _, _, _, owner, switch, _, has, _, _, content, _,
-    ⟨q, l, read, link, f, rt, st, leaf, _, _, _, _, _, out, entry, _, delivery⟩, kept⟩ := step
+    result, kept⟩ := step
   obtain ⟨m, plan', rt', st', t', d', f', leaf', q', l', matched, target, kind, has', runtime, row,
-    content', entry', end', many, read', link', physical⟩ := here
+    content', entry', end', routed, many, read', link', physical⟩ := here
   rw [before] at matched
   cases has.symm.trans has'
   cases content.symm.trans content'
+  rcases result with ⟨_, kind, _⟩ | ⟨_, q, l, read, link, f, rt, st, leaf, _, _, _, _, _, out, entry, _, delivery⟩
+  · simp [kind, image.PacketKind.is_control_frame] at routed
   cases entry.symm.trans entry'
   cases read.symm.trans read'
   cases link.symm.trans link'
@@ -70,7 +72,7 @@ theorem Junction.compared (here : Junction r a input b p)
   | direct forced =>
     rcases forced with ⟨_, host⟩ | ⟨_, _, one, _⟩
     · cases host.symm.trans connection.2
-    · change 1 < (arrival x n plan rt st d f leaf).hops.length at many
+    · change 1 < (arrival x n plan rt st d f' leaf).hops.length at many
       simp [one] at many
   | @compared i j port next ports eq compare write =>
     have number : port = p := UScalar.eq_of_val_eq (RailSpec.Node.switch.inj (eq.symm.trans connection.2))

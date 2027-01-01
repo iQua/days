@@ -10,7 +10,7 @@
 //! capacity caps. The host plan plus those planes must fit within the device plan's
 //! size plus 4 MiB of overhead.
 //!
-//! Run `cargo test --release -p days --features test,metal --test device_plan_memory` on
+//! Run `cargo test --release -p days-sh --features test,metal --test device_plan_memory` on
 //! macOS or use `--features test,cuda` on a CUDA host.
 #![cfg(all(
     feature = "test",

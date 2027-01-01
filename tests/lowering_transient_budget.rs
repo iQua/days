@@ -10,7 +10,7 @@
 //! cloning every flow key would add about 250 bytes per flow and exceed the peak budget.
 //! Sizing each host's tables before filling them limits the space retained by the image.
 //!
-//! Run `cargo test -p days --test lowering_transient_budget` in the default matrix.
+//! Run `cargo test -p days-sh --test lowering_transient_budget` in the default matrix.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

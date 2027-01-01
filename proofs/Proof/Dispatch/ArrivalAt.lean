@@ -132,4 +132,44 @@ theorem TouchedAt.all (T : TouchedAt image course fits bits good x y m a R N i p
     ⟨prior.clock.named, prior.clock.valid, prior.clock.tagged, prior.clock.counted⟩,
     prior.past, ⟨lines.classes, lines.order, lines.controls⟩⟩
 
+/-- A singleton stores its entire port in the direct fields of the row. -/
+theorem Facing.per_port {sprayOn : Bool} {other : Kept → Prop}
+    {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {slot : Nat}
+    (F : Facing sprayOn x.image other fix x a slot R e) (one : R.layout = none) (configured : good R.rest) :
+    PerPort good a.key.time_ns.val ((hostStorage fix.sent).table x) R := by
+  obtain ⟨p, ps⟩ := R.singleton one
+  obtain ⟨queue, busy, _, _, service, _⟩ := R.single ps
+  intro i w at'
+  rw [ps] at at'
+  obtain rfl : w = p := List.mem_singleton.mp (List.mem_of_getElem? at')
+  rw [atPort_one one]
+  refine ⟨configured, ?_, F.behind, ?_⟩
+  · have clock := F.clock
+    rw [Row.wire, queue, busy, service] at clock
+    exact clock
+  · have lines := F.lines
+    rw [queue] at lines
+    exact lines
+
+theorem TouchedAt.one (T : TouchedAt image course fits bits good x y m a R N i p e l seq blank out)
+    (one : R.layout = none) (found : R.ports[i]? = some p) :
+    Touched image course fits bits good x y m a R N e l seq blank out := by
+  obtain ⟨w, ps⟩ := R.singleton one
+  have size := (List.getElem?_eq_some_iff.mp found).1
+  rw [ps] at size found
+  have zero : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ size)
+  obtain rfl : p = w := List.mem_singleton.mp (List.mem_of_getElem? found)
+  obtain ⟨queue, busy, sent, _, _, _⟩ := R.single ps
+  have effect := T.toArrivalEffect
+  rw [atPort_one one, ← queue] at effect
+  refine { effect with row := ?_, good := T.good, clock := ?_, behind := T.behind, lines := ?_ }
+  · have ports : N.ports = [l.enqueue a p] := by rw [T.ports, ps, zero]; rfl
+    have row := (N.single ports).2.2.2.2.2.2
+    rw [T.departed, T.cursor, T.rest, putPort_one one] at row
+    rw [queue, busy, sent]
+    exact row
+  · rw [Row.wire, N.committed_eq, Row.queue, T.ports, ps, zero, queue, busy]
+    exact T.clock
+  · rw [queue]; exact T.lines
+
 end DispatchProof.SwitchReady
