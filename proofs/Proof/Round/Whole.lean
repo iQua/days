@@ -162,23 +162,28 @@ structure Whole (left : Nat → Prop) (pin : Node → Nat → Prop) (o : State �
 
 /-! ## One event -/
 
-/-- The engine calls the handler of event `a` for LP `n`. `HPCC`, `S`, `F` and `T` are its flags for HPCC, spraying, Swift, and ports that trim or mark
-    at departure. The call gets no outbox for telemetry, and nothing is said about the list of telemetry that it returns. -/
+/-- The engine calls the handler of event `a` for LP `n`. `HPCC`, `S`, `F` and `T` are its flags for HPCC, spraying, Swift, and the port options (including reply tables). The call gets no outbox for telemetry, and nothing is said about the list of telemetry that it returns. -/
 def Calls (HPCC S F T : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) : Prop :=
   ∃ h cs, scalar.dispatch_target l.image.nodes.deref a = ok (.Ok (n, h)) ∧
     (if F then scalar.TransitionState.dispatch_swift_selected S T l n h a (alloc.vec.Vec.new _) = ok (.Ok (), l', cs)
       else ∃ o, scalar.TransitionState.dispatch_selected HPCC S T l n h a (alloc.vec.Vec.new _) none = ok (.Ok (), l', cs, o)) ∧ children = cs.val
 
-/-- The call of a worker in a run with HPCC. A worker always sets the flag for ports that trim or mark at departure. It gets the outbox of the worker, and adds the records `rs`. -/
-def Posting (S : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) (rs : List scalar.hpcc.OutboundHpccInt) : Prop :=
+/-- The worker pool chooses its specialization once from the shared image.
+    Swift with a spray plan enables the port path even on an image without port options. -/
+def workerPorts (im : image.SimulationImage) : Result Bool := do
+  let ports ← scalar.port_options im
+  if ports then ok true else if im.spray.isSome then scalar.image_has_swift im else ok false
+
+/-- The call of a worker in a run with HPCC. It adds the records `rs` to the outbox of the worker. -/
+def Posting (S PORTS : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) (rs : List scalar.hpcc.OutboundHpccInt) : Prop :=
   ∃ h cs out o, scalar.dispatch_target l.image.nodes.deref a = ok (.Ok (n, h)) ∧
-    scalar.TransitionState.dispatch_selected true S true l n h a (alloc.vec.Vec.new _) (some out) = ok (.Ok (), l', cs, some o) ∧ o.val = out.val ++ rs ∧ children = cs.val
+    scalar.TransitionState.dispatch_selected true S PORTS l n h a (alloc.vec.Vec.new _) (some out) = ok (.Ok (), l', cs, some o) ∧ o.val = out.val ++ rs ∧ children = cs.val
 
 /-- **The call of a worker, and the records of its messages `fs`.** The serial engine has no outbox: it writes a record into the table of the next LP.
     The worker of a run with HPCC sends each record with a message for this LP. In a run without HPCC there are no records. -/
-def Works (HPCC S F : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) (fs : List Mail) : Prop :=
-  if HPCC then ∃ rs, Posting S n a l l' children rs ∧ rs.Perm (fs.filterMap Mail.record) ∧ ∀ f ∈ fs, f.Addressed
-  else Calls false S F true n a l l' children ∧ ∀ f ∈ fs, f.record = none
+def Works (HPCC S F PORTS : Bool) (n : Node) (a : Raw) (l l' : State) (children : List Raw) (fs : List Mail) : Prop :=
+  if HPCC then ∃ rs, Posting S PORTS n a l l' children rs ∧ rs.Perm (fs.filterMap Mail.record) ∧ ∀ f ∈ fs, f.Addressed
+  else Calls false S F PORTS n a l l' children ∧ ∀ f ∈ fs, f.record = none
 
 /-- The flag for Swift of a worker: it looks at the store of the LP, once in a round, and only in a run without HPCC. A run with spraying may have Swift
     senders too (PLB). The serial engine has one flag for the run. -/
@@ -239,30 +244,30 @@ inductive Hands (kept : Option event.PayloadId) : State → List Raw → List Ma
       (choice : if S then Listed l → c = picked l.spray b.payload.val else c = none)
       (rest : Hands kept { l with packets := ps } bs fs l') : Hands kept l (b :: bs) (⟨b, d, c, r, o⟩ :: fs) l'
 
-/-- **The TCP SACK blocks and Falcon bitmaps of the messages leave the table of LP `n`**, one after the other. Only an ACK with blocks has them. The engine takes them
+/-- **The TCP SACK blocks and Falcon bitmaps of the messages leave the table of LP `n`**, one after the other. The plain path takes no blocks. The engine takes them
     with the packet. `Hands` changes the packets and this step the port of the LP, so both can be told apart. The serial engine moved the
     blocks to the next LP within the call. -/
-inductive Takes (n : Node) : State → List Mail → State → Prop
-  | nil (l) : Takes n l [] l
-  | keep {l f fs l'} (other : HostArm.SackTable.carries f.packet.kind = false) (bare : f.option = none) (rest : Takes n l fs l') : Takes n l (f :: fs) l'
-  | take {l f fs o l₁ l'} (is : HostArm.SackTable.carries f.packet.kind = true) (own : f.option = some o)
-      (run : scalar.sack.TransitionState.take_sack l n f.event.payload (HostArm.SackTable.bitmap f.packet.kind) = ok (.Ok o, l₁)) (rest : Takes n l₁ fs l') : Takes n l (f :: fs) l'
+inductive Takes (PORTS : Bool) (n : Node) : State → List Mail → State → Prop
+  | nil (l) : Takes PORTS n l [] l
+  | keep {l f fs l'} (other : (PORTS && HostArm.SackTable.carries f.packet.kind) = false) (bare : f.option = none) (rest : Takes PORTS n l fs l') : Takes PORTS n l (f :: fs) l'
+  | take {l f fs o l₁ l'} (is : (PORTS && HostArm.SackTable.carries f.packet.kind) = true) (own : f.option = some o)
+      (run : scalar.sack.TransitionState.take_sack l n f.event.payload (HostArm.SackTable.bitmap f.packet.kind) = ok (.Ok o, l₁)) (rest : Takes PORTS n l₁ fs l') : Takes PORTS n l (f :: fs) l'
 
 /-- **A worker handles event `a` for LP `n`.** `W` is its flag for Swift. It calls the handler of the node `k` that it looks up in the image, puts
     the packet of the event back if it is pinned, removes the replaced timers, and then the children: those for `n` go into its own list, the
     others into messages. -/
-def Turn (W : Bool) (pin : Nat → Prop) (n : Node) (a : Raw) (x x' : Seat) (fs : List Mail) : Prop := ∃ l₁ l₂ l₃ kept k cs,
-  x.events.head? = some (project m a) ∧ Works HPCC S W k a x.state l₁ cs fs ∧
+def Turn (W PORTS : Bool) (pin : Nat → Prop) (n : Node) (a : Raw) (x x' : Seat) (fs : List Mail) : Prop := ∃ l₁ l₂ l₃ kept k cs,
+  x.events.head? = some (project m a) ∧ Works HPCC S W PORTS k a x.state l₁ cs fs ∧
   (pin a.payload.val ∧ (∃ d, kept = some d.id ∧ (Stored x.state → ∃ y, packets x.state a.payload.val = some y ∧ y.descriptor = d) ∧ Puts l₁ l₂ d) ∨
     ¬pin a.payload.val ∧ kept = none ∧ l₂ = l₁) ∧
-  Hands S kept (untimed l₂) (cs.filter fun b => b.target ≠ n.id) fs l₃ ∧ Takes n l₃ fs x'.state ∧
+  Hands S kept (untimed l₂) (cs.filter fun b => b.target ≠ n.id) fs l₃ ∧ Takes PORTS n l₃ fs x'.state ∧
   x'.events = settle m (cs.filter fun b => b.target = n.id) l₂.superseded_timers.val (x.events.erase (project m a))
 
 /-- **A worker handles the events of LP `n` before `horizon`** and sends the messages `fs`. -/
-inductive Turns (W : Bool) (horizon : Nat) (pin : Nat → Prop) (n : Node) : Seat → List Mail → Seat → Prop
-  | over {x} (late : ∀ e ∈ x.events, horizon ≤ e.key.timeNs) : Turns W horizon pin n x [] x
-  | turn {x a y fs hs z} (early : a.key.time_ns.val < horizon) (turn : Turn m HPCC S W pin n a x y fs) (rest : Turns W horizon pin n y hs z) :
-      Turns W horizon pin n x (fs ++ hs) z
+inductive Turns (W PORTS : Bool) (horizon : Nat) (pin : Nat → Prop) (n : Node) : Seat → List Mail → Seat → Prop
+  | over {x} (late : ∀ e ∈ x.events, horizon ≤ e.key.timeNs) : Turns W PORTS horizon pin n x [] x
+  | turn {x a y fs hs z} (early : a.key.time_ns.val < horizon) (turn : Turn m HPCC S W PORTS pin n a x y fs) (rest : Turns W PORTS horizon pin n y hs z) :
+      Turns W PORTS horizon pin n x (fs ++ hs) z
 
 /-! ## The messages of a round -/
 
@@ -331,8 +336,8 @@ theorem merge_joins {n : Node} {fs : List Mail} {x y : Seat} (none' : ∀ f ∈ 
     have two : ([] : List (event.PayloadId × image.SackReply)).Perm (fs.filterMap Mail.blocks) := (no_blocks none'') ▸ List.Perm.nil
     exact ⟨[], x.state, [], x.state, one, Noted.nil _, two, Blocks.nil _, joins⟩
 
-/-- Messages without an ACK with SACK blocks take nothing from the table. -/
-theorem Takes.plain {n : Node} {fs : List Mail} {l l' : State} (T : Takes n l fs l') (none' : ∀ f ∈ fs, HostArm.SackTable.carries f.packet.kind = false) :
+/-- With the port flag off, or without an ACK carrying blocks, the table stays put. -/
+theorem Takes.plain {PORTS : Bool} {n : Node} {fs : List Mail} {l l' : State} (T : Takes PORTS n l fs l') (none' : ∀ f ∈ fs, (PORTS && HostArm.SackTable.carries f.packet.kind) = false) :
     l' = l ∧ ∀ f ∈ fs, f.option = none := by
   induction T with
   | nil => exact ⟨rfl, fun _ mem => absurd mem List.not_mem_nil⟩
@@ -342,7 +347,7 @@ theorem Takes.plain {n : Node} {fs : List Mail} {l l' : State} (T : Takes n l fs
   | take is => rw [none' _ List.mem_cons_self] at is; cases is
 
 /-- If the worker cannot take a row of LP `n`, no message has blocks. -/
-theorem Takes.lacking {n : Node} {fs : List Mail} {l l' : State} (T : Takes n l fs l') (none' : ∀ q bit row l₁, scalar.sack.TransitionState.take_sack l n q bit ≠ ok (.Ok row, l₁)) :
+theorem Takes.lacking {PORTS : Bool} {n : Node} {fs : List Mail} {l l' : State} (T : Takes PORTS n l fs l') (none' : ∀ q bit row l₁, scalar.sack.TransitionState.take_sack l n q bit ≠ ok (.Ok row, l₁)) :
     l' = l ∧ ∀ f ∈ fs, f.option = none := by
   induction T with
   | nil => exact ⟨rfl, fun _ mem => absurd mem List.not_mem_nil⟩

@@ -540,11 +540,12 @@ theorem paced : Paced compiled := by
 
 /-! ## Options of the ports -/
 
-/-- No port trims, marks at departure or carries SACK, so the flag of the driver is off. -/
+/-- No port trims or marks at departure, and no host or port has reply tables. -/
 theorem optioned : Optioned false compiled where
   choosing := by
     constructor
     · look [atDeparture, trimOf]
+    · look [HostArm.scores]
     · exact ⟨none, by look [trimOf]⟩
     · look [trimOf]
     · look [trimOf]

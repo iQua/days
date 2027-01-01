@@ -40,13 +40,13 @@ theorem below_max (n : Nat) (small : Nat.ble n 4294967294 = true) :
   have limit : n + 1 ≤ Usize.max := of_eq_true (LocalCase.within (n + 1) (Nat.ble_eq_true_of_le (by omega)))
   exact ⟨eq_false (by omega), eq_false (by omega), eq_true (by omega)⟩
 
-value took₃ := cpu.rounds.take false true heap timers ops wires early₁.2.1 (.Batch toSpines) solo
+value took₃ := cpu.rounds.take false true false heap timers ops wires early₁.2.1 (.Batch toSpines) solo
     (ThreadCase.after early₁.2.2 (.Batch toSpines)) by
   outside [early₁, ThreadCase.after, toSpines, data₀, data₁, finish, mut_at, back₄, back₅, below_max,
     solo, heap, timers, ops, Accept.containers, wires, ThreadCase.wires, copies₁, copies₂, copies₃,
     List.replicate, Lists.storage]
 
-value took₄ := cpu.rounds.take false true heap timers ops wires took₃.2.1 finish solo (ThreadCase.after took₃.2.2 finish) by
+value took₄ := cpu.rounds.take false true false heap timers ops wires took₃.2.1 finish solo (ThreadCase.after took₃.2.2 finish) by
   outside [took₃, ThreadCase.after, finish, solo, heap, timers, ops, Accept.containers, wires, ThreadCase.wires,
     copies₁, copies₂, copies₃, List.replicate, Lists.storage]
 
@@ -63,7 +63,7 @@ theorem due₂ : cpu.rounds.ready took₄.2.1.command took₄.2.1.merged = ok (.
   outside [finish]
 
 /-- The worker runs both rounds and merges the messages sent in each. -/
-theorem works : cpu.rounds.work false true heap timers ops wires ready solo ⟨comes, [], [], []⟩ =
+theorem works : cpu.rounds.work false true false heap timers ops wires ready solo ⟨comes, [], [], []⟩ =
     ok (.Ok (), took₄.2.1, took₄.2.2) :=
   ThreadCase.takes rfl rfl took₀_eq (ThreadCase.turns due₀ round₀_eq early₀_eq
     (ThreadCase.takes rfl rfl took₁_eq (ThreadCase.takes rfl rfl took₂_eq

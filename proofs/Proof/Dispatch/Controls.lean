@@ -140,7 +140,9 @@ theorem control_arrival {image : SimulationImage (family (Role Kept))} {SPRAY : 
       replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival (Answers image replies) reached)
     (given : Fits image net reached) (tokens : Tokens image net) (fair : controls.Fair)
-    (does : ∀ {x y : Rust} {n : RustTime.image.NodeDescriptor} {a : Raw} {old out : Children}, Real (hostStorage sentBits) x →
+    (does : ∀ {x y : Rust} {n : RustTime.image.NodeDescriptor} {a : Raw} {old out : Children} {before},
+      Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) x before →
+      descriptor n ∈ image.nodes → handler .HostRemoteArrival = ((descriptor n).kind, kind a.kind) →
       case x n a → n.id = a.target → d.ops.dispatch_into x n .HostRemoteArrival a old = ok (.Ok (), y, out) →
       ∃ blank e z s link link' asks, blank.val = [] ∧ packets x a.payload.val = some e ∧
         LinkMoved controls x y z n a e.descriptor s link link' asks blank out)
@@ -154,7 +156,7 @@ theorem control_arrival {image : SimulationImage (family (Role Kept))} {SPRAY : 
   have there := sync.valid.2.2.2.2.2.2.2.2.2
   have real := sync.valid.2.2.1
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
-  obtain ⟨blank, e, z, s, link, link', asks, empty, stored, C⟩ := does real is own ran
+  obtain ⟨blank, e, z, s, link, link', asks, empty, stored, C⟩ := does sync mem role is own ran
   have still := run.still there
   have still' : Still x.image x := by rw [still.image]; exact still
   obtain ⟨token, last, stays, told, F, send⟩ := C.answers fair real.whole still' own

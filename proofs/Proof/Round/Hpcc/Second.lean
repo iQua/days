@@ -25,7 +25,7 @@ kept taken₁ := take early₁.2.1 (.Batch own₁) shares (after early₁.2.2 (.
 kept end₀ := take taken₁.2.1 (.Command (.Finish 1#u64)) shares (after taken₁.2.2 (.Command (.Finish 1#u64))) by acts [taken₁]
 
 /-- **Worker 0 runs**: it makes two rounds, and after each it takes the batch that it sent to itself. -/
-theorem runs₀ : cpu.rounds.work true false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires start₀ shares ⟨comes₀, [], [], []⟩ = ok (.Ok (), end₀.2.1, end₀.2.2) :=
+theorem runs₀ : cpu.rounds.work true false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires start₀ shares ⟨comes₀, [], [], []⟩ = ok (.Ok (), end₀.2.1, end₀.2.2) :=
   takes rfl rfl told₀_eq (turns (by acts [told₀]) round₀_eq early₀_eq (takes rfl rfl taken₀_eq (takes rfl rfl told₁_eq (turns (by acts [told₁]) round₁_eq early₁_eq (takes rfl rfl taken₁_eq
     (takes rfl rfl end₀_eq (stops (by acts [end₀]))))))))
 

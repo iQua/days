@@ -136,7 +136,7 @@ private theorem plain_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.Node
     {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (data : PlainKind HPCC e.descriptor.kind)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     out = blank ∧ ∃ flow how w, scalar.host.TransitionState.note_plain_packet x node flow e.descriptor = ok (.Ok how, w) ∧
       scalar.host.TransitionState.deliver SPRAY w node.id a e.descriptor how = ok (.Ok (), y) := by
   rcases data.shape with found | ⟨header, found⟩ | ⟨header, found, rfl⟩ <;>
@@ -159,7 +159,7 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (routes : ArrivalRoutes d HPCC SPRAY reached)
     (listed : Listed image fix.identity)
     (includes : ∀ {input a plan timer}, plainReplies HPCC fix.content .host input a plan timer →
       replies .host input a plan timer)
@@ -176,7 +176,7 @@ theorem plain_data {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : 
   have there := sync.valid.2.2.2.2.2.2.2.2.2
   have real := sync.valid.2.2.1
   have ran' := ran
-  obtain ⟨blank, empty, ran⟩ := routes ran
+  obtain ⟨blank, empty, ran⟩ := routes sync mem role ran
   obtain ⟨e, s, stored, data, host⟩ := case
   obtain ⟨rfl, flow, how, w, count, ends⟩ := plain_routed real.store stored data ran
   obtain ⟨rfl, s0, total, hs, host', more, rfl, kept, state⟩ := tallied real.whole (counted data.data count)

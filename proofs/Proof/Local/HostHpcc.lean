@@ -12,7 +12,7 @@ open Aeneas Aeneas.Std Result RustTime DispatchProof
 open DispatchProof.SwitchArm (packets)
 open DispatchProof.Completion (bound same)
 
-variable {n : Node} {A : Owned} {o : State × State} {g l : State} {p : Packet} {S : Bool} {parent : event.Event} {children : alloc.vec.Vec event.Event}
+variable {n : Node} {A : Owned} {o : State × State} {g l : State} {p : Packet} {S C : Bool} {parent : event.Event} {children : alloc.vec.Vec event.Event}
 
 /-! ## The handlers of an HPCC pair -/
 
@@ -65,11 +65,11 @@ def hears (SPRAY : Bool) (n : Node) (parent : event.Event) (p : Packet) (x : Sta
     | .HpccNack header => ending flow.source flow n x children (scalar.host.TransitionState.host_hpcc_feedback_arrival x n parent p header true children)
     | _ => sorted SPRAY x n parent flow p children
 
-theorem arrival_hpcc {x : State} (plain : x.has_selective_roce = false) : scalar.host.TransitionState.host_remote_arrival true S x n parent children = (do
+theorem arrival_hpcc {x : State} (plain : x.has_selective_roce = false) : scalar.host.TransitionState.host_remote_arrival true S C x n parent children = (do
     let r ← scalar.TransitionState.packet x parent.payload
     match r with
     | .Err e => ok (.Err e, x, children)
-    | .Ok p => sacked (hears S n parent p) S x n parent p children) := by
+    | .Ok p => sacked (hears S n parent p) S C x n parent p children) := by
   unfold scalar.host.TransitionState.host_remote_arrival
   refine congrArg (Std.bind _) (funext fun r => ?_)
   obtain ⟨⟨id, flow, size, ecn, kind⟩⟩ | e := r
@@ -79,7 +79,7 @@ theorem arrival_hpcc {x : State} (plain : x.has_selective_roce = false) : scalar
   rw [bind_ok]
   change (if x.has_selective_roce = true then _ else _) = _
   rw [ite_eq_right (plain ▸ Bool.false_ne_true)]
-  peels hears sorted plainly ending
+  peels C hears sorted plainly ending
 
 theorem timeout_hpcc (x : State) :
     scalar.host.timeout.TransitionState.host_retransmission_timeout true S false x n parent children = (do
@@ -113,7 +113,7 @@ theorem hears_agree {w : image.FlowDescriptor} (T : Twin n A o g l) (host : n.ki
 theorem remote_arrival_hpcc (T : Twin n A o g l) (host : n.kind = .Host) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l) (which : Chosen n g)
     (alone : g.has_selective_roce = false) (on : false = o.1.spray.isSome) (plain : Plain g l parent.payload) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
-      (scalar.host.TransitionState.host_remote_arrival true false g n parent children) (scalar.host.TransitionState.host_remote_arrival true false l n parent children) := by
+      (scalar.host.TransitionState.host_remote_arrival true false C g n parent children) (scalar.host.TransitionState.host_remote_arrival true false C l n parent children) := by
   rw [arrival_hpcc alone, arrival_hpcc (T.alone which alone)]
   have found : Agree (fun a b => Both (fun a b => a = b ∧ a.id = parent.payload) a b ∧ scalar.TransitionState.packet l parent.payload = ok b)
       (scalar.TransitionState.packet g parent.payload) (scalar.TransitionState.packet l parent.payload) := fun a b one two => ⟨arrived_agree T mine a b one two, two⟩

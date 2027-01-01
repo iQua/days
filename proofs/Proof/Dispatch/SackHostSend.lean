@@ -29,21 +29,23 @@ namespace SackTable
 abbrev Outbound := Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)
 abbrev Return := Result (core.result.Result Unit scalar.ExecutionError × Rust × Children × Outbound)
 
-/-- The two branches of the extracted service tail join at the same
-continuation. It sends telemetry, emits the pair and stamps the cursor. -/
-abbrev hand (x : Rust) (node : image.NodeDescriptor)
+/-- The service tail probes the packet kind only with port options enabled.
+Both paths then send telemetry, emit the pair and stamp the cursor. -/
+abbrev hand (PORTS : Bool) (x : Rust) (node : image.NodeDescriptor)
     (target : core.result.Result event.NodeId scalar.ExecutionError) (packet : image.PacketDescriptor)
     (before : Children) (pending : Outbound) (finish : Rust → Return) : Return := do
-  let b ← scalar.sack.carries_option packet.kind
-  if b then
-    let (r, z) ← scalar.sack.TransitionState.forward_sack x node target packet
-    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-    match cf with
-    | .Continue _ => finish z
-    | .Break residual =>
-      let failure ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-        Unit (core.convert.FromSame scalar.ExecutionError) residual
-      ok (failure, z, before, pending)
+  if PORTS then
+    let b ← scalar.sack.carries_option packet.kind
+    if b then
+      let (r, z) ← scalar.sack.TransitionState.forward_sack x node target packet
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | .Continue _ => finish z
+      | .Break residual =>
+        let failure ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame scalar.ExecutionError) residual
+        ok (failure, z, before, pending)
+    else finish x
   else finish x
 
 def Pass (x z : Rust) (node : image.NodeDescriptor)
@@ -52,11 +54,14 @@ def Pass (x z : Rust) (node : image.NodeDescriptor)
     scalar.sack.TransitionState.forward_sack x node target packet = ok (.Ok (), z)
   else z = x
 
-theorem hand_ok {target : core.result.Result event.NodeId scalar.ExecutionError} {packet : image.PacketDescriptor}
+theorem hand_ok {PORTS : Bool} {target : core.result.Result event.NodeId scalar.ExecutionError} {packet : image.PacketDescriptor}
     {before out : Children} {pending rest : Outbound} {finish : Rust → Return}
-    (run : hand x node target packet before pending finish = ok (.Ok (), y, out, rest)) :
-    ∃ z, Pass x z node target packet ∧ finish z = ok (.Ok (), y, out, rest) := by
-  simp only [hand, carries_eq, bind_ok] at run
+    (run : hand PORTS x node target packet before pending finish = ok (.Ok (), y, out, rest)) :
+    ∃ z, (if PORTS then Pass x z node target packet else z = x) ∧ finish z = ok (.Ok (), y, out, rest) := by
+  cases PORTS with
+  | false => exact ⟨x, rfl, run⟩
+  | true =>
+  simp only [hand, ite_true, carries_eq, bind_ok] at run ⊢
   split at run
   · rename_i yes
     obtain ⟨⟨r, z⟩, forward, run⟩ := bound run

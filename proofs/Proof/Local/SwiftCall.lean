@@ -245,7 +245,7 @@ theorem Handles.common {F h} (is : Common x n parent) (other : h ≠ .HostTxRead
     all_goals (obtain ⟨⟨_, _, _⟩, _, run⟩ := bound run; cases same run; rfl)
 
 theorem arrival_run {out} (run : scalar.TransitionState.dispatch_selected false S D x n .HostRemoteArrival parent blank none = ok (.Ok (), y, c, out)) :
-    scalar.host.TransitionState.host_remote_arrival false S x n parent blank = ok (.Ok (), y, c) := by
+    scalar.host.TransitionState.host_remote_arrival false S D x n parent blank = ok (.Ok (), y, c) := by
   simp only [scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, bind_ok] at run
   obtain ⟨⟨_, _, _⟩, call, run⟩ := bound run
   cases same run; exact call
@@ -263,10 +263,10 @@ theorem timeout_run {out} (run : scalar.TransitionState.dispatch_selected false 
   cases same run; exact call
 
 theorem ready_run {out} (run : scalar.TransitionState.dispatch_selected false S D x n .HostTxReady parent blank none = ok (.Ok (), y, c, out)) :
-    HostArm.step false S x n parent blank = ok (.Ok (), y, c) := by
+    HostArm.step false S D x n parent blank = ok (.Ok (), y, c) := by
   simp only [scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, bind_ok] at run
   unfold HostArm.step
-  change scalar.host.TransitionState.host_tx_ready false S x n parent blank none = _ at run
+  change scalar.host.TransitionState.host_tx_ready false S D x n parent blank none = _ at run
   rw [run, bind_ok]; rfl
 
 /-- A call for an arrival or a pacing timer in a run with Swift reads the packet of its event first. -/
@@ -366,13 +366,13 @@ theorem Arrived.falconReply {said header} (H : Arrived S n g l parent e f) (is :
     sender and no receiver of it. -/
 theorem swift_arrival_same (P : Part n g l) (host : n.kind = .Host) (due : parent.kind = .RemoteArrival) (on : S = g.spray.isSome) (plain : Plain g l parent.payload)
     (hears : S = true → ∀ y, packets l parent.payload.val = some y → Hears n g y.descriptor) (idle : F = false → Without n g) (which : Chosen n g) (fresh : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0)
-    (out : parent.payload.val ∉ waiting l) (serial : Handles true S D g n .HostRemoteArrival parent g' c) (local' : Handles F S D' l n .HostRemoteArrival parent l' c') :
+    (out : parent.payload.val ∉ waiting l) (serial : Handles true S D g n .HostRemoteArrival parent g' c) (local' : Handles F S D l n .HostRemoteArrival parent l' c') :
     c = c' ∧ Twin n (arrival parent.payload) (g, l) g' l' := by
   have T := P.twin (arrival parent.payload) fun _ h => h ▸ fresh
   obtain ⟨y, here⟩ := Handles.reads P.lstore host (.inl ⟨due, rfl⟩) local'
   obtain ⟨⟨x, hereG, alike⟩, key⟩ := T.arrived rfl here
   have H : Arrived S n g l parent x y := ⟨T, P.store, P.lstore, P.whole, host, due, on, hereG, here, alike, congrArg (·.val) key, out⟩
-  have usual := @remote_arrival_agree n _ (g, l) g l S parent (alloc.vec.Vec.new _) T host rfl out which on plain hears
+  have usual := @remote_arrival_agree n _ (g, l) g l S D parent (alloc.vec.Vec.new _) T host rfl out which on plain hears
   by_cases foreign : Foreign y.descriptor.kind
   · have one := Handles.common (h := .HostRemoteArrival) (.arrival due ⟨P.store, x, hereG, alike ▸ foreign⟩) nofun serial
     have two := Handles.common (h := .HostRemoteArrival) (.arrival due ⟨P.lstore, y, here, foreign⟩) nofun local'
@@ -481,7 +481,7 @@ theorem swift_timeout_same (P : Part n g l) (host : n.kind = .Host) (due : paren
       ⟨fun is => token ⟨x, h', (kinds C).mp is⟩, fun is => tokenF ⟨x, h', (kindsF C).mp is⟩⟩) nofun local'
     exact host_timeout_same P host which known (timeout_run one) (timeout_run two)
 
-theorem Handles.starts (host : n.kind = .Host) (due : parent.kind = .TxReady) (run : Handles true S D x n .HostTxReady parent y c) : Started S x n parent y c :=
+theorem Handles.starts (host : n.kind = .Host) (due : parent.kind = .TxReady) (run : Handles true S D x n .HostTxReady parent y c) : Started S D x n parent y c :=
   Into.swift_ready enters host due run.driven
 
 /-- **The transmitter of a host is due in a run with Swift.** If the worker uses the dispatcher of Swift, then both engines write the departure time into the
@@ -491,8 +491,8 @@ theorem swift_ready_same (P : Part n g l) (host : n.kind = .Host) (due : parent.
     (dry : ∀ p, SwitchArm.saved g.packets p = 0#u32) (steered : S = true → DispatchProof.Completion.Steered g)
     (plain : F = false → ∀ s p, (HostArm.states g'.hosts)[(home n).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → departureStamp x.descriptor.kind = false)
     (flags : SameFlag n g l g')
-    (serial : Handles true S D g n .HostTxReady parent g' c) (local' : Handles F S D' l n .HostTxReady parent l' c') :
-    c = c' ∧ ∃ z, Handing n parent (alloc.vec.Vec.new _) c z g' ∧ Twin n (.sends l') (g, l) z l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧ ∃ x y, packets z q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor := by
+    (serial : Handles true S D g n .HostTxReady parent g' c) (local' : Handles F S D l n .HostTxReady parent l' c') :
+    c = c' ∧ ∃ z, HostHanding D n parent (alloc.vec.Vec.new _) c z g' ∧ Twin n (.sends l') (g, l) z l' ∧ ∀ q, Serving l' q → (q ∈ waiting l ∨ packets g q = none ∧ packets l q = none) ∧ ∃ x y, packets z q = some x ∧ packets l' q = some y ∧ y.descriptor = x.descriptor := by
   cases F with
   | true => exact swift_start_same P host once roots ready dry steered flags (serial.starts host due) (local'.starts host due)
   | false =>
@@ -508,7 +508,7 @@ theorem swift_arrival_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart
     (away : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters ≠ 0) (host : m.kind = .Host) (due : parent.kind = .RemoteArrival) (on : S = g.spray.isSome) (plain : Plain g k parent.payload)
     (hears : S = true → ∀ y, packets k parent.payload.val = some y → Hears m g y.descriptor) (single : ∀ p, SwitchArm.saved g.packets p ≠ 0#u32 → sent (packets g p) = 1)
     (idle : F = false → Without m g) (which : Chosen m g) (fresh : ∀ y, packets k parent.payload.val = some y → y.resident.transmitters = 0)
-    (out : parent.payload.val ∉ waiting k) (serial : Handles true S D g m .HostRemoteArrival parent g' c) (local' : Handles F S D' k m .HostRemoteArrival parent k' c') : Part n g' l :=
+    (out : parent.payload.val ∉ waiting k) (serial : Handles true S D g m .HostRemoteArrival parent g' c) (local' : Handles F S D k m .HostRemoteArrival parent k' c') : Part n g' l :=
   (swift_arrival_same Q host due on plain hears idle which fresh out serial local').2.keeps P apart share (fun _ h => h ▸ away) (fun _ h => h.elim) single
 
 /-- **A pacing timer at another host keeps the part of `n`** in a run with Swift. -/
@@ -534,7 +534,7 @@ theorem swift_ready_elsewhere (P : Part n g l) (Q : Part m g k) (apart : Apart m
     (dry : ∀ p, SwitchArm.saved g.packets p = 0#u32) (steered : S = true → DispatchProof.Completion.Steered g)
     (plain : F = false → ∀ s p, (HostArm.states g'.hosts)[(home m).val]? = some s → s.in_service = some p → ∀ x, packets g' p.val = some x → departureStamp x.descriptor.kind = false)
     (flags : SameFlag m g k g')
-    (serial : Handles true S D g m .HostTxReady parent g' c) (local' : Handles F S D' k m .HostTxReady parent k' c') : ∃ z, Handing m parent (alloc.vec.Vec.new _) c z g' ∧ Part n z l := by
+    (serial : Handles true S D g m .HostTxReady parent g' c) (local' : Handles F S D k m .HostTxReady parent k' c') : ∃ z, HostHanding D m parent (alloc.vec.Vec.new _) c z g' ∧ Part n z l := by
   obtain ⟨-, z, over, T, -⟩ := swift_ready_same Q host due once roots ready dry steered plain flags serial local'
   exact ⟨z, over, T.keeps P apart share (fun _ h => h.elim) (fun _ h => h.elim) (fun p cut => absurd (dry p) cut) fun q serves y here => nomatch (alone q serves).symm.trans here⟩
 

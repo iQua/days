@@ -12,7 +12,7 @@ open Aeneas Aeneas.Std Result RustTime DaysExecutor EventProof FelProof FelProof
 open DispatchProof.Completion (bound same)
 open HorizonProof (Valid slots entries)
 
-variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S : Bool} {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop}
+variable {H M A T : Type} {c : Containers H M A} {p : cpu.StaticPlacement} {HPCC S PORTS : Bool} {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop}
 
 /-- The LPs of the worker. -/
 def nodes (w : cpu.rounds.Worker H M) : List Node := w.lps.val.map (·.node)
@@ -568,37 +568,39 @@ def afterBlocks (side : Option cpu.rounds.SideData) :
     let r₁ ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Unit (core.convert.FromSame scalar.ExecutionError) residual
     ok (r₁, w₁, t)
 
-def afterChoices (sp : alloc.vec.Vec (event.NodeId × spray.SprayPacketChoice)) (f : cpu.rounds.Feedback) :
+def afterChoices (PORTS : Bool) (sp : alloc.vec.Vec (event.NodeId × spray.SprayPacketChoice)) (f : cpu.rounds.Feedback) :
     Result (core.result.Result Unit scalar.ExecutionError × cpu.rounds.Worker H M × T) := do
-  match f with
-  | .Int _ => afterBlocks c p L t past started b w (some ⟨sp, f⟩)
-  | .WithSack pair =>
-    let (rs, bs) := pair
-    let (r, w₁, bs₁) ← cpu.rounds.merge_sack c.store.heap c.store.map c.search.ops w bs p
-    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-    match cf with
-    | core.ops.control_flow.ControlFlow.Continue _ => afterBlocks c p L t past started b w₁ (some ⟨sp, .WithSack (rs, bs₁)⟩)
-    | core.ops.control_flow.ControlFlow.Break residual =>
-      let r₁ ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Unit (core.convert.FromSame scalar.ExecutionError) residual
-      ok (r₁, w₁, t)
+  if PORTS then
+    match f with
+    | .Int _ => afterBlocks c p L t past started b w (some ⟨sp, f⟩)
+    | .WithSack pair =>
+      let (rs, bs) := pair
+      let (r, w₁, bs₁) ← cpu.rounds.merge_sack c.store.heap c.store.map c.search.ops w bs p
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue _ => afterBlocks c p L t past started b w₁ (some ⟨sp, .WithSack (rs, bs₁)⟩)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r₁ ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Unit (core.convert.FromSame scalar.ExecutionError) residual
+        ok (r₁, w₁, t)
+  else afterBlocks c p L t past started b w (some ⟨sp, f⟩)
 
-def afterRecords (S : Bool) (sp : alloc.vec.Vec (event.NodeId × spray.SprayPacketChoice)) (f : cpu.rounds.Feedback) :
+def afterRecords (S PORTS : Bool) (sp : alloc.vec.Vec (event.NodeId × spray.SprayPacketChoice)) (f : cpu.rounds.Feedback) :
     Result (core.result.Result Unit scalar.ExecutionError × cpu.rounds.Worker H M × T) := do
   if S then
     let (r, w₁, sp₁) ← cpu.rounds.merge_choices c.store.heap c.store.map c.search.ops w sp p
     let cf ← core.result.Result.Insts.CoreOpsTry.branch r
     match cf with
-    | core.ops.control_flow.ControlFlow.Continue _ => afterChoices c p L t past started b w₁ sp₁ f
+    | core.ops.control_flow.ControlFlow.Continue _ => afterChoices c p L t past started b w₁ PORTS sp₁ f
     | core.ops.control_flow.ControlFlow.Break residual =>
       let r₁ ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Unit (core.convert.FromSame scalar.ExecutionError) residual
       ok (r₁, w₁, t)
-  else afterChoices c p L t past started b w sp f
+  else afterChoices c p L t past started b w PORTS sp f
 
 end
 
 /-- **`merge_batch` merges the messages of a batch.** -/
-theorem merge_batch : MergeBatch (T := T) c p HPCC S := by
-  intro L out said w w' x pin b fs past t t' push links holds carries plain still run
+theorem merge_batch : MergeBatch (T := T) c p HPCC S PORTS := by
+  intro L out said w w' x pin b fs past t t' push links holds carries plain still bare run
   obtain ⟨X, buffers, clear⟩ := holds_iff.mp holds
   obtain ⟨envelopes, ⟨telemetry', fit⟩, choices, rows⟩ := carries
   obtain ⟨⟨n, t₁⟩, now, run⟩ := bound run
@@ -662,7 +664,7 @@ theorem merge_batch : MergeBatch (T := T) c p HPCC S := by
       ∃ w₁ y f, Seats c p w₁ y pin ∧ Kin w w₁ ∧
         (∀ j ∈ nodes w, (y j).events = (x j).events ∧ Noted ((telemetry b).filter (·.target = j.id)).reverse (x j).state (y j).state) ∧
         telemetry { b with side := some ⟨s.spray, f⟩ } = [] ∧ RoundProof.options { b with side := some ⟨s.spray, f⟩ } = RoundProof.options b ∧
-        afterRecords c p L t₁ past n b w₁ S s.spray f = ok (.Ok (), w', t') := by
+        afterRecords c p L t₁ past n b w₁ S PORTS s.spray f = ok (.Ok (), w', t') := by
     cases HPCC with
     | false =>
       have no : telemetry b = [] := still rfl
@@ -685,7 +687,7 @@ theorem merge_batch : MergeBatch (T := T) c p HPCC S := by
   obtain ⟨w₂, z, sp, Z, kin₂, chosen, nil, next⟩ :
       ∃ w₂ z sp, Seats c p w₂ z pin ∧ Kin w₁ w₂ ∧
         (∀ j ∈ nodes w₁, (z j).events = (y j).events ∧ Chosen (((sprayed b).filter (·.1 = j.id)).map entry).reverse (y j).state (z j).state) ∧
-        sp.val = [] ∧ afterChoices c p L t₁ past n b w₂ sp f = ok (.Ok (), w', t') := by
+        sp.val = [] ∧ afterChoices c p L t₁ past n b w₂ PORTS sp f = ok (.Ok (), w', t') := by
     cases S with
     | false =>
       have no : sprayed b = [] := plain rfl
@@ -699,13 +701,35 @@ theorem merge_batch : MergeBatch (T := T) c p HPCC S := by
       cases same branch
       obtain ⟨z, Z, kin₂, nil, chosen⟩ := merged_choices Y choose
       exact ⟨w₂, z, sp, Z, kin₂, chosen, nil, next⟩
-  -- SACK has no guard on either flag.
+  -- The plain worker skips the reply vector. It must already be empty.
   obtain ⟨w₃, a, f', A, kin₃, installed, empty, done⟩ :
       ∃ w₃ a f', Seats c p w₃ a pin ∧ Kin w₂ w₃ ∧
         (∀ j ∈ nodes w₂, (a j).events = (z j).events ∧
           Blocks j (((RoundProof.options b).filter (·.1 = j.id)).map Prod.snd).reverse (z j).state (a j).state) ∧
         (telemetry { b with side := some ⟨sp, f'⟩ } = [] ∧ RoundProof.options { b with side := some ⟨sp, f'⟩ } = []) ∧
         afterBlocks c p L t₁ past n b w₃ (some ⟨sp, f'⟩) = ok (.Ok (), w', t') := by
+    cases PORTS with
+    | false =>
+      have no : RoundProof.options b = [] := by
+        cases fs with
+        | nil => exact List.Perm.eq_nil rows
+        | cons mail rest =>
+          -- An empty worker has no LP to receive even the first envelope.
+          apply bare rfl
+          obtain ⟨⟨r, w₃⟩, envs, later⟩ := bound next
+          obtain ⟨cf, branch, later⟩ := bound later
+          cases r with
+          | Err => cases same branch; obtain ⟨_, back, later⟩ := bound later; obtain ⟨_, rfl⟩ := broke back; cases same later
+          | Ok u =>
+          obtain ⟨_, _, _, _, every⟩ := merged_envelopes push Z (fs := mail :: rest) (by simpa [alloc.vec.Vec.deref] using envelopes) envs
+          obtain ⟨_, mem, _⟩ := every mail List.mem_cons_self
+          rw [kin₂.2, kin.2] at mem
+          intro empty
+          simp [nodes, empty] at mem
+      refine ⟨w₂, z, f, Z, ⟨rfl, rfl⟩, ?_, ⟨quiet, sameRows.trans no⟩, next⟩
+      rw [no]
+      exact fun _ _ => ⟨rfl, .nil _⟩
+    | true =>
     rw [← sameRows]
     cases f with
     | Int v => exact ⟨w₂, z, .Int v, Z, ⟨rfl, rfl⟩, fun _ _ => ⟨rfl, .nil _⟩, ⟨quiet, rfl⟩, next⟩

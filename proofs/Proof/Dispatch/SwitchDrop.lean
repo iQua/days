@@ -250,12 +250,12 @@ theorem drop_tail {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packet :
       by rw [← eq]; exact (List.set_getElem_self len).symm, rfl, fun _ _ => rfl, inv', step, keeps, lengths⟩
 
 /-- **What `drop_arrival` does**: the packet ends, and the records of the other packets stay. The statement says nothing about its own record. -/
-theorem drop_head {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packet : image.PacketDescriptor}
+theorem drop_head {HPCC SPRAY PORTS : Bool} {x y : Rust} {slot zero : Usize} {packet : image.PacketDescriptor}
     {s : image.SwitchState} {q : image.SwitchQueueState}
     (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (read : x.switch_states.val[slot.val]? = some s) (head : s.queues.val[0]? = some q)
     (single : HPCC = true → s.queues.val.length = 1 ∧ zero.val = 0)
-    (run : scalar.switch.TransitionState.drop_arrival HPCC SPRAY x slot zero packet = ok (.Ok (), y)) :
+    (run : scalar.switch.TransitionState.drop_arrival HPCC SPRAY PORTS x slot zero packet = ok (.Ok (), y)) :
     ∃ control states queues ps sp, y = { x with switch_states := states, packets := ps, spray := sp } ∧
       states.val = x.switch_states.val.set slot.val { s with queues := queues } ∧
       queues.val = s.queues.val.set 0 { q with pfc := control } ∧ unrecorded control = unrecorded q.pfc ∧
@@ -264,6 +264,10 @@ theorem drop_head {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packet :
       StoreSpec.drop (packets x) packet.id.val false = .ok (packets y) ∧ KeepsPaths x y ∧
       (∀ p, packets y p ≠ none → saved y.packets p = saved x.packets p) := by
   unfold scalar.switch.TransitionState.drop_arrival at run
+  cases PORTS with
+  | false => exact drop_tail inv read head single run
+  | true =>
+  rw [ite_eq_left rfl] at run
   obtain ⟨acks, _, run⟩ := bound run
   cases acks with
   | false => exact drop_tail inv read head single run
@@ -320,11 +324,11 @@ theorem drop_head {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packet :
     | _ => exact next q.pfc rfl (fun _ _ => rfl) run
 
 /-- **What `drop_arrival` does**: the packet ends, and the records of the other packets stay. The statement says nothing about its own record. -/
-theorem drop_emptied {HPCC SPRAY : Bool} {x y : Rust} {slot zero : Usize} {packet : image.PacketDescriptor}
+theorem drop_emptied {HPCC SPRAY PORTS : Bool} {x y : Rust} {slot zero : Usize} {packet : image.PacketDescriptor}
     {s : image.SwitchState} {q : image.SwitchQueueState}
     (inv : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (read : x.switch_states.val[slot.val]? = some s) (lone : s.queues.val = [q]) (first : zero.val = 0)
-    (run : scalar.switch.TransitionState.drop_arrival HPCC SPRAY x slot zero packet = ok (.Ok (), y)) :
+    (run : scalar.switch.TransitionState.drop_arrival HPCC SPRAY PORTS x slot zero packet = ok (.Ok (), y)) :
     ∃ control states queues ps sp, y = { x with switch_states := states, packets := ps, spray := sp } ∧
       states.val = x.switch_states.val.set slot.val { s with queues := queues } ∧
       queues.val = [{ q with pfc := control }] ∧ unrecorded control = unrecorded q.pfc ∧

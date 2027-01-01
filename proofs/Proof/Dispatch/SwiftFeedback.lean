@@ -577,7 +577,9 @@ theorem swift_feedback {image : SimulationImage (family (Role Kept))} {SPRAY TRI
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival SwiftFeedback := by
   refine pair_feedback (hears := swiftHears) owned ids distinct includes once listed armed run given begin' sized ?_
     (fun heard _ => swift_spared heard) buf held rest'
-  intro x y before n a old children there real case own role ran
+  intro x y before n a old children sync _ case own role ran
+  have there := sync.valid.2.2.2.2.2.2.2.2.2
+  have real := sync.valid.2.2.1
   obtain ⟨e, said, header, stored, word⟩ := case
   exact ⟨_, _, .inl rfl, rfl, swift_heard (sentBits := sentBits) real (run.still there).scaled
     ((run.still there).sprays.trans (congrArg (·.spray.isSome) (run.still there).image.symm)) own stored word

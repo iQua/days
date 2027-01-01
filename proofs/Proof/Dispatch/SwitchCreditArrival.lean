@@ -343,7 +343,7 @@ theorem credited_dropped
     (T : Lent (HostArm.pathsOf fix.chosen e.descriptor.id) x w node a e.descriptor slot.val s s' q j c c' f act ad place rate b b' count v v' pending)
     (log1 : Traced w z2) (record : scalar.record.decided sink z2 node.id a e.descriptor ad.kept ad.mark = ok (.Ok (), z3))
     (hold : QueueSpec.kept act = false) {z4 : Rust}
-    (drop : scalar.switch.TransitionState.drop_arrival HPCC SPRAY z3 slot zero e.descriptor = ok (.Ok (), z4))
+    (drop : scalar.switch.TransitionState.drop_arrival HPCC SPRAY true z3 slot zero e.descriptor = ok (.Ok (), z4))
     (ended : y = z4 ∧ out = before) :
     ∃ N l seq, Touched image course fits fix.sent (Funded HPCC image x.image) x y
         ⟨a.target.val, .switch, node.state_slot.val⟩ a R N e l seq before out ∧

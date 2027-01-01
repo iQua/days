@@ -46,8 +46,8 @@ def InjectionClaim : Prop :=
 /-- A drop may retire the payload and its rank. It leaves the decision
 of this and every other switch intact. HPCC is excluded by the plan. -/
 def DropClaim : Prop :=
-  ∀ {x y : State} {slot q : Usize} {pkt : image.PacketDescriptor},
-    scalar.switch.TransitionState.drop_arrival false true x slot q pkt = ok (.Ok (), y) →
+  ∀ {PORTS : Bool} {x y : State} {slot q : Usize} {pkt : image.PacketDescriptor},
+    scalar.switch.TransitionState.drop_arrival false true PORTS x slot q pkt = ok (.Ok (), y) →
     y.spray.map (·.switches) = x.spray.map (·.switches)
 
 end DispatchProof.OnSpec.Adaptive

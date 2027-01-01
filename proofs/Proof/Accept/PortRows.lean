@@ -3,7 +3,7 @@ import Proof.Dispatch.Begin
 
 /-! # What the image says of all its ports
 
-* `flag`: the flag of the driver. Without it no port trims, no port marks at departure and no host has SACK.
+* `flag`: the flag of the driver. Without it no port trims or marks at departure and no host has SACK or Falcon reply tables.
 * `config`: `trim_config` returns the settings of a port of the image, so `Trims.alike` compares each port with a port.
 * `departure`: an image that marks at departure has a selective RoCE pair and no link credits.
 * `raised`: only cut packets and replies wait in the high queue of a port, and a cut packet has at most the trim size. -/

@@ -116,6 +116,12 @@ private theorem Accepted.choosing (a : Accepted HPCC SPRAY SWIFT TRIM im last) :
     rintro rfl s ms q mq
     obtain ⟨whole, stays⟩ := a.untuned.1 s ms q mq
     exact ⟨(departs_as q).mpr stays, by simpa [← trims_as] using whole, a.untuned_sacks s ms q mq⟩
+  hosts := by
+    rintro rfl h mh
+    have none := (PortRows.plain ((flags_of a.driven a.unmixed).plain rfl)).2.2.1
+    cases table : h.tcp_receivers with
+    | Plain => rfl
+    | WithSack t => cases (PortRows.hosts_sack none).mpr ⟨h, mh, t, table⟩
   alike := by
     obtain ⟨config, _, all⟩ := a.alike
     exact ⟨config.map (·.size_bytes), fun s ms q mq => by rw [← all s ms q mq, ← trims_as, Option.map_map]; rfl⟩

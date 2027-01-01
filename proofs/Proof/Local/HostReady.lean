@@ -10,7 +10,7 @@ open DispatchProof.HostArm (AfterStamp nsccAck nsccWrite nsccKind)
 open DispatchProof.Completion (bound same)
 open StoreProof (StoreInv payloadOf specOf storeView)
 
-variable {n : Node} {A : Owned} {o : State × State} {g l x y g' l' : State} {S : Bool}
+variable {n : Node} {A : Owned} {o : State × State} {g l x y g' l' : State} {S C : Bool}
   {parent : event.Event} {children c c' : alloc.vec.Vec event.Event}
 
 /-- The packet in service in the final table is an NSCC acknowledgment. -/
@@ -32,7 +32,7 @@ theorem ack_written {on : Bool} {now : U64} {d : Packet} :
 private theorem leaves {z : State} {now : U64} {p : event.PayloadId} {e : Entry}
     (T : Twin n nothing (g, l) x y) (there : Serves y.hosts (some p))
     (entry : packets x p.val = some e) (one : AfterStamp g.has_selective_roce now (some p.val) x z)
-    (over : Handing n parent children c z g') (ack : nsccAck true e.descriptor.kind = true) : AckLeaves n g' := by
+    (over : HostHanding C n parent children c z g') (ack : nsccAck true e.descriptor.kind = true) : AckLeaves n g' := by
   have R := (over.handed (by obtain ⟨_, _, rfl⟩ := one.alone; exact T.whole)).rowed
   obtain ⟨s, at', is⟩ := T.serving there
   have here : (HostArm.states z.hosts)[(home n).val]? = some s := by
@@ -48,9 +48,9 @@ theorem ready_writes {o₁ o₂ : Option Outgoing} (marks : Nat → Prop)
     (steered : S = true → DispatchProof.Completion.Steered g)
     (flags : g'.local_node = none → StoreInv payloadOf g'.packets → SameFlag n g l g')
     (permit : AckLeaves n g' → g.has_selective_roce = true → ∀ q, Serving l' q → marks q)
-    (serial : scalar.host.TransitionState.host_tx_ready false S g n parent children none = ok (.Ok (), g', c, o₁))
-    (local' : scalar.host.TransitionState.host_tx_ready false S l n parent children none = ok (.Ok (), l', c', o₂)) :
-    c = c' ∧ ∃ z, Handing n parent children c z g' ∧ Twin n { nothing with stamped := marks } (g, l) z l' ∧
+    (serial : scalar.host.TransitionState.host_tx_ready false S C g n parent children none = ok (.Ok (), g', c, o₁))
+    (local' : scalar.host.TransitionState.host_tx_ready false S C l n parent children none = ok (.Ok (), l', c', o₂)) :
+    c = c' ∧ ∃ z, HostHanding C n parent children c z g' ∧ Twin n { nothing with stamped := marks } (g, l) z l' ∧
       ∃ r, Serves l'.hosts r ∧ Sending g l z l' r := by
   obtain ⟨eq, -, z, over, -, rest⟩ := host_starts P host once dry roots ready steered .off nofun serial local'
   obtain ⟨x, y, r, T, serves, way, one, two⟩ := rest rfl
@@ -96,9 +96,9 @@ theorem host_tx_ready_stamped
     (P : Part n g l) (host : n.kind = .Host) (once : (waiting l).Nodup) (dry : Dry (g, l))
     (roots : Roots g.image n l.hosts) (ready : Ready n nothing (g, l))
     (steered : S = true → DispatchProof.Completion.Steered g) (flags : SameFlag n g l g')
-    (serial : scalar.host.TransitionState.host_tx_ready false S g n parent children none = ok (.Ok (), g', c, none))
-    (local' : scalar.host.TransitionState.host_tx_ready false S l n parent children none = ok (.Ok (), l', c', none)) :
-    c = c' ∧ ∃ z, Handing n parent children c z g' ∧ Twin n (.sends l') (g, l) z l' ∧
+    (serial : scalar.host.TransitionState.host_tx_ready false S C g n parent children none = ok (.Ok (), g', c, none))
+    (local' : scalar.host.TransitionState.host_tx_ready false S C l n parent children none = ok (.Ok (), l', c', none)) :
+    c = c' ∧ ∃ z, HostHanding C n parent children c z g' ∧ Twin n (.sends l') (g, l) z l' ∧
       ∃ r, Serves l'.hosts r ∧ Sending g l z l' r :=
   ready_writes (Serving l') P host once dry roots ready steered (fun _ _ => flags) (fun _ _ _ => id) serial local'
 
@@ -108,16 +108,16 @@ def NoWrite (n : Node) (g l z : State) : Prop :=
 
 /-- **A start at host `n` does the same on the state of its worker**: the same events, the same records, and the
     worker's state is still the part of the serial state, up to the SACK blocks that the serial engine hands to the next LP.
-    `Handing` says which: those of the one packet with blocks that the call sent, if it sent one, and no others. `once`: no packet waits twice at the host. `roots`: each flow of
+    `HostHanding` says which when the flag is on: those of the one packet with blocks that the call sent, if it sent one, and no others. `once`: no packet waits twice at the host. `roots`: each flow of
     the host starts there. `ready`: each waiting packet of a sprayed flow has its path choice. `steered`: the sprayer
     knows the flows of the image. `dry`: no packet was cut here while the LP before still transmits it. -/
 theorem host_tx_ready_same {S : Bool} {c c' : alloc.vec.Vec event.Event} {g' l' : State} (P : Part n g l) (host : n.kind = .Host) (once : (waiting l).Nodup)
     (dry : ∀ p, DispatchProof.SwitchArm.saved g.packets p = 0#u32)
     (roots : Roots g.image n l.hosts) (ready : Ready n nothing (g, l)) (steered : S = true → DispatchProof.Completion.Steered g)
     (plain : NoWrite n g l g')
-    (serial : scalar.host.TransitionState.host_tx_ready false S g n parent children none = ok (.Ok (), g', c, none))
-    (local' : scalar.host.TransitionState.host_tx_ready false S l n parent children none = ok (.Ok (), l', c', none)) :
-    c = c' ∧ ∃ z, Handing n parent children c z g' ∧ Twin n nothing (g, l) z l' := by
+    (serial : scalar.host.TransitionState.host_tx_ready false S C g n parent children none = ok (.Ok (), g', c, none))
+    (local' : scalar.host.TransitionState.host_tx_ready false S C l n parent children none = ok (.Ok (), l', c', none)) :
+    c = c' ∧ ∃ z, HostHanding C n parent children c z g' ∧ Twin n nothing (g, l) z l' := by
   obtain ⟨e, z, over, T, _⟩ := ready_writes (fun _ => False) P host once dry roots ready steered
     (fun _ _ a => (plain a).1.trans (plain a).2.symm) (fun a on => absurd ((plain a).1.symm.trans on) Bool.false_ne_true) serial local'
   exact ⟨e, z, over, T⟩
@@ -128,9 +128,9 @@ theorem host_tx_ready_elsewhere {S : Bool} {m : Node} {k k' : State} {c c' : all
     (dry : ∀ p, DispatchProof.SwitchArm.saved g.packets p = 0#u32)
     (roots : Roots g.image m k.hosts) (ready : Ready m nothing (g, k)) (steered : S = true → DispatchProof.Completion.Steered g)
     (plain : NoWrite m g k g')
-    (serial : scalar.host.TransitionState.host_tx_ready false S g m parent children none = ok (.Ok (), g', c, none))
-    (local' : scalar.host.TransitionState.host_tx_ready false S k m parent children none = ok (.Ok (), k', c', none)) :
-    ∃ z, Handing m parent children c z g' ∧ Part n z l := by
+    (serial : scalar.host.TransitionState.host_tx_ready false S C g m parent children none = ok (.Ok (), g', c, none))
+    (local' : scalar.host.TransitionState.host_tx_ready false S C k m parent children none = ok (.Ok (), k', c', none)) :
+    ∃ z, HostHanding C m parent children c z g' ∧ Part n z l := by
   obtain ⟨-, z, over, T⟩ := host_tx_ready_same Q host once dry roots ready steered plain serial local'
   exact ⟨z, over, T.keeps P apart share (fun _ h => h.elim) (fun _ h => h.elim) (fun p cut => absurd (dry p) cut)⟩
 

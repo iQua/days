@@ -1,4 +1,4 @@
-# Ply dense P/D window. Eight prefill and eight decode servers, TP8.
+# Dense prefill and decode window. Eight prefill and eight decode servers, TP8.
 seed = 7
 duration = 2.0
 

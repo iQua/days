@@ -20,7 +20,7 @@ theorem stamped_writes : HeaderWrites stamped :=
 
 /-- **The dispatcher of a Swift run** on a wake of a host's transmitter. -/
 theorem swift_ready_routes {SPRAY TRIM : Bool} {A Y : Type} {d : Driver A Rust Y} (enters : Into.Enters d (Into.swiftly SPRAY TRIM)) :
-    ReadyRoutes d (step false SPRAY) stamped := by
+    ReadyRoutes d (step false SPRAY TRIM) stamped := by
   intro x n a old y out host due ran
   obtain ⟨x1, arm, stamp⟩ := Into.swift_ready enters host due ran
   refine ⟨_, x1, rfl, arm, fun whole store => ?_⟩

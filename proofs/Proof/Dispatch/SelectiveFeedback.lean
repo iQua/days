@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.HpccFeedback
 import Proof.Dispatch.SelectiveReaction
 import Proof.Dispatch.SelectiveSpares
@@ -230,7 +231,7 @@ theorem selective_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDesc
     {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {said : SelectiveSaid} (whole : x.local_node = none)
     (flag : x.has_selective_roce = true) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (spoken : e.descriptor.kind = said.kind)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     ∃ echo, scalar.host.TransitionState.host_roce_selective_feedback_arrival SPRAY x node a e.descriptor echo blank =
       ok (.Ok (), y, out) := by
   unfold scalar.host.TransitionState.host_remote_arrival at run
@@ -464,7 +465,7 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
     (finite : image.stopTimeNs < U64.max)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (routes : ArrivalRoutes d HPCC SPRAY reached)
     (includes : ∀ {input a plan timer}, pairReplies fix.content fix.carried selectiveHears .host input a plan timer →
       replies .host input a plan timer)
     (once : ∀ {k input a plan plan' timer timer'}, replies k input a plan timer → replies k input a plan' timer' →
@@ -481,8 +482,10 @@ theorem selective_feedback {image : SimulationImage (family (Role Kept))} {HPCC 
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival SelectiveFeedback := by
   refine pair_feedback (hears := selectiveHears) owned ids distinct includes once listed armed run given begin' sized ?_
     (fun heard within => selective_spared heard (Nat.lt_of_le_of_lt within finite)) buf held rest'
-  intro x y before n a old children there real case own _ ran
-  obtain ⟨blank, empty, ran⟩ := routes ran
+  intro x y before n a old children sync mem case own role ran
+  have real := sync.valid.2.2.1
+  have there := sync.valid.2.2.2.2.2.2.2.2.2
+  obtain ⟨blank, empty, ran⟩ := routes sync mem role ran
   obtain ⟨e, said, s, stored, spoken, host, has⟩ := case
   have flag : x.has_selective_roce = true := by
     by_contra off
@@ -502,7 +505,7 @@ theorem tallied_feedback {image : SimulationImage (family (Role Kept))} {HPCC SP
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (routes : ArrivalRoutes d HPCC SPRAY reached)
     (includes : ∀ {input a plan timer}, feedbackReplies HPCC fix.content .host input a plan timer →
       replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
@@ -536,7 +539,7 @@ theorem tallied_feedback {image : SimulationImage (family (Role Kept))} {HPCC SP
       have there := sync.valid.2.2.2.2.2.2.2.2.2
       have real := sync.valid.2.2.1
       subst this
-      obtain ⟨blank, _, ran⟩ := routes ran
+      obtain ⟨blank, _, ran⟩ := routes sync mem role ran
       obtain ⟨_, ran⟩ := selective_routed real.whole flag real.store stored spoken ran
       obtain ⟨_, _, _, _, _, s1, _, _, _, _, _, _, _, _, R, _, _⟩ := selective_heard (sentBits := sentBits) real
         (UScalar.eq_of_val_eq owner) stored spoken ran

@@ -154,13 +154,18 @@ theorem Lacks.refuses (L : Lacks n z) (whole : z.local_node = none) {q bit row z
   | host kind => rw [L.1] at kind; cases kind
   | port _ _ here first _ _ => exact L.2 _ here _ (List.mem_of_getElem? first) _ rfl
 
-/-- **`y` is the state `z` after the handover of the blocks of an ACK that leaves `n`**, if one of the events `cs` brings such an ACK to another LP. The serial
+/-- **`y` is the state `z` after the handover of the blocks of an ACK that leaves `n`**, when the flag is on and an event in `cs` brings such an ACK to another LP. The serial
     engine hands over nothing at a switch without a table, whatever the kind of the packet. Then no worker can take a row there. -/
-def Passed (n : Node) (cs : List Raw) (z y : State) : Prop :=
-  (y = z ∧ ((∀ e ∈ cs, e.target ≠ n.id → ∀ x, packets z e.payload.val = some x → carries x.descriptor.kind = false) ∨ Lacks n z)) ∨
-  ∃ e ∈ cs, ∃ t ∈ z.image.nodes.val, ∃ row z₁ x, e.target ≠ n.id ∧ t.id = e.target ∧ packets z e.payload.val = some x ∧ carries x.descriptor.kind = true ∧
+def Passed (PORTS : Bool) (n : Node) (cs : List Raw) (z y : State) : Prop :=
+  (y = z ∧ ((∀ e ∈ cs, e.target ≠ n.id → ∀ x, packets z e.payload.val = some x → (PORTS && carries x.descriptor.kind) = false) ∨ Lacks n z)) ∨
+  ∃ e ∈ cs, ∃ t ∈ z.image.nodes.val, ∃ row z₁ x, e.target ≠ n.id ∧ t.id = e.target ∧ packets z e.payload.val = some x ∧ (PORTS && carries x.descriptor.kind) = true ∧
     scalar.sack.TransitionState.take_sack z n e.payload (bitmap x.descriptor.kind) = ok (.Ok row, z₁) ∧ scalar.sack.TransitionState.put_sack z₁ t e.payload row = ok (.Ok (), y) ∧
-    ∀ e' ∈ cs, e'.target ≠ n.id → e' ≠ e → ∀ x, packets z e'.payload.val = some x → carries x.descriptor.kind = false
+    ∀ e' ∈ cs, e'.target ≠ n.id → e' ≠ e → ∀ x, packets z e'.payload.val = some x → (PORTS && carries x.descriptor.kind) = false
+
+theorem Passed.quiet {PORTS : Bool} {cs : List Raw} {y z : State} (eq : y = z)
+    (plain : ∀ e ∈ cs, e.target ≠ n.id → ∀ x, packets z e.payload.val = some x → carries x.descriptor.kind = false) :
+    Passed PORTS n cs z y :=
+  .inl ⟨eq, .inl fun e mem away x at' => by rw [plain e mem away x at', Bool.and_false]⟩
 
 theorem Mail.row_none {f : Mail} (bare : f.option = none) : f.row = none := by rw [Mail.row, bare]; rfl
 theorem rows_blocks {fs : List Mail} (own : ∀ f ∈ fs, f.event.target = n.id) : fs.filterMap Mail.row = (fs.filterMap Mail.blocks).map (n.id, ·) := by

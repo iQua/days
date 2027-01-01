@@ -112,22 +112,23 @@ def Suited (HPCC S : Bool) (ns : List Node) (x : Node → Seat) : Prop :=
   HPCC = true → S = false ∧ ∀ n ∈ ns, Straight (x n).state.image ∧ ∀ e ∈ (x n).events, e.target = n.id.val
 
 /-- **A round of a worker.** `HPCC` and `S` are the flags for HPCC and spraying. -/
-def RunRound (HPCC S : Bool) : Prop :=
+def RunRound (HPCC S PORTS : Bool) : Prop :=
   ∀ (L : cpu.rounds.WorkerLinks T) (out : T → List (Usize × cpu.rounds.Batch)) (said : T → List cpu.rounds.RoundReply)
     {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop} {horizon : U64} {t t' : T},
     Pushes c → Links L out said → Holds c p w x pin → Suited HPCC S (w.lps.val.map (·.node)) x →
-    cpu.rounds.run_round HPCC S c.store.heap c.store.map c.search.ops L w horizon p t = ok (.Ok (), w', t') →
+    cpu.rounds.run_round HPCC S PORTS c.store.heap c.store.map c.search.ops L w horizon p t = ok (.Ok (), w', t') →
     ∃ (z : Node → Seat) (fs : Node → List Mail) (bs : List (Usize × cpu.rounds.Batch)) (r : cpu.rounds.RoundReply),
-      (∀ lp ∈ w.lps.val, Turns c.marks HPCC S (flag HPCC (x lp.node).state) horizon.val (pin lp.node) lp.node (x lp.node) (fs lp.node) (z lp.node)) ∧
+      (∀ lp ∈ w.lps.val, Turns c.marks HPCC S (flag HPCC (x lp.node).state) PORTS horizon.val (pin lp.node) lp.node (x lp.node) (fs lp.node) (z lp.node)) ∧
       Holds c p w' z pin ∧ out t' = out t ++ bs ∧ said t' = said t ++ [r] ∧ Told p w horizon fs z bs r ∧
       Stays w w' ∧ w'.past_ns = some horizon ∧ w'.round.val = w.round.val + 1 ∧ w'.merged = 0#u64 ∧ w'.command = none
 
 /-- **A worker merges a batch.** -/
-def MergeBatch (HPCC S : Bool) : Prop :=
+def MergeBatch (HPCC S PORTS : Bool) : Prop :=
   ∀ (L : cpu.rounds.WorkerLinks T) (out : T → List (Usize × cpu.rounds.Batch)) (said : T → List cpu.rounds.RoundReply)
     {w w' : cpu.rounds.Worker H M} {x : Node → Seat} {pin : Node → Nat → Prop} {b : cpu.rounds.Batch} {fs : List Mail} {past : U64} {t t' : T},
     Pushes c → Links L out said → Holds c p w x pin → Carries b fs → (S = false → sprayed b = []) → (HPCC = false → telemetry b = []) →
-    cpu.rounds.merge_batch HPCC S c.store.heap c.store.map c.search.ops L w b past p t = ok (.Ok (), w', t') →
+    (PORTS = false → w.lps.val ≠ [] → options b = []) →
+    cpu.rounds.merge_batch HPCC S PORTS c.store.heap c.store.map c.search.ops L w b past p t = ok (.Ok (), w', t') →
     ∃ z : Node → Seat, (∀ lp ∈ w.lps.val, Merge c.marks lp.node (fs.filter fun f => f.event.target = lp.node.id) (x lp.node) (z lp.node)) ∧
       Holds c p w' z pin ∧ out t' = out t ∧ said t' = said t ∧ (∀ f ∈ fs, ∃ lp ∈ w.lps.val, lp.node.id = f.event.target) ∧
       Stays w w' ∧ w'.past_ns = w.past_ns ∧ w'.round = w.round ∧ w'.merged.val = w.merged.val + 1 ∧ w'.command = w.command

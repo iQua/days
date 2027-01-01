@@ -173,10 +173,18 @@ theorem placed₁ : Placed (containers m) shares 1#usize (v lps₁) (seats m) pi
   · simp [lps₁] at at'
 
 theorem thread₀ : Worker.Thread (containers m) shares true false ThreadCase.wires (·.out) (·.said) (·.heard) 2#usize 0#usize (v lps₀) heard₀ end₀.2.1 :=
-  ⟨began₀, least₀.2, some 0#u64, ⟨comes₀, [], [], []⟩, end₀.2.2, opened₀_eq, least₀_eq, rfl, rfl, rfl, runs₀, rfl⟩
+  ⟨false, began₀, least₀.2, some 0#u64, ⟨comes₀, [], [], []⟩, end₀.2.2, by
+    rw [vec_lit _ rfl]
+    simp only [lps₀, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+    and_intros <;> exact worker_ports accepts,
+    opened₀_eq, least₀_eq, rfl, rfl, rfl, runs₀, rfl⟩
 
 theorem thread₁ : Worker.Thread (containers m) shares true false ThreadCase.wires (·.out) (·.said) (·.heard) 2#usize 1#usize (v lps₁) heard₁ end₁.2.1 :=
-  ⟨began₁, least₁.2, none, ⟨comes₁, [], [], []⟩, end₁.2.2, opened₁_eq, least₁_eq, rfl, rfl, rfl, runs₁, rfl⟩
+  ⟨false, began₁, least₁.2, none, ⟨comes₁, [], [], []⟩, end₁.2.2, by
+    rw [vec_lit _ rfl]
+    simp only [lps₁, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+    and_intros <;> exact worker_ports accepts,
+    opened₁_eq, least₁_eq, rfl, rfl, rfl, runs₁, rfl⟩
 
 theorem thread₂ : Coordinator.Thread desk (·.told) (·.took) 2#usize (some 80#u64) 1500#u128 led done₁.2.1 :=
   ⟨leads, ⟨replies, [], []⟩, done₁.2.2, vec_lit _ rfl, vec_lit _ rfl, vec_lit _ rfl, rfl, vec_lit _ rfl, rfl, rfl, runs₂, rfl⟩
@@ -212,7 +220,12 @@ theorem threads_run : ∃ w, Rounds m true false compiled.nodes.val pinned' (som
     (fun _ => ⟨rfl, fun n mem => ⟨by change Straight (locals n).image; rw [own_image n mem]; exact straight, fun e inside => by
       rw [before_round] at inside
       split at inside <;> [skip; cases inside]
-      next at' => rw [List.mem_singleton.mp inside, at']; rfl⟩⟩) (both (thread₀ m) (thread₁ m)) thread₂ delivered
+      next at' => rw [List.mem_singleton.mp inside, at']; rfl⟩⟩)
+    (PORTS := false) (fun n mem => by
+      change workerPorts (locals n).image = ok false
+      rw [own_image n mem]
+      exact worker_ports accepts)
+    (both (thread₀ m) (thread₁ m)) thread₂ delivered
   exact ⟨w, rounds, holds ⟨0, by decide⟩, holds ⟨1, by decide⟩⟩
 
 /-! ## The theorem -/

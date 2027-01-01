@@ -31,11 +31,11 @@ theorem host_runs :
 
 theorem hosts₀ : lp0.transitions.hosts = lp0.transitions.hosts := rfl
 
-value round₀ := cpu.rounds.run_round false true heap timers ops wires took₀.2.1 101#u64 solo took₀.2.2 by
+value round₀ := cpu.rounds.run_round false true false heap timers ops wires took₀.2.1 101#u64 solo took₀.2.2 by
   round host_runs hosts₀ [took₀, heap, timers, ops, wires, solo, lp0, Reno.Whole.quiet, search,
     ran5, hostDone, copies₁, copies₂, copies₃, List.replicate]
 
-value early₀ := cpu.rounds.merge_early false true heap timers ops wires round₀.2.1 101#u64 solo round₀.2.2 by
+value early₀ := cpu.rounds.merge_early false true false heap timers ops wires round₀.2.1 101#u64 solo round₀.2.2 by
   outside [round₀, solo, heap, timers, ops, Accept.containers, wires, ThreadCase.wires, copies₁, copies₂, copies₃,
     List.replicate, Lists.storage]
 

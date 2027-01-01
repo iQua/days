@@ -210,6 +210,7 @@ private theorem Preserved.renewed {indices : List stage_index.HostStageSlot} {le
       simp only [row, erase, scores_withoutOptions, list, table] at old ⊢
       exact Boarded.write old at' P.fixed fun t kind => absurd kind (P.pair t)) (.of stages) (.still (congrArg (·.val) stages) rfl)
     (by simp only [row, erase, scores_withoutOptions, table])
+    (by simp only [row, erase, scores_withoutOptions, table])
   · change s.generators.val[i]? = some g0 at old
     change ∃ g1 : RustTime.image.FlowGeneratorState, s'.generators.val[i]? = some g1 ∧ _
     rw [list]
@@ -513,7 +514,9 @@ theorem pair_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
     (begin' : Starting SPRAY image net course fix.identity reached)
     (sized : ∀ t, fits t ↔ Edges.Fits net t)
     (heard : ∀ {x y : Rust} {before : MachineState (family (Role Kept))} {n : RustTime.image.NodeDescriptor} {a : Raw}
-      {old children : Children}, reached x before → Real (hostStorage sentBits) x → case x n a →
+      {old children : Children},
+      Synced image (view (hostStorage sentBits) image (Inv sentBits image (hosts sentBits) good course payloads reached)) x before →
+      descriptor n ∈ image.nodes → case x n a →
       n.id = a.target → handler .HostRemoteArrival = ((descriptor n).kind, kind a.kind) → d.ops.dispatch_into x n .HostRemoteArrival a old = ok (.Ok (), y, children) →
       ∃ S blank, Releasing S SPRAY net ∧ blank.val = [] ∧ Heard S hears x y n a blank children)
     (spares : ∀ {net packet hops sel link position g a out}, hears net packet hops sel link position g a out →
@@ -533,7 +536,7 @@ theorem pair_feedback {image : SimulationImage (family (Role Kept))} {SPRAY : Bo
       eq, follows, plan', timer'⟩
   · intro x y before n a old children _ there sync live mem is own role ran
     obtain ⟨S, blank, how, empty, e, z, w, after, mid, s, i, g, position, out, link, cursor, stored, back, R, asks', follow⟩ :=
-      heard there sync.valid.2.2.1 is own role ran
+      heard sync mem is own role ran
     refine ⟨S, blank, how, empty, e, z, w, after, mid, s, i, g, position, out, link, cursor, s.swift_receivers,
       stored, back, ⟨R.host, R.index, R.first, R.generator, ⟨rfl, R.step⟩, R.linked, R.placed, R.hosts, R.slots, R.rest,
         R.sent, R.released⟩, asks', follow, ?_⟩

@@ -33,7 +33,10 @@ theorem one_round : ∃ w, Rounds m false false compiled.nodes.val none' (some 1
   let z : image.NodeDescriptor → Seat := Function.update y port3 ⟨l', [FelProof.Live.project m arrival]⟩
   let fs : image.NodeDescriptor → List Mail := fun n => if n.id.val = 0 then [message] else []
   have mail : compiled.nodes.val.flatMap fs = [message] := by rw [all_nodes]; rfl
-  refine ⟨z, .round (y := y) (z := z) (fs := fs) (minima := lit [some 0#u64]) ⟨?_, ?_⟩ first_horizon (fun n mem => ?_) (mail ▸ ?_)
+  have selected (n) (_ : n ∈ compiled.nodes.val) : workerPorts (x n).state.image = ok true := by
+    rw [states, show (locals n).image = compiled by unfold locals; split <;> rfl]
+    exact worker_ports accepts
+  refine ⟨z, .round (y := y) (z := z) (fs := fs) (minima := lit [some 0#u64]) ⟨?_, ?_⟩ first_horizon selected (fun n mem => ?_) (mail ▸ ?_)
     (.over (minima := lit [some 1000#u64]) ⟨?_, ?_⟩ no_horizon)⟩
   · intro t mem
     rw [lit_val _ rfl] at mem

@@ -69,7 +69,7 @@ scoped macro "plays" : tactic => `(tactic| runs [lists, wires, owners, empty, id
   Accept.containers, Lists.store, Lists.heap, Lists.timers, Lists.search, Lists.drain, Lists.same, FelProof.Live.place, first, EventKey.lexLE, EventProof.key,
   state, pairs, net, LocalCase.nodes, LocalCase.links, LocalCase.flows, p₀, p₁, host, source', pair, repeats])
 
-local notation "process" => cpu.CpuLp.Insts.Days_executorCpuRoundsProcess false false false lists.store.heap lists.store.map lists.search.ops
+local notation "process" => cpu.CpuLp.Insts.Days_executorCpuRoundsProcess false false false false lists.store.heap lists.store.map lists.search.ops
 
 set_option maxHeartbeats 2000000 in
 /-- **Switch 3 handles its events before 13,500 ns.** The end of the transmission makes a second event at the same time, which starts packet 12. -/
@@ -102,7 +102,7 @@ theorem rest_runs {a b s : scalar.TransitionState} (hosts : b.hosts = .Empty)
     (run : cpu.rounds.run_process process ⟨1#usize, n₃, b, ⟨[leaves₃, lands₃], []⟩, ⟨[]⟩⟩ 13500#u64 idle owners
       ⟨v [empty, empty], v [], none, 0#u64⟩ = ok (.Ok (2#u64, 1#u64), ⟨1#usize, n₃, s, ⟨[lands₃, leaves₃'], []⟩, ⟨[]⟩⟩, idle,
         ⟨v [⟨core.num.U64.MAX, v [mail'], none⟩, empty], v [], some 14000#u64, 1#u64⟩)) :
-    ∃ w' t', cpu.rounds.run_round false false lists.store.heap lists.store.map lists.search.ops wires (worker a b) 13500#u64 owners ([], []) = ok (.Ok (), w', t') ∧
+    ∃ w' t', cpu.rounds.run_round false false false lists.store.heap lists.store.map lists.search.ops wires (worker a b) 13500#u64 owners ([], []) = ok (.Ok (), w', t') ∧
       t'.1 = [(0#usize, ⟨4#u64, v [mail'], none⟩)] ∧ w'.counters.events = 2#u64 := by
   exact ⟨_, _, by
     unfold cpu.rounds.run_round
@@ -135,7 +135,7 @@ theorem rest_runs {a b s : scalar.TransitionState} (hosts : b.hosts = .Empty)
 
 set_option maxHeartbeats 1000000 in
 /-- **A round that runs**: the worker of the two switches handles two events and sends packet 12 to the worker of the hosts. -/
-theorem round_runs : ∃ w' t', cpu.rounds.run_round false false lists.store.heap lists.store.map lists.search.ops wires (worker switch₂ switch₃) 13500#u64 owners ([], []) =
+theorem round_runs : ∃ w' t', cpu.rounds.run_round false false false lists.store.heap lists.store.map lists.search.ops wires (worker switch₂ switch₃) 13500#u64 owners ([], []) =
       ok (.Ok (), w', t') ∧ t'.1 = [(0#usize, ⟨4#u64, v [mail'], none⟩)] ∧ w'.counters.events = 2#u64 :=
   have ⟨_, run⟩ := switch_runs
   rest_runs rfl run
@@ -223,7 +223,7 @@ theorem holds : Holds lists owners (worker switch₂ switch₃) seat pin where
 
 /-- **The premises of `run_round` have a case.** For this call the theorem gives the round: what each switch did, the messages and the reply. -/
 theorem round_case : ∃ w' z fs bs r, (∀ lp ∈ (worker switch₂ switch₃).lps.val,
-      Turns m false false (flag (HPCC := false) (seat lp.node).state) 13500 (pin lp.node) lp.node (seat lp.node) (fs lp.node) (z lp.node)) ∧
+      Turns m false false (flag (HPCC := false) (seat lp.node).state) false 13500 (pin lp.node) lp.node (seat lp.node) (fs lp.node) (z lp.node)) ∧
     Holds lists owners w' z pin ∧ Told owners (worker switch₂ switch₃) 13500#u64 fs z bs r ∧ bs.length = 1 ∧ w'.counters.events = 2#u64 := by
   obtain ⟨w', t', run, one, two⟩ := round_runs
   obtain ⟨z, fs, bs, r, turns, holds', sent, _, told, _⟩ := RoundCode.run_round (HPCC := false) (S := false) wires (·.1) (·.2) pushes wired holds (fun no => nomatch no) run

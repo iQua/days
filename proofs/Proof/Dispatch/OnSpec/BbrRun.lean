@@ -84,8 +84,8 @@ theorem follow [Ord M] {via : Wiring.Choices} (sources : swift = true → Falcon
       ⟨step, old, on, known, small _ step.member, by rw [nodes, List.length_map], listed, first.stages.joined, bound.controlled, first.stages.staffed,
         stands, heeds, hears⟩
     cases swift with
-    | false => exact c.common branch machine mapped (c.covers resting' eq) called
-    | true => exact c.swift branch machine mapped (c.covers resting' eq) called
+    | false => exact c.common branch machine mapped options (c.covers resting' eq) called
+    | true => exact c.swift branch machine mapped options (c.covers resting' eq) called
   | switch =>
     refine ⟨book, at_switch (arm := arm) (seq := seq) (rows := rows) (req := req) known step old on listed options ?_⟩
     cases swift with

@@ -435,14 +435,16 @@ fn worker_thread<'image, T: Drain>(
         state.counters.probes = 0;
         let ready = Reply::Ready { worker, least_ns };
         let _ = channels.replies.send(Line((ready, Sent::default())));
-        // The one choice between the workers of this run. Validation refuses HPCC with spraying.
-        if hpcc {
-            work::<true, false, _, _>(&mut state, placement, &mut channels)?;
-        } else if spray {
-            work::<false, true, _, _>(&mut state, placement, &mut channels)?;
-        } else {
-            work::<false, false, _, _>(&mut state, placement, &mut channels)?;
-        }
+        // Select once for the life of the worker. Validation refuses HPCC with spraying.
+        let run = match (hpcc, spray, shard.port_options) {
+            (true, _, true) => work::<true, false, true, _, _>,
+            (true, _, false) => work::<true, false, false, _, _>,
+            (false, true, true) => work::<false, true, true, _, _>,
+            (false, true, false) => work::<false, true, false, _, _>,
+            (false, false, true) => work::<false, false, true, _, _>,
+            (false, false, false) => work::<false, false, false, _, _>,
+        };
+        run(&mut state, placement, &mut channels)?;
         #[cfg(feature = "viz")]
         channels
             .tap
@@ -683,6 +685,51 @@ fn messages_keep_their_size() {
     assert!(size_of::<Batch>() <= 40);
     assert_eq!(size_of::<FromWorker<'static>>(), 64);
     assert_eq!(align_of::<FromWorker<'static>>(), 64);
+}
+
+#[cfg(all(test, not(feature = "viz")))]
+#[test]
+fn plain_workers_skip_optional_port_dispatches() {
+    struct Counts(Sender<(u64, u64, u64)>);
+    struct WorkerCounts(Sender<(u64, u64, u64)>);
+    impl Collect for Counts {
+        fn worker(&mut self, _: usize) -> impl Drain + Send + 'static {
+            WorkerCounts(self.0.clone())
+        }
+    }
+    impl Drain for WorkerCounts {}
+    impl Drop for WorkerCounts {
+        fn drop(&mut self) {
+            let (total, enabled) = crate::scalar::PORT_DISPATCHES.get();
+            let checks = crate::scalar::REPLY_CHECKS.get();
+            let _ = self.0.send((total, enabled, checks));
+        }
+    }
+
+    let (send, receive) = unbounded();
+    let image = super::target_interleaved_outbox_image();
+    let config = CpuConfig {
+        workers: 2,
+        ..CpuConfig::default()
+    };
+    let run = run_tapped(
+        &image,
+        None,
+        config,
+        ObservationMode::Summary,
+        None,
+        Counts(send),
+    )
+    .unwrap();
+    let counts: Vec<_> = receive.iter().collect();
+    assert_eq!(counts.len(), config.workers);
+    assert!(run.totals.events > 0);
+    assert_eq!(
+        counts.iter().map(|c| u128::from(c.0)).sum::<u128>(),
+        run.totals.events
+    );
+    assert_eq!(counts.iter().map(|c| c.1).sum::<u64>(), 0);
+    assert_eq!(counts.iter().map(|c| c.2).sum::<u64>(), 0);
 }
 
 #[cfg(test)]

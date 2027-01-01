@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.OnSpec.FalconLabels
 import Proof.Adaptive.Locate
 import Proof.Dispatch.SackEndpoint
@@ -227,14 +228,8 @@ theorem Moved.refused {E : Type} {r : core.result.Result Bool E} {b : Bool} (wen
 
 /-- The operator `?` returns an error. -/
 theorem Moved.failed {α : Type} {x : core.result.Result Never scalar.ExecutionError} {r : core.result.Result α scalar.ExecutionError}
-    (run : core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual α (core.convert.FromSame scalar.ExecutionError) x = ok r) {a : α} : r ≠ .Ok a := by
-  rintro rfl
-  cases x with
-  | Ok n => cases n
-  | Err e =>
-    simp only [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
-    obtain ⟨_, _, run⟩ := Completion.bound run
-    cases Completion.same run
+    (run : core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual α (core.convert.FromSame scalar.ExecutionError) x = ok r) {a : α} : r ≠ .Ok a :=
+  HostArm.residual_error run
 
 /-- Walk through a body that does not touch the sprayer. `rest` says it of the state that a call hands back. -/
 local macro "same_sprayer" rest:term : tactic => `(tactic| repeat' first
@@ -980,13 +975,8 @@ theorem is_feedback {kind : image.PacketKind} {b : Bool} (run : image.PacketKind
 /-- If it does not take the packet, the state is the same. -/
 theorem maybe_same (packet : image.PacketDescriptor) (children : alloc.vec.Vec event.Event) :
     Yields (RustTime.scalar.host.TransitionState.host_remote_arrival_maybe_selective SPRAY self node parent packet children)
-      fun a => a.1 = .Ok false → a.2.1 = self := by
-  unfold RustTime.scalar.host.TransitionState.host_remote_arrival_maybe_selective
-  repeat' (first | (refine .skipEq ?_; intro a run) | refine .ret ?_ | split | dsimp only)
-  all_goals first
-    | exact fun _ => rfl
-    | exact fun is => (Moved.failed run is).elim
-    | (intro is; simp at is)
+      fun a => a.1 = .Ok false → a.2.1 = self :=
+  HostArm.selective_miss SPRAY self node parent packet children
 
 /-- **The two SACK entries of an arrival.** A segment for a receiver with SACK rows gets a reply, and an acknowledgment
     for such a sender notes its mark. -/
@@ -1015,10 +1005,11 @@ theorem try_same (packet : image.PacketDescriptor) (children : alloc.vec.Vec eve
     | exact fun is => (Moved.failed run is).elim
     | (intro is; simp at is)
 
-theorem host_remote_arrival (HPCC : Bool) (children : alloc.vec.Vec event.Event)
+set_option maxHeartbeats 450000 in
+theorem host_remote_arrival (HPCC PORTS : Bool) (children : alloc.vec.Vec event.Event)
     (may : asks.drop) (before : SprayMoves now asks x self) (eq : parent.key.time_ns = now)
     (weaker : SPRAY = true → (Echo self node parent.payload).Weaker asks) :
-    Yields (RustTime.scalar.host.TransitionState.host_remote_arrival HPCC SPRAY self node parent children)
+    Yields (RustTime.scalar.host.TransitionState.host_remote_arrival HPCC SPRAY PORTS self node parent children)
       fun a => SprayMoves now asks x a.2.1 := by
   unfold RustTime.scalar.host.TransitionState.host_remote_arrival
   walk x now asks

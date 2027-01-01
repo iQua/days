@@ -30,6 +30,7 @@ const FIXTURES: &[&str] = &[
     "configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml",
     RAIL_MINI_ROCE,
     "configs/rail/rail_mini_tcp_allgather.toml",
+    "configs/collective_rendezvous.toml",
 ];
 
 const MAPS: &[PartitionPolicy] = &[

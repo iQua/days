@@ -1,4 +1,4 @@
-# Ply's reduced fabric. Each pair of adjacent GPUs shares a server.
+# A reduced fabric for serving. Each pair of adjacent GPUs shares a server.
 seed = 7
 duration = 0.000050
 

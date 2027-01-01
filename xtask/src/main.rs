@@ -38,6 +38,12 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         purpose: "Empty stand-ins for the types of the tap, so that a build without visualization carries nothing",
     },
     AllowedFeatureGate {
+        path: "cpu/pool.rs",
+        predicate: r#"all(test, not(feature = "viz"))"#,
+        count: 1,
+        purpose: "Check that plain workers skip optional port dispatch and reply checks without the viewer",
+    },
+    AllowedFeatureGate {
         path: "cpu/rounds.rs",
         predicate: r#"feature = "viz""#,
         count: 6,
@@ -58,8 +64,20 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "scalar.rs",
         predicate: r#"feature = "viz""#,
-        count: 4,
-        purpose: "Dispatch observed arrivals, keep link lookup inline and expose read-only gauges for CPU workers",
+        count: 3,
+        purpose: "Dispatch observed arrivals and expose read-only gauges for CPU workers",
+    },
+    AllowedFeatureGate {
+        path: "scalar.rs",
+        predicate: r#"all(test, not(feature = "viz"))"#,
+        count: 2,
+        purpose: "Define per-thread test counters and count all dispatches and those with port options enabled",
+    },
+    AllowedFeatureGate {
+        path: "scalar/sack.rs",
+        predicate: r#"all(test, not(feature = "viz"))"#,
+        count: 2,
+        purpose: "Count packet kind and host table checks for reply rows in the plain worker test",
     },
     AllowedFeatureGate {
         path: "scalar/host.rs",

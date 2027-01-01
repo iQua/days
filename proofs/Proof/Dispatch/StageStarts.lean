@@ -305,6 +305,7 @@ theorem Keeps'.renewed {x : Rust} {ledger ledger' : Ledger} {slot : Nat} {s s' :
     (index : (indices x.hosts)[slot]? = some i) (mark : marks[slot]? = some { i with index := c.index })
     (senders : s'.generators = c.senders) (stages : s'.stages = c.stages) (sel : SameRecovery s.roce_selective s'.roce_selective)
     (receivers : receiversOf s' = receiversOf s)
+    (sacks : (scores s'.tcp_receivers).isSome = (scores s.tcp_receivers).isSome)
     (port : waitingOf s'.pfc = waitingOf s.pfc ∧ ∀ n, turnsOf n s'.pfc = turnsOf n s.pfc := by exact ⟨rfl, fun _ => rfl⟩)
     (ids : (boardOf x s i noCauses).Ids x.image.nodes.val.length → ∀ g ∈ s'.generators.val, IdsIssued x.image.nodes.val.length s'.next_payload_seq.val g)
     (agreed : Boarded s.generators.val (scores s.tcp_receivers) → Boarded s'.generators.val (scores s'.tcp_receivers)) :
@@ -323,6 +324,7 @@ theorem Keeps'.renewed {x : Rust} {ledger ledger' : Ledger} {slot : Nat} {s s' :
     simp only [row, erase, scores_withoutOptions] at old ⊢
     change Unreleased (scores s'.tcp_receivers) s'.generators.val s'.stages.val
     rw [senders, stages]; exact (K.unreleased old).tickers boards.symm
+  sacks := by simpa only [row, erase, scores_withoutOptions] using sacks
   tickers := by
     simp only [row, erase, scores_withoutOptions]
     exact boards.symm.trans K.tickers

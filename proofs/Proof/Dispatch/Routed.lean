@@ -41,7 +41,7 @@ def Routed {A Y : Type} (d : Driver A Rust Y) (HPCC SPRAY TRIM : Bool) : Prop :=
       Result (core.result.Result Unit scalar.ExecutionError × Rust × alloc.vec.Vec event.Event)},
     (∀ {d : Driver A Rust Y}, Enters d (shipped HPCC SPRAY TRIM) → Routes d arm step) → Routes d arm step
 
-theorem host_ready (enters : Enters d (shipped HPCC SPRAY TRIM)) : Routes d .HostTxReady (HostArm.step HPCC SPRAY) :=
+theorem host_ready (enters : Enters d (shipped HPCC SPRAY TRIM)) : Routes d .HostTxReady (HostArm.step HPCC SPRAY TRIM) :=
   routes enters fun _ _ _ _ => by
     simp [shipped, scalar.TransitionState.dispatch_selected, stage_index.StageScanProbe.note_dispatch, HostArm.step]
 
@@ -79,7 +79,7 @@ theorem packet_arrival (enters : Enters d (shipped HPCC SPRAY TRIM)) :
     Routes d .HostPacketArrival (scalar.host.TransitionState.host_packet_arrival SPRAY) := direct enters
 
 theorem host_arrival (enters : Enters d (shipped HPCC SPRAY TRIM)) :
-    Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY) := direct enters
+    Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY TRIM) := direct enters
 
 theorem switch_arrival (enters : Enters d (shipped HPCC SPRAY TRIM)) :
     Routes d .SwitchRemoteArrival (Routing.arrive HPCC SPRAY TRIM) :=

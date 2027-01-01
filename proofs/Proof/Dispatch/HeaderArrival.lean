@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.HeaderReplies
 import Proof.Dispatch.SelectiveData
 
@@ -170,7 +171,7 @@ theorem header_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescrip
     {e : StoreSpec.Entry image.PacketDescriptor} {header : image.RoceTrimmedHeader} (flag : x.has_selective_roce = true)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
     (cut : e.descriptor.kind = .RoceTrimmed header)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     scalar.host.TransitionState.host_trimmed SPRAY x node a e.descriptor header blank = ok (.Ok (), y, out) := by
   unfold scalar.host.TransitionState.host_remote_arrival at run
   arrival_read packet read at run
@@ -209,7 +210,7 @@ theorem header_arrival {image : SimulationImage (family (Role Kept))} {HPCC SPRA
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (routes : ArrivalRoutes d HPCC SPRAY reached)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (begin' : Starting SPRAY image net course fix.identity reached)
     (pairs : image.trimming ≠ none → net.host_states.val.any (·.roce_selective.isSome) = true)
@@ -230,7 +231,7 @@ theorem header_arrival {image : SimulationImage (family (Role Kept))} {HPCC SPRA
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have kindN : (descriptor n).kind = .host := (Prod.mk.inj role).1.symm
   have ran' := ran
-  obtain ⟨blank, empty, ran⟩ := routes ran
+  obtain ⟨blank, empty, ran⟩ := routes sync mem role ran
   obtain ⟨e, header, stored, cut⟩ := case
   have marked : kindOf e.descriptor.kind = .roceTrimmed := by rw [cut]; rfl
   -- A run with a header trims, so it has a selective pair.

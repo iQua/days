@@ -46,9 +46,9 @@ theorem queue_look {F : PortSet} {v v' : alloc.vec.Vec image.SwitchQueueState} {
   obtain ⟨b, two, eq, _⟩ := queue_follow Q.out a run good
   exact ⟨b, two, eq⟩
 
-@[agree] theorem drop_follow {packet : Packet} {i c : Usize} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) (own : W.port i.val c.val packet.id.val = none) :
-    Follow (Steps fun _ _ x y => Beside W net x y) (scalar.switch.TransitionState.drop_arrival true false g i c packet)
-      (scalar.switch.TransitionState.drop_arrival true false k i c packet) := by
+@[agree] theorem drop_follow {C : Bool} {packet : Packet} {i c : Usize} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) (own : W.port i.val c.val packet.id.val = none) :
+    Follow (Steps fun _ _ x y => Beside W net x y) (scalar.switch.TransitionState.drop_arrival true false C g i c packet)
+      (scalar.switch.TransitionState.drop_arrival true false C k i c packet) := by
   unfold scalar.switch.TransitionState.drop_arrival
   have reads := @switch_look
   have looks := @queue_look

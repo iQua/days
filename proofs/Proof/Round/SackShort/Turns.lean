@@ -34,7 +34,7 @@ theorem before_round (n : image.NodeDescriptor) : (seated m (canonicalizeEvents 
   · rw [ite_eq_right at', List.filter_cons_of_neg (by simp [FelProof.Live.project, EventProof.wire, one.event, Ne.symm at'])]; rfl
 
 /-- **The host with the sender handles its two events before the horizon**, and sends one message. -/
-theorem host_turns : Turns m false false false 1 (fun _ => False) one.node ⟨local0, [FelProof.Live.project m one.event]⟩ ([] ++ ([message] ++ [])) (sender m) := by
+theorem host_turns : Turns m false false false true 1 (fun _ => False) one.node ⟨local0, [FelProof.Live.project m one.event]⟩ ([] ++ ([message] ++ [])) (sender m) := by
   refine .turn (a := one.event) (y := ⟨first.state, [FelProof.Live.project m two.event, FelProof.Live.project m timer]⟩) (by decide)
     ⟨first.after, first.after, first.state, none, one.node, one.children.val, rfl,
       ⟨⟨one.handler, first.children, one.target_eq, ⟨_, first.shown_eq⟩, rfl⟩, fun _ h => absurd h List.not_mem_nil⟩, .inr ⟨id, rfl, rfl⟩, ?_, .nil _, ?_⟩
@@ -63,7 +63,7 @@ theorem host_turns : Turns m false false false 1 (fun _ => False) one.node ⟨lo
 
 /-- An LP without an event has nothing to do before the horizon. -/
 theorem quiet_turns {n : image.NodeDescriptor} (other : n.id.val ≠ 0) :
-    Turns m false false false 1 (fun _ => False) n (seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n) []
+    Turns m false false false true 1 (fun _ => False) n (seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n) []
       (seated m (canonicalizeEvents (compiled.initial_events.val.map (FelProof.Live.project m))) locals n) := by
   refine .over fun e mem => ?_
   rw [before_round, ite_eq_right other] at mem; cases mem

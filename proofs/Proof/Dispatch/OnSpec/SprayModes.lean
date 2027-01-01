@@ -105,6 +105,7 @@ theorem run_in_order {HPCC SPRAY SWIFT TRIM : Bool} (ops : d.ops = scalar.Scalar
       the choice (`Routes`). In the modes `Ecmp`, `Feedback` and `Static` each stored packet of a sprayed flow has such a path. In `Static` only the flows with PLB
       are sprayed. -/
 theorem spraying_on_spec (on : r.SPRAY = true) {HPCC SWIFT TRIM : Bool} (ops : d.ops = scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true SWIFT TRIM)
+    (plain : TRIM = false → ∀ h ∈ r.net.host_states.val, (HostArm.scores h.tcp_receivers).isSome = false)
     (woven : Woven r.net plan) (has : r.net.spray = some plan) (few : plan.packet_choices.val.length ≤ 2 ^ 30)
     (valid : plan.config.mode = .Feedback → spray.config_valid plan.config = ok true)
     (checked : plan.config.mode = .Adaptive → AdaptiveProof.Initial.Passed r.net plan ∧ HPCC = false)
@@ -126,7 +127,7 @@ theorem spraying_on_spec (on : r.SPRAY = true) {HPCC SWIFT TRIM : Bool} (ops : d
     obtain ⟨e, inE, is⟩ := starts b mem
     rw [is]
     exact cutTime_least least e (by rwa [slice_val])
-  have calls := calls_stepped ops woven has checked run.calls (LiveLog.of_run run (Into.takes ops))
+  have calls := calls_stepped ops woven has checked run.calls (LiveLog.of_run run (Into.takes ops) plain)
     (RowsFit.start has made) (spray_start woven has valid few made least) (times_from run early) (times_sorted run)
   have calls : ∀ i visit, log[i]? = some visit → ∃ z node handler frame, frames[i]? = some frame ∧ StartsAt d x log i z ∧
       SprayCall SWIFT d r.net plan z visit node handler frame := by

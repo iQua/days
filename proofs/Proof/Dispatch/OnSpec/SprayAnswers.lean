@@ -235,6 +235,45 @@ theorem offered {b : Bool} {rest : scalar.TransitionState → alloc.vec.Vec even
     rw [ite_eq_right (by decide)] at run
     exact .inr ⟨.inr ⟨c, first⟩, c, run⟩
 
+/-- Without reply tables the dispatcher continues directly with the packet kind.
+    Otherwise it reads the table flag and may offer the packet to the SACK handler. -/
+theorem offer_at_host {ports : Bool} {rest : scalar.TransitionState → alloc.vec.Vec event.Event →
+    Result (core.result.Result Unit scalar.ExecutionError × scalar.TransitionState × alloc.vec.Vec event.Event)}
+    (run : (if ports = true then
+        Std.bind (scalar.sack.TransitionState.sack_host x node) fun r =>
+          Std.bind (core.result.Result.Insts.CoreOpsTry.branch r) fun cf => match cf with
+            | .Continue table =>
+              if table = true then
+                Std.bind (scalar.host.TransitionState.try_sack_arrival true x node parent packet old) (uncurry fun r => uncurry fun z c =>
+                  Std.bind (core.result.Result.Insts.CoreOpsTry.branch r) fun cf => match cf with
+                    | .Continue b => if b = true then ok (.Ok (), z, c) else rest z c
+                    | .Break residual => Std.bind (core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Unit (core.convert.FromSame scalar.ExecutionError) residual)
+                      fun e => ok (e, z, c))
+              else rest x old
+            | .Break residual => Std.bind (core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Unit (core.convert.FromSame scalar.ExecutionError) residual)
+                fun e => ok (e, x, old)
+      else rest x old) = ok (.Ok (), y, children)) :
+    scalar.host.TransitionState.try_sack_arrival true x node parent packet old = ok (.Ok true, y, children) ∨
+      (ports = false ∨ scalar.sack.TransitionState.sack_host x node = ok (.Ok false) ∨
+        ∃ c, scalar.host.TransitionState.try_sack_arrival true x node parent packet old = ok (.Ok false, x, c)) ∧
+        ∃ old', rest x old' = ok (.Ok (), y, children) := by
+  cases ports with
+  | false => exact .inr ⟨.inl rfl, _, run⟩
+  | true =>
+  rw [ite_eq_left rfl] at run
+  obtain ⟨r, table, run⟩ := Completion.bound run
+  obtain ⟨cf, went, run⟩ := Completion.bound run
+  cases cf with
+  | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
+  | Continue b =>
+  rw [Moved.passed went] at table
+  rcases offered run with ⟨_, took⟩ | ⟨passes, more⟩
+  · exact .inl took
+  refine .inr ⟨.inr ?_, more⟩
+  rcases passes with rfl | miss
+  · exact .inl table
+  · exact .inr miss
+
 /-- A host whose row belongs to the packet takes the packet. -/
 theorem SackRow.takes {sender} (row : SackRow x node packet.flow sender)
     (fits : match packet.kind with | .TcpData _ => sender = false | .TcpAck _ | .TcpSackAck _ => sender = true | _ => False) :
@@ -282,8 +321,9 @@ theorem sack_hears {b} (may : asks.drop) (drawn : x.spray_packet_choice packet.i
     exact ⟨took, x, w, ⟨rfl, rfl⟩, Moved.passed went ▸ marked_note first drawn, after⟩
 
 /-- A TCP acknowledgment reaches its handler, or that of its SACK row. -/
-theorem ack_arrives {HPCC : Bool} {header} (there : x.packet parent.payload = ok (.Ok packet)) (kind : packet.kind = .TcpAck header)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC true x node parent old = ok (.Ok (), y, children)) :
+theorem ack_arrives {HPCC PORTS : Bool} {header} (there : x.packet parent.payload = ok (.Ok packet)) (kind : packet.kind = .TcpAck header)
+    (plain : PORTS = false → scalar.sack.TransitionState.sack_host x node ≠ ok (.Ok true))
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC true PORTS x node parent old = ok (.Ok (), y, children)) :
     scalar.host.TransitionState.try_sack_arrival true x node parent packet old = ok (.Ok true, y, children) ∨
     ∃ f b old', x.flow packet.flow = ok (.Ok f) ∧ scalar.tcp.arrival_profile node.id f.source f.id f.dctcp = ok (.Ok b) ∧ ¬ SackRow x node packet.flow true ∧
       scalar.host.TransitionState.host_tcp_ack_arrival true b x node parent packet header old' = ok (.Ok (), y, children) := by
@@ -300,16 +340,11 @@ theorem ack_arrives {HPCC : Bool} {header} (there : x.packet parent.payload = ok
   | Continue f =>
   rw [Moved.passed went] at flowed
   dsimp only at run
-  obtain ⟨r, table, run⟩ := Completion.bound run
-  obtain ⟨cf, went, run⟩ := Completion.bound run
-  cases cf with
-  | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
-  | Continue table' =>
-  rw [Moved.passed went] at table
-  rcases offered run with ⟨-, took⟩ | ⟨passes, old', run⟩
+  rcases offer_at_host run with took | ⟨passes, old', run⟩
   · exact .inl took
   have off : ¬ SackRow x node packet.flow true := fun row => by
-    rcases passes with rfl | ⟨c, passes⟩
+    rcases passes with off | table | ⟨c, passes⟩
+    · exact plain off row.host
     · cases Completion.same (table.symm.trans row.host)
     · cases row.takes (by rw [kind]) _ passes false rfl
   obtain ⟨r, profile, run⟩ := Completion.bound run
@@ -322,9 +357,9 @@ theorem ack_arrives {HPCC : Bool} {header} (there : x.packet parent.payload = ok
   cases b <;> simpa using run
 
 /-- Plain feedback with the CE mark notes its choice. -/
-theorem feedback_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (kind : packet.kind = .Feedback)
+theorem feedback_hears {HPCC PORTS : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (kind : packet.kind = .Feedback)
     (mark : packet.ecn_marked = true) (drawn : x.spray_packet_choice packet.id = ok (some value))
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC true x node parent old = ok (.Ok (), y, children)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC true PORTS x node parent old = ok (.Ok (), y, children)) :
     Heard parent.key.time_ns asks packet value x y := by
   unfold scalar.host.TransitionState.host_remote_arrival at run
   rw [there, bind_ok] at run
@@ -339,12 +374,7 @@ theorem feedback_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.
   | Continue f =>
   rw [Moved.passed went] at flowed
   dsimp only at run
-  obtain ⟨r, table, run⟩ := Completion.bound run
-  obtain ⟨cf, went, run⟩ := Completion.bound run
-  cases cf with
-  | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
-  | Continue table' =>
-  obtain ⟨-, took⟩ | ⟨-, old', run⟩ := offered run
+  obtain took | ⟨-, old', run⟩ := offer_at_host run
   · unfold scalar.host.TransitionState.try_sack_arrival at took
     rw [kind] at took
     cases Completion.same took
@@ -370,12 +400,12 @@ theorem feedback_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.
   goes_on w
 
 /-- A reply of selective recovery that reports congestion notes its choice. -/
-theorem echo_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (on : x.has_selective_roce = true)
+theorem echo_hears {HPCC PORTS : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (on : x.has_selective_roce = true)
     (tells : (∃ header, header.ce_echo = true ∧ packet.kind = .RoceSelectiveAck header) ∨
       (∃ header, header.ce_echo = ok true ∧ packet.kind = .RoceNsccAck header) ∨
       ∃ header, Congested x node packet ∧ packet.kind = .RoceSelectiveNack header)
     (drawn : x.spray_packet_choice packet.id = ok (some value))
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC true x node parent old = ok (.Ok (), y, children)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC true PORTS x node parent old = ok (.Ok (), y, children)) :
     Heard parent.key.time_ns asks packet value x y := by
   unfold scalar.host.TransitionState.host_remote_arrival at run
   rw [there, bind_ok] at run
@@ -414,7 +444,7 @@ theorem row_of_took (kind : (∃ header, packet.kind = .TcpAck header) ∨ ∃ h
 theorem row_arrives {HPCC sender : Bool} (there : x.packet parent.payload = ok (.Ok packet)) (common : Common packet)
     (fits : match packet.kind with | .TcpData _ => sender = false | .TcpAck _ | .TcpSackAck _ => sender = true | _ => False)
     (row : SackRow x node packet.flow sender)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC true x node parent old = ok (.Ok (), y, children)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC true true x node parent old = ok (.Ok (), y, children)) :
     scalar.host.TransitionState.try_sack_arrival true x node parent packet old = ok (.Ok true, y, children) := by
   unfold scalar.host.TransitionState.host_remote_arrival at run
   rw [there, bind_ok] at run
@@ -428,7 +458,7 @@ theorem row_arrives {HPCC sender : Bool} (there : x.packet parent.payload = ok (
   | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
   | Continue f =>
   dsimp only at run
-  rw [row.host, bind_ok] at run
+  rw [ite_eq_left rfl, row.host, bind_ok] at run
   obtain ⟨cf, went, run⟩ := Completion.bound run
   cases Completion.same went
   dsimp only at run
@@ -439,9 +469,10 @@ theorem row_arrives {HPCC sender : Bool} (there : x.packet parent.payload = ok (
     · cases row.takes fits _ passes false rfl
 
 /-- **The arrival of a packet that tells of congestion notes this congestion**, for the flow of the packet and the path of its choice. -/
-theorem arrival_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (heeds : ActsOn x node packet)
+theorem arrival_hears {HPCC PORTS : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (heeds : ActsOn x node packet)
     (drawn : x.spray_packet_choice packet.id = ok (some value))
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC true x node parent old = ok (.Ok (), y, children)) :
+    (plain : PORTS = false → scalar.sack.TransitionState.sack_host x node ≠ ok (.Ok true))
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC true PORTS x node parent old = ok (.Ok (), y, children)) :
     Heard parent.key.time_ns asks packet value x y := by
   unfold ActsOn at heeds
   cases kind : packet.kind <;> rw [kind] at heeds <;> try exact heeds.elim
@@ -451,7 +482,7 @@ theorem arrival_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.p
   case Feedback => exact feedback_hears may there kind heeds drawn run
   case TcpAck header =>
     obtain ⟨mark, who⟩ := heeds
-    rcases ack_arrives there kind run with took | ⟨f, b, old', flowed, profile, off, run⟩
+    rcases ack_arrives there kind plain run with took | ⟨f, b, old', flowed, profile, off, run⟩
     · exact (sack_hears may drawn mark (.inl ⟨header, kind⟩) (row_of_took (.inl ⟨header, kind⟩) took) took).2
     · obtain ⟨f', there', dctcp⟩ := who.resolve_right off
       cases Completion.same (there'.symm.trans flowed)
@@ -460,6 +491,11 @@ theorem arrival_hears {HPCC : Bool} (may : asks.drop) (there : x.packet parent.p
       exact ack_hears may drawn mark run
   case TcpSackAck header =>
     obtain ⟨mark, row⟩ := heeds
+    have on : PORTS = true := by
+      cases PORTS with
+      | false => exact (plain rfl row.host).elim
+      | true => rfl
+    subst PORTS
     exact (sack_hears may drawn mark (.inr ⟨header, kind⟩) row (row_arrives there (by unfold Common; rw [kind]; trivial) (by rw [kind]) row run)).2
 
 /-- The probe of the stage scan has no fields in this build, so the dispatcher hands on the same state. -/
@@ -510,6 +546,7 @@ theorem remote_common {HPCC SPRAY SWIFT TRIM_OR_DEPARTURE : Bool} {handler : mod
 theorem dispatch_hears {HPCC SWIFT TRIM_OR_DEPARTURE : Bool} (may : asks.drop) (enters : parent.kind = .RemoteArrival)
     (there : x.packet parent.payload = ok (.Ok packet)) (heeds : ActsOn x node packet)
     (drawn : x.spray_packet_choice packet.id = ok (some value))
+    (plain : TRIM_OR_DEPARTURE = false → scalar.sack.TransitionState.sack_host x node ≠ ok (.Ok true))
     (run : (scalar.ScalarRun.Insts.Days_executorScalarScalarDispatch HPCC true SWIFT TRIM_OR_DEPARTURE).dispatch_into x node .HostRemoteArrival parent old =
       ok (.Ok (), y, children)) : Heard parent.key.time_ns asks packet value x y := by
   obtain ⟨_, _, _, run⟩ := remote_common enters there (by unfold ActsOn at heeds; split at heeds <;> simp_all) run
@@ -519,7 +556,7 @@ theorem dispatch_hears {HPCC SWIFT TRIM_OR_DEPARTURE : Bool} (may : asks.drop) (
   obtain ⟨⟨r', z', c'⟩, arrived, eq⟩ := Completion.bound run
   cases Completion.same eq
   rw [probed] at arrived
-  exact arrival_hears may there heeds drawn arrived
+  exact arrival_hears may there heeds drawn plain arrived
 
 /-! ## The choice of a reply -/
 
@@ -921,9 +958,9 @@ theorem swift_copies {header view index back table position receiver put count f
   walk s (parent.key.time_ns) silent
 
 /-- **The call for a data packet copies the choice of this packet to the reply.** -/
-theorem arrival_copies {HPCC : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (replies : Replies false x node parent packet)
+theorem arrival_copies {HPCC PORTS : Bool} (may : asks.drop) (there : x.packet parent.payload = ok (.Ok packet)) (replies : Replies false x node parent packet)
     (drawn : scalar.host.TransitionState.echoed_choice true x packet.id = ok (some value))
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC true x node parent old = ok (.Ok (), y, children)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC true PORTS x node parent old = ok (.Ok (), y, children)) :
     Copied parent.key.time_ns asks node packet value x y := by
   unfold scalar.host.TransitionState.host_remote_arrival at run
   rw [there, bind_ok] at run
@@ -938,12 +975,7 @@ theorem arrival_copies {HPCC : Bool} (may : asks.drop) (there : x.packet parent.
     cases cf with
     | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
     | Continue f =>
-    obtain ⟨r, _, run⟩ := Completion.bound run
-    obtain ⟨cf, _, run⟩ := Completion.bound run
-    cases cf with
-    | Break => obtain ⟨_, err, run⟩ := Completion.bound run; cases Completion.same run; exact absurd rfl (Moved.failed err)
-    | Continue table =>
-    rcases offered run with ⟨-, took⟩ | ⟨-, old', run⟩
+    rcases offer_at_host run with took | ⟨-, old', run⟩
     · unfold scalar.host.TransitionState.try_sack_arrival at took
       simp only [kind] at took
       obtain ⟨r, _, took⟩ := Completion.bound took

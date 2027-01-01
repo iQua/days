@@ -41,7 +41,7 @@ def During (HPCC : Bool) (horizon : Nat) (g : State) (es : List Event) (rows rec
 
 theorem During.alike {rows recs : List Mail} (D : During HPCC horizon g es rows recs k) : Alike g k := D.choose_spec.choose_spec.1.alike
 
-theorem Passed.rowed {n : Node} {cs : List Raw} {z y : State} (P : Passed n cs z y) : Rowed z y := by
+theorem Passed.rowed {n : Node} {cs : List Raw} {z y : State} (P : Passed T n cs z y) : Rowed z y := by
   rcases P with ⟨rfl, _⟩ | ⟨_, _, _, _, _, _, _, _, _, _, _, take, put, _⟩
   · exact .refl _
   · exact (Rowed.took take).trans (.put put)
@@ -62,8 +62,8 @@ def Agree (m : Mark) (HPCC S F T : Bool) (left : Nat → Prop) (pin : Node → N
     (s.parent.kind = .RemoteArrival ∨ s.parent.kind = .PacketArrival ∨ s.parent.kind = .PacingTimer → ∀ y, packets l s.parent.payload.val = some y → y.resident.transmitters = 0) →
     (∀ q, sent (packets l q) = serves k n q) → (s.parent.kind = .TxReady → CaughtUp (k, l)) →
     (∀ q, pin n q → packets l q ≠ none) → fs.map Mail.event = cs.filter (fun b => b.target ≠ n.id) →
-    Calls HPCC S F T n s.parent s.before s.called s.children → Works HPCC S (flag HPCC l) n s.parent l l' cs fs →
-    cs = s.children ∧ ∃ z y, Passed n cs z y ∧ During HPCC horizon s.called (s.next m) flight (flight ++ fs) y ∧ Handled F left n (project m s.parent) k l z l'
+    Calls HPCC S F T n s.parent s.before s.called s.children → Works HPCC S (flag HPCC l) T n s.parent l l' cs fs →
+    cs = s.children ∧ ∃ z y, Passed T n cs z y ∧ During HPCC horizon s.called (s.next m) flight (flight ++ fs) y ∧ Handled F left n (project m s.parent) k l z l'
 
 /-- **What a round needs of the serial run**, for each of its steps and at its end. -/
 structure Course (m : Mark) (F : Bool) (left : Nat → Prop) (Stands : Node → Step → Prop) (horizon : Nat) (log : List Step) (g' : State) (es' : List Event) : Prop where
@@ -131,15 +131,25 @@ theorem Whole.head (W : Whole m left pin o g es flight x) (late : ∀ f ∈ flig
   exact head_filter least (by simp only [decide_eq_true_eq]; exact ⟨congrArg UScalar.val owner.symm, merged⟩)
 
 /-- Without HPCC no message has a record. -/
-theorem Turns.bare {W : Bool} {p : Nat → Prop} {n : Node} {a b : Seat} {fs : List Mail} (turns : Turns m false S W horizon p n a fs b) : ∀ f ∈ fs, f.record = none := by
+theorem Turns.bare {W : Bool} {p : Nat → Prop} {n : Node} {a b : Seat} {fs : List Mail} (turns : Turns m false S W T horizon p n a fs b) : ∀ f ∈ fs, f.record = none := by
   induction turns with
   | over => exact fun _ h => absurd h List.not_mem_nil
   | turn _ turn _ ih =>
     obtain ⟨_, _, _, _, _, _, _, ⟨_, bare⟩, _⟩ := turn
     exact fun f mem => (List.mem_append.mp mem).elim (bare f) (ih f)
 
+/-- No message of a plain worker carries a reply row, regardless of the packet kind. -/
+theorem Turns.no_options {W : Bool} {p : Nat → Prop} {n : Node} {a b : Seat} {fs : List Mail}
+    (turns : Turns m HPCC S W false horizon p n a fs b) : ∀ f ∈ fs, f.option = none := by
+  induction turns with
+  | over => exact fun _ h => absurd h List.not_mem_nil
+  | turn _ turn _ ih =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, takes, _⟩ := turn
+    have bare := (takes.plain fun _ _ => rfl).2
+    exact fun f mem => (List.mem_append.mp mem).elim (bare f) (ih f)
+
 /-- The call of a worker looks up the node of its event. -/
-theorem Works.looks {n : Node} {a : Raw} {l l' : State} {cs : List Raw} {fs : List Mail} {W : Bool} (works : Works HPCC S W n a l l' cs fs) :
+theorem Works.looks {n : Node} {a : Raw} {l l' : State} {cs : List Raw} {fs : List Mail} {W : Bool} (works : Works HPCC S W T n a l l' cs fs) :
     ∃ h, scalar.dispatch_target l.image.nodes.deref a = ok (.Ok (n, h)) := by
   cases HPCC with
   | true => obtain ⟨_, ⟨h, _, _, _, look, _⟩, _⟩ := works; exact ⟨h, look⟩
@@ -178,7 +188,7 @@ theorem Whole.steps {Stands : Node → Step → Prop} {s : Step} {n : Node} {y :
     (hosted : ∀ q, pin n q → n.kind = .Switch → s.before.image.spray = none)
     (least : s.pending.head? = some (project m s.parent)) (near : s.Near horizon) (call : Calls HPCC S F T n s.parent s.before s.called s.children)
     (settled : Settled left s.before s.pending) (after : Settled left s.after (s.next m)) (passes : Passes F left n s) (stands : Stands n s)
-    (turn : Turn m HPCC S (flag HPCC (x n).state) (pin n) n s.parent (x n) y fs₁) :
+    (turn : Turn m HPCC S (flag HPCC (x n).state) T (pin n) n s.parent (x n) y fs₁) :
     (∃ k', During HPCC horizon s.after (s.next m) (flight ++ fs₁) (flight ++ fs₁) k' ∧ Whole m left pin o k' (s.next m) (flight ++ fs₁) (Function.update x n y)) ∧ s.after.image = s.before.image ∧ (∀ f ∈ fs₁, f.event ∈ s.sent) ∧
       swifted y.state = swifted (x n).state ∧ Formed F n y.state ∧ (S = false → s.after.spray = none) := by
   obtain ⟨h, _, look, _⟩ := id call
@@ -263,7 +273,7 @@ theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} 
     (D : During HPCC horizon g es flight flight k) (W : Whole m left pin o k es flight x) (late : ∀ f ∈ flight, horizon ≤ f.event.key.time_ns.val) (off : S = false → g.spray = none)
     (form : ∀ n ∈ g.image.nodes.val, Formed F n (x n).state)
     (hosted : ∀ n ∈ g.image.nodes.val, ∀ q, pin n q → n.kind = .Switch → g.image.spray = none) (run : Serial m HPCC S F T horizon g es log g' es') (course : Course m F left Stands horizon log g' es')
-    (turns : ∀ n ∈ g.image.nodes.val, Turns m HPCC S (flag HPCC (x n).state) horizon (pin n) n (x n) (fs n) (z n)) :
+    (turns : ∀ n ∈ g.image.nodes.val, Turns m HPCC S (flag HPCC (x n).state) T horizon (pin n) n (x n) (fs n) (z n)) :
     (∃ k', During HPCC horizon g' es' (flight ++ g.image.nodes.val.flatMap fs) (flight ++ g.image.nodes.val.flatMap fs) k' ∧ Whole m left pin o k' es' (flight ++ g.image.nodes.val.flatMap fs) z) ∧ ∀ n ∈ g'.image.nodes.val, Formed F n (z n).state := by
   classical
   induction run generalizing x flight fs k with
@@ -292,8 +302,8 @@ theorem Whole.round {Stands : Node → Step → Prop} {fs : Node → List Mail} 
     obtain ⟨passes, stands⟩ := course.passes s List.mem_cons_self n member owner
     have settled := course.settled s List.mem_cons_self
     have events := W.head late least early (D.alike.image ▸ member) owner
-    obtain ⟨y, fs₁, hs, eq, turn, more⟩ : ∃ y fs₁ hs, fs n = fs₁ ++ hs ∧ Turn m HPCC S (flag HPCC (x n).state) (pin n) n s.parent (x n) y fs₁ ∧
-        Turns m HPCC S (flag HPCC (x n).state) horizon (pin n) n y hs (z n) := by
+    obtain ⟨y, fs₁, hs, eq, turn, more⟩ : ∃ y fs₁ hs, fs n = fs₁ ++ hs ∧ Turn m HPCC S (flag HPCC (x n).state) T (pin n) n s.parent (x n) y fs₁ ∧
+        Turns m HPCC S (flag HPCC (x n).state) T horizon (pin n) n y hs (z n) := by
       have one := turns n member
       revert one events
       generalize flag HPCC (x n).state = w

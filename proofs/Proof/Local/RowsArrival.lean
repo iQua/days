@@ -62,10 +62,10 @@ set_option maxHeartbeats 800000 in
   walk
 
 set_option maxHeartbeats 1600000 in
-@[agree] theorem host_arrival (O : Owing R g k) (store : StoreProof.StoreInv StoreProof.payloadOf g.packets)
+@[agree] theorem host_arrival {C : Bool} (O : Owing R g k) (store : StoreProof.StoreInv StoreProof.payloadOf g.packets)
     (own : ∀ b, R.host (home n).val b parent.payload.val = none) :
-    Follow (Steps fun a b x y => a = b ∧ Side R x y) (scalar.host.TransitionState.host_remote_arrival HPCC S g n parent children)
-      (scalar.host.TransitionState.host_remote_arrival HPCC S k n parent children) := by
+    Follow (Steps fun a b x y => a = b ∧ Side R x y) (scalar.host.TransitionState.host_remote_arrival HPCC S C g n parent children)
+      (scalar.host.TransitionState.host_remote_arrival HPCC S C k n parent children) := by
   unfold scalar.host.TransitionState.host_remote_arrival
   walk <;> exact (congrArg _ (congrArg UScalar.val ‹_ = parent.payload›)).trans (own false)
 

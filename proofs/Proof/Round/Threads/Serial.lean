@@ -38,7 +38,9 @@ theorem Shipped.threads
     refine ⟨by rw [(W.part n mem).net, image]; exact E.straight on, fun e inside => ?_⟩
     rw [W.events n mem] at inside
     simpa using ((List.mem_filter.mp inside).2 : decide _ = true) |> of_decide_eq_true |>.1⟩
-  obtain ⟨z, rounds, holds, lps⟩ := ThreadCode.threads (c := r.c) (p := p) (HPCC := r.HPCC) (S := r.SPRAY) L out said heard C told took pushes hears leads fits placed split suited runs leading delivered
+  have selected (n) (mem : n ∈ r.net.nodes.val) : workerPorts (x n).state.image = ok r.TRIM := by
+    rw [(W.part n (image ▸ mem)).net, image]; exact E.ports
+  obtain ⟨z, rounds, holds, lps⟩ := ThreadCode.threads (c := r.c) (p := p) (HPCC := r.HPCC) (S := r.SPRAY) L out said heard C told took pushes hears leads fits placed split suited selected runs leading delivered
   obtain ⟨after, point, whole⟩ := E.multicore clear full pinned least ends rounds P prior W form pairs
   exact ⟨after, z, point, whole, holds, lps⟩
 

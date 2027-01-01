@@ -715,6 +715,9 @@ theorem Due.planned {sentBits : Model.SentBits} {x w : Rust} {node : image.NodeD
         rw [tables, wrote]
         exact agree.write D.sender (same''.trans same') fun _ _ => .inr (unexpired plain member D.due)) (.of stages) (.still (congrArg (·.val) stages) rfl)
       (by change HostArm.tickersOf (HostArm.scores (HostArm.withoutOptions h'.tcp_receivers)) = HostArm.tickersOf (HostArm.scores (HostArm.withoutOptions h.tcp_receivers)); rw [tables])
+      (by change (HostArm.scores (HostArm.withoutOptions h'.tcp_receivers)).isSome =
+            (HostArm.scores (HostArm.withoutOptions h.tcp_receivers)).isSome
+          rw [tables])
     · have ne : position.val ≠ i := by
         rintro rfl
         obtain rfl := Option.some.inj (D.sender.symm.trans at')
@@ -879,6 +882,9 @@ theorem SackDue.planned {sentBits : Model.SentBits} {x w : Rust} {node : image.N
       (by
         change HostArm.tickersOf (HostArm.scores (HostArm.withoutOptions h'.tcp_receivers)) = HostArm.tickersOf (HostArm.scores (HostArm.withoutOptions h.tcp_receivers))
         rw [eq, rows]; rfl)
+      (by change (HostArm.scores (HostArm.withoutOptions h'.tcp_receivers)).isSome =
+            (HostArm.scores (HostArm.withoutOptions h.tcp_receivers)).isSome
+          rw [eq, rows]; rfl)
     · have ne : position.val ≠ i := by
         rintro rfl
         obtain rfl := Option.some.inj (L.sender.symm.trans at')

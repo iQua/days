@@ -326,7 +326,7 @@ def startOf (tail : State → Node → event.Event → Usize → Usize → alloc
     let r ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Unit (core.convert.FromSame scalar.ExecutionError) e
     ok (r, x, children, out)
 
-theorem starts_as {H S : Bool} {x : State} {out} : scalar.host.TransitionState.host_tx_ready H S x n parent children out = startOf (HostArm.serve H S) S x n parent children out := by
+theorem starts_as {H S C : Bool} {x : State} {out} : scalar.host.TransitionState.host_tx_ready H S C x n parent children out = startOf (HostArm.serve H S C) S x n parent children out := by
   unfold scalar.host.TransitionState.host_tx_ready startOf HostArm.serve
   rfl
 
@@ -348,7 +348,7 @@ macro "goes" " at " h:ident : tactic => `(tactic| (
   try simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, Bool.false_eq_true, ite_false]))
 
 section handover
-variable {H S : Bool} {slot position : Usize} {out out' : Option Outgoing} {c : alloc.vec.Vec event.Event}
+variable {H S C : Bool} {slot position : Usize} {out out' : Option Outgoing} {c : alloc.vec.Vec event.Event}
 
 theorem stamp_quiet {k : Nat} {i : U64} : HostQuiet fun j (s : image.HostState) => if j = k then { s with next_origin_seq := i } else s := fun j s => by
   dsimp only; split <;> exact ⟨rfl, fun _ => rfl, rfl, fun _ => rfl⟩
@@ -453,11 +453,11 @@ theorem frame_adds {place k r} (store : StoreProof.StoreInv StoreProof.payloadOf
 
 /-- What two ends of a start do with SACK blocks: the one keeps them and ends in `z`, the other hands them over and ends in `y`. In the serial
     engine the blocks are those of the packet that the call sent. -/
-def Relays (n : Node) (parent : event.Event) (before c : alloc.vec.Vec event.Event) (z y : State) : Prop := HandedOver n z y ∧ (z.local_node = none → Handing n parent before c z y)
+def Relays (C : Bool) (n : Node) (parent : event.Event) (before c : alloc.vec.Vec event.Event) (z y : State) : Prop := HandedOver n z y ∧ (z.local_node = none → HostHanding C n parent before c z y)
 
 /-- **The serving part ends with the handover, or hands over nothing.** -/
-theorem served_over (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (run : HostArm.serve H S x n parent slot position children out = ok (.Ok (), y, c, out')) :
-    ∃ z, signs H S x n parent slot position children out = ok (.Ok (), z, c, out') ∧ Relays n parent children c z y := by
+theorem served_over (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (run : HostArm.serve H S C x n parent slot position children out = ok (.Ok (), y, c, out')) :
+    ∃ z, signs H S x n parent slot position children out = ok (.Ok (), z, c, out') ∧ Relays C n parent children c z y := by
   unfold HostArm.serve at run
   unfold signs servesWith
   refine Tails run fun ⟨r, x₁⟩ taken run => ?_
@@ -505,6 +505,13 @@ theorem served_over (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
   refine Tails run fun target _ run => ?_
   replace run := HostArm.SackTable.hand_ok run
   obtain ⟨x₃, pass, final⟩ := run
+  cases C with
+  | false =>
+    obtain rfl : x₃ = x₂ := pass
+    exact ⟨y, final, .none n y, fun _ => rfl⟩
+  | true =>
+  change HostArm.SackTable.Pass x₂ x₃ n target packet at pass
+  simp only [Relays, HostHanding, ite_true]
   by_cases free : HostArm.SackTable.carries packet.kind = true
   swap
   · have none' : ∀ w, HostArm.SackTable.Pass w w n target packet := fun w => by simp [HostArm.SackTable.Pass, free]
@@ -600,10 +607,10 @@ theorem start_over {tail tail' : State → Node → event.Event → Usize → Us
     exact ⟨z, one, keeps _ _ adds R⟩
 
 /-- **A start of a transmission at a host is a start that keeps the SACK blocks of the packet, and then their handover.** -/
-theorem host_start_over (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (run : scalar.host.TransitionState.host_tx_ready H S x n parent children out = ok (.Ok (), y, c, out')) :
-    ∃ z, startOf (signs H S) S x n parent children out = ok (.Ok (), z, c, out') ∧ Relays n parent children c z y := by
+theorem host_start_over (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (run : scalar.host.TransitionState.host_tx_ready H S C x n parent children out = ok (.Ok (), y, c, out')) :
+    ∃ z, startOf (signs H S) S x n parent children out = ok (.Ok (), z, c, out') ∧ Relays C n parent children c z y := by
   rw [starts_as] at run
-  exact start_over (R := fun mid z y => Relays n parent mid c z y) (fun e _ _ _ _ => ⟨.none n _, fun _ => .nothing (e ▸ .refl)⟩) store
+  exact start_over (R := fun mid z y => Relays C n parent mid c z y) (fun e _ _ _ _ => ⟨.none n _, fun _ => .nothing (e ▸ .refl)⟩) store
     (fun _ _ _ _ store _ _ _ => served_over store) (fun _ _ adds h => ⟨h.1, fun whole => .after (adds _) (h.2 whole)⟩) run
 
 end handover

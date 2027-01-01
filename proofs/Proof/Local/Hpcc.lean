@@ -70,7 +70,7 @@ theorem Twin.scans {v w} (T : Twin n A ({ g with stage_probe := v }, { l with st
 
 /-- What the call of the serial engine did with SACK blocks: `z` is the state without the handover. Only a start hands blocks over. -/
 def Hands (C : Bool) (h : model.TransitionHandler) (n : Node) (parent : event.Event) (g : State) (children c : alloc.vec.Vec event.Event) (z y : State) : Prop := match h with
-  | .HostTxReady => Handing n parent children c z y
+  | .HostTxReady => HostHanding C n parent children c z y
   | .SwitchTxReady => Switched true C n parent g children c z y
   | _ => y = z
 

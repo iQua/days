@@ -45,6 +45,8 @@ noncomputable def Setting.replies (r : Setting HeapT M A Y) : Replies (Role Host
 /-- **What `host_remote_arrival` still needs.** `alone` and `selecting` are the limits of the arm: an image has no
     HPCC with spraying, and a sprayed image has no Go-back-N pair. -/
 structure Remote (r : Setting HeapT M A Y) : Prop where
+  /-- Without port options no host in the image has a SACK table. -/
+  plain : r.TRIM = false → ∀ h ∈ r.net.host_states.val, (scores h.tcp_receivers).isSome = false
   finite : r.image.stopTimeNs < U64.max
   alone : r.HPCC = true → r.SPRAY = false
   selecting : r.SPRAY = true → Selecting r.net
@@ -97,9 +99,10 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
   have once : ∀ {k input a plan plan' timer timer'}, r.replies k input a plan timer →
       r.replies k input a plan' timer' → plan = plan' ∧ timer = timer' := hostReplies_once
   refine ⟨Answers.protocol m.ids m.oracle, Answers.lawful once, fun w run => ?_⟩
-  have routed : Routes w.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := w.routed Into.host_arrival
   have returns := mapped.returns given listed
   have still : ∀ {x s}, r.During x s → Still r.net x := fun there => run.still there
+  have routed : ArrivalRoutes w.d r.HPCC r.SPRAY r.During :=
+    arrival_routes (w.routed Into.host_arrival) still o.plain
   have fits : Fits r.image r.net r.During := ⟨given.arenas,
     fun h host g sender q kind => given.steady.pairs h host g sender _ (by simp only [tokenIn, fixedOf, kind]),
     fun h host g sender q kind => given.steady.pairs h host g sender _ (by simp only [tokenIn, fixedOf, kind]),
@@ -135,13 +138,13 @@ theorem remote_arrival (m : Machine r) {choice : Choice Rows}
         w.buffer w.held w.rest
     | hpccData =>
       intro this ⟨on, case⟩
-      have calls : Routes w.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := routed
+      have calls : ArrivalRoutes w.d r.HPCC r.SPRAY r.During := routed
       rw [on] at calls
       exact hpcc_data m.owned m.ids m.distinct calls (o.alone on) o.separate listed returns begin' o.sized
         (fun does => includes .hpccData ⟨on, does⟩) run fits w.buffer w.held w.rest this case
     | hpccFeedback =>
       intro this ⟨on, case⟩
-      have calls : Routes w.d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival r.HPCC r.SPRAY) := routed
+      have calls : ArrivalRoutes w.d r.HPCC r.SPRAY r.During := routed
       rw [on] at calls
       exact hpcc_feedback m.owned m.ids m.distinct calls (o.alone on) (fun does => includes .hpccFeedback ⟨on, does⟩) once listed o.armed
         run fits begin' o.sized w.buffer w.held w.rest this case

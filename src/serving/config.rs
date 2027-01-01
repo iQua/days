@@ -90,7 +90,7 @@ pub enum PrefillRouting {
 #[derive(Clone, Debug)]
 pub enum Placement {
     RoundRobin,
-    /// Outstanding output tokens, including requests still in prefill.
+    /// Outstanding decode tokens, including requests still in prefill.
     LeastTokens,
     /// Sum of the final KV footprints of all assigned, unfinished requests.
     LeastBlocks,

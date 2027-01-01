@@ -260,4 +260,25 @@ theorem Handing.passed (H : Handing n parent before c z y) (none : before.val = 
   · refine .inr ⟨e, mem, t, by have := M.listed; rwa [R.rest] at this, row, z₁, x, away e mem kind ⟨x, table ▸ here, yes⟩, M.target, table ▸ here, yes, M.take x here, M.put, fun e' mem' far ne => bare e' fun b => ?_⟩
     exact ne (sole e' mem' (arrives e' mem' far) b)
 
+/-- Both dispatchers bypass the host reply tables on the plain path. -/
+def HostHanding (ports : Bool) (n : Node) (parent : event.Event) (before c : alloc.vec.Vec event.Event) (z y : State) : Prop :=
+  if ports then Handing n parent before c z y else y = z
+
+theorem HostHanding.handed {ports : Bool} (whole : z.local_node = none) (H : HostHanding ports n parent before c z y) :
+    HandedOver n z y := by
+  cases ports with
+  | true => exact Handing.handed whole H
+  | false => exact (show y = z from H).symm ▸ HandedOver.none n z
+
+theorem HostHanding.after {ports : Bool} (a : Adds n parent y before mid) (H : HostHanding ports n parent mid c z y) :
+    HostHanding ports n parent before c z y := by
+  cases ports with
+  | true => exact Handing.after a H
+  | false => exact H
+
+theorem HostHanding.nothing {ports : Bool} (a : Adds n parent y before c) : HostHanding ports n parent before c y y := by
+  cases ports with
+  | true => exact Handing.nothing a
+  | false => rfl
+
 end LocalProof

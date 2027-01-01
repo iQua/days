@@ -59,24 +59,26 @@ def sorted (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (flow : 
     | _ => plainly SPRAY x n parent flow p children
 
 /-- A host with SACK takes the packets of its flows with SACK first. `K` handles the others. -/
-def sacked (K : State → image.FlowDescriptor → alloc.vec.Vec event.Event → Result Out) (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out := do
+def sacked (K : State → image.FlowDescriptor → alloc.vec.Vec event.Event → Result Out) (SPRAY PORTS : Bool) (x : State) (n : Node) (parent : event.Event) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out := do
   let r ← scalar.TransitionState.flow x p.flow
   match r with
   | .Err e => ok (.Err e, x, children)
   | .Ok flow =>
-    let r ← scalar.sack.TransitionState.sack_host x n
-    match r with
-    | .Err e => ok (.Err e, x, children)
-    | .Ok false => K x flow children
-    | .Ok true =>
-      let (r, y, c) ← scalar.host.TransitionState.try_sack_arrival SPRAY x n parent p children
+    if PORTS then
+      let r ← scalar.sack.TransitionState.sack_host x n
       match r with
-      | .Err e => ok (.Err e, y, c)
-      | .Ok true => ok (.Ok (), y, c)
-      | .Ok false => K y flow c
+      | .Err e => ok (.Err e, x, children)
+      | .Ok false => K x flow children
+      | .Ok true =>
+        let (r, y, c) ← scalar.host.TransitionState.try_sack_arrival SPRAY x n parent p children
+        match r with
+        | .Err e => ok (.Err e, y, c)
+        | .Ok true => ok (.Ok (), y, c)
+        | .Ok false => K y flow c
+    else K x flow children
 
-def arrive (SPRAY : Bool) (x : State) (n : Node) (parent : event.Event) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out :=
-  sacked (fun x flow c => sorted SPRAY x n parent flow p c) SPRAY x n parent p children
+def arrive (SPRAY PORTS : Bool) (x : State) (n : Node) (parent : event.Event) (p : Packet) (children : alloc.vec.Vec event.Event) : Result Out :=
+  sacked (fun x flow c => sorted SPRAY x n parent flow p c) SPRAY PORTS x n parent p children
 
 /-- Two forms of one program take the same steps. -/
 macro "peel" : tactic => `(tactic| repeat' first
@@ -88,19 +90,22 @@ macro "peel" : tactic => `(tactic| repeat' first
   | simp_all)
 
 /-- The way from the flow of the packet to its handler. -/
-macro "peels" l:ident* : tactic => `(tactic| (
+macro "peels" flag:ident l:ident* : tactic => `(tactic| (
   unfold $l* sacked
   refine congrArg (Std.bind _) (funext fun r => ?_)
   obtain _ | _ := r <;> forms
-  refine congrArg (Std.bind _) (funext fun r => ?_)
-  obtain (_ | _) | _ := r <;> forms
+  cases $flag:ident <;> forms
   · cases ‹image.PacketKind› <;> peel
-  · refine congrArg (Std.bind _) (funext fun x => ?_)
-    obtain ⟨(_ | _) | _, _, _⟩ := x <;> forms
-    cases ‹image.PacketKind› <;> peel))
+  · refine congrArg (Std.bind _) (funext fun r => ?_)
+    obtain (_ | _) | _ := r <;> forms
+    · cases ‹image.PacketKind› <;> peel
+    · refine congrArg (Std.bind _) (funext fun x => ?_)
+      obtain ⟨(_ | _) | _, _, _⟩ := x <;> forms
+      cases ‹image.PacketKind› <;> peel))
 
+set_option maxHeartbeats 400000 in
 /-- **The dispatcher of arrivals at a host**, without HPCC. -/
-theorem arrival_eq {SPRAY : Bool} {x : State} {n : Node} {parent children} : scalar.host.TransitionState.host_remote_arrival false SPRAY x n parent children = (do
+theorem arrival_eq {SPRAY PORTS : Bool} {x : State} {n : Node} {parent children} : scalar.host.TransitionState.host_remote_arrival false SPRAY PORTS x n parent children = (do
     let r ← scalar.TransitionState.packet x parent.payload
     match r with
     | .Err e => ok (.Err e, x, children)
@@ -110,8 +115,8 @@ theorem arrival_eq {SPRAY : Bool} {x : State} {n : Node} {parent children} : sca
         match r with
         | .Err e => ok (.Err e, y, c)
         | .Ok true => ok (.Ok (), y, c)
-        | .Ok false => arrive SPRAY y n parent p c
-      else arrive SPRAY x n parent p children) := by
+        | .Ok false => arrive SPRAY PORTS y n parent p c
+      else arrive SPRAY PORTS x n parent p children) := by
   unfold scalar.host.TransitionState.host_remote_arrival
   refine congrArg (Std.bind _) (funext fun r => ?_)
   obtain ⟨⟨id, flow, size, ecn, kind⟩⟩ | e := r
@@ -126,11 +131,11 @@ theorem arrival_eq {SPRAY : Bool} {x : State} {n : Node} {parent children} : sca
     obtain ⟨r, y, c⟩ := x
     rcases r with (_ | _) | e
     all_goals forms
-    peels arrive sorted plainly ending
+    peels PORTS arrive sorted plainly ending
   · rw [ite_eq_right on, ite_eq_right on]
-    peels arrive sorted plainly ending
+    peels PORTS arrive sorted plainly ending
 
-variable {n : Node} {A : Owned} {o : State × State} {g l : State} {p : Packet} {S : Bool} {parent : event.Event} {children : alloc.vec.Vec event.Event}
+variable {n : Node} {A : Owned} {o : State × State} {g l : State} {p : Packet} {S C : Bool} {parent : event.Event} {children : alloc.vec.Vec event.Event}
 
 /-! ## Runs with spraying -/
 
@@ -351,7 +356,7 @@ theorem sorted_agree {w : image.FlowDescriptor} (T : Twin n A o g l) (host : n.k
 theorem sacked_agree {K : State → image.FlowDescriptor → alloc.vec.Vec event.Event → Result Out} (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val)
     (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l) (on : S = o.1.spray.isSome)
     (usual : ∀ w, scalar.TransitionState.flow g p.flow = ok (.Ok w) → Agree (Step fun _ _ x y => Alongside n A o x y) (K g w children) (K l w children)) :
-    Agree (Step fun _ _ x y => Alongside n A o x y) (sacked K S g n parent p children) (sacked K S l n parent p children) := by
+    Agree (Step fun _ _ x y => Alongside n A o x y) (sacked K S C g n parent p children) (sacked K S C l n parent p children) := by
   have flows : Agree (fun a b => a = b ∧ scalar.TransitionState.flow g p.flow = ok a) (scalar.TransitionState.flow g p.flow) (scalar.TransitionState.flow l p.flow) := fun a b one two => by
     unfold scalar.TransitionState.flow at *
     rw [T.net] at two
@@ -363,6 +368,9 @@ theorem sacked_agree {K : State → image.FlowDescriptor → alloc.vec.Vec event
   · exact .left fun _ => .left
   have usual := usual w look
   clear flows look
+  cases C with
+  | false => exact usual
+  | true =>
   refine Agree.call (sack_host_agree T) ?_
   rintro ((_ | _) | e) ((_ | _) | e') same'
   all_goals first | exact .left fun _ => .left | exact .right fun _ => .right | skip
@@ -380,7 +388,7 @@ theorem sacked_agree {K : State → image.FlowDescriptor → alloc.vec.Vec event
 
 theorem arrive_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A p.id.val) (here : packets l p.id.val ≠ none) (out : p.id.val ∉ waiting l) (key : p.id = parent.payload)
     (on : S = o.1.spray.isSome) (hears : S = true → Hears n g p) (bare : control p.kind = true → picked g.spray p.id.val = none) :
-    Agree (Step fun _ _ x y => Alongside n A o x y) (arrive S g n parent p children) (arrive S l n parent p children) :=
+    Agree (Step fun _ _ x y => Alongside n A o x y) (arrive S C g n parent p children) (arrive S C l n parent p children) :=
   sacked_agree T host mine here out on fun _ look => sorted_agree T host mine here out key on hears bare look
 
 /-- An acknowledgment or a refusal of selective repeat arrives at a host. -/
@@ -433,7 +441,7 @@ structure Chosen (n : Node) (g : State) : Prop where
 @[agree] theorem remote_arrival_agree (T : Twin n A o g l) (host : n.kind = .Host) (mine : A parent.payload.val) (out : parent.payload.val ∉ waiting l) (which : Chosen n g)
     (on : S = o.1.spray.isSome) (plain : Plain g l parent.payload) (hears : S = true → ∀ y, packets l parent.payload.val = some y → Hears n g y.descriptor) :
     Agree (Step fun _ _ x y => Alongside n A o x y)
-      (scalar.host.TransitionState.host_remote_arrival false S g n parent children) (scalar.host.TransitionState.host_remote_arrival false S l n parent children) := by
+      (scalar.host.TransitionState.host_remote_arrival false S C g n parent children) (scalar.host.TransitionState.host_remote_arrival false S C l n parent children) := by
   rw [arrival_eq, arrival_eq]
   have found : Agree (fun a b => Both (fun a b => a = b ∧ a.id = parent.payload) a b ∧ scalar.TransitionState.packet l parent.payload = ok b)
       (scalar.TransitionState.packet g parent.payload) (scalar.TransitionState.packet l parent.payload) := fun a b one two => ⟨arrived_agree T mine a b one two, two⟩
@@ -449,7 +457,7 @@ structure Chosen (n : Node) (g : State) : Prop where
   have out' : y.descriptor.id.val ∉ waiting l := key ▸ out
   have here' : packets l y.descriptor.id.val ≠ none := by rw [key]; exact fun gone => nomatch here.symm.trans gone
   have flag := T.selective
-  have usual := @arrive_agree n A o g l y.descriptor S parent children T host mine' here' out' key on (fun is => hears is y here) (key ▸ plain y here)
+  have usual := @arrive_agree n A o g l y.descriptor S C parent children T host mine' here' out' key on (fun is => hears is y here) (key ▸ plain y here)
   have first := @maybe_agree n A o g l y.descriptor S parent children T host mine' here' out' on fun is => T.still.1 ▸ (hears is y here).dense
   clear two alike
   generalize y.descriptor = p at *
@@ -479,8 +487,8 @@ structure Chosen (n : Node) (g : State) : Prop where
 theorem remote_arrival_same {c c' : alloc.vec.Vec event.Event} {g' l' : State} (P : Part n g l) (host : n.kind = .Host) (on : S = g.spray.isSome) (which : Chosen n g)
     (fresh : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters = 0) (out : parent.payload.val ∉ waiting l)
     (plain : Plain g l parent.payload) (hears : S = true → ∀ y, packets l parent.payload.val = some y → Hears n g y.descriptor)
-    (serial : scalar.host.TransitionState.host_remote_arrival false S g n parent children = ok (.Ok (), g', c))
-    (local' : scalar.host.TransitionState.host_remote_arrival false S l n parent children = ok (.Ok (), l', c')) :
+    (serial : scalar.host.TransitionState.host_remote_arrival false S C g n parent children = ok (.Ok (), g', c))
+    (local' : scalar.host.TransitionState.host_remote_arrival false S C l n parent children = ok (.Ok (), l', c')) :
     c = c' ∧ Twin n (arrival parent.payload) (g, l) g' l' :=
   (remote_arrival_agree (P.twin (arrival parent.payload) fun _ h => h ▸ fresh) host rfl out which on plain hears _ _ serial local' _ _ rfl rfl).symm
 
@@ -490,8 +498,8 @@ theorem remote_arrival_elsewhere {m : Node} {k k' : State} {c c' : alloc.vec.Vec
     (away : ∀ y, packets l parent.payload.val = some y → y.resident.transmitters ≠ 0)
     (fresh : ∀ y, packets k parent.payload.val = some y → y.resident.transmitters = 0) (out : parent.payload.val ∉ waiting k)
     (plain : Plain g k parent.payload) (hears : S = true → ∀ y, packets k parent.payload.val = some y → Hears m g y.descriptor)
-    (serial : scalar.host.TransitionState.host_remote_arrival false S g m parent children = ok (.Ok (), g', c))
-    (local' : scalar.host.TransitionState.host_remote_arrival false S k m parent children = ok (.Ok (), k', c')) :
+    (serial : scalar.host.TransitionState.host_remote_arrival false S C g m parent children = ok (.Ok (), g', c))
+    (local' : scalar.host.TransitionState.host_remote_arrival false S C k m parent children = ok (.Ok (), k', c')) :
     Part n g' l :=
   (remote_arrival_same Q host on which fresh out plain hears serial local').2.keeps P apart share (fun _ h => h ▸ away) (fun _ h => h.elim) single
 

@@ -10,7 +10,7 @@ open DispatchProof.HostArm (AfterStamp nsccAck nsccWrite nsccKind)
 open DispatchProof.Completion (bound same)
 open StoreProof (StoreInv payloadOf specOf storeView)
 
-variable {n : Node} {A : Owned} {o : State × State} {g l x y g' l' : State} {S : Bool}
+variable {n : Node} {A : Owned} {o : State × State} {g l x y g' l' : State} {S C : Bool}
   {parent : event.Event} {children c c' : alloc.vec.Vec event.Event}
 
 /-- The host of the worker's state has packet `q` in service. -/
@@ -72,9 +72,9 @@ theorem host_starts {H : Bool} {out out' o₁ o₂ : Option Outgoing}
     (roots : Roots g.image n l.hosts) (ready : Ready n nothing (g, l))
     (steered : S = true → DispatchProof.Completion.Steered g) (boxes : Boxes H out out')
     (off : H = true → g.has_selective_roce = false ∧ l.has_selective_roce = false)
-    (serial : scalar.host.TransitionState.host_tx_ready H S g n parent children out = ok (.Ok (), g', c, o₁))
-    (local' : scalar.host.TransitionState.host_tx_ready H S l n parent children out' = ok (.Ok (), l', c', o₂)) :
-    c = c' ∧ Boxed H out out' o₁ o₂ ∧ ∃ z, Handing n parent children c z g' ∧
+    (serial : scalar.host.TransitionState.host_tx_ready H S C g n parent children out = ok (.Ok (), g', c, o₁))
+    (local' : scalar.host.TransitionState.host_tx_ready H S C l n parent children out' = ok (.Ok (), l', c', o₂)) :
+    c = c' ∧ Boxed H out out' o₁ o₂ ∧ ∃ z, HostHanding C n parent children c z g' ∧
       (H = true → Twin n nothing (g, l) z l') ∧
       (H = false → ∃ x y r, Twin n nothing (g, l) x y ∧ Serves y.hosts r ∧ Sending g l x y r ∧
         AfterStamp g.has_selective_roce parent.key.time_ns (r.map (·.val)) x z ∧

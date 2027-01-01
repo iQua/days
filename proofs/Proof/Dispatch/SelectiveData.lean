@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.RoceData
 import Proof.Dispatch.RoceFeedback
 import Proof.Dispatch.SelectiveAnswer
@@ -89,7 +90,7 @@ theorem selective_data_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.Nod
     (stored : packets x a.payload.val = some e) (data : e.descriptor.kind = .RoceData header)
     (host : (states x.hosts)[node.state_slot.val]? = some s) (has : s.roce_selective = some sel)
     (chosen : Selects sel e.descriptor.flow position r)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     (∃ f, flowOf x.image e.descriptor.flow = some f ∧ node.id = f.target) ∧
       scalar.host.TransitionState.host_roce_selective_data_arrival SPRAY x node a e.descriptor header blank =
         ok (.Ok (), y, out) := by
@@ -338,7 +339,7 @@ variable {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y
     shipped `host_remote_arrival`, in every run. Stages may wait for the bytes of the flow. -/
 theorem selective_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (routes : ArrivalRoutes d HPCC SPRAY reached)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (begin' : Starting SPRAY image net course fix.identity reached)
     (sized : ∀ t, fits t ↔ Edges.Fits net t)
@@ -358,7 +359,7 @@ theorem selective_data
   have real := sync.valid.2.2.1
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have ran' := ran
-  obtain ⟨blank, empty, ran⟩ := routes ran
+  obtain ⟨blank, empty, ran⟩ := routes sync mem role ran
   obtain ⟨e, header, t0, sel0, position0, receiver0, stored, data, host, has0, chosen0⟩ := case
   have flag : x.has_selective_roce = true := by
     by_contra off

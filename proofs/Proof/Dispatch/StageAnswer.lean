@@ -105,6 +105,9 @@ theorem Renewed.starts {before : Kept} {is is' : List stage_index.HostStageSlot}
   fixed := K.fixed.trans R.fixed
   records := recovery.records.trans R.records
   planned := K.planned.trans R.planned
+  sacks := by
+    refine Eq.trans ?_ R.sacks
+    simp only [row, erase, scores_withoutOptions, Board.host, scores_rescored_isSome]
   tickers := by
     refine Eq.trans ?_ R.tickers
     simp only [row, erase, scores_withoutOptions]

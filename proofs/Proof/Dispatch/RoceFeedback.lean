@@ -242,7 +242,7 @@ theorem roce_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDescripto
     {blank out : Children} {e : StoreSpec.Entry image.PacketDescriptor} {header : image.RoceAckHeader}
     {nack : Bool} (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (spoken : Says e.descriptor.kind header nack)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     scalar.host.TransitionState.host_roce_feedback_arrival x node a e.descriptor header nack blank =
       ok (.Ok (), y, out) := by
   unfold Says at spoken
@@ -394,7 +394,7 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (routes : ArrivalRoutes d HPCC SPRAY reached)
     (includes : ∀ {input a plan timer}, pairReplies fix.content fix.carried roceHears .host input a plan timer →
       replies .host input a plan timer)
     (once : ∀ {k input a plan plan' timer timer'}, replies k input a plan timer → replies k input a plan' timer' →
@@ -412,8 +412,10 @@ theorem roce_feedback {image : SimulationImage (family (Role Kept))} {HPCC SPRAY
     HandlesCase buf image (Answers image replies) fix.marks .HostRemoteArrival Feedback := by
   refine pair_feedback (hears := roceHears) owned ids distinct includes once listed armed run given begin' sized ?_
     (fun heard _ => roce_spared heard) buf held rest'
-  intro x y before n a old children there real case own _ ran
-  obtain ⟨blank, empty, ran⟩ := routes ran
+  intro x y before n a old children sync mem case own role ran
+  have real := sync.valid.2.2.1
+  have there := sync.valid.2.2.2.2.2.2.2.2.2
+  obtain ⟨blank, empty, ran⟩ := routes sync mem role ran
   obtain ⟨e, header, nack, stored, said⟩ := case
   have still := run.still there
   have cumulative : Edges.Cumulative net e.descriptor.flow := by

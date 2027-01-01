@@ -209,6 +209,10 @@ theorem paced_moved {sentBits : Model.SentBits} {SPRAY : Bool} {x y : Rust} {nod
       (by
         change HostArm.tickersOf (HostArm.scores (HostArm.withoutOptions h2.tcp_receivers)) = HostArm.tickersOf (HostArm.scores (HostArm.withoutOptions h.tcp_receivers))
         rw [HostArm.scores_withoutOptions, HostArm.scores_withoutOptions]; exact tickers)
+      (by
+        change (HostArm.scores (HostArm.withoutOptions h2.tcp_receivers)).isSome =
+          (HostArm.scores (HostArm.withoutOptions h.tcp_receivers)).isSome
+        rw [shape, frame, W.rows.mode]; rfl)
     · by_cases here : position.val = i
       · subst here
         obtain rfl := Option.some.inj (sender.symm.trans at')

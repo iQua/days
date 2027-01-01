@@ -54,7 +54,7 @@ host_need() {
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 say() { echo "[$(now)] $*"; }
-free_gb() { awk '/^MemAvailable/ {print int($2 / 1000000)}' /proc/meminfo; }
+free_gb() { awk '/^MemAvailable/ {print int($2 * 1024 / 1000000000)}' /proc/meminfo; }
 card_list() { echo "${CARDS//,/ }"; }
 # The last value of `key=` in a log.
 value() { grep -o "[ ^]$1=[^ ]*" "$2" | tail -1 | cut -d= -f2; }
@@ -178,7 +178,7 @@ step_check() {
     test_that "NVIDIA driver 580 or newer" '[ "$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1 | cut -d. -f1)" -ge 580 ] 2>/dev/null'
     test_that "the cards $CARDS" cards_exist
     test_that "no other program on these cards" '[ -z "$(nvidia-smi -i "$CARDS" --query-compute-apps=pid --format=csv,noheader 2>&1)" ]'
-    test_that "50 GB of free disk space" '[ "$(df -Pk "$REPO" | awk "NR == 2 {print int(\$4 / 1000000)}")" -ge 50 ]'
+    test_that "50 GB of free disk space" '[ "$(df -Pk "$REPO" | awk "NR == 2 {print int(\$4 * 1024 / 1000000000)}")" -ge 50 ]'
     n=$(card_list | wc -w)
     smallest=$(nvidia-smi -i "$CARDS" --query-gpu=memory.free --format=csv,noheader,nounits | sort -n | head -1)
     echo "free: $((${smallest:-0} * 1048576 / 1000000000)) GB on the fullest card, $(free_gb) GB of host memory"

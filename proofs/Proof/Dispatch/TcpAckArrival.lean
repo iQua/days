@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.SackBoards
 import Proof.Dispatch.TcpAckStep
 import Proof.Dispatch.Armed
@@ -152,7 +153,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (routes : ArrivalRoutes d HPCC SPRAY reached)
     (listed : Listed image fix.identity) (armed : image.armedTimers = armedTimers) (controlled : Controlled net)
     (sized : ∀ t, Edges.Fits net t → fits t)
     (includes : ∀ {input a plan timer}, tcpAckReplies fix.content .host input a plan timer →
@@ -172,7 +173,7 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
   obtain ⟨_, _, real, _, _, on, _, issued, _, there⟩ := sync.valid
   have still := run.still there
   have ran' := ran
-  obtain ⟨blank, empty, ran⟩ := routes ran
+  obtain ⟨blank, empty, ran⟩ := routes sync mem role ran
   obtain ⟨e, header, stored, kind', unlisted⟩ := case
   obtain ⟨flow, route, ⟨hit, ran⟩ | ⟨_, here, ran⟩⟩ := tcp_ack_routed real.store stored kind' ran
   · obtain ⟨h, there', yes⟩ := sacked_host real.whole hit
@@ -450,7 +451,8 @@ theorem tcp_ack {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Boo
       exact ⟨own.symm, .inr (.inr rfl)⟩
     · obtain ⟨t, _, rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp is)
       exact ⟨own.symm, .inl rfl⟩
-  · refine Keeps'.renewed (x := x) K rfl C.slot index1 rfl rfl (by rw [sel]; exact .refl _) (by rw [shape]; rfl) ⟨by rw [shape], fun _ => by rw [shape]⟩ (ids := fun old k inside => ?_)
+  · refine Keeps'.renewed (x := x) K rfl C.slot index1 rfl rfl (by rw [sel]; exact .refl _) (by rw [shape]; rfl)
+      (by rw [shape]) ⟨by rw [shape], fun _ => by rw [shape]⟩ (ids := fun old k inside => ?_)
       (agreed := agreed)
     rw [show s'.generators.val = _ from writes] at inside
     rcases List.mem_or_eq_of_mem_set inside with there | rfl

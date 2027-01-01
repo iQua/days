@@ -98,9 +98,9 @@ def choice (x : scalar.TransitionState) (p : ℕ) : Option ℕ := (picked x.spra
 def lines (x : scalar.TransitionState) (i : ℕ) : Option (List (List ℕ)) := (x.switch_states.val[i]?).map fun s => s.queues.val.map (·.queue.contents.map (·.val))
 
 scoped notation "starting'" => scalar.host.TransitionState.host_packet_arrival true
-scoped notation "service'" => scalar.host.TransitionState.host_tx_ready false true
+scoped notation "service'" => scalar.host.TransitionState.host_tx_ready false true false
 scoped notation "crossing'" => scalar.switch.TransitionState.switch_remote_arrival false true false
-scoped notation "landing'" => scalar.host.TransitionState.host_remote_arrival false true
+scoped notation "landing'" => scalar.host.TransitionState.host_remote_arrival false true false
 
 macro "looks" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
   simp [picked, v, v₀, v₁, v₂, chosen, StoreProof.storeMap, StoreProof.lookup, DispatchProof.Completion.choiceOf, vec_val, $ls,*])

@@ -39,7 +39,7 @@ impl Instance {
                 break;
             };
             let outcome = &outcomes[job.index];
-            let context = outcome.request.prompt_tokens + outcome.token_times_ns.len() as u64;
+            let prompt = outcome.request.prompt_tokens;
             let (kind, tokens) = if prefill {
                 // Fill a partial page even if every other page is pinned.
                 let tail = (BLOCK_TOKENS - job.cached % BLOCK_TOKENS) % BLOCK_TOKENS;
@@ -47,14 +47,15 @@ impl Instance {
                 if room == 0 {
                     break;
                 }
-                (
-                    WorkKind::Prefill,
-                    budget.min(context - job.cached).min(room),
-                )
-            } else if job.cached < context {
-                (WorkKind::Recompute, budget.min(context - job.cached))
+                (WorkKind::Prefill, budget.min(prompt - job.cached).min(room))
             } else {
-                (WorkKind::Decode, 1)
+                // The newest output is the next decode input and has no KV yet.
+                let context = prompt + outcome.token_times_ns.len() as u64 - 1;
+                if job.cached < context {
+                    (WorkKind::Recompute, budget.min(context - job.cached))
+                } else {
+                    (WorkKind::Decode, 1)
+                }
             };
 
             // Waiting KV is staged outside the resident page pool until admission.

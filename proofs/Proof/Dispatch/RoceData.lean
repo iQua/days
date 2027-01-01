@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.StageReceive
 import Proof.Dispatch.Selecting
 import Proof.Dispatch.RoceFeedback
@@ -113,7 +114,7 @@ theorem roce_data_routed {HPCC SPRAY : Bool} {x y : Rust} {node : image.NodeDesc
     {s : image.HostState} (whole : x.local_node = none) (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (stored : packets x a.payload.val = some e) (data : e.descriptor.kind = .RoceData header)
     (host : (states x.hosts)[node.state_slot.val]? = some s) (free : Unselective s.roce_selective e.descriptor.flow)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     (∃ f, flowOf x.image e.descriptor.flow = some f ∧ node.id = f.target) ∧
       scalar.host.TransitionState.host_roce_data_arrival x node a e.descriptor header blank = ok (.Ok (), y, out) := by
   unfold scalar.host.TransitionState.host_remote_arrival at run
@@ -361,7 +362,7 @@ variable {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y
     `host_remote_arrival`, in every run. Stages may wait for the bytes of the flow. -/
 theorem roce_data
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (routes : ArrivalRoutes d HPCC SPRAY reached)
     (separate : Edges.Separate net) (selecting : SPRAY = true → Selecting net)
     (listed : Listed image fix.identity) (returns : Returns image net fix.identity course)
     (begin' : Starting SPRAY image net course fix.identity reached)
@@ -382,7 +383,7 @@ theorem roce_data
   have real := sync.valid.2.2.1
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have ran' := ran
-  obtain ⟨blank, empty, ran⟩ := routes ran
+  obtain ⟨blank, empty, ran⟩ := routes sync mem role ran
   obtain ⟨e, header, t0, stored, data, host, free⟩ := case
   obtain ⟨⟨f, target, here⟩, ran⟩ := roce_data_routed real.whole real.store stored data host free ran
   obtain ⟨t, i, rs, position, receiver, r', count, arrival, answer, ready, record, total, next, sourced, wake, out, stages, index,

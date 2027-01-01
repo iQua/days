@@ -23,5 +23,8 @@ pub struct Outcome {
     pub request: Request,
     pub prefill: usize,
     pub decode: usize,
+    /// Absolute return times. The final prefill step returns the first token
+    /// immediately and each decode step returns one more. Serving does not
+    /// model holding the first token until KV delivery.
     pub token_times_ns: Vec<u64>,
 }

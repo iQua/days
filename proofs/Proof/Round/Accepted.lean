@@ -38,6 +38,29 @@ theorem ack_ends (a : Accepted HPCC SPRAY SWIFT TRIM im last') :
   | none => simp [Edges.selectiveRow, has, HostArm.recorded] at row
   | some _ => simp [LocalProof.selects, LocalProof.hosts, LocalProof.home, host, here, has]
 
+/-- **The port flag chosen once for the workers is the serial flag.**
+    Swift under a spray plan uses the enabled specialization even with plain ports. -/
+theorem worker_ports (a : Accepted HPCC SPRAY SWIFT TRIM im last') : workerPorts im = ok TRIM := by
+  have flags := flags_of a.driven a.unmixed
+  unfold workerPorts
+  cases TRIM with
+  | false =>
+    rw [flags.plain rfl, bind_ok, ← flags.spray]
+    cases SPRAY with
+    | false => rfl
+    | true =>
+      cases SWIFT with
+      | false => exact flags.swift
+      | true => cases (flags.labels rfl rfl).1
+  | true =>
+    rcases flags.options rfl with enabled | ⟨rfl, rfl⟩
+    · rw [enabled, bind_ok]; rfl
+    obtain ⟨_, ports, _, read, _⟩ := a.driven
+    rw [read, bind_ok, ← flags.spray]
+    cases ports with
+    | false => exact flags.swift
+    | true => rfl
+
 /-- **The run of the shipped driver on an accepted image**, with what the theorems about rounds need of it. The premises are those of `accepted_run`. -/
 theorem accepted_shipped (a : Accepted HPCC SPRAY SWIFT TRIM im last')
     (start : Start.Starts im mode x) {t : Tables d (Start.first HPCC SPRAY TRIM c d sides im x log).setting.image}
@@ -53,7 +76,7 @@ theorem accepted_shipped (a : Accepted HPCC SPRAY SWIFT TRIM im last')
     rcases tables.owners with ⟨plain, eq⟩ | ⟨plain, eq⟩ <;> rw [eq]
     · exact a.watching.1 plain
     · exact a.watching.2 plain
-  exact shipped_run a.premises.1 start o ops tables.used a.walks a.optioned a.shortened watching tables.channels (tables.marked ▸ a.premises.2) (ack_ends a) startup calls memory
+  exact shipped_run a.premises.1 start o ops (worker_ports a) tables.used a.walks a.optioned a.shortened watching tables.channels (tables.marked ▸ a.premises.2) (ack_ends a) startup calls memory
 
 omit [Ord M] in
 /-- The least delay that the code computes from the channels of the image is the one of the model. -/

@@ -1,4 +1,4 @@
-# Ply placement and EP16. Two servers per leaf on each of eight rails.
+# Prefill and decode placement with EP16. Two servers per leaf on each of eight rails.
 seed = 7
 duration = 0.000100
 

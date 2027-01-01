@@ -174,7 +174,7 @@ theorem turn {write} (other : Else run p id slot a input) (row : HostTurns run w
   exact keeps _ (.foreign (by rw [turn.frame.flow]; exact off))
 
 /-- **The card is idle, or a packet of the queue goes to the link.** -/
-theorem serves {write} (keeps : Spares write) (other : Else run p id slot a input)
+theorem serves {write} (options : run.TRIM = true) (keeps : Spares write) (other : Else run p id slot a input)
     (call : Serves run.image (writing write run.port) arm (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Handled run p u b id slot a mark input res := by
   have single := serves_host call
@@ -219,7 +219,7 @@ theorem serves {write} (keeps : Spares write) (other : Else run p id slot a inpu
   have hand : SackTable.carries packet.kind = true →
       SackTable.Delivered (run.values.carried s.payload.val s.target.val) (priv.rest.replyAt packet.kind packet.id.val) := by
     rw [named]
-    exact (leaves.handed (stamp, packet) (by rw [there]; rfl)).2
+    exact (leaves.handed (stamp, packet) (by rw [there]; rfl)).2 options
   have onLink : res.nextState.privateState.serving =
       [some (stamp, write a.key.time_ns (nsccWrite (selectiveOn run.net) a.key.time_ns packet))] := by
     rw [eq]
@@ -241,12 +241,12 @@ theorem serves {write} (keeps : Spares write) (other : Else run p id slot a inpu
   exact good
 
 /-- **A wake-up of the transmitter.** -/
-theorem wakes {write} (writes : HeaderWrites write) (keeps : Spares write) (other : Else run p id slot a input)
+theorem wakes {write} (options : run.TRIM = true) (writes : HeaderWrites write) (keeps : Spares write) (other : Else run p id slot a input)
     (call : Wakes run.image write (pathsOf run.values.chosen) (writing write run.port) arm
       (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) : Handled run p u b id slot a mark input res := by
   rcases call with ⟨_, call⟩ | ⟨_, call⟩
   · exact c.turn other (turns_of writes c.now (fun there => c.stands.senders.waits there) call) keeps
-  · exact c.serves keeps other call
+  · exact c.serves options keeps other call
 
 end AtCall
 

@@ -210,7 +210,8 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **`sacked`.** That `sack::validate` calls `gather` and `settle` once, `sack::sender` for each scoreboard with its sender, and `sack::receiver` for each row
   of a receiver with the size of its flow, and that it refuses SACK beside credits. That `gather` starts
   with no switch to expect if no host has SACK or a Falcon table (`scan`). Both kinds of reply can need a table on the reverse path. A run without the
-  fourth flag has no port with a SACK table (`Accepted.untuned_sacks`). That `validate_generators` calls `senders::ascends` for each TCP
+  fourth flag has no host with a SACK or Falcon table (`PortRows.plain`) and no switch port with a SACK table
+  (`Accepted.untuned_sacks`). That `validate_generators` calls `senders::ascends` for each TCP
   receiver (`ordered`). That a table of scoreboards or of ranges has each flow once is a property of a `BTreeMap`.
   [The proof about the rows](SackOptions.lean) leaves the `ack`, `extended` and `data` closures abstract.
 - **`bbrs`.** That `validate_generators` calls `bbr::sender` for each row of BBR, with the TCP sender and the scoreboard of the same flow at
@@ -244,8 +245,8 @@ One line for each fact that a theorem here takes and that no extracted function 
 - **`alone`, `planned` and `paused`.** That `validate_hpcc_state` calls `hpcc::alone`, `validate_spray_image` calls `spray::plan` for the plan of
   the image, and `validate_credit` calls `image_has_credit` and then `credit::pausing` for each switch.
 - **`driven`.** That `run_scalar_event_loop` calls `scalar::handlers` and `scalar::port_options` for its image and takes the four flags of `flagsOf`. The fourth
-  is on for an image with trimming, marks at departure, SACK or PLB. This is the driver of the
-  Scalar engine. The drivers of the other engines choose their handlers in their own text.
+  is on for an image with trimming, marks at departure, SACK or Falcon reply tables, or PLB. The multicore driver chooses this same flag
+  from the shared image before dispatching any events.
 - **`metered`.** That `validate_pfc` calls `pfc::monitor` for each monitor of a port, with the packets that wait there and the link that the
   monitor controls.
 - **`bound.aimed`.** That `validate_generators` compares the target of the flow with the host for each TCP receiver of a host. The loop goes over

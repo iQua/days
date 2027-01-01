@@ -79,8 +79,23 @@ mutate swift-plb executor/src/cpu/rounds.rs Code.Rounds.ran_first \
   'if !HPCC && !SPRAY && lp.transitions.has_swift() {' 'Application type mismatch'
 # Pass the path flag into the Swift worker.
 mutate swift-drops-paths executor/src/cpu/rounds.rs Code.Rounds.ran_first \
-  '        run_process::<false, SPRAY, true, _>(' \
-  '        run_process::<false, false, true, _>(' 'Application type mismatch'
+  '        run_process::<false, SPRAY, true, PORTS, _>(' \
+  '        run_process::<false, false, true, PORTS, _>(' 'Application type mismatch'
+# The ordinary worker must keep the image's port flag, including for a SACK flow.
+# Spell out the enabled case so comparing the two worker loops stays within Lean's step limit.
+mutate worker-ports-off executor/src/cpu/rounds.rs Code.Rounds.ran_first \
+  '    } else {
+        run_process::<HPCC, SPRAY, false, PORTS, _>(' \
+  '    } else if PORTS {
+        run_process::<HPCC, SPRAY, false, false, _>(
+            lp, horizon_ns, &mut state.buffers, placement, &mut state.outgoing,
+        )?
+    } else {
+        run_process::<HPCC, SPRAY, false, PORTS, _>(' 'Application type mismatch'
+# A non-spraying worker still sends a reply row with port options on.
+mutate reply-needs-spray executor/src/cpu/rounds.rs Code.Process.sent \
+  'if PORTS && crate::scalar::sack::carries_option(packet.kind) {' \
+  'if SPRAY && crate::scalar::sack::carries_option(packet.kind) {' 'Tactic `rewrite` failed'
 # The worker must take the bitmap of the outgoing extended ACK.
 mutate falcon-bitmap-mail executor/src/cpu/rounds.rs Code.Process.sent \
   'let bitmap = matches!(packet.kind, crate::PacketKind::FalconExtendedAck(_));' \

@@ -32,7 +32,7 @@ theorem arrival_steps_at {node : image.NodeDescriptor} {a : event.Event} {packet
           Traced w1 z ∧ scalar.switch.TransitionState.record_admission TRIM z node.id a packet o = ok (.Ok (), z') ∧
           (o.kept = true → scalar.switch.TransitionState.publish_switch_children z' slot a o.update.1 (.Wake o.token) before =
             ok (.Ok (), y, out)) ∧
-          (o.kept = false → ∃ z4, scalar.switch.TransitionState.drop_arrival HPCC SPRAY z' slot index packet = ok (.Ok (), z4) ∧
+          (o.kept = false → ∃ z4, scalar.switch.TransitionState.drop_arrival HPCC SPRAY TRIM z' slot index packet = ok (.Ok (), z4) ∧
             scalar.switch.TransitionState.publish_switch_children z4 slot a o.update.1 (.Wake o.token) before = ok (.Ok (), y, out))) := by
   unfold scalar.switch.TransitionState.queued_arrival at run
   obtain ⟨r, port, run⟩ := bound run
@@ -130,7 +130,7 @@ theorem arrival_steps {node : image.NodeDescriptor} {a : event.Event} {packet : 
           Traced w1 z ∧ scalar.switch.TransitionState.record_admission TRIM z node.id a packet o = ok (.Ok (), z') ∧
           (o.kept = true → scalar.switch.TransitionState.publish_switch_children z' slot a o.update.1 (.Wake o.token) before =
             ok (.Ok (), y, out)) ∧
-          (o.kept = false → ∃ z4, scalar.switch.TransitionState.drop_arrival HPCC SPRAY z' slot zero packet = ok (.Ok (), z4) ∧
+          (o.kept = false → ∃ z4, scalar.switch.TransitionState.drop_arrival HPCC SPRAY TRIM z' slot zero packet = ok (.Ok (), z4) ∧
             scalar.switch.TransitionState.publish_switch_children z4 slot a o.update.1 (.Wake o.token) before = ok (.Ok (), y, out))) := by
   obtain ⟨slot, index, s, q, at', _, read, found, rest⟩ := arrival_steps_at whole run
   obtain ⟨first, queues⟩ := SwitchArm.lone (single s (List.mem_of_getElem? read)) found

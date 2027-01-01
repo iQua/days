@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.AckStepped
 import Proof.Dispatch.SackCalled
 
@@ -38,7 +39,7 @@ private theorem tried {HPCC SPRAY : Bool} {x y : Rust} {node : RustTime.image.No
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
     (role : sackRole e.descriptor.kind = some true) (host : (states x.hosts)[node.state_slot.val]? = some s)
     (hit : sacked s.tcp_receivers e.descriptor.flow true = true)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     scalar.host.TransitionState.try_sack_arrival SPRAY x node a e.descriptor blank = ok (.Ok true, y, out) := by
   have never : scalar.sack.TransitionState.sack_endpoint x node e.descriptor.flow true ≠ ok (.Ok false) := by
     intro miss
@@ -59,7 +60,7 @@ theorem sack_ack_arrival {image : SimulationImage (family (Role Kept))} {HPCC SP
     {fix : Fixed SwitchArm.Facts SideRecords (Option spray.DecodedPath)} {replies : Replies (Role Kept)}
     {course : Course} {good : SwitchArm.Kept → Prop} {reached : Reached Kept}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (routes : ArrivalRoutes d HPCC SPRAY reached)
     (listed : Listed image fix.identity) (armed : image.armedTimers = armedTimers) (positive : Positive net)
     (sized : ∀ t, Edges.Fits net t → fits t)
     (includes : ∀ {input a plan timer}, sackAckReplies fix.content fix.carried .host input a plan timer → replies .host input a plan timer)
@@ -77,7 +78,7 @@ theorem sack_ack_arrival {image : SimulationImage (family (Role Kept))} {HPCC SP
   obtain ⟨_, _, real, _, _, on, _, issued, _, there⟩ := sync.valid
   have still := run.still there
   have ran' := ran
-  obtain ⟨blank, empty, ran⟩ := routes ran
+  obtain ⟨blank, empty, ran⟩ := routes sync mem role ran
   obtain ⟨e, s, stored, role', hostX, hit⟩ := case
   have own : n.id = a.target := UScalar.eq_of_val_eq owner
   have ran := tried real.whole real.store stored role' hostX hit ran
@@ -414,7 +415,8 @@ theorem sack_ack_arrival {image : SimulationImage (family (Role Kept))} {HPCC SP
     · obtain ⟨at', kind', ticks⟩ := leaves o is
       exact ⟨at', .inr (.inl ⟨kind', begin'.tokens.departing still inside ticks⟩)⟩
   · refine Keeps'.renewed (x := x) K rfl C.slot index1 rfl rfl (by rw [sel]; exact .refl _)
-      (by rw [shape]; simp only [receiversOf, tcpRows, mode0, rows', receivers']) ⟨by rw [shape], fun _ => by rw [shape]⟩ (ids := fun old k inside => ?_)
+      (by rw [shape]; simp only [receiversOf, tcpRows, mode0, rows', receivers'])
+      (by rw [shape, mode0]; rfl) ⟨by rw [shape], fun _ => by rw [shape]⟩ (ids := fun old k inside => ?_)
       (agreed := agreed)
     rw [writes] at inside
     rcases List.mem_or_eq_of_mem_set inside with there | rfl

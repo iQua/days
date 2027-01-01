@@ -150,15 +150,29 @@ theorem Leading.groups {s s' : cpu.rounds.Coordinator J} {css rss} (leading : Le
 /-- **The threads make rounds.** -/
 theorem threads : Threads (T := T) (U := U) c p HPCC S := by
   classical
-  intro L out said heard C told took n lps all x pin delay stop h k ends last push hears leads fits placed split suited runs ⟨start, u, u', least₀, batches₀, replied₀, _, lps₀, told₀, took₀, run, isK⟩ delivered
+  intro L out said heard C told took n PORTS lps all x pin delay stop h k ends last push hears leads fits placed split suited selected runs ⟨start, u, u', least₀, batches₀, replied₀, _, lps₀, told₀, took₀, run, isK⟩ delivered
   have links := hears.toLinks
+  -- A worker with an LP has the specialization of the common image.
+  unfold Worker.Thread at runs
+  choose B running using runs
+  have mode (v : Fin n.val) (active : (lps v).val ≠ []) : B v = PORTS := by
+    obtain ⟨_, _, _, _, _, shared, _⟩ := running v
+    cases row : (lps v).val with
+    | nil => exact absurd row active
+    | cons lp rest =>
+      have at' : (lps v).val[(0#usize).val]? = some lp := by rw [row]; rfl
+      have mem := List.mem_of_getElem? at'
+      have listed : lp.node ∈ all := split.mem_iff.mpr (List.mem_flatMap.mpr ⟨v, List.mem_finRange _, List.mem_map_of_mem mem⟩)
+      have choice := selected lp.node listed
+      rw [(placed v _ _ at').2.1] at choice
+      exact same ((shared lp mem).symm.trans choice)
   -- the workers
   have each (v : Fin n.val) : ∃ W : cpu.rounds.Worker H M, ∃ (least : Option U64) (f : cpu.rounds.Report (cpu.CpuLp H M)) (cs : List cpu.rounds.Command) (ms : List (List cpu.rounds.Batch)) (oss : List (List (Usize × cpu.rounds.Batch)))
       (rs : List cpu.rounds.RoundReply) (left : List cpu.rounds.Batch), Holds c p W x pin ∧ W.worker = number v ∧ W.lps = lps v ∧ W.round = 0#u64 ∧ W.merged = 0#u64 ∧
       Soonest least (fun t => ∃ k ∈ nodes W, ∃ e ∈ (x k).events, e.key.timeNs = t) ∧ f.worker = number v ∧ f.lps = (ends v).lps ∧
-      Life c p HPCC S L out said W cs ms oss rs (ends v) ∧ (h v).commands = cs ∧ (h v).batches.Perm (ms.flatten ++ left) ∧ (h v).out = oss.flatten ∧
+      Life c p HPCC S (B v) L out said W cs ms oss rs (ends v) ∧ (h v).commands = cs ∧ (h v).batches.Perm (ms.flatten ++ left) ∧ (h v).out = oss.flatten ∧
       (h v).posted = post (number v, least) rs f := by
-    obtain ⟨opened, ready, least, t, t', opens, pending, out₀, said₀, heard₀, work, is⟩ := runs v
+    obtain ⟨opened, ready, least, t, t', _, opens, pending, out₀, said₀, heard₀, work, is⟩ := running v
     obtain ⟨holds, worker, isLps, round, merged, command, early⟩ := begins (placed v) opens
     obtain ⟨isLeast, isReady⟩ := pending_is pending
     have first := (holds_iff.mp holds).1.first
@@ -230,8 +244,8 @@ theorem threads : Threads (T := T) (U := U) c p HPCC S := by
         exact ⟨_, readies.mem_iff.mpr (List.mem_map_of_mem (List.mem_finRange v)), congrArg some is⟩
     · obtain ⟨v, _, rfl⟩ := List.mem_map.mp (readies.mem_iff.mp mem)
       exact ⟨_, rfl⟩
-  have between : Between c p HPCC S L out said all pin ends s₀ (css.flatten ++ ds) rss W x (fun _ => []) [] ms oss rs := by
-    refine ⟨size₀, holds, suited, fresh, workers, perm, fun v => (commands v).1 ▸ lives v, fun v a here m _ len => ?_, by simp, replies, fun v j m here => ?_, ?_, ?_, by simp⟩
+  have between : Between c p HPCC S PORTS L out said B all pin ends s₀ (css.flatten ++ ds) rss W x (fun _ => []) [] ms oss rs := by
+    refine ⟨size₀, holds, suited, selected, fun v active => mode v (by simpa [nodes, isLps] using active), fresh, workers, perm, fun v => (commands v).1 ▸ lives v, fun v a here m _ len => ?_, by simp, replies, fun v j m here => ?_, ?_, ?_, by simp⟩
     · obtain ⟨b, here', sum⟩ := taken₀.batches v.val 0#u64 (by rw [batches₀, List.getElem?_replicate, ite_eq_left v.isLt])
       rw [here'] at here
       cases here

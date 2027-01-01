@@ -438,6 +438,21 @@ theorem tuningOf_copied (q : image.SwitchQueueState) (r : alloc.collections.vec_
     tuningOf { q with queue := r, pfc := q.pfc.map Cloned.copiedControl } = tuningOf q := by
   rcases q with ⟨_, _, _, _, _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _, _ | _⟩), _, _, _⟩ <;> rfl
 
+private theorem Starts.scores_map (h : Starts im mode x) {α : Type} (f : HostArm.Scores → α) :
+    (HostArm.others x).map (fun o => f o.boards) = im.host_states.val.map fun s => f (HostArm.scores s.tcp_receivers) := by
+  rw [show (HostArm.others x).map (fun o => f o.boards) =
+      (HostArm.states x.hosts).map fun s => f (HostArm.scores s.tcp_receivers) by
+    unfold HostArm.others
+    refine List.ext_getElem? fun j => ?_
+    simp only [List.getElem?_map, List.getElem?_mapIdx, Option.map_map]
+    rfl]
+  have copied := h.hosts
+  generalize HostArm.states x.hosts = l at copied ⊢
+  generalize im.host_states.val = k at copied ⊢
+  induction copied with
+  | nil => rfl
+  | cons one _ ih => rw [List.map_cons, List.map_cons, ih, one.1]
+
 /-- **The facts of the run hold at the start**, for an image whose senders the
     validator has counted. -/
 theorem Starts.still (h : Starts im mode x)
@@ -485,19 +500,8 @@ theorem Starts.still (h : Starts im mode x)
     have same : HostArm.scores s.tcp_receivers = HostArm.scores H.tcp_receivers := by rw [show s.tcp_receivers = H.tcp_receivers from congrArg (·.tcp_receivers) copy.1]
     change HostArm.Unreleased (HostArm.scores s.tcp_receivers) _ _
     rw [same]; exact unreleased H (List.mem_of_getElem? here)
-  tickers := by
-    rw [show (HostArm.others x).map (fun o => HostArm.tickersOf o.boards) =
-        (HostArm.states x.hosts).map fun s => HostArm.tickersOf (HostArm.scores s.tcp_receivers) by
-      unfold HostArm.others
-      refine List.ext_getElem? fun j => ?_
-      simp only [List.getElem?_map, List.getElem?_mapIdx, Option.map_map]
-      rfl]
-    have copied := h.hosts
-    generalize HostArm.states x.hosts = l at copied ⊢
-    generalize im.host_states.val = k at copied ⊢
-    induction copied with
-    | nil => rfl
-    | cons one _ ih => rw [List.map_cons, List.map_cons, ih, one.1]
+  tickers := h.scores_map HostArm.tickersOf
+  sacks := h.scores_map Option.isSome
   attended := by
     refine ⟨fun {slot l o} at' other => ?_⟩
     rw [h.senders, List.getElem?_map] at at'

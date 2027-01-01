@@ -55,8 +55,12 @@ private theorem terminal {x y : State} {id r} (run : x.mark_terminal_mode true i
     | some _ => cases same run; rfl
 
 theorem drop_keeps_decision : DropClaim := by
-  intro x y slot q pkt run
+  intro PORTS x y slot q pkt run
   unfold scalar.switch.TransitionState.drop_arrival at run
+  cases PORTS with
+  | false => exact terminal run
+  | true =>
+  rw [ite_eq_left rfl] at run
   obtain ⟨flag, _, run⟩ := returned run
   simp only [Bool.false_eq_true, ↓reduceIte] at run
   split at run

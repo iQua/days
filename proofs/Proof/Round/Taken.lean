@@ -12,7 +12,7 @@ open DispatchProof.Completion (bound same)
 open DispatchProof.SwitchArm (packets)
 open scalar.sack.TransitionState (live_sack take_sack put_sack)
 
-variable {m : Mark} {HPCC : Bool} {left : Nat → Prop} {pin : Node → Nat → Prop} {o : State × (Node → State)} {V : Way} {R : Owed} {g k y z z₁ l l₁ : State}
+variable {m : Mark} {HPCC PORTS : Bool} {left : Nat → Prop} {pin : Node → Nat → Prop} {o : State × (Node → State)} {V : Way} {R : Owed} {g k y z z₁ l l₁ : State}
   {es : List Event} {flight fs recs : List Mail} {x : Node → Seat} {n t : Node} {q : event.PayloadId} {row : image.SackReply} {cs : List Raw}
 
 /-! ## The list of replaced timers does not matter -/
@@ -98,7 +98,7 @@ theorem put_untimed (run : put_sack z n q row = ok (.Ok (), z₁)) : put_sack (u
   | some _ => cases same run
   | none => cases same run; opens at insert; rw [eq]
 
-theorem Passed.untimed (P : Passed n cs z y) : Passed n cs (untimed z) (untimed y) := by
+theorem Passed.untimed (P : Passed PORTS n cs z y) : Passed PORTS n cs (untimed z) (untimed y) := by
   rcases P with ⟨rfl, plain⟩ | ⟨e, mem, t, node, row, z₁, x, away, named, here, is, take, put, others⟩
   · exact .inl ⟨rfl, plain⟩
   · exact .inr ⟨e, mem, t, node, row, _, x, away, named, here, is, take_untimed take, put_untimed put, others⟩
@@ -130,8 +130,8 @@ theorem Reported.leaves {bit} {g₁ : State} (T : Reported HPCC V g₁ recs y) (
 
 open Classical in
 /-- If at most the ACK of event `e` has blocks, then its row is the only one that leaves the table. -/
-theorem Takes.single {e : Raw} (bit : Bool) (T : Takes n l fs l₁) (once : (fs.map Mail.event).Nodup) (other : ∀ f ∈ fs, f.event ≠ e → HostArm.SackTable.carries f.packet.kind = false)
-    (is : ∀ f ∈ fs, f.event = e → HostArm.SackTable.carries f.packet.kind = true ∧ HostArm.SackTable.bitmap f.packet.kind = bit) (mem : e ∈ fs.map Mail.event) :
+theorem Takes.single {e : Raw} (bit : Bool) (T : Takes PORTS n l fs l₁) (once : (fs.map Mail.event).Nodup) (other : ∀ f ∈ fs, f.event ≠ e → (PORTS && HostArm.SackTable.carries f.packet.kind) = false)
+    (is : ∀ f ∈ fs, f.event = e → (PORTS && HostArm.SackTable.carries f.packet.kind) = true ∧ HostArm.SackTable.bitmap f.packet.kind = bit) (mem : e ∈ fs.map Mail.event) :
     ∃ row, take_sack l n e.payload bit = ok (.Ok row, l₁) ∧ fs.filterMap Mail.row = [(e.target, e.payload, row)] ∧ ∀ f ∈ fs, f.option = if f.event = e then some row else none := by
   induction T with
   | nil => cases mem
@@ -157,9 +157,9 @@ theorem Takes.single {e : Raw} (bit : Bool) (T : Takes n l fs l₁) (once : (fs.
 open Classical in
 /-- **The worker of `n` takes the blocks of its messages `fs` out of its table.** Then all workers together are the serial state without the rows of all messages. `y` is the
     state where the serial call has moved the blocks, and `z` the one where they are still at `n`. -/
-theorem Behind.takes (B : Behind HPCC V R g flight recs y) (pass : Passed n cs z y) (W : Whole m left pin o z es (flight ++ fs) x) (member : n ∈ g.image.nodes.val)
+theorem Behind.takes (B : Behind HPCC V R g flight recs y) (pass : Passed PORTS n cs z y) (W : Whole m left pin o z es (flight ++ fs) x) (member : n ∈ g.image.nodes.val)
     (apart : ∀ n ∈ g.image.nodes.val, ∀ k ∈ g.image.nodes.val, k ≠ n → Apart n k) (sends : fs.map Mail.event = cs.filter fun b => b.target ≠ n.id) (once : (fs.map Mail.event).Nodup)
-    (takes : Takes n (x n).state fs l) :
+    (takes : Takes PORTS n (x n).state fs l) :
     ∃ R' z₁, Behind HPCC V R' g (flight ++ fs) recs z₁ ∧ Whole m left pin o z₁ es (flight ++ fs) (Function.update x n ⟨l, (x n).events⟩) ∧ Rowed (x n).state l := by
   obtain ⟨g₁, O, C, T⟩ := B
   have shown {f} (mem : f ∈ fs) : ∃ v, packets z f.event.payload.val = some v ∧ v.descriptor = f.packet := by

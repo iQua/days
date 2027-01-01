@@ -102,10 +102,10 @@ set_option maxHeartbeats 800000 in
   walk
 
 set_option maxHeartbeats 1600000 in
-@[agree] theorem host_arrival_follow (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) (store : StoreProof.StoreInv StoreProof.payloadOf g.packets)
+@[agree] theorem host_arrival_follow {C : Bool} (A : Ahead W g k) (whole : g.local_node = none) (same' : g.image = net) (store : StoreProof.StoreInv StoreProof.payloadOf g.packets)
     (own : W.host (home n).val parent.payload.val = none) :
-    Follow (Steps fun _ _ x y => ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.host_remote_arrival true false g n parent children)
-      (scalar.host.TransitionState.host_remote_arrival true false k n parent children) := by
+    Follow (Steps fun _ _ x y => ∃ g' k' r, x = (g', r) ∧ y = (k', r) ∧ Beside W net g' k') (scalar.host.TransitionState.host_remote_arrival true false C g n parent children)
+      (scalar.host.TransitionState.host_remote_arrival true false C k n parent children) := by
   unfold scalar.host.TransitionState.host_remote_arrival
   walk <;> exact (congrArg _ (congrArg UScalar.val ‹_ = parent.payload›)).trans own
 

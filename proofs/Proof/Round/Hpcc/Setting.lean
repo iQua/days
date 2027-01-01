@@ -52,9 +52,9 @@ scoped macro "acts" "[" more:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(ta
     RoundCase.child 0#usize 0 1 rfl rfl rfl, RoundCase.child 1#usize 2 3 rfl rfl rfl, RoundCase.child 2#usize 4 5 rfl rfl rfl, scalar.ObservationMode.read_discriminant])
 
 /-- The call for one message, with a worker and what it heard before. -/
-scoped notation "take" => cpu.rounds.take true false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires
-scoped notation "round" => cpu.rounds.run_round true false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires
-scoped notation "early" => cpu.rounds.merge_early true false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires
+scoped notation "take" => cpu.rounds.take true false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires
+scoped notation "round" => cpu.rounds.run_round true false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires
+scoped notation "early" => cpu.rounds.merge_early true false false lists.store.heap lists.store.map lists.search.ops ThreadCase.wires
 
 open Lean Elab Command Term Meta in
 /-- `kept f := e by tac` is `value f := e by tac`, but each state of an LP in the value gets a name of its own: `f_state0`, `f_state1` and so on. Then a later call does not look into a state that it does

@@ -1,3 +1,4 @@
+import Proof.Dispatch.ArrivalRoute
 import Proof.Dispatch.PlainArrival
 import Proof.Dispatch.HostBorrow
 import Proof.Dispatch.TimerEffect
@@ -223,7 +224,7 @@ theorem feedback_routed {HPCC SPRAY row : Bool} {x y : Rust} {node : image.NodeD
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets) (stored : packets x a.payload.val = some e)
     (plain : Tallied HPCC x.has_selective_roce row e.descriptor.kind)
     (probe' : ∀ hit, scalar.sack.TransitionState.sack_endpoint x node e.descriptor.flow true = ok (.Ok hit) → row = hit)
-    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY x node a blank = ok (.Ok (), y, out)) :
+    (run : scalar.host.TransitionState.host_remote_arrival HPCC SPRAY true x node a blank = ok (.Ok (), y, out)) :
     out = blank ∧ ∃ flow how w z,
       scalar.host.TransitionState.note_plain_packet x node flow e.descriptor = ok (.Ok how, w) ∧
       (∃ sp, z = { w with spray := sp }) ∧ KeepsPaths w z ∧
@@ -372,7 +373,7 @@ variable {image : SimulationImage (family (Role Kept))} {HPCC SPRAY : Bool} {A Y
     `host_remote_arrival`, in every run. -/
 theorem plain_feedback
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image) (distinct : ∀ p, (course p).Nodup)
-    (routes : Routes d .HostRemoteArrival (scalar.host.TransitionState.host_remote_arrival HPCC SPRAY))
+    (routes : ArrivalRoutes d HPCC SPRAY reached)
     (includes : ∀ {input a plan timer}, feedbackReplies HPCC fix.content .host input a plan timer →
       replies .host input a plan timer)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .HostRemoteArrival
@@ -393,7 +394,7 @@ theorem plain_feedback
   have there := sync.valid.2.2.2.2.2.2.2.2.2
   have real := sync.valid.2.2.1
   have ran' := ran
-  obtain ⟨blank, empty, ran⟩ := routes ran
+  obtain ⟨blank, empty, ran⟩ := routes sync mem role ran
   obtain ⟨e, s0, stored, host0, plain⟩ := case
   obtain ⟨rfl, flow, how, w, z, count, ⟨sp, rfl⟩, keeps, ends⟩ := feedback_routed real.store stored plain
     (fun _ probe => sacked_probe real.whole host0 probe) ran
