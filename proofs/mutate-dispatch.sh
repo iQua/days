@@ -94,7 +94,7 @@ mutate spray-drop executor/src/scalar.rs Completion.finish_mode \
   '        let packet = self.finish_transmission(node, payload)?;
         if SPRAY && self.packets.get(&payload).is_none() {' \
   '        let packet = self.finish_transmission(node, payload)?;
-        if SPRAY {' ''
+        if SPRAY {' 'Application type mismatch'
 # A switch completion records the CE bit of its packet.
 mutate switch-departure-mark executor/src/scalar/switch.rs Completion.arm_split \
   '        record::departure(self, node.id, packet, parent.key)?;' \
@@ -287,7 +287,7 @@ mutate hpcc-stamp-swap executor/src/scalar/switch.rs SwitchTelemetry.dequeued_in
 # The dispatcher passes the spraying of the run to the pacing timer.
 mutate dispatch-spray executor/src/scalar.rs Routed.pacing \
   '                self.dispatch_host_pacing_timer::<SPRAY>(node, parent, children)' \
-  '                self.dispatch_host_pacing_timer::<false>(node, parent, children)' ''
+  '                self.dispatch_host_pacing_timer::<false>(node, parent, children)' 'Type mismatch'
 # Each call of the dispatcher starts from an empty buffer.
 mutate children-kept executor/src/scalar.rs Routed.enters \
   '        children.clear();' '' ''
@@ -345,7 +345,7 @@ mutate spray-ways executor/src/scalar.rs Injection.injected \
   '        let dst_sw = fabric.host_switch[sf.dst_slot as usize];
         let m = crate::spray::candidate_count(' \
   '        let dst_sw = fabric.host_switch[sf.src_slot as usize];
-        let m = crate::spray::candidate_count(' ''
+        let m = crate::spray::candidate_count(' 'Tactic `rewrite` failed'
 # The choice is stored for the packet that is sent.
 mutate spray-choice-packet executor/src/scalar.rs Injection.injected \
   '        runtime.packets.insert(SprayPacketEntry {
@@ -427,7 +427,7 @@ mutate record-drop executor/src/scalar/switch.rs SwitchSteps.admission_decided \
 # WFQ ranks a packet with the rate of the egress link.
 mutate switch-rank-rate executor/src/scalar/switch.rs SwitchGate.place_joins \
   'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.rate_bps)),' \
-  'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.propagation_ns)),' ''
+  'Some(link) => Ok((queue::Place::Ranked, self.link(link)?.propagation_ns)),' 'Type mismatch'
 # An idle port with a paused class does not wake for a packet of that class.
 mutate switch-pause-held executor/src/scalar/switch.rs SwitchWeighed.weighed_at \
   '                    sets: Some(&pfc.paused_by_controller),' '                    sets: None::<&[BTreeSet<NodeId>; 8]>,' 'Application type mismatch'
@@ -577,7 +577,7 @@ mutate notice-ends executor/src/scalar/host.rs StageArrival.told \
   '        self.activate_causes::<SPRAY>(node, parent, causes, children)
     }
 
-    /// Records one prerequisite' ''
+    /// Records one prerequisite' 'Unknown identifier `r2`'
 # The stages count the bytes that the message stands for.
 mutate notice-bytes executor/src/scalar/host.rs StageArrival.told \
   'stage::arrival(packet.size_bytes)' 'stage::arrival(0)' 'Type mismatch'
@@ -650,7 +650,7 @@ mutate hpcc-timer executor/src/scalar/host.rs HpccFeedback.hpcc_heard \
 # The answer to an acknowledgment and the timeout keep the spraying flag.
 mutate spray-tcp-ack executor/src/scalar/host.rs TcpAck.credited \
   '            self.install_tcp_attempts::<SPRAY>(node, parent, plan, children)?;' \
-  '            self.install_tcp_attempts::<false>(node, parent, plan, children)?;' ''
+  '            self.install_tcp_attempts::<false>(node, parent, plan, children)?;' 'Application type mismatch'
 # A TCP acknowledgment counts as feedback.
 mutate record-tcp-ack executor/src/scalar/host.rs TcpAck.credited \
   '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
@@ -662,7 +662,7 @@ mutate record-hpcc-ack executor/src/scalar/host.rs HpccFeedback.hpcc_heard \
   '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
         let (settled, int_wire_bytes) =' \
   '        self.deliver::<false>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
-        let (settled, int_wire_bytes) =' ''
+        let (settled, int_wire_bytes) =' 'invalid projection'
 # The acknowledgment of the last byte ends the pair with the bytes of the acknowledged segment.
 mutate tcp-stage-end executor/src/scalar/host.rs TcpAck.credited \
   '                acknowledgment,
@@ -716,7 +716,7 @@ mutate record-selective-ack executor/src/scalar/host.rs SelectiveFeedback.heard_
   '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Feedback)?;
         let (outcome, token) =' \
   '        self.deliver::<SPRAY>(node.id, parent, packet, ArrivalDisposition::Delivered)?;
-        let (outcome, token) =' ''
+        let (outcome, token) =' 'invalid projection'
 # An ACK wakes a host only if no packet is in service.
 mutate reply-wake executor/src/scalar/host.rs RoceData.roce_data_does \
   '                state.in_service.is_none(),
