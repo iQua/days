@@ -1,0 +1,73 @@
+---
+title: How the proofs work
+description: How a rule from a paper becomes a statement about the Rust code of Days, with one rule followed from its source to a whole run.
+---
+
+A **specification** says what a protocol must do. A **theorem** says that something always holds, and its proof shows why, step by step. For Days, both are written in [Lean](https://lean-lang.org), a language for mathematics and programs. A small part of Lean, its kernel, checks each step of a proof. So you do not have to believe the people or the programs that wrote it.
+
+The theorems are about the Rust code that is in the repository, and not about a description of it.
+
+## The chain
+
+<Figure
+  src="/figures/proofs.svg"
+  height={520}
+  alt="People compare the specification in Lean with its RFC, standard or paper, and Charon and Aeneas translate the Rust code of Days to Lean. From both, three statements are proved, each with the one before: one step of the code is as specified, every protocol step of a serial run is as specified, and a multicore run returns the same result."
+/>
+
+1. **Write the specification.** It follows an RFC, a standard, a paper, or the code of its authors. No tool can say whether it is right. People have to compare it with the source.
+2. **Translate the code.** Two tools, [Charon and Aeneas](https://github.com/AeneasVerif/aeneas), turn the Rust code into definitions in Lean. They read the source files of Days again for every check, so the proofs cannot fall behind the code.
+3. **Prove one step.** For each protocol, theorems say that a function of the code does what the specification says, for all permitted inputs.
+4. **Prove a serial run.** A run is a long sequence of such steps. Further theorems say that the event loop takes them in the right order, and that every protocol step of the whole run is the specified one.
+5. **Prove a multicore run.** The last theorem says that the multicore engine returns the result of the serial engine.
+
+## One rule from the paper to a run
+
+If a [DCQCN](/docs/transport/dcqcn) sender hears of congestion, it lowers its rate. The paper gives the rule: multiply the rate by 1 − α / 2, where α is between 0 and 1 and says how much congestion there has been.
+
+**In the specification**, α is an integer between 0 and 2<sup>63</sup>, because the simulation has no floating-point numbers. The new rate is
+
+```lean
+let cut := state.currentRateBps * (2 ^ 64 - state.alphaQ63) / 2 ^ 64
+```
+
+The numbers here can be as large as necessary, and the division rounds down. With a rate of 101 bit/s and the largest α, half of the rate should remain. The result is 50.
+
+**In the Rust code**, a number has 64 bits, and a rate multiplied by 2<sup>64</sup> does not fit. So the code computes how much to take away, and takes it from the rate:
+
+```rust
+let product = u128::from(rate) * u128::from(self.alpha_q63);
+let reduction = (product >> 64) as u64 + u64::from(product as u64 != 0);
+self.current_rate_bps = (rate - reduction).max(self.config.minimum_rate_bps);
+```
+
+Is this the same? In the example, half of 101 is 50.5. If the code took away 50, 51 would remain, one more than the specification says. That is why `reduction` is rounded up, by adding 1 if anything is left over. Then the code takes away 51, and 50 remains.
+
+**The first proof** shows this for all numbers, not only for 101. The theorem `cut_identity` says that the reduction is never larger than the rate, and that the rest is what the specification computes.
+
+**The second proof** is about the translated function as a whole:
+
+```lean
+theorem decrease_check_refines (s : DcqcnController) (t : U64)
+    (ha : s.alpha_q63.val ≤ alphaOne) :
+    ∃ r, s.decrease_check t = ok r ∧ r.config = s.config ∧
+      state r = decreaseCheck (cfg s.config) (state s) t.val
+```
+
+Read it like this. Take any state `s` of a sender whose α is not above 1, and any time `t`. Then the Rust function `decrease_check` returns without an error, does not change the configuration, and leaves the state that the specification `decreaseCheck` gives. This includes the target rate and the times of the next steps.
+
+**In a run**, the function is called when a timer is due. The theorems about the RoCE sender use it for each such call, and the theorem about the whole run uses theirs. So in a serial run of any scenario that Days accepts, every step of DCQCN is the specified one, if the run ends without an error.
+
+## How we know that the proofs prove something
+
+A theorem can be true and useless, for example because its conditions can never be met. Two things guard against this.
+
+**Real runs.** For the theorems about whole runs, there are concrete runs in Lean that meet all conditions.
+
+**Planted errors.** A script changes one place in the Rust code, for example the order of two numbers, and checks again. A named proof must then fail. There are 803 such changes, 787 in the Rust code and 16 in the code of the LeanGuard checkers. They show that the proofs notice errors of these kinds.
+
+The full check also refuses unfinished proofs, and any assumption beyond the three that are standard in Lean. You can [run it yourself](/docs/trust/check-proofs).
+
+## Proof or check of a run?
+
+A proof covers all runs, but it is hard to write and only fits the code for which it was written. [LeanGuard](/docs/trust/leanguard) checks one run after it has finished. It needs no proof about the code and also works for a protocol that you are still changing.

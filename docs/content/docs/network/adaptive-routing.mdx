@@ -1,0 +1,128 @@
+---
+title: Adaptive routing
+description: Each switch sends every packet over a link on which few bytes wait.
+---
+
+With [equal-cost multipath](/docs/network/routing) and [spraying](/docs/network/spraying), a hash or a fixed order decides which path a packet takes, whether its links are busy or not. With adaptive routing, the switch looks first. For each packet it compares the queues of some of its links and takes the one with the fewest bytes. Days has the rule of DRILL, a proposal for datacenter switches. The price is the same as with spraying: packets of one flow can overtake each other.
+
+## Example
+
+Hosts 0 and 8 are attached to the same edge switch of a fat tree. Each sends 100 packets of 1,000 bytes to the same switch in another pod. Two links lead up from their edge switch.
+
+```toml title="adaptive.toml"
+seed = 1
+duration = 0.001
+
+[topology]
+category = "FatTree"
+fat_tree = { k = 4, hosts_per_edge = 2 }
+
+[routing]
+policy = "Adaptive"               # each switch looks at its own queues
+
+[switch]
+port_rate = 100000000000
+capacity = 1000
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 4]]
+
+[flow.traffic]
+size = 100000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "none", retransmit_timeout_ns = 100000, recovery = "selective", reorder_packets = 1000, retry_limit = 8 }
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[8, 12]]
+
+[flow.traffic]
+size = 100000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "none", retransmit_timeout_ns = 100000, recovery = "selective", reorder_packets = 1000, retry_limit = 8 }
+```
+
+```bash
+days adaptive.toml --engine serial --observe full --output with-adaptive
+```
+
+| | `ShortestPath` | `Adaptive` |
+| --- | ---: | ---: |
+| Data packets on the two links up | 200 and 0 | 100 and 100 |
+| Last data arrives | 19,400 ns | 11,400 ns |
+
+A packet crosses six links and needs 80 + 500 ns for each, so the first one arrives after 3,480 ns. On one common link, 199 more packets follow at intervals of 80 ns, which makes 19,400 ns. With two links, only 99 follow on each, and the last arrives at 11,400 ns. No flow could be faster if it were alone.
+
+In the [fat tree in which 16 hosts send 1 MB each](/docs/network/routing#example), the last data arrives after 89 µs with adaptive routing. It takes 190 µs with one path for each flow, and 90 µs with [spraying](/docs/network/spraying#example).
+
+## Step by step
+
+A switch has a choice if several of its links lead to shortest paths. In a fat tree, this is so on the way up, at the edge and the aggregation switches, and in a rail fabric at the leaves. When a packet arrives there:
+
+1. The switch draws two different links at random.
+2. It compares three links: the first drawn, the second drawn, and the one that it chose for the packet before. The packet takes the link with the fewest bytes. If the numbers are equal, the first drawn link wins over the second, and both win over the remembered one.
+3. It remembers the chosen link for the next packet.
+4. The packet joins the queue of this link. If it does not fit, it is dropped or [trimmed](/docs/network/trimming), even if another link is idle.
+
+The bytes of a link are those of all packets that wait for it, in every class, and of the packet that is being sent. That packet counts with its whole size until its last bit has left.
+
+These are the first choices of the edge switch in the example. A and B are its two links:
+
+| Time | Packet from | Bytes at A | Bytes at B | It takes |
+| ---: | --- | ---: | ---: | --- |
+| 580 ns | Host 0 | 0 | 0 | A, which was drawn first |
+| 580 ns | Host 8 | 1,000 | 0 | B |
+| 660 ns | Host 0 | 1,000 | 1,000 | A, which was drawn first |
+| 660 ns | Host 8 | 2,000 | 1,000 | B |
+| 740 ns | Host 0 | 1,000 | 1,000 | B, which was drawn first |
+| 740 ns | Host 8 | 1,000 | 2,000 | A |
+
+At 660 ns, the first two packets have been sent. They still count, because [arrivals come before ends of transmissions at the same time](/docs/design/events#the-key-of-an-event).
+
+With only two links, the switch always compares both. With more, it can miss the best one. Suppose that 3,000, 1,000, 5,000 and 0 bytes are at four links, the switch draws the first and the third, and it chose the second for the packet before. Then the packet takes the second link with its 1,000 bytes, and nobody has looked at the fourth.
+
+A switch chooses for every packet, including acknowledgments. So a reply can return over another path than the packet that it answers. A switch knows only its own queues. If the congestion is behind the next switch, it does not notice it.
+
+The draws are computed from the seed, the number of the switch and the number of its choices so far, so they are [the same on every engine](/docs/design/events#random-choices).
+
+### What the receiver needs
+
+As with [spraying](/docs/network/spraying#what-the-receiver-needs), a RoCE flow must have [selective recovery](/docs/transport/roce#selective-recovery), which keeps packets that arrive early. TCP is permitted, but treats some overtaken packets as lost. [Selective acknowledgments](/docs/transport/tcp#selective-acknowledgments) help it to repeat only what is missing.
+
+`configs/adaptive_fattree.toml` has 16 such TCP flows and queues for 24 packets. With `FatTreeEcmp`, 1,154 packets are dropped, and 480 of them carry data. With adaptive routing, 464 are dropped, and all of these are acknowledgments.
+
+## Keys
+
+The only key is `policy = "Adaptive"` in `[routing]`. The number of drawn links and the size of the memory are fixed.
+
+## What it does not work with
+
+- It needs a [fat tree](/docs/network/topologies#fat-tree) or a [rail fabric](/docs/network/rail-fabrics). If you describe a fat tree as a graph of your own, all links between the same two layers must have the same rate and the same delay.
+- RoCE with Go-back-N is refused, and so are [Swift](/docs/transport/swift), [HPCC](/docs/transport/hpcc), [Falcon](/docs/transport/falcon) and [BBR](/docs/transport/bbr).
+- [Priority flow control](/docs/network/pfc), [link credits](/docs/network/credits) and [protective load balancing](/docs/network/plb) are refused.
+- A run that is [divided into partitions](/docs/run/several-gpus) and the [viewer](/docs/watch/viewer) refuse it.
+
+## Differences from its source
+
+The paper describes a family of rules, with `d` drawn links and `m` remembered ones. Days has the one that the paper uses in most of its experiments, with two drawn and one remembered.
+
+- **One decision at a time.** A large switch can have several units that decide in parallel, each with a memory of its own. In Days, a switch has one.
+- **Bytes, with the packet that is being sent.** The paper does not say in which unit it compares, or whether that packet counts.
+- **Equal numbers.** The paper does not say which link wins then.
+- **A packet counts at once.** In a real switch, some time passes until a packet that enters a queue is visible in its length.
+- **Equal links only.** The paper has an addition for networks in which links have failed or have different rates. Days has not.
+- **No sorting at the receiver.** The paper proposes an optional buffer that puts packets in order before TCP sees them.
+
+## Source, proof and code
+
+In a serial run from its beginning, every choice of a link and the memory of every switch are proved to be [those of the specification](/docs/trust/proved#adaptive-routing).
+
+[DRILL paper](https://doi.org/10.1145/3098822.3098839), sections 3.2 to 3.4 · `proofs/Proof/Adaptive/` · `executor/src/adaptive.rs`, `executor/src/scalar/adaptive.rs`

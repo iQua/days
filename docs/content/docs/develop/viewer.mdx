@@ -1,0 +1,97 @@
+---
+title: Inside the visualization
+description: How a run reaches the viewer, why the viewer shows whole rounds, how to feed it from a program of your own, and how to test it.
+---
+
+The visualization has four parts. A run needs only the first.
+
+| Part | Work | Folder |
+| --- | --- | --- |
+| Observer | Notes during a run what each link does, and hands it to another thread | `executor/src/viz.rs`, `executor/src/viz/` |
+| `days-viz` | Describes the network, writes recordings and sends them to the viewer | `viz/recorder/`, `src/viz/` |
+| Format | The [bytes of a recording](/docs/reference/recordings), the same in a file and over a WebSocket | `src/viz/wire.rs`, `viz/viewer/wire.js` |
+| Viewer | Checks the data, keeps the history, draws the network | `viz/viewer/` |
+
+The observer exists only in builds with the feature `viz`. The usual `days` does not contain it.
+
+## Why the viewer shows whole rounds
+
+While several threads compute, they are at different simulated times. One port may be at 90 ns and its neighbour still at 20 ns. A picture of both queues would show a state that never existed.
+
+At the end of a [round](/docs/design/rounds) this is different. All processes have handled every event before the end of the round, and no earlier one can arrive any more. So the queues belong to the same moment, and the counts of all links belong to the same interval. The viewer shows only such moments. This holds for any number of threads.
+
+Three rules make the numbers of a round right:
+
+- **A transmission counts in every round that it touches.** A packet may take 1,000 ns to send while a round lasts 114 ns. If it counted only at its end, the link would look idle in the rounds before.
+- **Pauses count when they are sent.** A pause can begin and end within one round. The state at the end of the round would not show it.
+- **A group of links shows its busiest member.** In large networks, several links share one line in the recording. If one of ten links is full, the group is shown as full. An average would show 10 % and hide it.
+
+## The observer
+
+At the start of a run, the engine chooses between two versions of its loop, one with the observer and one without. So a run that nobody watches does not ask at each event whether somebody does.
+
+With the observer, each thread counts for its own hosts and ports. The numbers go to the main thread together with the messages at the end of the round, and it puts them into a buffer. A reader in another thread takes them out. The buffer has a fixed size. If it is full, the engine does not wait. It adds the next rounds together, and the reader gets their sum later, with a note about the gap.
+
+When the run is over, its result is confirmed: the last entry contains the fingerprint of the result. If a GPU engine has to start again, an entry says that everything so far is void.
+
+The observer costs time. On one or two threads of an Apple M5 Max, runs with every round reported took 4 % to 6 % more instructions. The share grows if the rounds have fewer events.
+
+## Feed the viewer from your own program
+
+Build your program with the feature `viz` of `days-executor`. The functions `run_cpu`, `run_partitioned` and `run_metal` in `days_executor::viz` are like the usual ones and also take an observer:
+
+```rust
+use days_executor::viz::{VizObserver, run_cpu};
+
+// No groups: one line for each link. The buffer has 4 pages for 64 rounds each.
+let (tap, receiver) = VizObserver::channel(Vec::new(), 4);
+// The memory that the observer may use, in bytes.
+let mut tap = tap.with_host_headroom(16 << 20);
+let reader = std::thread::spawn(move || consume(receiver));
+
+let run = run_cpu(&image, None, config, Some(&mut tap))?;
+tap.confirm(&run.result);
+drop(tap);
+reader.join().unwrap();
+```
+
+`consume` is your function. It calls `receiver.try_recv()` in a loop and gets the records `Start`, `Round`, `Gap`, `End` and `Invalidate`. If there is none, it calls `idle()`, which sleeps for a moment, or stops if `is_closed()` is true. With `tap.with_windows()`, samples of the kind `Window` take the place of rounds.
+
+The observer uses no memory without permission, because it would take it away from the simulation. If `with_host_headroom` is missing or gives too little, the observer closes before its first record. The simulation then runs as usual.
+
+If one program has to run both with and without the viewer, and the runs without it must be as fast as in a usual build, `executor/build-viz.py` builds it. It compiles Days twice, puts both versions into the program, and checks that the machine code of the usual one has not changed. `executor/VIZ.md` explains what your program must do for this.
+
+## The viewer
+
+The viewer is a page with [three.js](https://threejs.org), which draws in 3D. A small server in Node delivers it.
+
+| File | Work |
+| --- | --- |
+| `source.js` | Reads a file or a WebSocket |
+| `decoder.js`, `wire.js` | Take the bytes apart and check every number, as the reader in Rust does |
+| `store.js` | Keeps the history, for moving back in time |
+| `layout.js`, `earth.js`, `sites.js` | Decide where the devices stand |
+| `hardware.js`, `fabric.js` | Draw the devices and the cables |
+| `main.js` | Connects these with the keys, the mouse and the menus |
+
+The viewer calculates nothing about the network. If a number on the screen is wrong, it was wrong in the recording, or it is read wrongly.
+
+## Test a change
+
+`viz/golden/` has six recordings, each with a JSON file that lists what is in it. The Rust reader and the viewer must both agree with these files.
+
+For the viewer:
+
+```bash
+cd viz/viewer
+npm ci
+npm test
+```
+
+This takes about two minutes. For the recorder, on a Mac with Apple silicon:
+
+```bash
+cargo test --release --features viz,metal --bin days-viz
+```
+
+If you change the format, change `src/viz/wire.rs`, `viz/viewer/wire.js` and the files in `viz/golden/` together. The observer must also not change a result. `tests/metal_viz.rs` compares runs with and without it, and `tests/viz_live.rs` compares live recordings with the files in `viz/golden/`.

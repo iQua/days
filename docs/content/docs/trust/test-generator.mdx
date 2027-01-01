@@ -1,0 +1,72 @@
+---
+title: Generate scenarios that reach more rules
+description: A program changes small scenarios at random, runs and checks each, and keeps the ones that reach a rule for the first time or show an error.
+---
+
+A check of one run says nothing about the rules that this run did not reach. The scenario `configs/leanguard/sched_drr.toml`, for example, reaches eight of the ten cases that the checker for deficit round robin distinguishes. It never has a packet that is so large that its class must wait for several turns.
+
+The program `leanguard-testgen` looks for such cases. It takes a scenario, changes it, runs it with [`leanguard-run`](/docs/trust/leanguard), and asks the checkers which cases the run has reached. Use it after you have changed a protocol, to test the change in many small scenarios.
+
+## Example
+
+Build the checkers and the two programs. Then copy the small scenarios of the repository into a folder for the results, here `leanguard_corpus`, and generate 20 scenarios for deficit round robin:
+
+```sh
+bash lean/scripts/build-all-executables.sh
+cargo build --release --bin leanguard-run --bin leanguard-testgen
+target/release/leanguard-testgen seed-index configs/leanguard/testgen
+target/release/leanguard-testgen campaign \
+  --protocol drr --budget 20 --rng-seed 1
+```
+
+The first lines of the answer are:
+
+```json
+{
+  "engine": "days",
+  "protocol": "drr",
+  "budget": 20,
+  "attempted": 20,
+  "accepted": 20,
+  "rejected": 0,
+  "errors": 0,
+  "lowering_failures": 0,
+```
+
+All 20 runs were accepted. `lowering_failures` counts changed scenarios that Days could not compile, for example because the change made them impossible. The list `protocol_coverpoints_hit` further below has the cases that were reached. Here these are all ten.
+
+This run takes a few seconds. With the same `--rng-seed`, it makes the same changes again.
+
+## What is a case?
+
+While a checker goes through a certificate, it notes which branches of the rules it takes. Each branch has a name:
+
+| Name | The run had |
+| --- | --- |
+| `deficit_reset_on_drain` | A class whose last packet left, so that its deficit became 0 |
+| `scan_wraps_multiple_times` | A packet for which the scheduler had to pass all classes more than once |
+| `rate_clamped_min` | A DCQCN flow whose rate stopped at its minimum |
+| `at_kmin_ramp_boundary` | A queue exactly at the threshold where ECN marks begin |
+
+A name is about the rules of the protocol and not about the code of the simulator. The program knows nine sets of names, for `dcqcn`, `aqm` (ECN), `pfc`, `sp`, `drr`, `wrr`, `wfq`, `tcp` and `cubic`.
+
+## Aim at one case
+
+With `--goal`, you name the cases that you want. For DCQCN and ECN, the program can also read the certificate of a run that misses the goal, and work out how to change the scenario:
+
+```sh
+target/release/leanguard-testgen campaign --protocol aqm \
+  --goal at_kmin_ramp_boundary --max-calibration-iters 3 --budget 10
+```
+
+## If a run is rejected
+
+Every scenario is kept in the folder `leanguard_corpus`, under `accepted/` or `rejected/`, with its certificates and the report. A rejected scenario is often larger than necessary. This command makes it smaller, as long as the checker prints the same message:
+
+```sh
+target/release/leanguard-testgen minimize leanguard_corpus/rejected/<case>
+```
+
+It tries a shorter duration, fewer flows and less traffic. After you have repaired the code, `leanguard-testgen replay` runs the same case again.
+
+A rejection means that the code and the checker do not agree. If you have changed the rule on purpose, the checker must be changed too.

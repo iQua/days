@@ -1,0 +1,107 @@
+---
+title: Link credits
+description: A port sends a packet only when the next switch has room for it.
+---
+
+With link credits, the next switch keeps room for every link that leads to it, and the sender knows how much of it is free. It sends a packet only if the packet fits. So no packet is lost in a switch, as with [priority flow control](/docs/network/pfc), but without a pause that arrives late and needs extra room. Networks inside a rack, such as NVLink, work this way. Days models the principle and not a certain product.
+
+## Example
+
+A host sends 4 MB at 100 Gbit/s into a link that carries 50. The first switch has room for 20 packets from the host.
+
+```toml title="credits.toml"
+seed = 1
+duration = 0.002
+
+edges = [[0, 1]]
+hosts = [0, 1]
+
+[switch]
+port_rate = 100000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Credit"
+credit = { initial_credits = 20, unit_bytes = 1000 }   # room for 20 packets of each link
+propagation_ns = 500
+edge_attributes = [{ propagation_ns = 500, rate_bps = 50000000000 }]
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 1]]
+
+[flow.traffic]
+size = 4000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "none", retransmit_timeout_ns = 1000000 }
+```
+
+```bash
+days credits.toml --engine serial --observe full --output with-credits
+python3 examples/port_stats.py with-credits
+```
+
+The line that begins with `3,` shows the port where the slow link starts:
+
+| `initial_credits` | Packets dropped | Bytes waiting, at most | Last data arrives |
+| ---: | ---: | ---: | ---: |
+| 6 | 0 | 3,000 | 0.78 ms |
+| 8 | 0 | 4,000 | 0.64 ms |
+| 20 | 0 | 14,000 | 0.64 ms |
+
+The slow link needs 0.64 ms for the 4 MB. With 8 credits, it is always busy. With 6, it is sometimes idle, because the credits do not come back fast enough. More credits than needed only make the queue longer.
+
+## Step by step
+
+Room is counted in **units** of `unit_bytes`. A packet needs its size divided by the unit, rounded up.
+
+1. At the start, the sender of a link has `initial_credits` units.
+2. When it begins to send a packet, it spends the units of this packet. If it does not have enough, it waits. A smaller packet cannot overtake it.
+3. The packet waits in a queue of the next switch. When that switch begins to send it on, the room is free again.
+4. The switch sends the units back in a message of 64 bytes. The message does not wait behind other packets and needs no credits.
+
+With `coalesce_units`, a queue collects units before it returns them, so there are fewer messages. If no more packets of this link wait in the queue, it returns what it has.
+
+Credits hold for a link as a whole. If the port behind the next switch is busy, its packets use up the credits, and other packets over the same link wait too, whatever their destination or priority.
+
+A link has credits if data or acknowledgments of a flow enter a switch over it. This includes the links from hosts. The link from the last switch to a host needs none, because a host always has room.
+
+At a host, the network card serves its RoCE flows in turn. If the credits do not suffice for the flow whose turn it is, the card waits, and this flow goes first when credits arrive. Other flows go on producing packets, which wait in the queue of the host.
+
+### How many credits a link needs
+
+A credit is away from the moment when its packet is sent until it returns. In the example, this takes 80 ns to send the packet, 500 ns to cross the link, and 506 ns for the message back, so 1,086 ns if the packet does not wait. In this time, the slow link carries about 6,800 bytes. With fewer than 7 credits of 1,000 bytes, it must be idle at times. The times do not fit together exactly, so the example needs 8.
+
+## Keys
+
+`[link]` needs `mode = "Credit"`. The other keys belong to `[link.credit]`.
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `initial_credits` | units | required | Room that the next switch keeps for each link | 0; less than the largest packet needs |
+| `unit_bytes` | bytes | required | Size of a unit | 0 |
+| `coalesce_units` | units | 1 | How many units a queue collects before it returns them | 0; more than `initial_credits` |
+
+The queue of a port must have room for the credits of all links that bring packets to it. Otherwise the scenario is refused. So `capacity` must be at least the number of these links times `initial_credits`, or 0. With [ECN](/docs/network/ecn), `ecn_capacity_bytes` must be at least that many units in bytes.
+
+## What it does not work with
+
+- Credits can block a network that contains a cycle. Days accepts them in a [fat tree](/docs/network/topologies#fat-tree), a [rail fabric](/docs/network/rail-fabrics), a single switch and a list of cables without a cycle. A torus, a dragonfly and a list with a cycle are refused.
+- [NSCC](/docs/transport/nscc), [Falcon](/docs/transport/falcon), [BBR](/docs/transport/bbr) and TCP with [selective acknowledgments](/docs/transport/tcp) are refused.
+- [Priority flow control](/docs/network/pfc), [trimming](/docs/network/trimming), [protective load balancing](/docs/network/plb), [adaptive routing](/docs/network/adaptive-routing) and [marks at departure](/docs/network/ecn#marking-when-a-packet-leaves) are refused.
+- A run that is [divided over several GPUs](/docs/run/several-gpus) refuses it.
+- A scenario with an [AICB](/docs/workloads/aicb) or Chakra trace refuses a `[link]` table.
+
+## Differences from its source
+
+- **Whole packets.** Real links of this kind divide packets into small pieces and count these.
+- **One pool for each link.** Real links often have several virtual channels with credits of their own, so that one kind of traffic does not block another.
+- **No errors on the link.** NVLink repeats pieces that arrive damaged. In Days, nothing is damaged.
+- **You choose the sizes.** How many credits NVLink switches have is not published.
+
+## Source, proof and code
+
+[NVIDIA on NVLink 6](https://developer.nvidia.com/blog/how-nvidia-nvlink-6-delivers-multi-layer-resiliency-for-ai-factories/) and Dally and Towles, *Principles and Practices of Interconnection Networks* (section 13.3.1) · `proofs/Proof/Credit/` · `executor/src/scalar/credit.rs`

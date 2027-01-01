@@ -1,0 +1,104 @@
+---
+title: Replay a Chakra trace
+description: Simulate the execution traces that ASTRA-sim reads, with one graph of computation and collectives for each GPU.
+---
+
+[Chakra](https://github.com/mlcommons/chakra) is a format of MLCommons for what a GPU does in a run of a model. For each GPU, there is one file with a graph: its nodes are computations and collectives, and its edges say what has to be finished first. ASTRA-sim reads such traces. Days replays them on a [rail fabric](/docs/network/rail-fabrics), with the network settings of SimAI.
+
+## Example
+
+Four GPUs compute for 100 µs, add up 4 MB of gradients, and compute for 20 µs again. With the Python packages `chakra` and `protobuf`, this script writes the four files:
+
+```python title="make_trace.py"
+from chakra.schema.protobuf.et_def_pb2 import (
+    ALL_REDUCE, COMM_COLL_NODE, COMP_NODE, AttributeProto, GlobalMetadata, Node)
+from google.protobuf.proto import serialize_length_prefixed
+
+for rank in range(4):
+    forward = Node(id=0, name="forward", type=COMP_NODE, duration_micros=100)
+    gradients = Node(id=1, name="gradients", type=COMM_COLL_NODE, data_deps=[0])
+    gradients.attr.append(AttributeProto(name="comm_type", int64_val=ALL_REDUCE))
+    gradients.attr.append(AttributeProto(name="comm_size", int64_val=4_000_000))
+    update = Node(id=2, name="update", type=COMP_NODE, duration_micros=20, data_deps=[1])
+    with open(f"step.{rank}.et", "wb") as trace:
+        for message in (GlobalMetadata(version="0.0.4"), forward, gradients, update):
+            serialize_length_prefixed(message, trace)
+```
+
+The scenario names the files without `.0.et`, and GPU `r` of the network takes the file with the number `r`:
+
+```toml title="chakra.toml"
+seed = 1
+duration = 0.1
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 4
+gpus_per_server = 1
+nics_per_asw = 4
+psws = 1
+gpu_type = "A100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[workload.chakra]
+et_prefix = "step"
+simai_conf = "tests/fixtures/aicb/SimAI.conf"
+simai_conf_sha256 = "1fe56bee9c2a0e0f27fdbe816c2c51c9254b5d5a6c5e05adaac347a758e77fcf"
+```
+
+```bash
+python3 make_trace.py
+days chakra.toml --engine serial --observe full --output with-chakra
+```
+
+The gradients need 629,700 ns, and the step ends at 749,700 ns. `with-chakra/collective.csv` has the time at which each host begins `update`, 729,700 ns.
+
+Traces of real models have hundreds of nodes for each GPU. They come from tools of the Chakra project or from a profiler.
+
+## Keys
+
+In `[workload.chakra]`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `et_prefix` | required | Path of the traces, without `.<number>.et` |
+| `comm_groups` | none | JSON file with the groups of GPUs, as `{"1": [0, 1], "2": [2, 3]}` |
+| `simai_conf`, `simai_conf_sha256` | required | The settings of the network, [as for an AICB trace](/docs/workloads/aicb#what-simaiconf-decides), and their SHA-256 |
+
+Paths are relative to the scenario. A collective names its group in the attribute `pg_name`. Without it, all GPUs take part, and this group has the number 0, which the JSON file must not define. `[switch]`, `[link]`, `[routing]`, flows, collectives and `[[compute]]` are refused, as with an AICB trace.
+
+## What a trace may contain
+
+Days replays computations and four collectives: all-reduce, all-gather, reduce-scatter and all-to-all. Messages between single GPUs, work on the processor and other nodes are refused.
+
+The graph must also have a simple form:
+
+- **One chain.** The computations, and all collectives that a computation waits for, follow one another. Two of them never run at the same time.
+- **One queue beside it.** Collectives that no computation waits for, such as those for gradients, can run beside the chain. Each follows one computation, and they follow each other.
+- **Every GPU does the same**, with its own numbers of nodes and its own compute times. All members of a group must agree on the kind and the size of each collective.
+
+Many traces do not have this form. If two collectives could overlap, their order would depend on the scheduler of the GPU, which Days does not model. It then refuses the trace and names the two nodes:
+
+```text
+UnsupportedChakraDependencies: rank 0 communication nodes 4 and 7 are unordered
+```
+
+To repair such a trace, add an edge between the two nodes.
+
+## How the steps are replayed
+
+- A computation takes the microseconds in the trace. If there are none, it takes 1 ns.
+- An all-reduce, an all-gather and a reduce-scatter are [rings](/docs/workloads/algorithms#ring) in the order of the GPU numbers.
+- The size of an all-gather is the part of one GPU, as in Chakra. For the others, it is what each GPU has. A size smaller than the number of all GPUs is raised to this number, as in ASTRA-sim.
+- A collective within one server becomes a delay and is added to the computation around it. In the queue beside the chain, it is refused.
+- Directly after a collective between servers, another one can only follow with a computation between them.
+
+## Source and code
+
+[Chakra](https://github.com/mlcommons/chakra) at `0e3cd40`, and ASTRA-sim at `518bd51` for the sizes · `src/workload/chakra/` · `tests/chakra_scenario.rs`

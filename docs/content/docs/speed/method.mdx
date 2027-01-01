@@ -1,0 +1,170 @@
+---
+title: How we measured
+description: The conditions of the comparisons, the computers, the versions and build options, whether the simulators compute the same, and how to repeat a run.
+---
+
+{/* This page is generated from the measured values of the website (`bun run numbers` there). Change it there, not here. */}
+
+Two programs can only be compared if both do the same work under the same conditions. The rules and settings below hold for all times on [Comparisons with other simulators](/docs/speed/results) and on the [website](https://days.sh/speed). The numbers are also in CSV files: [comparisons](https://days.sh/data/comparisons.csv), [iteration](https://days.sh/data/iteration.csv), [which-engine](https://days.sh/data/which-engine.csv), [threads](https://days.sh/data/threads.csv), [link-delay](https://days.sh/data/link-delay.csv), [exact-runs](https://days.sh/data/exact-runs.csv), [one-slot](https://days.sh/data/one-slot.csv), [same-traffic](https://days.sh/data/same-traffic.csv), [delivered](https://days.sh/data/delivered.csv), [nspy](https://days.sh/data/nspy.csv), [leanguard-tlc](https://days.sh/data/leanguard-tlc.csv).
+
+## The rules
+
+- **The same computer.** Both programs of a comparison ran on one computer, and we made sure that no other program kept it busy. We never compare times of two computers.
+- **The same part of the program.** For general traffic, the time is that of the simulation, without reading the scenario and writing the result. For AI workloads, it is that of the whole program. If we took the whole program for general traffic too, the factor over parallel ns-3 would be 23.3 to 60.0, and over Unison 22.0 to 43.4.
+- **The same traffic.** For general traffic, all simulators send the same flows over the same paths and links. For AI workloads, the messages are the same.
+- **The best setting of each.** We tried several numbers of threads for ns-3, Unison and SimAI and took the fastest. For DCTCP, we tried only 24 threads for Unison. Days ran with 24 and 48 threads on the Threadripper, and 48 were always faster.
+- **Different hardware.** Most simulators run only on a CPU, and our fastest engine is often the GPU of the same computer. So the tables always show our multicore engine too.
+- **The median.** The other simulators ran 1 to 6 times. Those with one run took many minutes or hours. Days ran 3 to 6 times, and once for the two longest comparisons.
+- **No recording.** Days ran without `--observe full`. Neither the time of the simulation nor that of the whole program contains the calculation of the [fingerprint](/docs/run/results#the-fingerprint).
+
+Days ran on December 27 and 28, 2026, at revision `7c02cdcbe`, and on three GPUs at revision `4dba3187d`. A later revision, `c2ea0aa7f`, corrects some rules of protocols. We compared the times of the two in 47 pairs of scenarios and engines. Where they differ by more than the spread of the runs, the corrected program is at most 1.1 % slower. The other simulators ran between November 28 and December 30, 2026.
+
+## Computers
+
+| Used for | Processor | GPU | Threads of Days |
+| --- | --- | --- | --- |
+| General traffic | AMD Threadripper PRO 5965WX, 24 cores | RTX 4000 Ada | 48 |
+| AI workloads, Multiverse | Two Intel Xeon Silver 4210R, 20 cores together | RTX A4500, up to three | 16, and 20 for the iteration of 2,048 GPUs |
+| GeDES | Intel Core i7-13700K | RTX 4090 | not used |
+| The iteration, engines compared | NVIDIA GB10, 20 cores | that of the GB10 | 20 |
+| Engines compared | Apple M5 Max, 18 cores | that of the M5 Max | 18 |
+
+The threads of Days were tied to cores, except those on the GB10, where this was so only for the iteration, and on the M5 Max. The other simulators placed their threads themselves.
+
+## Versions and build options
+
+| Program | Version | Build |
+| --- | --- | --- |
+| Days | `7c02cdcbe` | Release with `--features cuda`, Rust 1.100.1, CUDA 13 |
+| ns-3 | 3.46.1 | Release, `-O3`, without assertions and logging. For parallel ns-3, with MPI |
+| Unison | 3.46.1, `d3b620b` | As ns-3 |
+| OMNeT++ | 6.5.0 with INET 4.7.0 | Release, `-O3` |
+| GeDES | `1376c63` | Release |
+| SimAI | `f5efb5a` | `-O3`, for the processor of the computer |
+| htsim | `841d9e7` | `-O3` for the library, `-O2` for the program |
+| HPCC simulator | `9f4be2a` | Release, `-O3` |
+| Multiverse | `2c3d5f8` | 900 steps, which cover every flow |
+| ASTRA-sim | `518bd51` with ns-3 | Release, `-O3` |
+
+On the Threadripper, ns-3 and Unison were tuned for the processor for TCP and not for UDP.
+
+We had to change three programs to run the same traffic. In INET, we changed two places, so that packets have the same size and simultaneous events the same order as in ns-3. To GeDES, we added UDP traffic with a given load, TCP Reno, the same paths, and counters. htsim got a fixed random seed for RoCE.
+
+## Do the simulators compute the same?
+
+### General traffic
+
+With UDP on 8,192 hosts, all should deliver the same number of packets:
+
+| Load | ns-3, OMNeT++, parallel ns-3 | Unison | Days |
+| --- | ---: | ---: | ---: |
+| 1 % | 59,826,176 | 59,826,176 | 59,826,176 |
+| 10 % | 126,138,593 | 126,138,593 | 126,138,593 |
+| 30 % | 76,927,998 | 76,927,998 | 76,874,546 |
+| 60 % | 56,089,156 | 56,089,199 | 55,798,326 |
+
+Days counts whole nanoseconds. A packet of 1,540 bytes takes 124 ns at 100 Gbit/s, where the others compute 123.2 ns. So it delivers 0.07 % fewer packets at 30 % load and 0.52 % fewer at 60 %. When we computed the same traffic with 123.2 ns, the totals were those of ns-3. Unison orders simultaneous events in its own way. In parallel ns-3, the arrivals at the hosts differ from run to run, although the total is the same.
+
+### GeDES
+
+For TCP, we gave Days and GeDES the same flows, paths and queue sizes. The results differ:
+
+|  | Days | GeDES |
+| --- | ---: | ---: |
+| Packets dropped | 552 | 721 |
+| Acknowledgments among them | 67 | 259 |
+| Timeouts | 3 | 19 |
+| End of the last flow | 1,000 ms | 11,000 ms |
+
+GeDES takes all packets that arrive at a queue within a slot of 1 µs together, one input port after another. It decides which of them to drop, and only then sorts the rest by time. We recorded all 243 cases in which a queue dropped a packet, and decided again in the order of time. Of the 259 acknowledgments that GeDES dropped, 244 then stay. This explains the lost acknowledgments. We do not know whether it also explains the timeouts, because we did not run GeDES again with the other order.
+
+### AI workloads
+
+Here the models differ in more points, such as the size of the headers, a fixed delay before each message, and the choice of paths. The table shows how much earlier a workload ends in Days, in simulated time:
+
+| Simulator | Workload | Days ends earlier by |
+| --- | --- | ---: |
+| htsim | All-to-all, 128 GPUs | 1.34 % |
+| htsim | Reduce-scatter, one ring of 16 | 0.58 % |
+| htsim | Reduce-scatter, 8 rings of 16 | 0.58 % |
+| Unison | TCP all-to-all, 128 GPUs | 7.09 % |
+| ns-3, parallel | TCP all-to-all, 128 GPUs | 8.89 % |
+| ns-3 | TCP all-to-all, 128 GPUs | 8.33 % |
+| Unison | TCP reduce-scatter, one ring of 16 | 2.18 % |
+| SimAI | All-to-all, 128 GPUs | 0.72 % |
+| SimAI | Reduce-scatter, 128 GPUs | 1.29 % |
+| SimAI | Training iteration, dense model, 128 GPUs | 1.05 % |
+| SimAI | Gradient exchange, 1,024 GPUs | 0.44 % |
+| SimAI | Gradient exchange, 2,048 GPUs | 0.47 % |
+| HPCC simulator | DCQCN, all-to-all, 128 GPUs | 0.03 % |
+| HPCC simulator | DCQCN, training iteration, dense model, 128 GPUs | 0.02 % |
+| HPCC simulator | DCQCN, training iteration, MoE model, 128 GPUs | 0.01 % |
+
+For the iteration of 2,048 GPUs, the time from the first start to the last completion is 755,157.28 µs in the HPCC simulator and 755,159.38 µs in Days. This alone says little, because the start times are given. The time that each message takes says more. In Days, it is 1.0049 times that of the HPCC simulator in the median, and for 97.4 % of the messages the difference is at most 5 %.
+
+For the other workloads that are missing here, we did not compare the end. SimAI gave two different ends for one iteration of a mixture-of-experts model on 128 GPUs, 341,224 and 341,205 µs, both with one thread. We do not know the cause. In Multiverse, the flows end about 41 µs earlier than in Days, probably because it leaves out the time to send acknowledgments.
+
+## One scenario on every engine
+
+TCP Reno with 8,192 flows on 8,192 hosts ran on every engine: the serial engine, the multicore engine with 1, 4, 7, 18, 20 and 48 threads, the CUDA engine on an RTX 4090, an RTX 4000 Ada, and a GB10, and the Metal engine on an M5 Max. Every run returned the same 50,571,867 bytes, with the fingerprint `7ff968b42bac20f8`. This was at revision `c2ea0aa7f`, up to a simulated time of 4 s. The file in the repository stops at 3 s, when the network has long been idle, so its result is the same. To repeat it:
+
+```sh
+cargo run --release --bin days -- \
+  configs/benchmarks/evaluation/tcp_reno_wide_k32_q200.toml \
+  --engine multicore
+```
+
+## LeanGuard and TLC
+
+A TCP certificate of 525,010 rows took 3.6 s. For the comparison with TLC, the model checker of TLA+, we wrote the same rules in TLA+. The time of TLC contains writing its input from the certificate. On 21 certificates that both finish, LeanGuard is 56 to 807 times as fast, with a median of 150. TLC finished 1 of 6 certificates with 100,000 rows or more, within 120 s and 8 GB of memory. TLC is made for other tasks and can do much more than follow a certificate.
+
+These are medians of five runs of the whole checker on an M5 Max with 128 GB, on December 29, 2026, with TLA+ 1.7.4 and TLC 2.19. The code is that of the tag [`leanguard-infocom27`](https://github.com/iQua/days/tree/leanguard-infocom27), and the rules in TLA+ are in [pull request 120](https://github.com/iQua/days/pull/120).
+
+## ns.py and ns-3
+
+[ns.py](https://github.com/TL-System/ns.py) takes about twice as long as ns-3 with one thread:
+
+| Hosts | Traffic | ns-3 | ns.py | Factor |
+| --- | --- | ---: | ---: | ---: |
+| 16 | UDP | 0.64 s | 1.26 s | 2.0 |
+| 128 | UDP | 2.43 s | 5.17 s | 2.1 |
+| 16 | TCP Reno | 0.52 s | 0.95 s | 1.8 |
+| 128 | TCP Reno | 3.41 s | 5.84 s | 1.7 |
+
+The times are from the README of ns.py 0.6.1. They were measured on one core of a virtual machine, with ns.py 0.6.0, ns-3.46.1 and Python 3.15, as medians of 10 to 12 runs. Do not compare them with the times of Days, which come from other computers.
+
+The files of ns.py are equal to those of Days for the current code on GitHub, at commit [`629a390`](https://github.com/TL-System/ns.py/commit/629a3900ad80b6148a1e57ec4fa2f49791cd6b6e): `pip install git+https://github.com/TL-System/ns.py`. The release 0.6.1 is older than some corrections in Days.
+
+## Repeat a run
+
+This small scenario runs in a moment:
+
+```sh
+cargo run --release --bin days -- \
+  configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml \
+  --engine serial
+```
+
+It prints, among other lines:
+
+```text
+Compiled 16 hosts, 20 switches, 96 directed links, 16 flows (TCP CUBIC)
+Completed 8464 events, 0 pending
+  Sourced   512 packets, 384000 bytes
+  Received  256 packets, 373760 bytes
+  Dropped   0 packets, 0 bytes
+Complete state 102538 bytes, FNV-1a 0xb39c4c693ba3e330
+```
+
+The scenarios with UDP are in the repository too. This is the one with 1 % load, on the CPU and on an NVIDIA GPU:
+
+```sh
+cargo run --release --bin days -- \
+  configs/benchmarks/evaluation/cbr_k32_load_01.toml \
+  --engine multicore
+cargo run --release --features cuda --bin days -- \
+  configs/benchmarks/evaluation/cbr_k32_load_01.toml \
+  --engine cuda
+```
+
+For our runs with 48 threads, we added `--workers 48 --pin-workers=always` to the first command. The other loads are in the files that end with `_10`, `_30` and `_60`, and need more memory. The field `run_ns` in the line `record=days_result` is the time of the simulation.

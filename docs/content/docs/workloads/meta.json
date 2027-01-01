@@ -1,0 +1,12 @@
+{
+  "title": "Model an AI workload",
+  "pages": [
+    "collectives",
+    "algorithms",
+    "order",
+    "aicb",
+    "chakra",
+    "training-step",
+    "inference"
+  ]
+}

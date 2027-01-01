@@ -1,0 +1,132 @@
+---
+title: leanguard-testgen
+description: The five commands of leanguard-testgen, their options, and the files of a corpus.
+---
+
+`leanguard-testgen` changes small scenarios at random, runs each with [`leanguard-run`](/docs/reference/leanguard-run), and keeps the scenarios with their results in a folder, the **corpus**. This finds [scenarios that reach more rules](/docs/trust/test-generator) of a protocol.
+
+```text
+leanguard-testgen [OPTIONS] <COMMAND>
+```
+
+Each command prints its result in JSON. If a command itself fails, it prints the reason to standard error, and the exit code is 1. A rejected scenario is a result and not a failure: the exit code is 0.
+
+## Options for all commands
+
+They stand before the name of the command.
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--corpus-root DIR` | The corpus | `leanguard_corpus` |
+| `--checker-dir DIR` | Where the checkers are | `lean/.lake/build/bin` |
+| `--leanguard-run FILE` | The program `leanguard-run` | the one in the same folder, otherwise from `PATH` |
+| `--engine` | `days`, or `legacy` for [Legacy Days](/docs/legacy) | `days` |
+| `--legacy-runner FILE`, `--allow-nondeterministic` | Passed to `leanguard-run`, only for Legacy Days | |
+
+## seed-index
+
+```bash
+leanguard-testgen seed-index configs/leanguard/testgen
+```
+
+Copies the scenarios of a folder into the corpus and notes which protocols each of them uses. These are the **seeds**. All other commands begin with them. The result has the number of new seeds (`seeds_added`) and the file with the list (`seeds_index_path`).
+
+## fuzz
+
+```bash
+leanguard-testgen fuzz --budget 100
+```
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--budget N` | How many scenarios to generate | required |
+| `--rng-seed N` | The start of the random numbers. The same number gives the same scenarios | from the clock |
+
+It takes seeds of all protocols. The result has the same fields as that of `campaign` up to `coverage_union`, without `protocol`, and `corpus_root`.
+
+## campaign
+
+```bash
+leanguard-testgen campaign --protocol drr --budget 20 --rng-seed 1
+```
+
+It takes only seeds that use one protocol, and looks for the cases of this protocol.
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--protocol` | One of the names in the next table | required |
+| `--budget N` | How many scenarios to generate | required |
+| `--rng-seed N` | The start of the random numbers | from the clock |
+| `--goal NAMES` | The cases to reach, separated by commas | all |
+| `--max-calibration-iters N` | How often a scenario that misses the goal is adjusted and run again. Only for `dcqcn` and `aqm` | 0 |
+| `--seed-filter TEXTS` | Only seeds that have all these texts in their name, path or tags. Separated by commas | all seeds |
+| `--dry-run` | Only print what would be run | off |
+| `--use-trace-signature` | Compare runs by the kinds of rows in their certificates, and not by the cases that the checkers report | off |
+
+| Protocol | Name | Certificate |
+| --- | --- | --- |
+| DCQCN | `dcqcn` | `dcqcn_events.csv` |
+| ECN marking | `aqm` | `aqm_events.csv` |
+| Priority flow control | `pfc` | `pfc_events.csv` |
+| Static priority | `sp` | `sp_events.csv` |
+| Deficit round robin | `drr` | `drr_events.csv` |
+| Weighted round robin | `wrr` | `wrr_events.csv` |
+| Weighted fair queueing | `wfq` | `wfq_events.csv` |
+| TCP Reno and CUBIC | `tcp` | `tcp_events.csv` |
+| Only TCP CUBIC | `cubic` | `tcp_events.csv` |
+
+The result:
+
+| Field | Meaning |
+| --- | --- |
+| `engine`, `protocol`, `budget` | The settings |
+| `attempted` | Scenarios that were tried |
+| `accepted`, `rejected`, `errors` | How they ended |
+| `lowering_failures` | Changed scenarios that did not compile |
+| `coverage_union` | All cases that were reached, also those of other checkers |
+| `protocol_coverpoints_hit`, `protocol_coverpoints_total` | The cases of this protocol that were reached, and how many it has |
+| `corpus_root` | The corpus |
+| `dry_run`, `planned` | With `--dry-run`: the planned scenarios with their changes |
+
+## replay
+
+```bash
+leanguard-testgen replay leanguard_corpus/rejected/<case>
+```
+
+Runs a stored scenario again and replaces its certificates and its report. The result has `accept` and the file of the report.
+
+## minimize
+
+```bash
+leanguard-testgen minimize leanguard_corpus/rejected/<case>
+```
+
+Makes a rejected scenario smaller. It tries a shorter duration, fewer flows, less traffic and smaller ranges of random values. A change is kept only if the same checker still prints the same message. `--max-iters N` is the number of attempts, by default 25. The scenario before the changes stays in the folder as `config.orig.toml`.
+
+The result has `iterations`, `kept_changes`, `accept` and `minimized_config_path`. If the first run is not rejected in the same way as the stored one, nothing is changed, and `skip_reason` says why. If it is accepted, the command ends with an error.
+
+## The corpus
+
+```text
+leanguard_corpus/
+  seeds/                    the seeds
+  accepted/<case>/          one folder for each accepted scenario
+  rejected/<case>/          one folder for each rejected scenario
+  metadata/
+    seeds_index.json        the seeds and the protocols that they use
+    global_coverage.json    all cases that were ever reached in this corpus
+    <case>.json             where the scenario comes from, and its result
+  _work/                    temporary files
+```
+
+A folder for a scenario has these files:
+
+| File | Content |
+| --- | --- |
+| `config.toml` | The scenario |
+| `logs/` | Its [certificates](/docs/reference/certificates) |
+| `run_summary.json` | The report of `leanguard-run` |
+| `mutations.json` | The changes to the seed |
+
+In `metadata/<case>.json`, an accepted scenario is marked `new` if it reached a case for the first time in this corpus, and otherwise `redundant`.

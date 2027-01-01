@@ -1,0 +1,151 @@
+---
+title: Replay an AICB trace
+description: Simulate a training step from the trace that SimAI uses, on the same network and with the same settings.
+---
+
+[AICB](https://github.com/aliyun/aicb) describes a training step of a model as a list: how long each GPU computes in a layer, and which collective follows, with how many bytes. [SimAI](https://github.com/aliyun/SimAI) simulates such traces. Days reads the same files, so you can take a workload from SimAI, run it on a GPU or on many processor cores, and compare the results.
+
+## Example
+
+The repository has a small trace: a dense model on 32 GPUs, divided so that 8 GPUs share each layer. The scenario names the trace, the settings of SimAI and the network:
+
+```toml title="tests/fixtures/aicb/reduced-dense-simai.toml"
+seed = 7
+duration = 0.01
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 32
+gpus_per_server = 8
+nics_per_asw = 2
+psws = 4
+gpu_type = "A100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[workload.aicb]
+trace = "reduced-dense-w32-tp8-pp2.txt"
+trace_sha256 = "b5c96935c6455dec3bc84ee18efca38b671927639d68fe7db50f33bea7241cca"
+fidelity = "simai"
+expert_routing = "uniform"
+
+[workload.aicb.simai]
+conf = "SimAI.conf"
+conf_sha256 = "1fe56bee9c2a0e0f27fdbe816c2c51c9254b5d5a6c5e05adaac347a758e77fcf"
+send_lat_us = 3
+nvls_enable = true
+pxn_enable = false
+```
+
+The paths in it are relative to the scenario. Enter the command in the main folder of the repository:
+
+```bash
+days tests/fixtures/aicb/reduced-dense-simai.toml --engine serial --observe full --output with-aicb
+```
+
+The step has 128 messages between servers, and the last one arrives after 128,925 ns. The compute times in this small trace are 1 ns, so this is only communication. All that Days took from the three inputs is printed in the line `record=days_workload`.
+
+## What you need
+
+- **The trace.** Its first line says how the model is divided: `TP` GPUs share each layer, `EP` GPUs share its experts, and there are `PP` stages of a pipeline. Then there is one line for each layer, with compute times and collectives for the forward pass and for the two parts of the backward pass.
+- **`SimAI.conf`**, the file with SimAI's settings for switches, links and congestion control. A copy is in `tests/fixtures/aicb/`.
+- **The network**, a [rail fabric](/docs/network/rail-fabrics). `gpus` must be the number of GPUs in the trace.
+
+A trace is refused if its numbers do not fit together. `TP` must be at least 2, and either divide the number of GPUs in a server or be a multiple of it. `TP` × `PP` must divide the number of all GPUs; with `fidelity = "simai"`, `PP` counts as 1. `EP` must divide the number of `TP` groups. In each ring, every server must have equally many GPUs.
+
+The checksums make sure that a result belongs to exactly these files. If one does not agree, Days stops and prints both. `shasum -a 256 FILE` computes them.
+
+`[switch]`, `[link]`, `[routing]`, flows, collectives and `[[compute]]` are refused in such a scenario, because they come from the two files.
+
+## Keys
+
+In `[workload.aicb]`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `trace`, `trace_sha256` | required | The trace and its SHA-256 |
+| `fidelity` | required | `"simai"` or `"megatron"`, see below |
+| `expert_routing` | required | `"uniform"` or `"imbalanced"`, see below |
+| `imbalanced` | | Table for `"imbalanced"` |
+| `rendezvous` | none | [Clear-to-send](/docs/workloads/order#clear-to-send) for all collectives between servers |
+
+In `[workload.aicb.simai]`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `conf`, `conf_sha256` | required | `SimAI.conf` and its SHA-256 |
+| `topology` | none | Name of a network file of SimAI, such as `"Spectrum-X_128g_8gps_100Gbps_A100"`; Days then checks that `[topology.spectrum_x]` describes the same network |
+| `send_lat_us`, `nvls_enable`, `pxn_enable` | required with `"simai"` | The environment variables `AS_SEND_LAT`, `AS_NVLS_ENABLE` and `AS_PXN_ENABLE` of the run in SimAI |
+
+Days uses these three variables only to refuse what it cannot reproduce. `pxn_enable = true` is refused with `"simai"`. So is `nvls_enable = true` if SimAI would then use NVLS, on H100 and H800 with 8 or more GPUs for each layer.
+
+## Like SimAI, or like Megatron
+
+`fidelity` decides which program the run follows:
+
+| | `"simai"` | `"megatron"` |
+| --- | --- | --- |
+| Pipeline | Ignored, all GPUs do the same | `PP` stages, which send their results to each other |
+| Experts | Always equally loaded | Also unequally |
+| What SimAI would never finish | Refused, with the line of the trace | Simulated or left out |
+| Compute times and sizes | Rounded as in SimAI | Unchanged |
+
+Use `"simai"` to compare with SimAI, and `"megatron"` to see what the training program would do. The pipeline is exact if each GPU works on one part of the batch at a time (`ga` = 1 in the trace). In the example, the last message arrives after 104,308 ns with `"megatron"`, because each of the two pipeline stages has its own groups, which are half as large.
+
+Both follow the same rules for the rest:
+
+- A ring uses the channels of SimAI, and all its messages have the same size, rounded down.
+- A collective in the forward pass has at least 4,096 bytes.
+- A collective within one server becomes a delay. In the forward pass and the first part of the backward pass, it is added to the compute time around it.
+- Collectives of the gradients do not stop the backward pass. They run beside it, and SimAI begins with the newest. Days follows this order if it can tell it before the run. Otherwise it takes the order of the trace and prints `data_queue=fifo-fallback`.
+
+## Experts with unequal load
+
+With `"imbalanced"`, some experts get more tokens than others. It needs `fidelity = "megatron"`, because SimAI has nothing like it. The draw is the one of the [seeded all-to-all](/docs/workloads/algorithms#all-to-all):
+
+```toml
+expert_routing = "imbalanced"
+imbalanced = { seed = 11, experts = 16, topk = 2, tokens_per_rank = 64, zipf = 1 }
+```
+
+`zipf = 1` makes some experts popular, and `zipf = 0` makes all equal. `experts` is a multiple of `EP`, and the bytes of the all-to-all in the trace must divide evenly by `tokens_per_rank` × `topk`. The answers of the experts use the same draw, with sender and receiver exchanged. `tests/fixtures/aicb/reduced-moe-imbalanced.toml` is a complete example.
+
+## What SimAI.conf decides
+
+Days takes these settings from the file:
+
+| In `SimAI.conf` | In Days |
+| --- | --- |
+| `PACKET_PAYLOAD_SIZE` | Packet size |
+| `BUFFER_SIZE` | Space in each queue |
+| `KMIN_MAP`, `KMAX_MAP`, `PMAX_MAP` | [ECN](/docs/network/ecn) thresholds for each link rate |
+| `MIN_RATE`, `RATE_AI`, `RATE_HAI`, `EWMA_GAIN`, `ALPHA_RESUME_INTERVAL`, `RATE_DECREASE_INTERVAL`, `RP_TIMER`, `FAST_RECOVERY_TIMES`, `CLAMP_TARGET_RATE` | [DCQCN](/docs/transport/dcqcn) |
+| `HAS_WIN`, `VAR_WIN` | The [window](/docs/transport/roce) of each queue pair |
+
+The thresholds of [priority flow control](/docs/network/pfc) and the size of the window are computed from the network as in SimAI. Every queue pair repeats by Go-back-N, without a timeout.
+
+Some settings have only one value that Days can reproduce: `CC_MODE 1` (DCQCN), `ENABLE_QCN 1`, `USE_DYNAMIC_PFC_THRESHOLD 1`, `L2_BACK_TO_ZERO 0`, `L2_ACK_INTERVAL 1`, `RATE_BOUND 1`, `ACK_HIGH_PRIO 0`, `ERROR_RATE_PER_LINK 0` and `LINK_DOWN 0 0 0`. Other values, unknown keys and repeated keys are refused. The settings for other protocols and for SimAI's own output are read and not used.
+
+## Differences from SimAI
+
+The end times are close but not equal. For a training iteration of a dense model on 128 GPUs, Days ends 1.05 % earlier. Eight differences are known, and every run prints their names:
+
+| Name | SimAI | Days |
+| --- | --- | --- |
+| `static-pfc-thresholds` | PFC thresholds move with the free buffer | They are fixed |
+| `per-queue-capacity` | All ports of a switch share one buffer | Each queue has the whole size |
+| `ecn-enqueue` | A packet is marked when it leaves | When it arrives |
+| `no-52b-header` | Each packet has 52 bytes of headers | None |
+| `edge-triggered-pause` | A pause ends after a set time | It ends with a message |
+| `delay-only-nvlink` | NVLink has queues | A message over NVLink only takes time |
+| `delivery-semantics` | A sender is finished with its last packet | When this packet is acknowledged |
+| `as-send-lat` | Each message waits for `AS_SEND_LAT` first | No wait |
+
+## Source and code
+
+[AICB](https://github.com/aliyun/aicb), and [SimAI](https://github.com/aliyun/SimAI) at `f5efb5a` · `src/workload/aicb/` · `tests/aicb_runs.rs`

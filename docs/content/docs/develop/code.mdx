@@ -1,0 +1,105 @@
+---
+title: Find your way in the code
+description: From a scenario to a result through the source files, and where each part of Days is.
+---
+
+Days is written in Rust. Two crates do the work. The crate `days` in `src/` reads scenarios and compiles them. The crate `days-executor` in `executor/` has the engines and the protocols, and knows nothing about scenarios and files.
+
+In the code, the serial engine is called **Scalar** and the multicore engine **CPU**. So `--engine serial` runs `scalar.rs`, and `--engine multicore` runs `cpu.rs`. Compiling is often called *lowering* there, a process *LP* for logical process, and a round has a *safe horizon*, as in [the explanation of rounds](/docs/design/rounds).
+
+## From a scenario to a result
+
+This is what happens after `days scenario.toml --engine serial`:
+
+1. **The command.** `main` in `src/bin/days.rs` reads the options and calls `compile_config_with_source`.
+2. **The text becomes a model.** `parse_model` in `src/scenario/compile.rs` reads the TOML, checks the values that stand alone, and turns decimal numbers into exact integers. If the scenario names a [trace](/docs/workloads/aicb), an adapter in `src/workload/` reads it first and produces the text of an ordinary scenario and a list of messages.
+3. **The network is built.** `src/topos/build.rs` or `src/topos/rail.rs` produces the hosts, switches and cables. Then `prepare` turns collectives into messages and gives every process, link and flow its number.
+4. **The image is written.** `emit` computes the paths with `src/topos/route.rs` and fills the tables of the image: hosts, ports, links, flows, and the first events. The types of these tables are in `executor/src/image.rs`.
+5. **The validator checks the image.** `ValidatedImage::new` calls `validate` in `executor/src/validate.rs`. If it finds an error, there is no run.
+6. **The engine runs.** `run_scalar_with_progress` in `executor/src/scalar.rs` sets up the states and calls `drive`, a loop of a few lines: take the event with the smallest key, call the function for it, and insert the events that it created.
+7. **The result is built.** `executor/src/result.rs` puts the final states into one order, which is the same for all engines. `src/bin/days/` prints and saves it.
+
+## One event
+
+There are six kinds of events, in `executor/src/event.rs`. The kind and the process, a host or a switch port, decide which function handles an event. The function `dispatch_selected` in `scalar.rs` has the list:
+
+| Event | At a host | At a switch port |
+| --- | --- | --- |
+| `PacketArrival` | A source creates its next packet | |
+| `TxReady` | The host starts to send a packet | The port starts to send a packet |
+| `TxComplete` | The last bit has been sent | The same |
+| `RemoteArrival` | A packet arrives | A packet arrives |
+| `RetransmissionTimeout` | A timer expires | |
+| `PacingTimer` | A sender may send again | |
+
+The functions for hosts are in `executor/src/scalar/host.rs`, those for ports in `executor/src/scalar/switch.rs`. They call the protocol. When an acknowledgment arrives for a TCP flow, `host.rs` calls `scalar/tcp.rs`, which finds the sender and its timer, and this calls `tcp.rs` one folder above, where the arithmetic of TCP is. Most protocols have these two files. The outer one has the rules of the protocol and no knowledge of the engine. The inner one connects it with hosts, packets and events.
+
+The multicore engine calls the same functions, from its own loop in `cpu/rounds.rs`. The GPU engines cannot call Rust. They have the same steps again, in the languages of Metal and CUDA.
+
+Features that a scenario does not use should cost nothing. So the loop exists several times, once for runs with HPCC, once for runs with Swift, and so on. The function `handlers` selects one before the first event.
+
+## What is where
+
+### Scenarios (`src/`)
+
+| File or folder | Contains |
+| --- | --- |
+| `bin/days.rs`, `bin/days/` | The command `days` |
+| `bin/leanguard-run.rs`, `bin/leanguard-testgen.rs` | The two programs for LeanGuard |
+| `scenario/compile.rs`, `scenario/compile/` | The compiler |
+| `scenario/ids.rs` | The rules for the numbers of processes, links, flows and packets |
+| `topos/build.rs`, `topos/rail.rs` | Fat tree, torus, dragonfly and graphs; rail fabrics |
+| `topos/route.rs` | Shortest paths, ECMP, given paths |
+| `workload/aicb/`, `workload/chakra/` | Reading traces of SimAI and Chakra |
+| `workload/template/` | Training and inference steps from the sizes of a model |
+| `viz/` | Recordings for the viewer |
+
+### Engines (`executor/src/`)
+
+| File or folder | Contains |
+| --- | --- |
+| `image.rs`, `event.rs`, `model.rs` | The image, the events, and the types for queues and schedulers |
+| `validate.rs`, `validate/` | The [validator](/docs/develop/validator) |
+| `scalar.rs`, `scalar/` | The serial engine, and the functions that both CPU engines call |
+| `fel.rs` | The list of the pending events |
+| `cpu.rs`, `cpu/` | The multicore engine: `start.rs` builds the processes, `rounds.rs` has the loops, `pool.rs` the threads and channels, `end.rs` the result |
+| `metal.rs`, `metal_kernels.metal` | The Metal engine: the part on the CPU, the part on the GPU |
+| `cuda.rs`, `cuda_kernels.cu` | The CUDA engine |
+| `kernels/`, `device_*.rs`, `planner_capacity.rs` | What both GPU engines share |
+| `partition/` | Runs that are divided into partitions |
+| `result.rs`, `state_digest.rs` | The result and its fingerprint |
+| `certificate_capture.rs`, `*_trace.rs` | The records for LeanGuard |
+
+### Protocols (`executor/src/`)
+
+| Protocol | Rules | Connection to the engine |
+| --- | --- | --- |
+| TCP, CUBIC, DCTCP | `tcp.rs`, `tcp_ledger.rs` | `scalar/tcp.rs` |
+| SACK, BBR | `sack.rs`, `bbr.rs` | `scalar/sack.rs`, `sack/bbr.rs` |
+| RoCE | `roce.rs`, `roce_selective.rs` | `scalar/qp.rs`, `scalar/selective.rs` |
+| DCQCN | `dcqcn.rs` | `scalar/qp.rs` |
+| HPCC | `hpcc.rs` | `scalar/hpcc.rs` |
+| Swift, Falcon | `swift.rs`, `falcon.rs`, `falcon_cc.rs` | `scalar/swift.rs`, `scalar/host/falcon.rs` |
+| NSCC | `nscc.rs` | `scalar/selective.rs` |
+| Spraying, PLB | `spray.rs`, `plb.rs` | `scalar.rs` |
+| Adaptive routing | `adaptive.rs` | `scalar/adaptive.rs` |
+| ECN, trimming | `ecn_ramp.rs`, `mark_point.rs`, `trim.rs` | `scalar/queue.rs`, `scalar/switch.rs` |
+| Schedulers | `scalar/sp.rs`, `scalar/wfq.rs`, `scalar/round_robin.rs` | The same files |
+| PFC, link credits | `scalar/pfc.rs`, `scalar/credit.rs` | The same files |
+| Order of the messages of collectives | `stage_index.rs` | `scalar/stage.rs` |
+
+### Everything else
+
+| Folder | Contains |
+| --- | --- |
+| `proofs/` | The specifications, the theorems, and the scripts that check them |
+| `lean/` | The checkers of LeanGuard |
+| `tests/`, `executor/tests/`, `validation/` | [Tests](/docs/develop/tests): of the compiler and the commands, of the engines, and between engines |
+| `viz/` | The viewer, its server, its models, and `days-viz` |
+| `configs/` | Scenarios |
+| `docs/` | This documentation |
+| `legacy/`, `crates/nexosim/` | [Legacy Days](/docs/legacy) |
+
+## Read this first
+
+If you want to understand the code from one end to the other, read `event.rs`, then `drive` in `scalar.rs`, then `host_tx_ready` in `scalar/host.rs` with a constant source in mind. After that, `switch_remote_arrival` and `switch_tx_ready_with` in `scalar/switch.rs` show how a packet enters a queue and leaves it again.

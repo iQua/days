@@ -1,0 +1,167 @@
+---
+title: Read the results
+description: What Days prints and saves, when two fingerprints can be compared, and how to get completion times, queues and losses from the files.
+---
+
+After a run, Days prints a summary and a fingerprint of the result. With `--output`, it also saves the result, and with `--observe full` every packet and every step of the protocols.
+
+## Example
+
+Two hosts each send 200,000 bytes with TCP to a third one. They share the last link, and its queue has room for 20 packets:
+
+```toml title="two-flows.toml"
+seed = 1
+duration = 2
+
+edges = [[0, 2], [1, 2]]
+hosts = [0, 1, 2]
+
+[switch]
+port_rate = 10000000000
+capacity = 20
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 1000
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 2]]
+
+[flow.traffic]
+size = 200000
+initial_delay = 0.0
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1500, high = 1500 }
+tcp = { cc_algorithm = "Reno" }
+
+[[flow]]
+flow_type = "TCP"
+graph = [[1, 2]]
+
+[flow.traffic]
+size = 200000
+initial_delay = 0.0
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1500, high = 1500 }
+tcp = { cc_algorithm = "Reno" }
+```
+
+```bash
+days two-flows.toml --engine serial --observe full --output results
+```
+
+At the end, Days sums up the run:
+
+```text
+Completed 5019 events, 0 pending
+  Sourced   567 packets, 453795 bytes
+  Received  269 packets, 400000 bytes
+  Dropped   29 packets, 43035 bytes
+Compiled in 518.375µs, ran in 1.003ms (1994.350006 simulated s/wall s)
+Complete state 773124 bytes, FNV-1a 0xb2b9e7b1dbd507ac
+```
+
+- **`0 pending`** means that everything was done before the stop time. With `duration = 0.01`, one event would be left, because one sender still waits for a timeout. If events are pending, look for flows that have not finished.
+- **Sourced** counts all packets, also acknowledgments and repeated data. **Received** counts only data that a host accepted. Here it is 400,000 bytes, so both flows are complete.
+- **Compiled in** is followed by the time to compile the scenario, and **ran in** by the time to simulate it. The scenario covers two seconds, which took one millisecond.
+- **Complete state** gives the size of the result and its fingerprint.
+
+These messages are for people. For a script, the same numbers are on lines such as `record=days_result engine=serial … pending_events=0 …` on standard output. `--quiet` leaves only those.
+
+## The fingerprint
+
+The fingerprint is a hash of the whole result: the final state of every host and every port, and the packets and events that are left. If two results differ in one byte, their fingerprints differ, except by a very unlikely chance.
+
+You can compare the fingerprints of two runs if they have
+
+- the same scenario, up to the same simulated time,
+- the same `--observe` and the same `--digest`,
+- the same version of Days, because a new version can store its state in another form.
+
+The engine and the number of threads do not matter. If they change the fingerprint, this is a fault in Days, and we would like to know about it.
+
+Without `--observe full`, the result does not contain when each packet arrived, only how everything ended. With it, all packets and times are part of the result, and the fingerprint covers them.
+
+### Two kinds of fingerprint
+
+By default, Days writes the result as text and hashes the text on one core. For a network with thousands of hosts, this takes many minutes. `--digest parallel` hashes every host, port, packet and event on all cores, and then the list of these hashes. The two kinds are different numbers for the same result. `--digest both` prints both.
+
+## The files
+
+`--output results` creates the directory. If it already has files, Days stops, unless you add `--force`. It then removes the old files that Days had written there and leaves all others.
+
+| File | Content |
+| --- | --- |
+| `summary.json` | All printed records, the options, the SHA-256 of the scenario, and the revision of Days |
+| `state.txt` | The complete result as text. Its size and hash are the printed ones |
+
+`state.txt` can be very large, about 115 GB for 2,048 GPUs. The files of two engines are equal, so `cmp` can compare them.
+
+With `--observe full`, there are also files for the packets:
+
+| File | One line for |
+| --- | --- |
+| `packets.csv` | Each packet: its flow, kind, size and path |
+| `departures.csv` | Each time a packet has left a host or a port |
+| `arrivals.csv` | Each time it arrives at a switch or a host, and what happened to it: `admitted`, `trimmed`, `dropped`, `delivered`, or `feedback` for an acknowledgment |
+
+The serial and the multicore engine add files for the decisions of queues and protocols, such as `fifo.csv` and `tcp.csv`, if the scenario has them. [Output files](/docs/reference/output) lists every column.
+
+All this is kept in memory until the run ends. Use `--observe full` for small and medium scenarios only.
+
+## Completion times
+
+This script joins two of the files and prints when each flow has its last data, and how many packets it lost:
+
+```python title="flows.py"
+import csv, sys
+from collections import defaultdict
+
+directory = sys.argv[1]
+packets = {row["payload"]: row for row in csv.DictReader(open(f"{directory}/packets.csv"))}
+delivered, dropped, last = defaultdict(int), defaultdict(int), {}
+
+for row in csv.DictReader(open(f"{directory}/arrivals.csv")):
+    packet = packets[row["payload"]]
+    flow = int(packet["flow"])
+    if row["disposition"] == "delivered":
+        delivered[flow] += int(packet["size_bytes"])
+        last[flow] = int(row["time_ns"])
+    elif row["disposition"] == "dropped":
+        dropped[flow] += 1
+
+for flow in sorted(last):
+    print(f"flow {flow}: {delivered[flow]} bytes, packets lost: {dropped[flow]}, last data at {last[flow]} ns")
+```
+
+```text
+$ python3 flows.py results
+flow 0: 200000 bytes, packets lost: 1, last data at 201593 ns
+flow 1: 200000 bytes, packets lost: 28, last data at 1000434776 ns
+```
+
+The flows have the numbers 0 and 1. Flow 1 lost 28 packets and had to wait for its timeout of one second, so it took almost 5,000 times as long as flow 0.
+
+## Queues and losses
+
+`examples/port_stats.py` prints one line for each port of a switch. It reads files of the serial or the multicore engine:
+
+```bash
+python3 examples/port_stats.py results
+```
+
+For the port to the third host, `node_id` 7, it says:
+
+| Column | Value |
+| --- | ---: |
+| `enqueued_packets` | 269 |
+| `dropped_packets` | 29 |
+| `max_waiting_bytes` | 30,000 |
+| `mean_waiting_bytes` | 13,944.7 |
+| `time_weighted_waiting_bytes` | 2.2 |
+
+The last two are both averages, and they answer different questions. `mean_waiting_bytes` takes the number of waiting bytes after each change of the queue and averages these numbers. Each change counts the same, however long the queue then stays as it is. `time_weighted_waiting_bytes` is the average over the whole simulated time, here two seconds. The queue is empty for almost all of it, so the value is close to zero.
+
+For an average over the busy time only, end the run there. With `--exclusive-horizon-ns 200000`, the time-weighted value is 21,981.

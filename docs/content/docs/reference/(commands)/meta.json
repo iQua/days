@@ -1,0 +1,9 @@
+{
+  "title": "Commands",
+  "pages": [
+    "../days",
+    "../leanguard-run",
+    "../leanguard-testgen",
+    "../programs"
+  ]
+}

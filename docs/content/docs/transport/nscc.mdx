@@ -1,0 +1,128 @@
+---
+title: NSCC
+description: The congestion control of Ultra Ethernet at the sender, which decides from the mark and the delay of each acknowledgment.
+---
+
+NSCC is the congestion control that Ultra Ethernet defines for the sender. It looks at two signals of each acknowledgment (ACK): whether the packet was [marked](/docs/network/ecn), and how long it waited in queues. A mark appears quickly, but says only that there is a queue. The delay says how long the queue is, but it is old by the time it arrives. Together they tell the sender whether congestion begins, stays or ends.
+
+## Example
+
+A host sends 4 MB at 100 Gbit/s, and the link between the two switches carries only 50. The switches mark packets as they leave, as Ultra Ethernet assumes.
+
+```toml title="nscc.toml"
+seed = 1
+duration = 0.001
+
+edges = [[0, 1]]
+hosts = [0, 1]
+
+[switch]
+port_rate = 100000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+ecn = { kmin_bytes = 20000, kmax_bytes = 80000, pmax = 1 }  # mark some packets from 20,000 bytes on, all from 80,000
+ecn_capacity_bytes = 100000
+ecn_mark = "departure"            # not when they arrive
+
+[link]
+propagation_ns = 500
+edge_attributes = [{ propagation_ns = 500, rate_bps = 50000000000 }]
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 1]]
+
+[flow.traffic]
+size = 4000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "nscc"
+recovery = "selective"
+reorder_packets = 1000
+retry_limit = 8
+retransmit_timeout_ns = 100000
+
+[flow.traffic.nscc]
+base_rtt_ns = 3400                # round trip without queues
+```
+
+```bash
+days nscc.toml --engine serial --observe full --output with-nscc
+python3 examples/port_stats.py with-nscc
+```
+
+The second column shows the same run without the three lines that begin with `ecn`:
+
+| | With marks | Without marks |
+| --- | ---: | ---: |
+| Packets marked | 67 | 0 |
+| Bytes waiting, at most | 42,000 | 42,000 |
+| Bytes waiting, mean over the 1 ms of the run | 11,524 | 26,034 |
+| Last data arrives | 0.64 ms | 0.64 ms |
+
+The slow link needs 0.64 ms for 4 MB, so it is never idle. The flow begins with its largest window, which is one and a half times what fits on the path at the speed of the hosts: 1.5 × 100 Gbit/s × 3,341 ns = 62,600 bytes. The slow link holds a third of this, and the rest waits. With marks, the window shrinks after 20 µs, and from 36 µs on about 10,000 bytes wait. Without marks, NSCC has no reason to shrink the window, and the queue stays as it is.
+
+## Step by step
+
+### Two signals
+
+The sender takes the time from sending a packet to its ACK, without the time that the receiver needed. The smallest value so far, or `base_rtt_ns` if that is smaller, is the round trip without queues. What exceeds it is the **delay**. The delay is then compared with `target_qdelay_ns`.
+
+### Four cases
+
+| | Delay below the target | Delay at the target or above |
+| --- | --- | --- |
+| **No mark** | The window grows, the more the shorter the delay | The queue is getting shorter: the window grows a little, by the same amount for every flow |
+| **Mark** | The queue is only beginning: nothing changes | The window shrinks |
+
+- **Shrinking** uses the average delay, in which each new value counts 1/80. If the average is above the target, the window is multiplied by 1 − 0.8 × (average − target) / average, but it loses at most half. This happens at most once in a round trip. With a target of 3,400 ns and an average of 5,000 ns, the factor is 1 − 0.8 × 1,600 / 5,000 = 0.74.
+- **Growing** is added up and takes effect after eight packets or one round trip. The window never exceeds one and a half times the link rate × round trip.
+- **Growing fast** begins when a whole window was acknowledged with delays below 1,000 ns. Then there is room, and the window grows with every ACK until a longer delay appears.
+
+### Quick reaction to a collapse
+
+If many flows meet at one port, cutting by a half once in a round trip is too slow. So the sender counts how many bytes arrive within the time `base_rtt_ns` + `target_qdelay_ns`. If this is less than an eighth of the largest window, and there was also a trimmed packet or a delay above `qa_threshold_ns`, the window is set to the number of bytes that have arrived. Ultra Ethernet calls this Quick Adapt.
+
+### Sending and losses
+
+A packet leaves at the rate of the link when the window has room for a full packet beyond the bytes under way. If sender and receiver have links of different speeds, the slower one counts. Lost packets are found and repeated by [selective recovery](/docs/transport/roce#selective-recovery). Each lost packet also makes the window smaller by its size. With [trimming](/docs/network/trimming), the sender learns of a loss within one round trip, and NSCC is designed for this.
+
+## Keys
+
+The table `[flow.traffic.nscc]` has three keys. The other settings of the algorithm have the values that the specification recommends.
+
+| Key | Type, unit | Default | With `switch.trim` | Meaning | Refused |
+| --- | --- | --- | --- | --- | --- |
+| `base_rtt_ns` | ns | required | required | Round trip of a full packet and its ACK on the longest path, without queues | 0; more than 32 bits |
+| `target_qdelay_ns` | ns | `base_rtt_ns` | 3/4 of `base_rtt_ns` | The delay to aim for | 0; more than 32 bits |
+| `qa_threshold_ns` | ns | 4 × `base_rtt_ns` | off | The delay above which Quick Adapt may act | 0 |
+
+In `[flow.traffic.roce]`, NSCC needs `congestion_control = "nscc"`, `recovery = "selective"` and the [keys of selective recovery](/docs/transport/roce#keys).
+
+Count the sending time at every link in `base_rtt_ns`. If the value is too small, the delay of an empty network looks like a queue. If it is too large, the measurements correct the round trip, but the default target stays too large. Choose a timeout above the longest round trip that you expect, because one timeout counts all packets under way as lost.
+
+## What it does not work with
+
+- Go-back-N, `window_bytes`, `variable_window` and the table of another congestion control are refused.
+- [Link credits](/docs/network/credits) are refused, and so is [HPCC](/docs/transport/hpcc) in the same scenario.
+- Metal and CUDA refuse it together with [Swift](/docs/transport/swift), [Falcon](/docs/transport/falcon), [protective load balancing](/docs/network/plb) or [TCP with selective acknowledgments](/docs/transport/tcp#selective-acknowledgments).
+- CUDA refuses it in a run that is [divided into partitions](/docs/run/several-gpus).
+- The simulated time can be at most 36 minutes (2^41 − 1 ns).
+
+Marks when a packet arrives, the default of `ecn_mark`, are permitted. The specification warns that NSCC then does not work as intended.
+
+## Differences from its source
+
+- **One window for each flow.** In Ultra Ethernet, all connections with the same sender, receiver and traffic class share one.
+- **Only the part at the sender.** Ultra Ethernet also has a control at the receiver (RCCC), which can be combined with NSCC. It does not exist in Days, and neither do credits from the receiver or probes for the round trip.
+- **One timeout for each flow** and not for each packet, as in selective recovery.
+- **The size of a packet is its size on the link.** The specification adds 40 bytes.
+- **Arrival is the last bit.** The specification takes the first bit. So `base_rtt_ns` has to include the time that the packet needs on its last link.
+- **A window of one packet permits sending.** The text of the specification asks for more than one, its pseudocode does not, and Days follows the pseudocode.
+
+## Source, proof and code
+
+[Ultra Ethernet 1.1](https://ultraethernet.org/wp-content/uploads/sites/20/2026/10/UE-Specification-1.1.pdf), section 3.6.13 · `proofs/Proof/Nscc/` · `executor/src/nscc.rs`

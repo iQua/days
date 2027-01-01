@@ -1,0 +1,146 @@
+---
+title: RoCE
+description: Reliable flows between network cards, with Go-back-N or selective recovery, an optional window, and the congestion control of your choice.
+---
+
+With RDMA, a network card copies data from the memory of one computer into that of another, and the processor does nothing. RoCE does this over Ethernet. A connection between two cards is a **queue pair**. In Days, a RoCE flow is one queue pair that carries a fixed number of bytes in one direction. The card numbers the packets, sends them at a given rate, and repeats what was lost. How fast it sends is up to the congestion control, by default [DCQCN](/docs/transport/dcqcn).
+
+## Example
+
+A host sends 4 MB at 100 Gbit/s, and the link between the two switches carries only 50. There is no congestion control, so half of the packets are lost at first.
+
+```toml title="roce.toml"
+seed = 1
+duration = 0.005
+
+edges = [[0, 1]]
+hosts = [0, 1]
+
+[switch]
+port_rate = 100000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+edge_attributes = [{ propagation_ns = 500, rate_bps = 50000000000 }]
+
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 1]]
+
+[flow.traffic]
+size = 4000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.roce]
+congestion_control = "none"
+retransmit_timeout_ns = 100000
+recovery = "selective"     # repeat only what is missing
+reorder_packets = 1000     # packets under way beyond the first missing one
+retry_limit = 8
+```
+
+```bash
+days roce.toml --engine serial --observe full --output with-selective
+```
+
+The table has this run and two others. They use Go-back-N, which is the default when `recovery`, `reorder_packets` and `retry_limit` are left out, and a timeout of 1 ms. The last run also has a window of 25,000 bytes, and the one before needs `duration = 0.02`.
+
+| | Selective | Go-back-N | Go-back-N, `window_bytes = 25000` |
+| --- | ---: | ---: | ---: |
+| Data packets sent | 6,519 | 46,588 | 4,000 |
+| Data packets dropped | 2,519 | 21,294 | 0 |
+| Last data arrives | 0.96 ms | 18.7 ms | 0.64 ms |
+
+The slow link needs 0.64 ms for 4 MB. Selective recovery sends each lost packet again and nothing else. Go-back-N repeats everything from the first lost packet on, and as it does so without regard to the queue, most of it is lost again. With the window, no more than 25,000 bytes are under way. That is a little more than the 21,000 that fit on the path, so the link is always busy, and nothing is lost.
+
+If Go-back-N also had the timeout of 0.1 ms, it would never finish. It would begin again at the same packet every 0.1 ms, find the queue still full, and lose the packet again.
+
+## Step by step
+
+### When a packet leaves
+
+A flow can send its next packet when the last one began at least one packet time ago. The packet time is the size of a full packet divided by the present rate. From then on, the flow waits for the card of its host. When the card is free, it takes the waiting flows in turn, one packet of each. If several flows of one host have data, each gets the same share of the link, unless its own rate is lower.
+
+The card sends acknowledgments before all data. Packets of TCP and of flows without a reply wait in an ordinary queue of the host, and this queue counts as one more flow when the turns are given.
+
+### Go-back-N
+
+The receiver takes packets only in order. For each packet in order, it returns an acknowledgment (ACK) with the number of the next byte that it expects. After a loss, it discards the packets behind the gap and returns one NACK with the number of the missing byte. If packets continue to arrive behind the same gap, it repeats the NACK after `nack_interval_ns` at the earliest.
+
+At a NACK, or if no ACK moves forward for `retransmit_timeout_ns`, the sender goes back to the first byte that is not acknowledged and sends everything from there again. It does this as often as needed.
+
+A NACK can only repair a loss if another packet of the same flow arrives later. With `retransmit_timeout_ns = 0`, there is no timeout. If then the last packet is lost, or its ACK, the flow stands still for the rest of the run, and Days does not report an error.
+
+### Selective recovery
+
+The receiver keeps every packet, in whatever order they arrive. Each ACK contains the first missing byte and a map of 64 packets near the one that it answers. A gap in this map does not mean that a packet is lost, because it may have taken another path. So the sender waits for its timeout and then sends all packets that are still missing.
+
+- **The timeout doubles** whenever it expires. With a first value of 100 µs and no answer, it expires after 100, 300 and 700 µs. When an ACK moves the first missing byte forward, it has its first value again.
+- **The flow gives up** at the expiry that follows `retry_limit` others in a row. With 8, this is after 511 times the first value. The other flows of the run continue.
+- **A NACK** comes only after [trimming](/docs/network/trimming). The packet it names is repeated at once.
+
+The timeout decides how fast a loss is repaired. Set it a little above the longest round trip that you expect, with the time in the queues. With 30 µs instead of 100, the example ends after 0.68 ms.
+
+### The window
+
+With `window_bytes`, a flow begins a new packet only if fewer than this many bytes lie between the first one not acknowledged and the next one to send. As the check comes before the packet, the last one may go beyond the window. With `variable_window = true`, the window shrinks with the rate: at half of `max_rate_gbps`, it is half as large.
+
+With selective recovery, packets that have arrived behind a gap still count until the gap is closed.
+
+### Marks
+
+An ACK or NACK carries the [ECN mark](/docs/network/ecn) of the packet that caused it. What the sender does with it is up to the congestion control:
+
+| `congestion_control` | How it sets the rate |
+| --- | --- |
+| `"dcqcn"` | It cuts the rate at marks |
+| `"none"` | The rate is that of the link of the host, always |
+| [`"swift"`](/docs/transport/swift) | It measures the delay |
+| [`"hpcc"`](/docs/transport/hpcc) | It reads the queue lengths that switches write into the packets |
+| [`"nscc"`](/docs/transport/nscc) | It uses marks and delay, with selective recovery only |
+| [`"falcon"`](/docs/transport/falcon) | It measures the delay, and has its own ACKs, windows and repairs instead of those above |
+
+## Keys
+
+These are the keys of `[flow.traffic.roce]`, or of the same table in a flow set or a collective. Each congestion control, except `"none"`, has a second table with its own name.
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `congestion_control` | name, see above | `"dcqcn"` | What sets the rate | Other names, capital letters |
+| `retransmit_timeout_ns` | ns | required | Time without progress until the sender repeats; 0 for none | 0 with selective recovery |
+| `recovery` | `"go_back_n"`, `"selective"` | `"go_back_n"` | What is repeated | `"selective"` with Swift or HPCC |
+| `reorder_packets` | packets | required with `"selective"` | How far the sender may go beyond the first missing packet | 0, more than 32,640; Go-back-N |
+| `retry_limit` | integer | required with `"selective"` | Timeouts in a row before the flow gives up | 0; Go-back-N |
+| `ack_every_packets` | packets | 1 | How many packets in order one ACK covers; the last packet always gets one | 0; other than 1 with `"selective"` or Swift |
+| `nack_interval_ns` | ns | 500,000 | Shortest time between two NACKs for the same gap | |
+| `feedback_priority` | 0 to 7 | `priority` of the flow | The [PFC](/docs/network/pfc) priority of ACKs and NACKs | 8 and more |
+| `duplicate_ack` | true or false | true | Whether a packet that the receiver already has is acknowledged | False with a timeout |
+| `ack_size_bytes` | bytes | 64 | Size of an ACK or NACK | 0; less than 32 with `"selective"` |
+| `window_bytes` | bytes | 0, no window | See above | Swift, HPCC, NSCC, Falcon |
+| `variable_window` | true or false | false | The window follows the rate | True without `window_bytes`; with `"none"`, Swift, HPCC, NSCC or Falcon |
+
+The size of a packet, `pkt_size_dist`, must be constant. `arr_dist` has no effect.
+
+Without a timeout, a window can stop a flow for ever, if it closes before the receiver has seen `ack_every_packets` packets. The compiler refuses such a flow and says "cannot guarantee ACK progress".
+
+## What it does not work with
+
+- **[Spraying](/docs/network/spraying) and [adaptive routing](/docs/network/adaptive-routing)** need selective recovery. Go-back-N would treat every overtaken packet as lost.
+- **[Trimming](/docs/network/trimming)** has an effect only on flows with selective recovery.
+- **Metal and CUDA** refuse selective recovery and [TCP with selective acknowledgments](/docs/transport/tcp#selective-acknowledgments) in one scenario. CUDA refuses selective recovery in a run that is [divided into partitions](/docs/run/several-gpus).
+
+## Differences from its source
+
+- **A flow is all that a queue pair does.** There are no headers, no memory operations, no messages, no setup and no end of the connection.
+- **No packets for congestion reports.** RoCE has a separate packet for this (CNP). In Days, the mark travels in the ACK.
+- **The order of the flows on the card is fixed.** It is the order of the [numbers that Days gives the flows](/docs/transport/flows#what-is-refused), and not that of the file. In the simulator of the HPCC paper, from which the rule comes, it is the order in which they start.
+- **The timeout starts again when it expires**, and not when the packet is sent again. If a packet has to wait longer than that, a second timeout is counted before it has left.
+- **Selective recovery** follows Ultra Ethernet. That standard has a timeout for each packet, and Days has one for each flow. A `retry_limit` of 15 means "no limit" there and 15 here. The early detection of losses from packets that overtake each other, which the standard permits, does not exist in Days.
+
+## Source, proof and code
+
+InfiniBand Architecture Specification, volume 1, release 1.2.1 (sections 9.7.1 to 9.7.6; the InfiniBand Trade Association gives it out after registration), [HPCC simulator](https://github.com/alibaba-edu/High-Precision-Congestion-Control), [Ultra Ethernet 1.0.2](https://ultraethernet.org/wp-content/uploads/sites/20/2026/01/UE-Specification-1.0.2-1.pdf), section 3.5 · `proofs/Proof/Roce/`, `proofs/Proof/Selective/`, `proofs/Proof/Card/` · `executor/src/roce.rs`, `executor/src/roce_selective.rs`, `executor/src/scalar/host/pair.rs`

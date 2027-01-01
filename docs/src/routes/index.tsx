@@ -12,8 +12,8 @@ function Home() {
       <div className="flex flex-col flex-1 justify-center px-4 py-8 text-center">
         <h1 className="font-semibold text-3xl mb-3">Days</h1>
         <p className="text-fd-muted-foreground max-w-xl mx-auto mb-6">
-          A performant discrete-event network simulator in Rust, with optional trace-based conformance
-          checking via LeanGuard.
+          A packet-level network simulator that runs on CPUs and GPUs with the same result, and has
+          proofs about its code.
         </p>
         <div className="flex gap-3 justify-center">
           <Link
@@ -26,7 +26,7 @@ function Home() {
             Open Docs
           </Link>
           <a
-            href="https://github.com/iqua/days"
+            href="https://github.com/iQua/days"
             className="px-3 py-2 rounded-lg border border-fd-border text-fd-foreground font-medium text-sm"
           >
             GitHub

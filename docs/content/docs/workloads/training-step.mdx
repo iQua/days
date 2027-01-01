@@ -1,0 +1,168 @@
+---
+title: Generate a training step
+description: Describe a model and how it is divided among GPUs, and Days creates the traffic of one training step.
+---
+
+If you have no trace of a model, you can describe it: its layers, the width of its data, its number of parameters, and how many GPUs share the work. Days creates the computations and collectives of one training step from this, in the order of [Megatron-LM](https://github.com/NVIDIA/Megatron-LM), and simulates them.
+
+Three numbers say how the work is divided. `tp` GPUs share each layer (**tensor parallelism**). `dp` such groups each train on their own part of the batch (**data parallelism**). In a mixture-of-experts model, `ep` groups share the experts of a layer (**expert parallelism**), and tokens travel to the GPUs that have their experts.
+
+## Example
+
+A small model has two dense layers and two layers with experts. It runs on four GPUs in two servers:
+
+```toml title="train.toml"
+seed = 7
+duration = 0.05
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 4
+gpus_per_server = 2
+nics_per_asw = 2
+psws = 2
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+capacity = 3729
+discipline = "FIFO"
+drop = "TailDrop"
+
+[workload.template]
+kind = "moe_training"
+layers = [{ first = 0, count = 2, kind = "dense" }, { first = 2, count = 2, kind = "moe" }]
+distinct_parameters = 3_000_000
+routed_expert_parameters = 1_000_000
+tp_replicas = { sum = 1_000, average = 0, other = 0 }
+hidden = 256
+vocab = 1000
+experts = 8
+top_k = 2
+sequence_length = 64
+micro_batch = 1
+global_batch = 4
+activation_bytes = 2
+parameter_bytes = 2
+gradient_bytes = 4
+parallelism = { tp = 2, ep = 2, pp = 1, dp = 2 }
+optimizer = { model_dtype = "bf16", loss_scaling = "none", clip_grad = 1.0, step = "steady", check_success = true, report_grad_norm = true, log_zeros = false }
+loss = { cross_entropy = "unfused", per_token_normalization = false }
+compute_ns = { dense = { fwd = 2000, ig = 2000, wg = 1000 }, moe = { fwd = 4000, ig = 4000, wg = 2000 } }
+
+[workload.template.transport]
+flow_type = "RoCE"
+priority = 3
+
+[workload.template.transport.traffic]
+initial_delay = 0.0
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
+
+[workload.template.transport.traffic.dcqcn]
+max_rate_gbps = 100.0
+
+[workload.template.transport.traffic.roce]
+retransmit_timeout_ns = 1000000
+feedback_priority = 0
+```
+
+```bash
+days train.toml --engine serial --observe full --output with-train
+```
+
+The run has 444 messages, and the last one arrives after 594 µs. With `schedule = "overlap"` in `[workload.template]`, GPUs compute while their messages are under way:
+
+| | `"serial"` | `"overlap"` |
+| --- | ---: | ---: |
+| 1 microbatch (`global_batch = 4`) | 594 µs | 575 µs |
+| 2 microbatches (`global_batch = 8`) | 804 µs | 746 µs |
+
+A **microbatch** is the part of a batch that goes through the model at once.
+
+`configs/workloads/` has scenarios of real sizes. `qwen3.toml` is a model like Qwen3-30B-A3B with 48 layers on 1,024 GPUs, and `rubin-nvl72-16racks-deepseek-v3.toml` has 1,152 GPUs in racks of Vera Rubin.
+
+## What is sent
+
+`T` is the number of tokens of a microbatch, `micro_batch` × `sequence_length`, and `A` = `T` × `hidden` × `activation_bytes` the bytes of their data. In the example, `T` = 64 and `A` = 32,768.
+
+| When | Collective | Bytes |
+| --- | --- | --- |
+| Before and after attention and a dense layer | All-gather, then reduce-scatter, in the `tp` group | `A` |
+| Layer with experts: how many tokens go where | All-gather among `tp` × `ep` GPUs | 8 × `experts` × `tp` × `ep` |
+| Tokens go to their experts, and results return | Two all-to-alls among `ep` GPUs | `A` × `top_k` / `tp` from each GPU |
+| The same for the weights of the experts' results | An all-to-all, then an all-gather | 2 × `T` × `top_k` / `tp`, then 2 × `T` × `top_k` |
+| Within an expert | All-gather, then reduce-scatter, in the `tp` group | `A` × `top_k` |
+| Loss | Several small collectives in the `tp` group | |
+| At the end | Exchange of gradients among `dp` GPUs | The gradients that one GPU has |
+
+The backward pass repeats those of the experts in the other direction. Because a `tp` group must fit into one server, its collectives do not reach the network. They only take [time](/docs/network/rail-fabrics#within-a-server).
+
+At the end of the step, five things follow each other:
+
+1. Reduce-scatters add up the gradients of all `dp` groups. In the example, a GPU has 1,000,500 ordinary parameters with 4 bytes of gradient each, so 4,002,000 bytes. If `ep` > 1 and `dp` > `ep`, the experts have a reduce-scatter of their own.
+2. Parameters that every GPU of a `tp` group has in full are added up in this group.
+3. All GPUs agree that the step is valid, and compute the length of the gradient.
+4. All-gathers distribute the changed parameters. They run twice, once for the ordinary parameters and once for the experts, because Megatron has an optimizer for each and both gather everything.
+5. Three small messages report the result.
+
+In the forward pass, a collective of the model's data has at least 4,096 bytes, as in SimAI.
+
+## Serial or overlapping
+
+With `"serial"`, the default, a GPU does one thing after the other, and a microbatch is finished before the next begins. With `"overlap"`:
+
+- Computation and communication run side by side. A collective waits only for its data and for the collective before it.
+- The backward pass of a microbatch runs together with the forward pass of the next one. They take turns, and the backward pass goes first.
+- If experts have a reduce-scatter of their own, it begins when the last layer with experts is done, and not at the end of the whole pass.
+
+## Keys
+
+The scenario also needs `[topology.spectrum_x]` and `[switch]`, and it can have `[link]`, `[routing]`, and other flows and collectives beside the model. In `[workload.template]`:
+
+| Key | Default | Meaning | Refused |
+| --- | --- | --- | --- |
+| `kind` | required | `"moe_training"`, also for a model without experts | |
+| `layers` | required | List of ranges: `first`, `count`, `kind` (`"dense"` or `"moe"`), and `repeat` if a range runs several times with the same weights | |
+| `hidden`, `vocab` | required | Width of the data, size of the vocabulary | 0 |
+| `distinct_parameters` | required | Parameters of the whole model | |
+| `routed_expert_parameters` | required | Those that belong to experts | Not a multiple of `tp` × `ep` |
+| `tp_replicas` | required | Parameters that each GPU of a `tp` group has in full; their gradients are added (`sum`), averaged (`average`) or not exchanged (`other`) | |
+| `experts`, `top_k` | required | Experts in a layer, and experts for each token | `experts` not a multiple of `ep` |
+| `sequence_length` | required | Tokens in a sequence | Not a multiple of `tp` |
+| `micro_batch` | required | Sequences in a microbatch, for each `dp` group | |
+| `global_batch` | required | Sequences in the step | Not a multiple of `micro_batch` × `dp` |
+| `activation_bytes` | required | Bytes of a number in the data | Other than 1 or 2 |
+| `parameter_bytes` | required | Bytes of a parameter | Other than 2 |
+| `gradient_bytes` | required | Bytes of a gradient | Other than 2 or 4 |
+| `parallelism` | required | `tp`, `ep`, `pp`, `dp` | See below |
+| `schedule` | `"serial"` | Or `"overlap"` | |
+| `compute_ns` | 1 | Compute times, see below | |
+| `expert_routing` | `"uniform"` | Or `"imbalanced"`, with `imbalanced = { seed, zipf }` | `"uniform"` if the tokens do not divide equally, see below |
+
+- **`parallelism`**: `tp` × `dp` is the number of GPUs, at most 4,096. `tp` is at least 2 and divides `gpus_per_server`. `ep` divides `dp`. `pp` must be 1, because pipelines are not generated.
+- **`compute_ns`** can be a single number for every computation. In the backward pass, it counts twice, once for each of the two parts. The cross-entropy and the probabilities of the experts take no time then. Or it has the times of one pass through a layer: `fwd` for the forward pass, `ig` and `wg` for the two parts of the backward pass, each for `dense` and `moe`. Measure these times on a real GPU, because Days does not know how fast one is.
+- **Equal experts** need a number of tokens that can be divided equally among the `ep` GPUs. Otherwise, Days refuses the scenario with `UnsupportedFractionalUniformEpCopy`.
+- **Unequal experts** use the draw of the [seeded all-to-all](/docs/workloads/algorithms#all-to-all), where `zipf = 1` makes some experts popular.
+- **`optimizer` and `loss`** are required and have only one permitted value for each key, those in the example. They write down what the traffic assumes: Megatron's optimizer, numbers in BF16, and gradients cut to a length of 1.
+
+Sizes must divide evenly. If the parameters of a GPU cannot be cut into equal parts for a collective, Days names the number that does not fit. Move a few parameters to `tp_replicas.other` then.
+
+`[workload.template.transport]` has `flow_type`, `priority` and `traffic`, with the keys of a [collective](/docs/workloads/collectives#keys). They hold for all messages. `size` is not needed.
+
+## What is not modelled
+
+Some collectives of Megatron within a server are left out: those in the backward pass of attention and dense layers, the first look at the embedding, and the distribution of the batch. They would change only delays within a server. For a model like Qwen3 on 1,024 GPUs, modelling them as Megatron does would lengthen the communication of a GPU by about 3.5 ms in a step. This number is computed and not measured.
+
+## Source and code
+
+[Megatron-LM](https://github.com/NVIDIA/Megatron-LM/tree/4753ce86) at `4753ce86` · `src/workload/template/` · `tests/template_oracles.rs`, which compares the serial schedule with AICB traces

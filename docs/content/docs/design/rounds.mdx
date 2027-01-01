@@ -1,0 +1,64 @@
+---
+title: How processes run at the same time
+description: How far the processes can go without waiting for each other, and what makes a scenario fast to run in parallel.
+---
+
+At 0 ns, host 0 and host 1 both start to send. Neither needs to know what the other one does, so two threads can work for them at the same time. But for how long? At some point the port of switch 2 needs the packets of both, in the right order.
+
+The multicore, Metal and CUDA engines answer this question over and over: they divide the run into **rounds**. In a round, every process handles its own events up to a common time, without waiting for the others. Then the engine delivers what the processes have sent each other, and the next round begins.
+
+<Figure
+  src="/figures/round.svg"
+  height={364}
+  alt="Four rounds of the three hosts, which begin at 0, 580, 1,160 and 1,720 ns. In round 1 the two sending hosts work, in round 2 the ports of switches 0 and 1, in round 3 the port of switch 2, and in round 4 this port and host 2. The first packet of host 0 reaches the next process in the next round."
+/>
+
+Each mark is a time at which a process has something to do, and the arrows follow the first packet of host 0. In round 2, switches 0 and 1 work side by side. In round 4, host 2 receives the first packets while the port to it is still sending the last ones.
+
+## The safe horizon
+
+A round may go only so far that no process can still receive something earlier than what it has already handled. This limit is the **safe horizon**:
+
+```text
+safe horizon = time of the earliest pending event + least delay
+```
+
+The earliest pending event is the first one in the whole network. The **least delay** is the shortest time in which any process can affect another one. A round handles all events before the safe horizon, and none at it or after it.
+
+Take round 3. When it begins, the earliest pending event is at 1,160 ns, where two packets arrive at the port of switch 2. The least delay in this network is 506 ns. The safe horizon is 1,160 + 506 = 1,666 ns. Why is this safe? Whatever a process does in this round, it does at 1,160 ns or later, and no other process can notice it before 1,666 ns. For example, the packet that the port begins to send at 1,160 ns reaches host 2 at 1,740 ns, in the next round.
+
+The next pending event is at 1,720 ns, when the port has sent another packet. So round 4 begins there, and not at 1,666 ns: Days skips a time in which nothing happens.
+
+## The least delay
+
+For one link, the delay is the time to send the smallest packet that uses it, plus the propagation delay. The least delay is the smallest of these values in the network:
+
+| Link | Smallest packet | Delay |
+| --- | ---: | ---: |
+| From the switch to host 2 | 1,000 bytes | 80 + 500 = 580 ns |
+| The acknowledgment back | 64 bytes | 6 + 500 = 506 ns |
+
+The delay is never zero, because even one byte takes time. `days` prints the least delay before each run: `Validated with certified lookahead 506 ns`.
+
+Links are not the only connections. The frames of [priority flow control](/docs/network/pfc) and [link credits](/docs/network/credits) go back over a link and count with their 64 bytes. On a [rail fabric](/docs/network/rail-fabrics), messages between the GPUs of one server have a delay of their own, which can be the smallest.
+
+## Why the result is the same
+
+Within a round, no process can affect another one, so it does not matter which one a thread takes first. Each process handles its own events in the [order of their keys](/docs/design/events#the-key-of-an-event). When the round is over, the new events for other processes are put into their queues in the order of the same keys.
+
+So each process sees the same events in the same order as in a serial run. Only the order between processes that cannot notice each other is different, and the result does not depend on it.
+
+## What makes a scenario fast to run in parallel
+
+The end of a round costs time, because all threads wait there for each other. A round is worth it if there is much to do in it, for many processes. These counts are from the multicore engine and do not depend on the computer:
+
+| Scenario | Least delay | Rounds | Events per round | Processes with work per round |
+| --- | ---: | ---: | ---: | ---: |
+| Three hosts, without propagation delay | 6 ns | 35 | 4 | 2 |
+| Three hosts, as above | 506 ns | 8 | 18 | 2 |
+| 16 hosts, 16 TCP flows | 1,001 ns | 64 | 132 | 17 |
+| 8,192 hosts, 8,192 TCP flows of 1 MiB | 1,001 ns | 706 | 300,804 | 15,172 |
+
+- **Long delays help.** If you leave out the propagation delay, the first row shows what happens: more than four times as many rounds for the same traffic. Set the delay that your links have.
+- **Large networks with much traffic help.** With 15,172 busy processes in each round, there is work for every core and for a GPU. With two, there is not, and the [serial engine](/docs/run/engine) is faster.
+- **One short link is enough to make all rounds short**, because the least delay counts for the whole network.

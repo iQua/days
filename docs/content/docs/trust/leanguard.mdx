@@ -1,0 +1,102 @@
+---
+title: Check a run
+description: LeanGuard computes the protocol steps of a finished run again, with a program written in Lean, and names the first step that is wrong.
+---
+
+LeanGuard answers one question about one run: did its protocol steps follow the specification? It can answer for the [protocols that have a checker](/docs/trust/checkers). You need it if you have changed a protocol in Days, or if you want to check another simulator. It needs no proof about the simulator.
+
+<Figure
+  src="/figures/leanguard.svg"
+  height={332}
+  alt="A run of the serial engine writes a certificate with one row for each protocol step. In Lean, which is trusted, a checker replays the rows on a reference model and answers ACCEPT, or REJECT with the first wrong row."
+/>
+
+The run writes a file with one row for each protocol step: the time, the event, and the state before and after the step. This file is called a **certificate**. The **checker** reads it, computes the state after each step from the state before it, and compares. If all rows agree, it prints `ACCEPT`. Otherwise it prints `REJECT` with the line of the first row that is wrong.
+
+The checkers are written in Lean, apart from the Rust code. Most of them have been proved to accept the steps of the specification that the [proofs](/docs/trust/how-proofs-work) use.
+
+## Example
+
+Build the checkers once. This needs [elan](https://github.com/leanprover/elan), which installs the right version of Lean:
+
+```sh
+bash lean/scripts/build-all-executables.sh
+```
+
+Then run a scenario and check it. The program `leanguard-run` does both:
+
+```sh
+cargo run --release --bin leanguard-run -- \
+  --config configs/leanguard/tcp_reno.toml --log-path /tmp/reno
+```
+
+The scenario has four TCP connections that send 20,000 bytes each into one port. The run writes three certificates to `/tmp/reno`: `tcp_events.csv` for TCP, `fifo_events.csv` for the order in the queues, and `taildrop_events.csv` for the packets that were dropped. `leanguard-run` then starts a checker for each of them and prints a report. Its last field is the result:
+
+```json
+  "accept": true
+```
+
+The certificate for TCP has 82 rows. These are some fields of the first one:
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| `time_ns` | 33280 | Time of the step |
+| `kind` | `new_ack` | An acknowledgment for new data has arrived |
+| `acked_bytes` | 1000 | It acknowledges 1,000 bytes |
+| `before_phase` | `slow_start` | The connection is in slow start |
+| `before_cwnd_bytes` | 2000 | The window before the step |
+| `after_cwnd_bytes` | 3000 | The window after the step |
+
+In slow start, the window grows by the number of acknowledged bytes, and at most by one segment, here 1,000 bytes. So 3,000 is right.
+
+### A wrong step
+
+Suppose that a simulator lets the window grow twice as fast. We make a copy of the file, write 4,000 in place of 3,000, also in the field `after_cwnd_scaled`, which has the same value in a finer unit, and start the checker directly:
+
+```sh
+lean/.lake/build/bin/days_tcp_check changed.csv
+```
+
+```text
+REJECT: line 2: Reno transition mismatch
+```
+
+Line 1 has the names of the fields, so line 2 is the first step.
+
+## What ACCEPT means
+
+**It is about the protocols with a certificate.** A run with HPCC, for example, is accepted if its queues and links are right. HPCC itself [has no checker](/docs/trust/checkers#what-has-no-checker).
+
+**It is about the rows in the file.** Each step that the file shows is right. A checker finds a missing row only if the gap can be seen, for example because the state of a row does not follow from the state of the last one.
+
+**Some values are taken from the file.** The specification of TCP says how the window changes when an acknowledgment arrives. It does not say when it arrives. If you change the time of the first row from 33,280 to 33,281 ns, the checker still prints `ACCEPT`.
+
+**It is about this run.** Another scenario may use a rule that this run does not reach. The option `--coverage` reports which rules a run has reached.
+
+## A run of the multicore engine
+
+`leanguard-run` uses the serial engine. But `days` writes the same certificates with `--observe full`, also with the multicore engine:
+
+```sh
+days configs/leanguard/tcp_reno.toml --engine multicore \
+  --observe full --output /tmp/reno-multicore
+lean/.lake/build/bin/days_tcp_check /tmp/reno-multicore/tcp.csv
+```
+
+The files have shorter names here: `tcp.csv` in place of `tcp_events.csv`. In this example, the two files are identical byte for byte. The Metal and CUDA engines write no certificates.
+
+## Three steps in ns-3 [#three-steps-in-ns-3]
+
+A certificate can come from any simulator that writes the right fields. We wrote three small programs for ns-3 3.47 that call its queue or its congestion control and write the rows. We did not change ns-3 itself. The checkers of [the retired engine](/docs/legacy) rejected three steps:
+
+- **RED, full queue.** A queue has room for two packets, and two wait. The next one can only be dropped. ns-3 marks it and then drops it.
+- **RED, short queue.** The average length is at the upper threshold, so the rule asks for a drop. ns-3 accepts the packet, because it looks at the average only if more than one packet waits.
+- **CUBIC, after a loss.** The window has 1,000,000 bytes, and 100,000 bytes are in flight. RFC 9438 reduces to 70 % of the bytes in flight, and ns-3 to 70 % of the window. The RFC mentions implementations that do this, and asks them for other measures against a window that grows without limit.
+
+With a small change to ns-3 for each case, the checkers accept the rows. These are our own tests, and the ns-3 project has not confirmed them.
+
+## How long a check takes
+
+A certificate for TCP with 525,010 rows took 3.6 s. The run itself is slower too, because it has to record every step. We compared the checkers with TLC, the model checker of TLA+, on the same certificates and with the same rules written in TLA+. For the 21 certificates that both finished, LeanGuard was 56 to 807 times as fast, with a median of 150.
+
+The method is described in the [LeanGuard paper](https://iqua.ece.toronto.edu/papers/leanguard-infocom27.pdf), IEEE INFOCOM 2027.

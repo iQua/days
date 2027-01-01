@@ -1,0 +1,151 @@
+---
+title: State, summary and packet files
+description: Every file that days saves with --output and --observe full, except those for single protocols, column by column.
+---
+
+| Option | Files |
+| --- | --- |
+| `--output DIR` | `state.txt`, `summary.json` |
+| Also `--observe full` | `packets.csv`, `departures.csv`, `arrivals.csv` |
+| Also a CPU engine | [Files with protocol steps](/docs/reference/transitions), such as `tcp.csv` |
+
+The examples come from a scenario in which three hosts send one packet each to a fourth one. The queue before this host has room for two, so the third is dropped:
+
+```bash
+days tests/fixtures/days_cli/incast.toml \
+  --engine serial --observe full --output results
+```
+
+## state.txt
+
+This is the complete result of the run as text: the state of every host and every port, waiting events, packets that are still needed, and the counters. `result_bytes` in the line `days_result` is the size of this file, and `result_fnv1a64` is its hash. The form is that of Rust for debugging, `{:#?}`:
+
+```text
+RunResult {
+    host_states: [
+        HostState {
+            egress_link: LinkId(
+                0,
+            ),
+            queue: [],
+```
+
+The names are those of the Rust types and can change between versions of Days. So use the file to compare two runs, or to look up the final state of a sender. For everything else, the CSV files are easier.
+
+## summary.json
+
+| Field | Content |
+| --- | --- |
+| `scenario`, `scenario_sha256` | The file and its SHA-256 |
+| `engine`, `options` | The engine, and all arguments in their order |
+| `git_revision` | The revision from which `days` was built, or `null` |
+| `started_unix_ns`, `finished_unix_ns` | When the run began and ended, in nanoseconds since 1970 |
+| `records` | The [printed lines](/docs/reference/days#what-it-prints), in their order. All values are strings |
+| `observation_mode`, `simulated_ns` | Only with `--observe full`: `Full`, and the simulated time at the end |
+| `files` | Only with `--observe full`: for each CSV file, the number of rows without the header (`records`) and the size (`bytes`) |
+| `omitted` | Only if a file could not be written: its name and the reason |
+
+With `--repetitions`, `records` has the lines of all runs. The other files are those of the first.
+
+## Numbers that all CSV files share
+
+- Times are simulated nanoseconds from the start.
+- `payload` is the number of a packet. It is the same in all files, so it connects them.
+- Links have numbers, one for each direction.
+- `node` is the number of a process: a host, or one port of a switch. With [adaptive routing](/docs/network/adaptive-routing), it is a whole switch. Hosts come first. In the example, 0 to 3 are the hosts, and 4 to 13 are the ports of the four switches. A port has the number of a process and one of a link, namely that of the link to which it sends.
+
+## packets.csv
+
+One row for each packet that was observed.
+
+| Column | Meaning |
+| --- | --- |
+| `payload` | The number of the packet |
+| `flow` | The number of its flow |
+| `kind` | Data or a reply, with the protocol, see below |
+| `size_bytes` | Its size |
+| `route` | The links on its path, separated by semicolons. With [adaptive routing](/docs/network/adaptive-routing), the path of a dropped packet ends at the queue that dropped it |
+| `hop` | How many links it has crossed at the end, including the one after which it was dropped |
+| `ecn_marked` | 1 if it carries a congestion mark |
+
+```text
+payload,flow,kind,size_bytes,route,hop,ecn_marked
+0,0,data,1000,0;5;10,3,0
+1,1,data,1000,1;7;10,3,1
+2,2,data,1000,2;9;10,2,0
+```
+
+All three packets need three links. Packet 1 was marked. Packet 2 crossed only two links.
+
+| Protocol | Data | Replies |
+| --- | --- | --- |
+| Constant rates and distributions | `data` | |
+| TCP | `tcp_data` | `tcp_ack`, `tcp_sack_ack` |
+| RoCE | `roce_data`, and `roce_trimmed` for a header without its data | `roce_ack`, `roce_nack`, `roce_selective_ack`, `roce_selective_nack`, `roce_nscc_ack` |
+| Swift | `swift_data` | `swift_ack`, `swift_nack`, `swift_resource_nack` |
+| HPCC | `hpcc_data` | `hpcc_ack`, `hpcc_nack` |
+| Falcon | `falcon_data` | `falcon_ack`, `falcon_eack`, `falcon_nack` |
+
+A trimmed packet keeps its row with its first kind and size. `ecn_marked` of a reply is 0, except for DCTCP, where it is the mark that the receiver returns. Pause messages, returned credits, timers and messages within a server are not in this file.
+
+## departures.csv
+
+One row for each time that a packet has left a host or a port completely.
+
+| Column | Meaning |
+| --- | --- |
+| `payload` | The packet |
+| `time_ns` | When its last bit was sent |
+| `link` | The link on which it was sent |
+| `source` | The process that sent it |
+| `target` | The process that receives it. At a switch, this is the port through which the packet leaves next |
+
+## arrivals.csv
+
+One row for each time that a packet has arrived completely.
+
+| Column | Meaning |
+| --- | --- |
+| `payload` | The packet |
+| `time_ns` | When it arrived |
+| `disposition` | What happened to it |
+| `node` | The process at which it arrived |
+| `link` | The link over which it came |
+
+| `disposition` | Meaning |
+| --- | --- |
+| `admitted` | It was put into the queue of a port |
+| `dropped` | The queue had no space |
+| `trimmed` | A port cut off its data, or the header arrived at the receiver without data |
+| `delivered` | Data arrived at the receiver |
+| `feedback` | A reply arrived at the sender |
+
+```text
+0,2020,admitted,10,5
+1,2020,admitted,10,7
+2,2020,dropped,10,9
+0,3030,delivered,3,10
+1,4030,delivered,3,10
+```
+
+All three packets reach port 10 at 2,020 ns. Packet 0 is sent at once and arrives at host 3 after 1,000 ns for sending and 10 ns on the link. Packet 1 waits for 1,000 ns.
+
+A packet that is still on a link at the end has a row in `departures.csv` and none in `arrivals.csv`. `delivered` also counts repeated data that the receiver already had.
+
+## Statistics for each port
+
+`python3 examples/port_stats.py results` reads these files and prints one line for each port of a switch. It needs a run with the serial or the multicore engine. A [trimmed](/docs/network/trimming) packet counts with the size of its header from the port that cuts it.
+
+| Column | Meaning |
+| --- | --- |
+| `node_id`, `queue_id`, `egress_link` | The process, the number of its queue, and its link. The queue is always 0, except with [adaptive routing](/docs/network/adaptive-routing), where one process holds all ports of a switch |
+| `enqueued_packets`, `enqueued_bytes` | What was put into the queue |
+| `departed_packets`, `departed_bytes` | What was sent |
+| `dropped_packets`, `dropped_bytes` | What was dropped |
+| `ecn_marks` | Packets that this port marked |
+| `pfc_pauses`, `paused_ns` | Pause messages that it received, and the time in which at least one priority was paused |
+| `max_waiting_bytes` | The most bytes that waited, without the packet that is being sent |
+| `mean_waiting_bytes` | The average after each change of the queue |
+| `time_weighted_waiting_bytes` | The average over the whole simulated time |
+
+In the example, two packets enter the queue of port 10 at 2,020 ns, so `max_waiting_bytes` is 2,000. One of them is sent at once. The other 1,000 bytes wait for 1,000 of the 10,000 ns, so the average over time is 100 bytes.

@@ -1,0 +1,106 @@
+---
+title: Links and delays
+description: Set the rate and the length of the links, for the whole network, for each tier, or for each cable of a graph of your own.
+---
+
+A link has two properties. Its **rate** says how long a packet takes to go onto the link: 1,000 bytes at 100 Gbit/s take 80 ns. Its **propagation delay** says how long the last bit then travels. It stands for the length of the cable: light covers about 200 km in a fibre in 1 ms, so 5 ns stand for one metre.
+
+```toml
+[switch]
+port_rate = 100000000000
+
+[link]
+propagation_ns = 500
+```
+
+These two keys hold for all links, in both directions, including the links between hosts and switches. Without `propagation_ns`, the delay is 0. A longer delay often makes a run faster, because the [rounds of the parallel engines](/docs/design/rounds) become longer.
+
+Times are always rounded up to a whole nanosecond. At 100 Gbit/s, a packet of 64 bytes takes 5.12 ns, and Days counts 6.
+
+## A delay for each tier of a fat tree
+
+In a large datacenter, cables to the core are longer than those in a rack. A [fat tree](/docs/network/topologies#fat-tree) can have one delay for each tier:
+
+```toml
+[link.propagation_tiers]
+host_to_edge_ns = 10
+edge_to_aggregation_ns = 250
+aggregation_to_core_ns = 1500
+```
+
+All three are required, and they take the place of `propagation_ns`. A [rail fabric](/docs/network/rail-fabrics) has keys of its own for its rates and delays.
+
+## Values for each cable
+
+In a graph of your own, each cable can have its own delay and rate. This describes a wide-area network. The example has three cities. New York and Denver have a host, and the path between them goes through Chicago:
+
+```toml title="wan.toml"
+seed = 1
+duration = 1
+
+edges = [[0, 1], [1, 2]]
+hosts = [0, 2]
+nodes = [
+    { id = 0, name = "New York", lat = 40.71, lon = -74.01 },
+    { id = 1, name = "Chicago", lat = 41.85, lon = -87.65 },
+    { id = 2, name = "Denver", lat = 39.74, lon = -104.98 },
+]
+
+[switch]
+port_rate = 10000000000
+capacity = 1000
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 100000
+edge_attributes = [
+    { propagation_ns = 5_720_000 },
+    { propagation_ns = 7_390_000, rate_bps = 1_000_000_000 },
+]
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 1000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1500, high = 1500 }
+tcp = { cc_algorithm = "CUBIC" }
+```
+
+`edge_attributes` has one row for each cable in `edges`, in the same order. So the first row is for New York–Chicago, 1,146 km in a straight line, and the second for Chicago–Denver, 1,475 km. The second cable is slower than the others, with 1 Gbit/s. The links to the hosts keep `port_rate` and `propagation_ns`.
+
+```bash
+days wan.toml --engine serial --observe full --output wan
+```
+
+The first packet arrives in Denver at 13,325,600 ns. This time consists of
+
+- 13,310,000 ns of propagation: 100,000 + 5,720,000 + 7,390,000 + 100,000,
+- 3,600 ns to send 1,500 bytes three times at 10 Gbit/s,
+- 12,000 ns to send them once at 1 Gbit/s.
+
+The whole transfer of 1 MB takes 493 ms, although the slow cable needs only 8 ms for this amount. TCP starts with a small window and enlarges it only when acknowledgments come back, and each round trip takes 26.6 ms.
+
+## Names and places
+
+The list `nodes` gives switches a name and a place, for the [picture of the run](/docs/watch/maps). It never changes the result.
+
+A place is either `lat` and `lon` in degrees, with north and east positive, or `x`, `y` and `z` in units of your choice. All rows must use the same kind. In a graph of your own, a row belongs to the switch `id` and to its host. In a generated topology, a row also needs `kind = "host"` or `kind = "switch"`.
+
+## Keys
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `switch.port_rate` | bit/s | required | Rate of every link without a rate of its own | 0; on a rail fabric |
+| `link.propagation_ns` | ns | 0 | Delay of every link without a delay of its own | Together with `propagation_tiers`; on a rail fabric |
+| `link.propagation_tiers` | table, ns | none | Three delays, one for each tier | On anything but a fat tree |
+| `link.edge_attributes` | list of tables | none | A row for each cable: `propagation_ns`, and `rate_bps` if it differs | On a generated topology; another number of rows than cables; a value of 0 |
+| `nodes` | list of tables | none | `id` with a `name` of up to 255 bytes, a place, or both | A second row for one switch; two equal names; an unknown `id` |
+
+## Two larger examples
+
+`configs/viz/abilene.toml` is the Abilene research network of 2005, with 11 cities in the United States and 14 cables of 9.95 Gbit/s. `configs/viz/globe.toml` has 512 made-up places all over the earth and 1,365 cables. In both, the delay of a cable is the length of the straight line over the ground, divided by two thirds of the speed of light.

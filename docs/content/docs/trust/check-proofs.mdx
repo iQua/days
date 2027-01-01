@@ -1,0 +1,62 @@
+---
+title: Check the proofs yourself
+description: How to translate the Rust code of Days, build all proofs and see one of them fail, on a computer of your own.
+---
+
+You can check every proof on your own computer. The result does not depend on us: Lean decides, and the Rust code is read from your copy of the repository.
+
+## What you need
+
+- Git, Python 3.11 or newer, [rustup](https://rustup.rs), [elan](https://github.com/leanprover/elan) (which installs Lean), `jq`, `ripgrep`, `opam`, GNU Make, `m4`, `rsync`, `pkg-config`, the headers of GMP, and a compiler for C and C++. On a Mac, GNU Make from Homebrew must be found first: `export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"`.
+- 20 GB of disk space.
+- Time and memory. On an Apple M5 Max with 18 cores and 128 GB of memory, the check takes 45 minutes. We have not measured the smallest amount of memory that is enough.
+
+## Install once
+
+Run these commands in the main folder of the repository:
+
+```sh
+(cd proofs && rustup toolchain install --no-self-update && lean --version)
+./proofs/build-tools.sh
+./proofs/cache.sh
+```
+
+The first installs the versions of Rust and Lean that the proofs use. The second builds Charon and Aeneas, which translate the code. The third downloads the finished parts of Mathlib, the mathematical library of Lean, so that you do not have to build them.
+
+## Check everything
+
+```sh
+./proofs/check.sh
+```
+
+This script
+
+1. translates the Rust code to Lean,
+2. builds all proofs, and stops if one is unfinished,
+3. lists the axioms of every theorem, and accepts only the three standard ones,
+4. checks the concrete runs, which show that the conditions of the theorems can be met,
+5. checks all proofs again with a new copy of the kernel of Lean.
+
+The last three steps run at the same time. Each ends with a line that begins with `PASS` or `FAIL`. If one fails, the script ends with an error.
+
+## See a proof fail
+
+A check that always succeeds is worth nothing. So plant an error:
+
+```sh
+./proofs/mutate-fattree-hash.sh
+```
+
+This script changes one place in the Rust code of a temporary copy, checks again, and expects that one named proof fails. Then it goes on with the next place. One of its changes exchanges two time intervals in the calculation that selects a path for a [DCQCN](/docs/transport/dcqcn) flow. Tests that compare engines cannot notice this, because all engines get their paths from the same code. The proof fails, because the specification has the other order.
+
+All scripts with the name `proofs/mutate-*.sh` work in this way. Together, they have 803 such errors.
+
+## The model of the rounds
+
+The theorems about [rounds](/docs/trust/proved#why-threads-can-work-at-the-same-time) are in a second project. It needs only Lean:
+
+```sh
+bash lean/scripts/audit-days-executor-axioms.sh
+```
+
+It lists the theorems with their axioms. The last line begins with `PASS`.

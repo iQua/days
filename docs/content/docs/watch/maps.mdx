@@ -1,0 +1,54 @@
+---
+title: Networks on a map
+description: Give hosts and switches names and places, and see a wide-area network on a globe.
+---
+
+A scenario with a graph of your own can say where each switch stands. The viewer then draws the network on a globe, with a name at each place. Names and places are only for the picture. They change neither the result nor the rounds.
+
+## Example
+
+The list `nodes` has one row for each place. These are the rows of the network with three cities on [Links](/docs/network/links#values-for-each-cable):
+
+```toml
+edges = [[0, 1], [1, 2]]
+hosts = [0, 2]
+nodes = [
+    { id = 0, name = "New York", lat = 40.71, lon = -74.01 },
+    { id = 1, name = "Chicago", lat = 41.85, lon = -87.65 },
+    { id = 2, name = "Denver", lat = 39.74, lon = -104.98 },
+]
+```
+
+`lat` is the latitude, with north positive, and `lon` the longitude, with east positive. Record the complete file and open the recording in the [viewer](/docs/watch/viewer):
+
+```bash
+target/release/days-viz record wan.toml --backend serial --out wan.dvz
+```
+
+Three routers appear, with a host at New York and one at Denver. A row belongs to the switch with this number and to its host, so both stand at the same place under the same name.
+
+## Rules for places
+
+- **Coordinates for all or for none.** If one device has no place, the viewer uses none of them, and `days-viz` says so: `coordinates supplied for 3/5 hardware entries, omitting positions`. The names are kept.
+- **One kind of coordinates.** Instead of `lat` and `lon`, a row can have `x`, `y` and `z`, in units of your choice. The network is then drawn in space and not on a globe. A list cannot mix the two.
+- **Names are unique.** Two switches cannot have the same name. A device without a name is called `switch-7` or `host-7`, after its number.
+- **Generated topologies.** In a fat tree or a torus, a row also says which kind of device it is for: `kind = "host"` or `kind = "switch"`.
+
+## The delay of a long cable
+
+The place does not set the delay. You give it for each cable in [`link.edge_attributes`](/docs/network/links#values-for-each-cable). Light in a fibre is about two thirds as fast as in a vacuum, which is 200 km in a millisecond. Chicago and Indianapolis are 263 km apart, so a signal needs at least 1.32 ms.
+
+A real cable is longer than the straight line, and the viewer does not know its route. It draws an arc over the shortest line on the globe. The height of the arc has no meaning.
+
+The [least delay](/docs/design/rounds) between two processes decides how long a round is. In a wide-area network this is a long time, so such runs have few rounds.
+
+## Two networks in the repository
+
+| Scenario | Network | Rounds | Events |
+| --- | --- | ---: | ---: |
+| `configs/viz/abilene.toml` | 11 cities, 14 cables with 9.95 Gbit/s | 408 | 95,433 |
+| `configs/viz/globe.toml` | 512 made-up places, 1,365 cables with 100 or 50 Mbit/s | 4,216 | 447,241 |
+
+Both have TCP transfers with CUBIC: a few of 480,000 bytes at the start, and many of 12,000 bytes after 50 ms. The hosts are attached with 100 Mbit/s and 2 ms, and the queues hold 12 packets. Globe has too many rounds for `record`, but [`record --live`](/docs/watch/record#record-while-the-run-is-computed) takes it.
+
+Abilene was a research network in the United States. Its places and cables, as of February 2005, come from the [Internet Topology Zoo](https://doi.org/10.1109/JSAC.2011.111002) by S. Knight, H. X. Nguyen, N. Falkner, R. Bowden and M. Roughan, and are used under the licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). We converted the [file](https://github.com/mroughan/InternetTopologyZoo/blob/51118849b99534f01010d885d66321433a7eef9e/graphml/Abilene.graphml) to TOML and added the delays, the hosts and the traffic. The rate is that of OC-192, which the file names for every cable.

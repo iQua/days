@@ -1,0 +1,126 @@
+---
+title: Flows and flow sets
+description: Say who sends how much to whom, when it starts, and with which transport protocol.
+---
+
+A **flow** moves data from one host to another. It has a source, a destination, a transport protocol and an amount of data. `[[flow]]` describes one flow, and `[[flow_set]]` many equal ones between different hosts.
+
+This scenario has both. In a fat tree with 16 hosts, each host sends 1 MB with TCP to a host in another part of the network. One more flow sends at a constant rate for a short time:
+
+```toml title="flows.toml"
+seed = 1
+duration = 0.001
+
+[topology]
+category = "FatTree"
+fat_tree = { k = 4, hosts_per_edge = 2 }
+
+[switch]
+port_rate = 100000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[[flow_set]]                      # 16 flows, one from each host
+flow_type = "TCP"
+flow_count = 16
+pairing = "SwitchOffsetHalf"
+
+[flow_set.traffic]
+size = 1000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+tcp = { cc_algorithm = "CUBIC" }
+
+[[flow]]                          # one more flow, at a constant rate
+flow_type = "PacketDistribution"
+graph = [[0, 5]]
+
+[flow.traffic]
+initial_delay = 0.0001            # it starts after 0.1 ms
+duration = 0.0002                 # and sends for 0.2 ms
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }   # a packet every µs
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+```
+
+## One flow
+
+| Key of `[[flow]]` | Default | Meaning |
+| --- | --- | --- |
+| `flow_type` | required | `"TCP"`, `"RoCE"` or `"PacketDistribution"`; the table below shows what belongs to each |
+| `graph` | required | One pair, `[[source, destination]]`, with the numbers of two different hosts |
+| `priority` | 0 | The priority of its packets, from 0 to 7, for priority flow control |
+| `traffic` | required | The amount, the packets and the settings of the protocol |
+
+A host can have any number of flows, and the same pair can occur several times. The priority matters only for [priority flow control](/docs/network/pfc), which pauses each priority by itself. The [schedulers](/docs/network/queues) of the switches do not look at it.
+
+## Many flows
+
+`[[flow_set]]` has the same keys without `graph`, and two more:
+
+| Key of `[[flow_set]]` | Default | Meaning |
+| --- | --- | --- |
+| `flow_count` | required | Number of flows |
+| `pairing` | `"Random"` | How sources and destinations are found |
+
+There are three ways to find the pairs. The last column shows them for the first four hosts of the fat tree in the example:
+
+| `pairing` | Destination | Hosts 0, 1, 2, 3 send to |
+| --- | --- | --- |
+| `"Random"` | Chosen with the `seed` of the scenario | |
+| `"SwitchOffsetHalf"` | The host at the same place of the switch half of all switches further on | 4, 5, 6, 7 |
+| `"SameSwitchNext"` | The next host at the same switch | 8, 9, 10, 11 |
+
+With `"Random"`, every host sends at most once and receives at most once if the switches have several hosts. If each switch has only one host, every pair is drawn by itself, and a host can occur more than once. The pairs of a set can change when you add another random set, because all of them take their numbers from one sequence.
+
+The other two take the hosts in the order of their numbers, one flow from each, so `flow_count` cannot be larger than the number of hosts. They need the same number of hosts at every switch. `"SwitchOffsetHalf"` also needs an even number of switches with hosts, and `"SameSwitchNext"` at least two hosts at each switch.
+
+## How much, and when
+
+These keys stand in `[flow.traffic]` or `[flow_set.traffic]`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `size` | | Bytes to send |
+| `duration` | | Seconds for which a constant-rate flow sends |
+| `initial_delay` | 0 | Start of the flow, in seconds |
+| `pkt_size_dist` | required | The size of a packet in bytes, as `{ type = "DiscreteUniform", low = n, high = n }` |
+| `arr_dist` | required | The time between two packets in seconds, as `{ type = "Uniform", low = t, high = t }`; only used by constant-rate flows |
+
+Exactly one of `size` and `duration` must be there, and TCP and RoCE need `size`. A TCP or RoCE flow is complete when its last byte has been acknowledged. If the run ends earlier, the flow stays incomplete.
+
+`low` and `high` must be equal, because Days has only packets of one size in a flow, and constant intervals. The keys look like distributions because they come from the retired version of Days. Every flow needs both, even if its protocol does not use `arr_dist`. The last packet of a TCP or RoCE flow is shorter if the size does not divide evenly.
+
+The packet size is the size on the link. Days adds no headers, so 1,000 bytes of data are sent as 1,000 bytes.
+
+A flow cannot wait for another flow. Traffic with dependencies, where one transfer starts when another one is complete, is described with [collectives](/docs/workloads/order).
+
+## Constant rate
+
+`flow_type = "PacketDistribution"` sends one packet after each interval, whatever happens in the network. There are no acknowledgments, and nothing is sent again. This is useful as background traffic or to test a switch.
+
+The rate is the packet size divided by the interval: 1,000 bytes every microsecond are 8 Gbit/s. In the example, the flow sends 200 packets, the first at 100 µs and the last at 299 µs. With `size` instead of `duration`, the number of packets is rounded up, and the last one is not shorter than the others.
+
+## Which transport
+
+| Protocol | Use it for | `flow_type` and the key that selects it | When a packet is lost |
+| --- | --- | --- | --- |
+| [Reno, CUBIC](/docs/transport/tcp) | Ordinary TCP traffic | `"TCP"`, `tcp.cc_algorithm = "Reno"` or `"CUBIC"` | Sent again after three duplicate acknowledgments or a timeout; with `tcp.sack = true`, several losses at once |
+| [DCTCP](/docs/transport/tcp#dctcp) | TCP in a datacenter with ECN | `"TCP"`, `tcp.cc_algorithm = "DCTCP"` | The same |
+| [BBR](/docs/transport/bbr) | TCP that measures rate and delay | `"TCP"`, `tcp.cc_algorithm = "BBR"` | With selective acknowledgments, which it needs |
+| [DCQCN](/docs/transport/dcqcn) | RDMA with ECN | `"RoCE"`, `roce.congestion_control = "dcqcn"` | Everything from the gap on, or only what is missing |
+| [HPCC](/docs/transport/hpcc) | RDMA with measurements from the switches | `"RoCE"`, `"hpcc"` | Everything from the gap on |
+| [Swift](/docs/transport/swift) | RDMA with measured delay | `"RoCE"`, `"swift"` | Everything from the gap on |
+| [NSCC](/docs/transport/nscc) | Ultra Ethernet | `"RoCE"`, `"nscc"` | Only what is missing |
+| [Falcon](/docs/transport/falcon) | Falcon, with its own rules for losses | `"RoCE"`, `"falcon"` | Only what is missing |
+| [RoCE without control](/docs/transport/roce) | A network card at full rate, usually with priority flow control | `"RoCE"`, `"none"` | Everything from the gap on, or only what is missing |
+| [Constant rate](#constant-rate) | Background traffic | `"PacketDistribution"` | Nothing happens |
+
+A scenario can mix them. A few pairs do not work together, for example HPCC and Swift, and their pages say so.
+
+## What is refused
+
+Some keys of the retired version have no meaning here and stop the compiler: `flow_id`, `first_flow_id`, `path`, `routing` within a flow, and `starts_before` or `starts_after` with an entry. Days numbers the flows itself: first all of `[[flow]]`, sorted by source and then by destination, then those of the sets, then those of the collectives. So the number of a flow in the results need not be its place in the file. The column `route` of `packets.csv` shows which one it is.

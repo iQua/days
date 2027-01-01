@@ -1,0 +1,130 @@
+---
+title: Rail fabrics for GPU servers
+description: The network of an AI cluster, in which GPUs with the same position in their servers share a switch, and the delay between two GPUs of one server.
+---
+
+In an AI cluster, a server has several GPUs, and each GPU has its own network card. GPUs with the same position in their servers often talk to each other, because a collective gives them neighbouring parts of the work. A **rail fabric** connects them to the same leaf switch. NVIDIA's Spectrum-X networks are built this way, and SimAI models them with the same shape.
+
+<Figure
+  src="/figures/rail-fabric.svg"
+  height={478}
+  alt="Four servers with two GPUs each. The first GPUs of servers 0 and 1 are connected to leaf 0, their second GPUs to leaf 1. Servers 2 and 3 use leaves 2 and 3. Every leaf is connected to both spines."
+/>
+
+All GPUs with the same position form a rail, here blue and pink. A segment is a group of servers that use the same leaves. In each segment, every rail has one leaf, and every leaf is connected to every spine. Within a rail and a segment, a packet passes only one switch. Otherwise it goes up to a spine and down to the other leaf.
+
+## Example
+
+This is the network of the figure, with an all-reduce in which the eight GPUs form a ring:
+
+```toml title="rail.toml"
+seed = 1
+duration = 0.001
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 8
+gpus_per_server = 2                # so there are 4 servers and 2 rails
+nics_per_asw = 2                   # GPUs at each leaf, so 4 leaves
+psws = 2                           # spines
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"               # a hash selects the spine
+
+[switch]
+capacity = 1000
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[collective]]
+collective_type = "RingAllReduce"
+flow_type = "RoCE"
+flow_count = 8
+sources = [0, 1, 2, 3, 4, 5, 6, 7]
+sinks = [1, 2, 3, 4, 5, 6, 7, 0]
+
+[collective.traffic]
+initial_delay = 0.0
+size = 640000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "none", retransmit_timeout_ns = 0 }
+```
+
+GPU `i` is host `i`. It is in server `i / gpus_per_server`, rounded down, and the remainder is its rail. The GPU ring goes 0 → 1 → 2 and so on, so every second step stays inside a server.
+
+## Within a server
+
+GPUs of one server are connected by NVLink. Days does not model this connection with packets. A message between two GPUs of one server arrives as a whole after a delay that depends on its size:
+
+```text
+2 × nvlink_delay_ns
++ time for k messages at the NVLink rate
++ time for the last packet at the NVLink rate
+```
+
+The first part is the delay to the NVSwitch of the server and from there to the other GPU. The second is the time that the message needs at the port of its sender. `k` is the number of messages that share this port at the same time:
+
+| Message | `k` |
+| --- | --- |
+| Step of a ring whose GPUs are all in one server | The number of channels of the ring |
+| All-to-all | The messages that this GPU sends within the server |
+| All others | 1 |
+
+In the example, GPU 0 sends 80,000 bytes to GPU 1. That takes 2 × 25 + 267 + 4 = 321 ns. GPU 1 sends as much to GPU 2, which is in another server and on another rail. The last byte arrives after 8,520 ns: 6,400 ns to send 80 packets at 100 Gbit/s, 4 × 500 ns on the links, and 20 + 20 + 80 ns for the last packet at the three switches.
+
+There is no queue, no loss, no ECN and no flow control within a server. The formula simplifies in two places:
+
+- Messages with `k = 1` do not slow each other down, even if they leave the same port at the same time. The computed time is then too short.
+- An all-to-all counts every message of the sender as if it were as large as the one in question, and it does not look at the port of the receiver. This is exact only if all messages are equal. For messages of different sizes, set `nvlink_delay_model = "load"`. The second part is then the time for all bytes that the sender sends within the server, or for all that the receiver gets there, whichever is more.
+
+Only messages of a [collective](/docs/workloads/collectives) use NVLink. A `[[flow]]` between two GPUs of one server goes over the network cards and switches.
+
+## Which spine a message takes
+
+By default, all packets between two leaves take one path. With `policy = "SimAiEcmp"`, a hash selects the spine for each message, as in SimAI. The leaf of the sender computes it from the addresses of both GPUs and the source port. The first message from one GPU to another has the source port 10,000, the next one 10,001, and so on. So different messages between the same two GPUs can take different spines, and two large messages can also meet on the same one. Acknowledgments get a hash of their own at the leaf of the receiver, and often return over another spine.
+
+The hash is Murmur3 with 32 bits over three words: the address of the sender, the address of the receiver, and the two ports, where the destination port is 100. The seed is the number of the leaf in SimAI's numbering, which counts GPUs, NVSwitches, leaves and spines in this order. The remainder of the hash by the number of spines counts from the last spine to the first.
+
+In the example, the first four messages from GPU 1 to GPU 2 use spine 1, and the next two use spine 0.
+
+[Spraying](/docs/network/spraying), [protective load balancing](/docs/network/plb) and [adaptive routing](/docs/network/adaptive-routing) also work on a rail fabric.
+
+## Keys
+
+All keys belong to `[topology.spectrum_x]`. All but the last are required and must be positive.
+
+| Key | Type, unit | Meaning |
+| --- | --- | --- |
+| `gpus` | integer | Number of GPUs; a multiple of `gpus_per_server` |
+| `gpus_per_server` | integer | GPUs in a server, and number of rails |
+| `nics_per_asw` | integer | GPUs at each leaf, and servers in a segment |
+| `psws` | integer | Number of spines |
+| `gpu_type` | one word | The name of the GPU for SimAI, such as `"H100"`; it does not change the network |
+| `nic_rate_bps` | bit/s | Rate between a GPU and its leaf |
+| `uplink_rate_bps` | bit/s | Rate between a leaf and a spine |
+| `nvlink_rate_bps` | bit/s | Rate of a GPU within its server |
+| `link_delay_ns` | ns | Propagation delay of every network link |
+| `nvlink_delay_ns` | ns | Propagation delay between a GPU and the NVSwitch |
+| `nvlink_delay_model` | `"port"`, `"load"` | How an all-to-all within a server is computed; default `"port"` |
+
+If there is more than one segment, `gpus` must fill all of them. For 1,024 GPUs with 8 in each server and 64 at each leaf, there are 2 segments of 512 GPUs, 16 leaves, and as many spines as you choose.
+
+The rates and delays of the links stand in this table. `switch.port_rate`, `link.propagation_ns` and `link.propagation_tiers` are refused. The thresholds for [ECN](/docs/network/ecn) and for [priority flow control](/docs/network/pfc) can differ by rate and by tier.
+
+## Racks with 72 GPUs
+
+In a Vera Rubin NVL72 rack, NVLink connects 72 GPUs. There are two ways to model it.
+
+- **The rack as one server**, with `gpus_per_server = 72`. Traffic within the rack then has only the delay from above. The files `configs/workloads/rubin-nvl72-*.toml` do this for one rack and for 16 racks with 1,152 GPUs, with 12 Tbit/s for NVLink and 1.6 Tbit/s for each network card.
+- **The NVLink switches as a network**, so that messages compete, wait and are paused. `rubin-nvl72-1rack-inkling-packet.toml` models one rack as 36 servers with two GPUs, two leaves and one spine, all at 12 Tbit/s. This takes much longer to simulate.
+
+What NVIDIA has not published is marked `INFERRED` in these files.

@@ -1,112 +1,57 @@
 ---
-title: Examples
-description: Scenarios in the repository to run and to start from, from a few hosts to 262,144 flows.
+title: Example scenarios
+description: The scenarios in the repository, by what you want to see.
 ---
 
-The folder `configs/` has scenarios for most of what Days can simulate. Copy one that is close to your question and change it. This page lists small ones by what they show, then the large ones for tests of speed and size.
+The folder `configs/` has a small scenario for nearly every protocol and mechanism of Days. Copy the one that is closest to your question, and change it.
 
-Run all commands from the root of the repository. They use the program from the [installation](/docs/install), `target/release/days`.
-
-## Small networks, by what they show
-
-Each of these runs in about a second or less on a laptop. Put its path into this command:
+You run each of them like this:
 
 ```bash
-target/release/days configs/tcp_sack.toml --engine scalar
+days configs/tcp_sack.toml --engine serial
 ```
 
-| Scenario in `configs/` | What it shows |
+## Small networks
+
+Except for the last row, these runs take a few milliseconds. The paths begin with `configs/`.
+
+| Scenario | What it shows |
 | --- | --- |
-| `tcp_sack.toml` | Three senders fill a short queue and lose packets. TCP repairs the losses with [selective acknowledgments](/docs/configuration/flows#selective-acknowledgements) |
-| `tcp_bbr.toml` | Two senders with [BBR version 3](/docs/configuration/flows#bbr) share a link. The second starts later |
-| `dctcp.toml` | One [DCTCP](/docs/configuration/flows#dctcp) flow. Every full packet is marked |
-| `roce/roce_gbn_lossy.toml` | Two RoCE queue pairs with DCQCN lose packets and repeat them with [Go-back-N](/docs/configuration/flows#roce-queue-pairs) |
-| `roce/roce_lossless_pfc.toml` | The same network with [priority flow control](/docs/configuration/l2#days-pfc): it pauses, and nothing is dropped |
-| `roce/hpcc_int.toml` | [HPCC](/docs/configuration/flows#hpcc) with a bottleneck that moves from one link to the next |
-| `roce/nscc.toml` | Three senders with [NSCC](/docs/configuration/flows#nscc) of Ultra Ethernet and packet trimming |
-| `roce/falcon.toml` | Three senders with [Falcon](/docs/configuration/flows#falcon) |
-| `roce/swift_example.toml` | One queue pair with [Swift](/docs/configuration/flows#swift) |
-| `roce/plb.toml` | A Swift flow that changes its path with [protective load balancing](/docs/configuration/flows#protective-load-balancing) |
-| `roce/trim.toml` | [Packet trimming](/docs/configuration/switches#packet-trimming): three transfers need the same port |
-| `leanguard/sched_drr.toml` | Two flows share a port with deficit round robin. `sched_fifo.toml`, `sched_sp.toml`, `sched_wrr.toml` and `sched_wfq.toml` beside it differ in the [scheduler](/docs/configuration/switches#scheduling-disciplines) |
-| `roce/roce_ring_allreduce_lossless.toml` | A ring all-reduce of four hosts over RoCE |
-| `rail/rail_mini_roce.toml` | A ring all-reduce of eight GPUs on a rail network |
-| `workloads/inkling-mini.toml` | One training step of a mixture-of-experts model on four GPUs, from a [template](/docs/configuration/workload-templates) |
+| `tcp_sack.toml` | Three TCP senders overflow a short queue, and [selective acknowledgments](/docs/transport/tcp#selective-acknowledgments) repair 11 losses |
+| `tcp_bbr.toml` | Two senders with [BBR](/docs/transport/bbr) share a link, and the second starts later |
+| `dctcp.toml` | One [DCTCP](/docs/transport/tcp#dctcp) flow, with a mark on every full packet |
+| `roce/roce_gbn_lossy.toml` | Two RoCE flows lose 420 packets and send them again with [Go-back-N](/docs/transport/roce#go-back-n) |
+| `roce/roce_lossless_pfc.toml` | The same traffic with [priority flow control](/docs/network/pfc), without a loss |
+| `roce/hpcc_int.toml` | An [HPCC](/docs/transport/hpcc) flow, while the most loaded link moves |
+| `roce/swift_example.toml` | One flow with [Swift](/docs/transport/swift) |
+| `roce/plb.toml` | A Swift flow that [changes its path](/docs/network/plb) |
+| `adaptive_fattree.toml` | 16 TCP flows in a fat tree with [adaptive routing](/docs/network/adaptive-routing) |
+| `roce/nscc.toml` | Three senders with [NSCC](/docs/transport/nscc) and [trimmed packets](/docs/network/trimming) |
+| `roce/falcon.toml` | Three senders with [Falcon](/docs/transport/falcon) |
+| `leanguard/sched_drr.toml` | Two flows share a port by [deficit round robin](/docs/network/queues). `sched_fifo.toml`, `sched_sp.toml`, `sched_wrr.toml` and `sched_wfq.toml` have the other schedulers |
+| `leanguard/ecmp_fattree_short.toml` | Seven flows in a fat tree with [ECMP](/docs/network/routing) |
+| `roce/roce_ring_allreduce_lossless.toml` | A [ring all-reduce](/docs/workloads/algorithms#ring) of four hosts |
+| `roce/roce_compute_dag.toml` | The same, with [computation](/docs/workloads/order) before and after it |
+| `collective_rendezvous.toml` | A ring in which the receiver [allows each part](/docs/workloads/order#clear-to-send) before it is sent |
+| `rail/rail_mini_roce.toml` | A ring of eight GPUs in a [rail fabric](/docs/network/rail-fabrics) |
+| `workloads/inkling-inference-ep2.toml` | [Inference](/docs/workloads/inference) with a mixture-of-experts model on two GPUs |
+| `workloads/inkling-mini.toml` | [One training step](/docs/workloads/training-step) of such a model on four GPUs: 17 million events, a few seconds |
 
-Some older files, among them `configs/simple.toml`, `configs/torus.toml` and those in `configs/benchmarks/topology/`, belong to the [retired engine](/docs/legacy). `days` refuses them and names the key that it does not support.
+## Large networks
 
-## The TCP test networks
+These are for tests of speed. With 8,192 hosts, use `--engine multicore` or a GPU. The paths begin with `configs/benchmarks/`.
 
-`configs/benchmarks/tcp/` has five fat trees with one TCP flow per host:
+| Scenario | Hosts | Traffic |
+| --- | ---: | --- |
+| `tcp/fattree_k16_tcp_reno_f1024.toml` | 1,024 | One TCP flow from each host. `fattree_k16_tcp_cubic_f1024.toml` has CUBIC |
+| `evaluation/dragonfly_g33.toml` | 1,056 | Constant rate in a dragonfly |
+| `evaluation/tcp_reno_wide_k32_q200.toml` | 8,192 | Each host sends 1 MiB with TCP: 212 million events |
+| `evaluation/cbr_k32_load_01.toml` | 8,192 | Constant rate, 1 % load: 1.1 billion events. `_10`, `_30` and `_60` have more load |
 
-| Scenario | Hosts | Flows |
-| --- | ---: | ---: |
-| `fattree_k4_tcp_cubic_f16_smoke.toml` | 16 | 16 |
-| `fattree_k16_tcp_reno_f1024.toml`, `fattree_k16_tcp_cubic_f1024.toml` | 1,024 | 1,024 |
-| `fattree_k32_tcp_reno_f8192.toml`, `fattree_k32_tcp_cubic_f8192.toml` | 8,192 | 8,192 |
+On an Apple M5 Max with 18 threads, the third takes 6 seconds and the fourth 35 seconds. `configs/workloads/` has [training steps](/docs/workloads/training-step) for 1,024 GPUs and more.
 
-The first is small enough to try every engine:
+The largest TCP network is `lookahead/tcp_closed_frontier_k32.toml`. Each of its 8,192 hosts sends 32 flows at the same time, so there are 262,144. It needs more than 4 GB of memory, and on a GPU it can need more than the card has. Then `--channel-events-per-stream 256` lets the engine [begin with less](/docs/run/gpu-memory).
 
-```bash
-target/release/days --engine scalar \
-  configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml
-target/release/days --engine cpu --workers 2 \
-  configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml
-```
+## Scenarios that Days refuses
 
-`tcp-corpus-manifest.md` in the same folder describes the networks. A [test](/docs/testing#tcp-corpus-byte-identity) runs all five on every engine of a build and compares the results.
-
-## Wide TCP
-
-In these networks each of 8,192 hosts sends 1 MiB to a host in another part of a fat tree with k = 32. They differ in congestion control and queue length:
-
-| Scenario in `configs/benchmarks/evaluation/` | Congestion control | Queue |
-| --- | --- | ---: |
-| `tcp_reno_wide_k32_q200.toml` | Reno | 200 packets |
-| `tcp_cubic_wide_k32_q200.toml` | CUBIC | 200 packets |
-| `tcp_reno_wide_k32_q256.toml` | Reno | 256 packets |
-
-```bash
-target/release/days --engine cpu --workers 4 \
-  configs/benchmarks/evaluation/tcp_reno_wide_k32_q200.toml
-```
-
-On an Apple M5 Max, this command took 5.6 seconds for 212 million events. All three runs end with `0 pending`, so every transfer finishes before the stop time of three simulated seconds. If you change the network, look at this number again: events that are left at the stop time mean that some transfers may not be finished.
-
-## Constant-rate traffic
-
-Here 8,192 hosts send packets at a constant rate on the same fat tree. The load is 1%, 10%, 30% or 60% of the link rate, in `cbr_k32_load_01.toml`, `cbr_k32_load_10.toml`, `cbr_k32_load_30.toml` and `cbr_k32_load_60.toml` in `configs/benchmarks/evaluation/`.
-
-```bash
-target/release/days configs/benchmarks/evaluation/cbr_k32_load_01.toml \
-  --engine cpu --workers 4
-```
-
-This is a longer run: 1.1 billion events, half a minute on the same computer.
-
-## The largest TCP network
-
-`tcp_closed_frontier_k32.toml` in `configs/benchmarks/lookahead/` has 262,144 TCP Reno flows, 32 for each of 8,192 hosts, in 32 flow sets. It needs more than 4 GB of memory.
-
-```bash
-target/release/days --engine scalar \
-  configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml
-```
-
-On a GPU, Days first reserves space for up to 512 events on each channel between two processes. For this network that can be more than the GPU has. `--channel-events-per-stream 256` starts with less. If the space is too small, Days discards the attempt and starts again with more, so this option changes memory and time, but not the result.
-
-## Capacity warm start
-
-A GPU engine plans its memory before the run. If a queue or a list needs more than planned, the engine discards the attempt, enlarges that part, and starts again. You can save the sizes that worked and give them to the next run of the same scenario, which then needs only one attempt.
-
-In this example a host queue grows beyond the 4,096 packets that are planned for it. The first command needs a second attempt and prints `retry_count=1`. The second one prints `retry_count=0`:
-
-```bash
-cargo build --release --features metal --bin days
-target/release/days viz/recorder/retry.toml --engine metal \
-  --dump-capacity-warm-start /tmp/days-capacity-warm-start.txt
-target/release/days viz/recorder/retry.toml --engine metal \
-  --capacity-warm-start /tmp/days-capacity-warm-start.txt
-```
-
-Both runs print the same `result_bytes` and `result_fnv1a64`. On a computer with an NVIDIA GPU, build with `--features cuda` and use `--engine cuda`.
+Some older files belong to the [retired version](/docs/legacy), among them `configs/simple.toml`, `configs/torus.toml`, `configs/tcp_simple.toml`, those in `configs/benchmarks/topology/`, and those in `configs/` itself whose names begin with `dcqcn_`. Days names the key that it does not support.

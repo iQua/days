@@ -1,0 +1,9 @@
+{
+  "title": "LeanGuard",
+  "pages": [
+    "../leanguard",
+    "../checkers",
+    "../verdicts",
+    "../test-generator"
+  ]
+}

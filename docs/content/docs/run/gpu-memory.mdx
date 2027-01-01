@@ -1,0 +1,62 @@
+---
+title: When a GPU runs out of memory
+description: How a GPU engine reserves memory before a run, what happens if it was too little, and which options help.
+---
+
+A program on a CPU asks for more memory whenever it needs some. A kernel on a GPU cannot do this. The Metal and the CUDA engine therefore reserve all memory before the run starts: for each host and port, for the events on each link, and for the packets in each queue.
+
+How much a run needs is known only afterwards. The engine makes a plan from the scenario, with a limit for each part. If a part turns out to be too small, the engine discards this attempt, makes the part larger, and starts again at time zero. No event is ever dropped. So a tight plan costs time, but it does not change the result.
+
+Two things can go wrong: the plan is larger than the GPU, or the run starts again many times.
+
+## The plan does not fit
+
+Before each attempt, the engine compares the plan with the memory that it may use. If the plan is too large, it stops with both numbers:
+
+```text
+CUDA plan needs … bytes of device memory, over its limit of … bytes; cut the run earlier, use Summary observation, or cap the arenas
+```
+
+The limit depends on the kind of GPU:
+
+| GPU | Limit |
+| --- | --- |
+| NVIDIA GPU with its own memory | What is free now |
+| NVIDIA GPU that shares its memory with the processor, such as the GB10 | All memory, less a reserve of 1/16 or at least 8 GiB, less what the program itself uses |
+| Mac | The amount that macOS recommends for the GPU |
+
+With CUDA, `--plan-only` prints the plan and stops:
+
+```bash
+days scenario.toml --engine cuda --plan-only
+```
+
+The line `days_plan` has `planned_bytes`, `free_bytes` and `fits`.
+
+These steps make a plan smaller. Try them in this order:
+
+1. **Leave out `--observe full`.** Otherwise the plan must hold every packet of the run.
+2. **Close other programs** that use the GPU.
+3. **Reserve less for each link.** The first attempt has space for up to 512 events on each link between two processes. In a network with many quiet links, most of it stays empty. `--channel-events-per-stream 128` begins with less, and only links that need more get more in the next attempt.
+4. **Use [several GPUs](/docs/run/several-gpus)**, or the multicore engine, which uses the memory of the computer and reserves nothing in advance.
+
+A shorter run with `--exclusive-horizon-ns` can also need less, because a GPU then has fewer events to keep.
+
+## The run starts again too often
+
+The line `days_device` at the end of a run says how many attempts were discarded (`retry_count`) and why (`retry_trace`). By default, the engine gives up after 16. `--max-capacity-retries` sets another number. With 0, the first attempt must succeed.
+
+If you run the same scenario again, you can save the sizes that worked:
+
+```bash
+days scenario.toml --engine cuda --dump-capacity-warm-start sizes.txt
+days scenario.toml --engine cuda --capacity-warm-start sizes.txt
+```
+
+The second run plans with these sizes and usually needs one attempt. The file contains only sizes. It has nothing of the simulation itself, so the second run also starts at time zero and returns the same result. The file is valid only for the same scenario, on one GPU.
+
+## Memory of the computer
+
+The scenario is compiled in the memory of the computer, and the result is copied back to it at the end. For a large network, this needs more memory than the GPU does. For one training step on 2,048 simulated GPUs, we recommend 15 GB on each of four cards and 100 GB for the computer.
+
+The run itself also needs time before the first round, to compile the scenario and to make the plan. During this time, the GPU is idle.

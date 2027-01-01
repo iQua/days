@@ -1,0 +1,117 @@
+---
+title: Protective load balancing
+description: A flow changes its path when the one that it uses is congested.
+---
+
+With equal-cost multipath, a flow keeps the path that a hash gave it, even if other flows make this path slow. Protective load balancing (PLB) lets the sender leave such a path. It measures delays anyway, for its congestion control. If they stay too long, it draws a new number, and the switches then compute another path from it. PLB works with [Swift](/docs/transport/swift) and [Falcon](/docs/transport/falcon).
+
+Compared with [spraying](/docs/network/spraying), packets rarely overtake each other, because a flow changes its path only now and then. In return, it may take a while until it finds a good one.
+
+## Example
+
+A Swift flow and other traffic at 80 Gbit/s leave the same edge switch of a fat tree. The other traffic does not react to congestion. Both begin on the same link, and only one fifth of it is left for Swift.
+
+```toml title="plb.toml"
+seed = 1
+duration = 0.002
+
+[topology]
+category = "FatTree"
+fat_tree = { k = 4, hosts_per_edge = 2 }
+
+[switch]
+port_rate = 100000000000
+capacity = 10000
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[[flow]]                          # the flow that can move
+flow_type = "RoCE"
+graph = [[0, 4]]
+
+[flow.traffic]
+size = 4000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "swift", retransmit_timeout_ns = 1000000 }
+swift = { base_target_ns = 10000, plb = {} }   # an empty table takes the defaults
+
+[[flow]]                          # other traffic, 80 Gbit/s on one path
+flow_type = "PacketDistribution"
+graph = [[8, 12]]
+
+[flow.traffic]
+duration = 0.001
+arr_dist = { type = "Uniform", low = 0.0000001, high = 0.0000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+```
+
+```bash
+days plb.toml --engine serial --observe full --output with-plb
+```
+
+| Swift flow | Without `plb` | With `plb` |
+| --- | ---: | ---: |
+| Leaves its first path | never | at 0.52 ms |
+| Packets sent | 4,000 | 4,099 |
+| Last data arrives | 1.20 ms | 0.92 ms |
+
+At 0.52 ms, the flow changes to a path that nobody else uses. The first packets there overtake those on the old path. Swift sends again everything from the first gap on, 99 packets here, and this is the cost of the change.
+
+The other traffic ends after 1 ms. Without PLB, Swift is slow until then.
+
+## Step by step
+
+A flow with PLB has a **label**, a number of 20 bits that every packet carries. On each step up to the core, a switch computes the next link from the label, as with the entropy value of spraying. As long as the label stays the same, so does the path.
+
+The sender decides once in a round whether the path is congested. A **round** lasts until as many packets have been acknowledged as fit into its window, which takes about one round-trip time.
+
+1. For each acknowledgment, Swift updates its average of the delay. If this average is greater than `target_delay_multiplier` × the target delay, the packets that are acknowledged now count as congested.
+2. At the end of the round, the sender looks at the share of congested packets. If it is `congestion_threshold` or more, the round was congested.
+3. After `attempt_threshold` congested rounds in a row, the sender draws a new label. One good round sets the count back to zero.
+
+In the example, the target delay is 16 µs: 10 µs from `base_target_ns` and 1 µs for each of the 6 links. With the default multiplier, a packet counts as congested from 16.16 µs on. If the window has 10 packets, a round with 5 congested ones is congested, and after five such rounds in a row the flow moves.
+
+The new label is computed from the seed, the flow and the number of its moves. It can lead to the same path or to another congested one. Then the count begins again, and the next move comes after five more congested rounds at the earliest.
+
+An acknowledgment carries the label of the packet that it answers. The switches also choose the path back from it with a hash, so a move changes both directions. The two paths can lead over different switches.
+
+A timeout changes neither the label nor the count.
+
+## Keys
+
+The table is `[flow.traffic.swift.plb]` or `[flow.traffic.falcon.plb]`, and the same in a flow set. Falcon also accepts it in a collective. An empty table turns PLB on with the defaults.
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `target_delay_multiplier` | decimal | 1.01 | A delay above this multiple of the target delay counts as congestion | 0; 65,536 or more |
+| `congestion_threshold` | decimal | 0.5 | Share of congested packets from which a round is congested | 0; more than 1 |
+| `attempt_threshold` | rounds | 5 | Congested rounds in a row before a move | 0 |
+
+With low values, a flow leaves a congested path sooner, but it also moves when its own congestion control would have solved the problem. If two Swift flows share a link, both slow down until the delay is near the target, and with the default values neither of them has to move.
+
+The key `policy` of [`[routing]`](/docs/network/routing) does not matter for a flow with PLB. All other flows follow it.
+
+## What it does not work with
+
+- PLB needs a fat tree or a [rail fabric](/docs/network/rail-fabrics), with all hosts at the lowest switches.
+- [Link credits](/docs/network/credits), [adaptive routing](/docs/network/adaptive-routing) and [HPCC](/docs/transport/hpcc) are refused in the same scenario.
+- Metal and CUDA refuse it together with [NSCC](/docs/transport/nscc) or with selective acknowledgments of [TCP](/docs/transport/tcp). The serial and the multicore engine accept both.
+- A run that is [divided into partitions](/docs/run/several-gpus) and the [viewer](/docs/watch/viewer) refuse it.
+
+## Differences from its source
+
+The source is section 10.4 of the Falcon specification. The paper that introduced PLB for TCP has other rules in some places.
+
+- **One path for each connection.** Falcon can give a connection up to four paths with a label each.
+- **No move after a timeout**, as in Falcon. In the paper, a timeout draws a new label and stops PLB for a while.
+- **One threshold for the rounds**, as in Falcon. The paper moves after 3 congested rounds if the flow is idle, and after 12 in any case.
+- **The default values are those of Isekai**, the simulator of the authors of Falcon. The specification gives none.
+- **The hash of the switches** is that of Days, not that of a product.
+
+## Source, proof and code
+
+[Falcon 1.2.0](https://www.opencompute.org/wp-content/uploads/2026/11/Falcon-Networking-Transport-Protocol-v1.2.0.pdf) (section 10.4) and the [PLB paper](https://doi.org/10.1145/3544216.3544226) · `proofs/Proof/Plb/` · `executor/src/plb.rs`

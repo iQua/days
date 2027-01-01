@@ -1,0 +1,105 @@
+---
+title: BBR
+description: A TCP sender that measures the rate and the delay of its path, and how it compares with one that waits for losses.
+---
+
+Reno and CUBIC fill the queue until a packet is lost. BBR measures instead: how fast do the acknowledgments show that data arrives, and what is the shortest round-trip time? The product of both is what fits on the path without a queue. BBR sends at the measured rate and keeps about this much under way. Days has version 3, as described in a draft of the IETF.
+
+## Example
+
+A host sends 100 MB over a link of 1 Gbit/s that is about 1,000 km long, so that the signal needs 5 ms in each direction.
+
+```toml title="bbr.toml"
+seed = 1
+duration = 4
+
+edges = [[0, 1]]
+hosts = [0, 1]
+
+[switch]
+port_rate = 10000000000
+capacity = 2000
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+edge_attributes = [{ propagation_ns = 5000000, rate_bps = 1000000000 }]   # 5 ms, 1 Gbit/s
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 1]]
+
+[flow.traffic]
+size = 100000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+tcp = { cc_algorithm = "BBR", sack = true, initial_rtt_ns = 10012000 }   # what a handshake would measure
+```
+
+```bash
+days bbr.toml --engine serial --observe full --output with-bbr
+```
+
+About 1,250,000 bytes fit on this path: 1 Gbit/s for 10 ms. The queue of the long link, read from `with-bbr/fifo.csv`, shows what BBR does:
+
+| Time | Bytes waiting | |
+| --- | ---: | --- |
+| up to 80 ms | almost none | The rate doubles in each round trip |
+| 100 to 160 ms | 1,300,000 | The link is full; BBR needs three round trips to be sure |
+| 160 to 185 ms | falling to zero | It drains the queue that it has built |
+| 185 to 820 ms | at most one packet | It sends at 99 % of the measured bandwidth |
+| from 820 ms on | up to 1,092,000 | It tries for more bandwidth |
+
+The last data arrives after 877 ms. At 1 Gbit/s, 100 MB need 800 ms. With `cc_algorithm = "CUBIC"` and without `initial_rtt_ns`, it takes 3,943 ms, although no packet is lost. The reason is the [first threshold of 65,535 bytes](/docs/transport/tcp#growth), from which the window grows only slowly, and which is small for such a path.
+
+## Step by step
+
+### Measuring
+
+With each acknowledgment, BBR divides the bytes that have arrived since the packet was sent by the time this took. The largest value of the last two probing cycles is its **bandwidth**. The smallest round-trip time of the last ten seconds is its **round-trip time**.
+
+### Four states
+
+1. **Startup.** BBR sends 2.77 times as fast as it has measured, so the rate doubles in each round trip. When the bandwidth has grown by less than 25 % in each of three round trips, the link is full. Startup also ends when too much is lost.
+2. **Drain.** It sends at half the bandwidth until the queue is gone.
+3. **ProbeBW.** This is the normal state. BBR sends at the bandwidth for most of the time. After two to three seconds, or after 63 round trips, or fewer on a path with room for fewer packets, it sends 1.25 times as fast to find out whether there is more room, and then 0.9 times as fast to remove the queue. The exact moment is [random](/docs/design/events#random-choices), so that several flows do not probe together.
+4. **ProbeRTT.** If the shortest round-trip time has not been seen again for ten seconds, it keeps only half as much under way for 200 ms, so that the queue empties and the time can be measured again.
+
+If more than 2 % of what was under way is lost in Startup or in a probe, BBR ends it and remembers the amount as a limit. In the times between, a loss lowers the rate and the amount under way until the next probe, but not below what has arrived in the last round trip. Which packets are lost and when they are sent again follows the rules of [selective acknowledgments](/docs/transport/tcp#selective-acknowledgments).
+
+### Short paths
+
+BBR always allows at least three bursts, and a burst is what it sends in one millisecond, at most 65,536 bytes. This makes 196,608 bytes on every link above 530 Mbit/s. Inside a datacenter, much less fits on the path. In the [example on TCP](/docs/transport/tcp#example), 21,000 bytes fit. With BBR, a queue of 400 packets and 40 MB, 155,000 bytes wait in the queue on average. That is more than with DCTCP, and it follows from the draft.
+
+## Keys
+
+All keys belong to `[flow.traffic.tcp]`, or to the same table in a flow set or a collective.
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `cc_algorithm` | `"BBR"` | required | Selects BBR | |
+| `sack` | true | false | BBR needs selective acknowledgments | Any other value |
+| `initial_rtt_ns` | ns | none | The round-trip time that a handshake would have measured | 0 and more than 2^43 (2.4 hours) |
+| `ecn`, `cubic` | | | Not for BBR | Always |
+
+Without `initial_rtt_ns`, BBR assumes 1 ms until the first acknowledgment arrives. On a path with a round-trip time of a few microseconds, a flow then starts very slowly.
+
+## What it does not work with
+
+- [Spraying](/docs/network/spraying) and [adaptive routing](/docs/network/adaptive-routing) are refused, because BBR would treat packets that overtake each other as lost.
+- [Link credits](/docs/network/credits), a run that is [divided into partitions](/docs/run/several-gpus) and the [viewer](/docs/watch/viewer) refuse BBR.
+- Metal and CUDA refuse it in one scenario with the mechanisms that they [refuse together with selective acknowledgments](/docs/transport/tcp#what-it-does-not-work-with).
+
+BBR ignores [ECN marks](/docs/network/ecn), but a switch marks its packets and does not drop them. A real switch would drop them, because BBR does not declare that it understands marks.
+
+## Differences from its source
+
+- **There is no handshake**, so `initial_rtt_ns` takes its place.
+- **Losses are found by selective acknowledgments, not by time.** The draft names RACK as an example for this. A loss at the end of a flow, and a repeated packet that is lost again, therefore wait at least one second for the timeout.
+- **Every packet leaves alone at its own time.** The draft permits bursts.
+- **The draft contradicts itself in several places.** `proofs/Proof/Bbr/Spec.lean` names each of them, and which reading Days follows.
+
+## Source, proof and code
+
+[draft-ietf-ccwg-bbr-07](https://datatracker.ietf.org/doc/html/draft-ietf-ccwg-bbr-07) · `proofs/Proof/Bbr/` · `executor/src/bbr.rs`

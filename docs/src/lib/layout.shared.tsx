@@ -4,7 +4,7 @@ export function baseOptions(): BaseLayoutProps {
   return {
     nav: {
       title: 'Days',
-      // repo: 'https://github.com/iqua/days', // optional: add a repo link if your layout supports it
+      // repo: 'https://github.com/iQua/days', // optional: add a repo link if your layout supports it
 
     },
   };

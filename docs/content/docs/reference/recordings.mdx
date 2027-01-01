@@ -1,0 +1,240 @@
+---
+title: Recordings
+description: Every byte of a .dvz file, for people who write a program that reads or makes recordings.
+---
+
+A recording is a list of records. The first describes the network. Then there is one record for each round or sample, and the last one confirms the run. A run that is watched live sends the same bytes over a WebSocket, with one or several whole records in each binary message.
+
+There are two versions. **Version 1** has one record for each round. **Version 2** has samples, which `days-viz` takes with `--live`. They differ only in the records between the first and the last.
+
+In the tables, `u8`, `u16`, `u32`, `u64` and `u128` are integers without a sign, with the lowest byte first. `x[n]` stands for n entries one after the other. **Zero** means bytes that must be 0. There is no space between fields. Times are in nanoseconds, sizes in bytes and rates in bits per second.
+
+## The head of every record
+
+| Byte | Field | Type | Meaning |
+| ---: | --- | --- | --- |
+| 0 | `magic` | 4 bytes | `DVIZ` |
+| 4 | `version` | u16 | 1 or 2 |
+| 6 | `tag` | u8 | The kind of record |
+| 7 | `flags` | u8 | 1 if the attempt is not yet confirmed, otherwise 0 |
+| 8 | `length` | u32 | Bytes of the whole record, with this head |
+| 12 | `attempt` | u32 | The number of the attempt, from 0 |
+| 16 | `run_id` | u64 | A number for the run, the same in all its records |
+| 24 | `seq` | u64 | The number of the record, from 0, without a gap |
+
+| `tag` | Record | Content |
+| ---: | --- | --- |
+| 1 | DICT | The network |
+| 2 | ROUND | One round, version 1 |
+| 3 | GAP | Missing rounds, version 1 |
+| 4 | SNAPSHOT | The sums up to a round, version 1 |
+| 5 | END | The confirmed end |
+| 6 | INVALIDATE | The attempt has failed |
+| 7 | WINDOW | One sample, version 2 |
+
+A saved recording has a DICT, the updates and an END, all with `flags` 0. While a run is computed, DICT and the updates have `flags` 1. If a GPU engine starts again, INVALIDATE ends the attempt, and a new DICT with a higher `attempt` follows. The new one describes the same run. Only END confirms the numbers, and nothing comes after it.
+
+## DICT
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `image_bytes`, `image_fnv` | u64, u64 | Size and hash of the compiled scenario |
+| `stop` | u64 | The stop time of the scenario |
+| `end` | u128 | The end of the run, at most `stop` + 1. All events are before it |
+| `lookahead` | u64 | The least delay between two processes. 0 if they exchange nothing |
+| `time_unit`, `size_unit`, `rate_unit` | u8 each | Always 1 |
+| `mode` | u8 | 0: one row for each link. 1: one row for each group of links |
+| `backend` | u8 | The engine: 1 serial, 2 multicore, 3 Metal, 4 CUDA, 5 partitions, 0 generated data |
+| zero | 3 bytes | |
+| `n_hw`, `n_lp`, `n_links`, `n_groups`, `n_routes`, `n_stages` | u32 each | The number of entries in each table |
+| `k` | u32 | The number of partitions with rows of their own, or 0 |
+| The six tables | | In the order of the numbers above |
+| Names and places | | Optional, see below |
+
+A **row** in a later record stands for a link if `mode` is 0, and for a group if it is 1. We write R for their number.
+
+The tables are sorted by their first field, and no entry occurs twice. A reference from one table to another is the position in that table, from 0. An `id` is the number in the simulator.
+
+**Hardware**, 24 bytes: a host or a switch. Hosts come first.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | u64 | The number of the host or switch |
+| `kind` | u8 | 0 host, 1 switch |
+| `tier` | u8 | For a switch: 1 lowest level, 2 above it, 0 unknown |
+| `has_server` | u8 | 1 if it is known in which server the host is |
+| zero | 5 bytes | |
+| `server` | u64 | This server, otherwise 0 |
+
+**Process**, 16 bytes: a host, or a port of a switch.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | u64 | The number of the process |
+| `hw` | u32 | Its hardware |
+| `partition` | u32 | Its partition, or 0 |
+
+**Link**, 48 bytes: one direction of a cable.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | u64 | The number of the link |
+| `sender` | u32 | The process that sends |
+| `to` | u32 | The hardware that receives |
+| `rate` | u64 | The rate |
+| `propagation` | u64 | The delay |
+| `limit` | u64 | The size of the queue before it, or 0 |
+| `limit_unit` | u8 | 0 no limit, 1 packets, 2 bytes |
+| zero | 7 bytes | |
+
+**Group**: `count` (u32), and then `count` links (u32 each) in rising order. If there are groups, each link is in exactly one.
+
+**Route**: the path of a flow.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `flow` | u64 | The number of the flow |
+| `source`, `target` | u32, u32 | The processes at its ends |
+| `priority`, `feedback_priority` | u8, u8 | The priorities of data and replies, 0 to 7 |
+| zero | 2 bytes | |
+| `nf`, `nr` | u32, u32 | The number of links forward and back |
+| `forward`, `reverse` | u32[`nf`], u32[`nr`] | These links, in order |
+
+**Stage**, 36 bytes: the place of a flow in a collective.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `flow` | u64 | The flow. It has a route |
+| `op` | u64 | The number of the collective |
+| `role` | u8 | 0 message, 1 computation |
+| `algorithm` | u8 | 0 ring all-reduce, 1 all-gather, 2 reduce-scatter, 3 all-to-all, 4 single message, 5 tree all-reduce, 6 recursive all-reduce, 7 recursive reduce-scatter, 8 recursive all-gather, 9 hierarchical all-reduce, 10 broadcast, 11 NVLS all-reduce |
+| `phase` | u8 | 0 reduce-scatter, 1 all-gather, 2 all-to-all, 3 single message, 4 reduce, 5 broadcast, 6 clear-to-send, 7 its data |
+| zero | 1 byte | |
+| `rank`, `channel`, `step` | u32 each | The place in the algorithm |
+| `stream` | u32 | The [stream](/docs/workloads/order) |
+
+For a computation, `algorithm`, `phase`, `channel` and `step` are 0, and the route has no links.
+
+### Names and places
+
+If bytes are left in the DICT after the tables, they have one name for each entry of the hardware table:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `version` | u8 | 1 |
+| `system` | u8 | 0 only names, 1 latitude and longitude, 2 x, y and z |
+| Then for each hardware: | | |
+| `name_len`, `name` | u8, bytes | A name in UTF-8, with 1 to 255 bytes. No two hosts and no two switches have the same |
+| Coordinates | none, 2 or 3 numbers | 64-bit floating-point numbers. The latitude is between −90 and 90, positive to the north, the longitude between −180 and 180, positive to the east |
+
+## ROUND
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `round` | u64 | The number of the round, from 0 |
+| `f` | u64 | Its start, the time of its first event |
+| `h` | u128 | Its end. All events are before it. It is `f` + `lookahead`, but at most `end` |
+| `events` | u64 | Events in this round |
+| `messages` | u64 | Events for another process that were created |
+| `digest` | u64 | The [check sum](#the-check-sum) after this round |
+| Rows | R × 32 bytes | |
+| Partitions | `k` × 32 bytes | |
+
+A row:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `busy` | u64 | How long the link was sending, at most `h` − `f` |
+| `wait` | u64 | Bytes that wait at the end, without the packet that is being sent |
+| `marks` | u32 | Packets marked by ECN |
+| `xoff`, `xon` | u32, u32 | Pause and resume messages for this link |
+| `paused` | u8 | One bit for each priority that is paused at the end |
+| zero | 3 bytes | |
+
+A group has the largest `busy` and the largest `wait` of its links, the sums of the three counts, and every paused priority of any of its links.
+
+A partition:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `local` | u64 | The time of its first event |
+| `sent` | u64 | The earliest arrival among the events that it sent to other partitions |
+| `events` | u64 | Its events |
+| `valid` | u8 | Bit 0: `local` has a value. Bit 1: `sent` has one |
+| zero | 7 bytes | |
+
+## GAP and SNAPSHOT
+
+If a live viewer is too slow, rounds are missing. A GAP names them, and a SNAPSHOT with the sums must follow. Then a reader can continue.
+
+GAP:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `first`, `next` | u64, u64 | The rounds from `first` to `next` − 1 are missing |
+| `reason` | u32 | 1 the reader was too slow, 2 left out on purpose, 3 the reader came late |
+
+SNAPSHOT:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `resume` | u64 | The next round |
+| `prev_h` | u128 | The end of the round before it |
+| `events_total`, `messages_total` | u128, u128 | The sums of all rounds so far |
+| `digest` | u64 | The check sum so far |
+| Rows | R × 80 bytes | `busy_total` (u128), `wait` (u64), `paused` (u8), 7 zero bytes, `marks_total`, `xoff_total`, `xon_total` (u128 each) |
+
+## WINDOW
+
+A sample of version 2 covers all rounds since the one before. The engine is multicore or Metal, and `k` is 0.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `first`, `next` | u64, u64 | The rounds from `first` to `next` − 1 |
+| `f`, `h` | u64, u128 | The start of the first and the end of the last |
+| `events`, `messages` | u128, u128 | The sums of these rounds |
+| `skipped` | u64 | Samples that were left out because the reader was too slow |
+| `digest` | u64 | The check sum after this sample |
+| Rows | R × 48 bytes | |
+
+A row:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `completed_bytes` | u128 | Bytes that were sent since the last sample |
+| `wait` | u128 | Bytes that wait now |
+| `waiting` | u64 | Packets that wait now |
+| `in_service` | u8 | 1 if a packet is being sent now |
+| `paused` | u8 | The paused priorities |
+| zero | 6 bytes | |
+
+## END and INVALIDATE
+
+END:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `rounds` | u64 | The number of all rounds |
+| `events_total`, `messages_total` | u128, u128 | The sums |
+| `digest` | u64 | The last check sum |
+| `result_bytes`, `result_fnv` | u64, u64 | Size and [fingerprint](/docs/run/results#the-fingerprint) of the result, as `days` prints them |
+
+INVALIDATE has only a `reason` (u32): 1 the memory of the GPU was too small, 2 the run failed, 3 the recording failed.
+
+## The check sum
+
+`digest` lets a reader see whether it has understood every number. It is the hash FNV-1a with 64 bits. It begins with `0xcbf29ce484222325`. For each byte, first combine it with the hash by XOR, and then multiply by `0x100000001b3` and keep the lowest 64 bits.
+
+Before the first round, these bytes go into it:
+
+1. The five letters `DVIZ1`, or `DVIZ2` in version 2
+2. `lookahead` (u64), `end` (u128), `mode` (u8) and R (u32)
+3. For each row: the number of its links (u32), and their `id` (u64 each). With `mode` 0, each row has one link
+
+For each ROUND, `round`, `f`, `h`, `events` and `messages` follow, and then each row without its zero bytes. For each WINDOW, all fields up to `skipped` follow, and then each row without its zero bytes. Partitions, GAP and SNAPSHOT do not change it.
+
+## Limits
+
+The readers of Days refuse a file if any of these rules is broken, for example if a zero byte is not zero, a sum is wrong, or a path does not connect its ends. They also refuse a record with more than 16 MiB, more than 262,144 entries in all tables together, and more than 1,048,576 links in all paths. `days-viz` writes and replays files up to 64 MiB.
+
+`viz/golden/` has six small recordings, each with a JSON file that has the value of every field. Use them to test a reader of your own. `src/viz/wire.rs` is the reader in Rust, and `viz/viewer/decoder.js` the one in JavaScript.

@@ -1,0 +1,129 @@
+---
+title: Record and replay
+description: Save a run to a file, or watch it while it is computed.
+---
+
+`days-viz` has two commands. `record` writes a run to a file with the ending `.dvz`. `serve` sends a run to the [viewer](/docs/watch/viewer), either from such a file or while it is computed. All commands here are run in the root of the repository. [Watch a first run](/docs/watch/start) shows how to build the program.
+
+## Record a finished run
+
+```bash
+target/release/days-viz record configs/viz/abilene.toml \
+    --backend multicore --workers 4 --out abilene.dvz
+```
+
+The file contains every round, and for each round and each direction of a link:
+
+- how long the link was busy,
+- how many bytes waited at the end,
+- how many packets were marked with ECN,
+- how many pause and resume messages were sent,
+- which priorities were paused at the end.
+
+| Option | Meaning |
+| --- | --- |
+| `--backend ENGINE` | Required: `serial`, `multicore` or `metal` |
+| `--out PATH` | Required. If the recording fails, there is no file |
+| `--workers N` | Threads of the multicore engine, 1 by default |
+| `--exclusive-horizon-ns T` | Stop before the simulated time `T`. Without it, the run goes to the stop time of the scenario |
+| `--focus-flow ID` | Show the path of this flow as single links, see [Large networks](#large-networks) |
+
+The recording does not depend on the engine. Only the random `run_id`, the name of the engine, and on Metal the number of the attempt can differ.
+
+To get the numbers of each round, `days-viz` runs the scenario many times on the serial engine, once up to the end of each round. This work grows fast with the length of the run. So a recording has at most
+
+- 4,096 rounds,
+- 1,048,576 values of links, which is the number of rounds times the number of links in both directions,
+- 1,000,000 events, and 100,000,000 events in all the runs together.
+
+Abilene stays far below, with 408 rounds, 50 directions and 95,433 events. The network `configs/viz/globe.toml` has 4,216 rounds and is refused:
+
+```text
+days-viz: unsupported offline export: exceeds 4096 rounds or 1048576 link samples
+```
+
+A queue with WFQ, WRR or DRR must have a limit in packets and drop at its tail, and WFQ can have at most four classes.
+
+## Record while the run is computed
+
+A live recording has none of these limits. It takes what the engine reports while it computes:
+
+```bash
+target/release/days-viz record --live configs/viz/globe.toml \
+    --tap-headroom-bytes 16777216 --tap-pages 16 --out globe.dvz
+```
+
+You must give it memory with `--tap-headroom-bytes`, here 16 MiB. Take a number that the computer still has free while the scenario runs. Without this option, or if the number is too small, the recording is refused:
+
+```text
+days-viz: Live tap refused before Start. Reserve ordinary memory, then supply sufficient --tap-headroom-bytes
+```
+
+The recording then has samples instead of rounds. A sample is taken after the first round, after the next round that ends 33 ms of real time later, and so on, and at the end. It contains the bytes that each link sent since the last sample, and the state at this moment: how much waits, whether a packet is being sent, and what is paused. It has no busy times, no ECN marks and no pause messages. Two recordings of one run can have their samples at different rounds.
+
+With `--exact`, the engine reports every round, with all the numbers of a finished run. This takes more memory.
+
+| Option | Meaning |
+| --- | --- |
+| `--backend ENGINE` | `multicore`, which is the default, or `metal` |
+| `--tap-headroom-bytes N` | Memory for the recording. Required in practice, because the default is 0 |
+| `--tap-pages N` | Size of the buffer between the run and the recording, in pages of 64 entries, 4 by default |
+| `--exact` | Every round instead of samples |
+| `--trace PATH` | Together with `--out`: also save everything that was sent, with the attempts that were given up |
+
+`--workers`, `--exclusive-horizon-ns` and `--focus-flow` work as above. A file can have up to 64 MiB. Without `--out`, the recording goes to standard output while the run is computed.
+
+## Watch a run while it is computed
+
+Start the viewer in one terminal, as in [Watch a first run](/docs/watch/start#open-the-viewer), and this command in a second one:
+
+```bash
+target/release/days-viz serve --live configs/viz/abilene.toml \
+    --port 8080 --workers 4 \
+    --tap-headroom-bytes 16777216 --tap-pages 16
+```
+
+```text
+Serving ws://127.0.0.1:8080
+```
+
+Open `http://127.0.0.1:8079/?demo=recorder` in Chrome. The run starts when the page connects, so reload the page to see it again. A short run such as this one is over before the first picture appears, and you can then move through its samples. `serve --live` has the options of `record --live`, except `--trace`. With `--out`, it also saves the run.
+
+The simulation never waits for the viewer. If the viewer is too slow, the next sample covers a longer time, and with `--exact` some rounds are missing. The sums are correct again afterwards.
+
+A live run is **tentative** until its end, because it can still fail. The viewer shows this word at the top, and **confirmed** after the last entry has arrived and agrees with everything before it.
+
+### A GPU engine that starts again
+
+A GPU engine reserves its memory before the run. If a queue needs more, the engine gives up this attempt and [starts again with more memory](/docs/run/gpu-memory). On a Mac with an Apple GPU you can see this, with `days-viz` built with `--features viz,metal` and `npm ci` done in `viz/viewer`:
+
+```bash
+bash viz/recorder/demo-retry.sh --open
+```
+
+A flow of 10 MB fills the queue of its host with more than 4,096 packets, the size that is reserved at first. The viewer then clears the picture, and the second attempt begins at round 0.
+
+## Play a recording
+
+The viewer opens a `.dvz` file by itself. If you want it to come from a server at a given speed, use `serve`:
+
+```bash
+target/release/days-viz serve abilene.dvz --port 8080 --pace 6
+```
+
+`--pace 6` sends six rounds a second. Without it, the replay takes as long as the simulated time. The server has one client at a time and starts from the beginning for each. It checks the whole file first and refuses one that is damaged, larger than 64 MiB, or saved with `--trace`.
+
+## Large networks
+
+Up to 256 links, counted in both directions, a recording has the numbers of each link. In a larger network, similar links form a group, for example all links from hosts to the lowest switches. The group has the numbers of its busiest member and of its longest queue, and the sums of the marks and of the pause messages. It does not say which member this was.
+
+The path of one flow stays visible as single links, forward and back. This is the first flow that has a path, or the one of `--focus-flow`. This option also makes groups in a small network.
+
+## What cannot be recorded
+
+- Runs of the CUDA engine
+- [BBR](/docs/transport/bbr), [TCP with SACK](/docs/transport/tcp) and [Falcon](/docs/transport/falcon)
+- [Spraying](/docs/network/spraying), [PLB](/docs/network/plb), [adaptive routing](/docs/network/adaptive-routing) and [trimming](/docs/network/trimming)
+- A network with a delay of 0 between two processes
+
+`days-viz` ends with an error that names the reason. If standard output and standard error go to the same file or pipe, it prints no error at all, so that no text gets into a recording. The exit code is then 1.

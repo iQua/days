@@ -1,0 +1,131 @@
+---
+title: TCP
+description: The TCP senders Reno, CUBIC and DCTCP, with and without selective acknowledgments.
+---
+
+A TCP sender keeps a **congestion window**. It says how many bytes can be sent before the first of them must be acknowledged. If all goes well, the window grows, and after a loss it shrinks. Reno is the classic form of this, CUBIC is the default of Linux and most other systems, and DCTCP also uses [ECN marks](/docs/network/ecn), which is usual in datacenters. For a TCP that measures rate and delay instead, see [BBR](/docs/transport/bbr).
+
+## Example
+
+A host sends 4 MB with Reno over a link that is slower than its own. The queue for this link has room for 40 packets.
+
+```toml title="tcp.toml"
+seed = 1
+duration = 0.002
+
+edges = [[0, 1]]
+hosts = [0, 1]
+
+[switch]
+port_rate = 100000000000
+capacity = 40
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+edge_attributes = [{ propagation_ns = 500, rate_bps = 50000000000 }]
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 1]]
+
+[flow.traffic]
+size = 4000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+tcp = { cc_algorithm = "Reno" }   # or "CUBIC", "DCTCP", "BBR"
+```
+
+```bash
+days tcp.toml --engine serial --observe full --output with-reno
+```
+
+The file `with-reno/tcp.csv` has the window before and after each acknowledgment. These are the moments at which the sender changes its behaviour:
+
+| Time | What happens | Window, bytes |
+| ---: | --- | ---: |
+| 0 | Slow start: the window doubles in each round trip | 2,000 |
+| 21,955 ns | The window reaches the first threshold and now grows slowly | 65,535 |
+| 31,395 ns | Third duplicate acknowledgment: a packet was lost | 35,767 |
+| 65,279 ns | All losses are repaired, the window is about half of what it was | 32,767 |
+| 282,803 ns | The window has grown to 61,767 when the next packet is lost | 33,883 |
+| 292,188 ns | Repaired | 30,883 |
+
+At 510,565 ns, this happens once more. Eight packets are lost in all. The last data arrives after 650 µs, and the slow link needs 640 µs for 4 MB, so it is almost always busy. The window that fills this link without a queue is about 21,000 bytes. As it never falls below 30,000, there is always something to send.
+
+## Step by step
+
+### Growth
+
+A flow starts with a window of two packets, or one with CUBIC. There is no handshake. In **slow start**, each acknowledgment adds as many bytes as it acknowledges, at most one packet. When the window reaches a threshold, at first 65,535 bytes, **congestion avoidance** begins:
+
+- **Reno** and **DCTCP** add one packet for each window that has been acknowledged.
+- **CUBIC** remembers the window at which the last loss happened. It approaches this window fast at first and then slowly, stays near it for a while, and then grows faster again to find out whether there is more room. If a sender like Reno would have a larger window by then, CUBIC takes that one.
+
+### A lost packet
+
+The receiver acknowledges every packet with the number of the first byte that is still missing. If a packet is lost, each later one repeats the same number. At the third repetition, the sender sends the missing packet again and lowers the threshold to half of the bytes under way, or seven tenths with CUBIC. In **fast recovery**, it goes on sending, and with each acknowledgment that closes one gap it repairs the next. When everything is there that was under way at the loss, the window is set to the threshold.
+
+Until then, the window has these sizes. The threshold is at least two packets. The third repetition sets the window to the threshold and three packets, because three packets have left the network, and each further repetition adds one. An acknowledgment that closes a gap takes away the bytes that it acknowledges and adds one packet.
+
+If fewer than three packets follow the lost one, there is no third repetition. This is the case at the end of a flow. The sender then waits for its **timeout** and begins again with a window of one packet. The timeout follows from the measured round-trip time, but is at least one second. In a datacenter, this is a thousand times longer than everything else. If a flow takes a second longer than you expect, this is the reason. With each further timeout in a row, the time doubles, up to 60 seconds.
+
+### Selective acknowledgments
+
+Without them, the sender learns about only one gap in each round trip. With `sack = true`, each acknowledgment also names up to four ranges of bytes that have arrived beyond the gap. The sender can then repair several losses at once, and repairs only what is missing.
+
+In `configs/tcp_sack.toml`, three senders share a short queue. With `capacity = 12` there, the last data arrives after 0.66 ms. Without `sack`, one of the flows has to wait for its timeout, and it takes 1,000.5 ms. The opposite can happen too, because it depends on which packets are lost.
+
+### DCTCP
+
+The switch marks packets, the receiver returns the mark with the acknowledgment, and the sender estimates which share of its bytes is marked. This estimate, `alpha`, changes once in a window:
+
+```text
+alpha = 15/16 × alpha + 1/16 × share of marked bytes
+```
+
+If there were any marks, the window is multiplied by 1 − `alpha`/2. A few marks thus lower the window a little, and if every packet is marked, it is halved like after a loss.
+
+In the example on [ECN](/docs/network/ecn#example), `alpha` begins at 1 and has fallen to 0.679 when the first marks come back. In this window, 29,000 of 64,000 bytes are marked. So `alpha` becomes 0.679 × 15/16 + 0.453 / 16 = 0.665, and the window goes from 65,535 to 43,749 bytes. After 200 µs, `alpha` stays between 0.08 and 0.23, and the window between 41,000 and 51,300 bytes.
+
+Losses are treated as in Reno. If no switch marks, DCTCP behaves like Reno.
+
+## Keys
+
+All keys belong to `[flow.traffic.tcp]`, or to the same table in a flow set or a collective.
+
+| Key | Type, unit | Default | Meaning | Refused |
+| --- | --- | --- | --- | --- |
+| `cc_algorithm` | `"Reno"`, `"CUBIC"`, `"DCTCP"`, `"BBR"` | required | How the window changes | Other names |
+| `sack` | true or false | false | Selective acknowledgments | False with BBR |
+| `ecn` | true or false | follows from `cc_algorithm` | Can only repeat what holds anyway | True with Reno or CUBIC; false with DCTCP; any value with BBR |
+| `cubic` | table | the values of RFC 9438 | Can only repeat `beta = 0.7`, `c = 0.4`, `fast_convergence = true` | Other values; other algorithms |
+| `initial_rtt_ns` | ns | none | Only for [BBR](/docs/transport/bbr) | With the others |
+
+The packet size of the flow is the size of a full segment. `arr_dist` has no effect, because the acknowledgments decide when a packet leaves.
+
+## What it does not work with
+
+Flows without `sack` work with everything in Days. With `sack = true`:
+
+- [Link credits](/docs/network/credits) are refused.
+- Metal and CUDA refuse it in one scenario with [selective recovery](/docs/transport/roce) of RoCE, [NSCC](/docs/transport/nscc), [Falcon](/docs/transport/falcon), [Swift](/docs/transport/swift), [HPCC](/docs/transport/hpcc) or [protective load balancing](/docs/network/plb). The serial and the multicore engine accept these.
+- A run that is [divided into partitions](/docs/run/several-gpus) and the [viewer](/docs/watch/viewer) refuse it, and there is no file `tcp.csv`.
+
+[Spraying](/docs/network/spraying) and [adaptive routing](/docs/network/adaptive-routing) work, but TCP treats packets that overtake each other as lost.
+
+## Differences from its source
+
+- **No handshake and no end of the connection.** Both sides know their settings from the start.
+- **No headers.** A packet of 1,000 bytes carries 1,000 bytes of data. An acknowledgment has 40 bytes, and 52 to 76 with selective acknowledgments.
+- **Every packet is acknowledged at once.** Real receivers often wait for a second packet.
+- **The receiver never limits the sender.** Its buffer is never full.
+- **Only slow start of the simple form.** RFC 9438 recommends HyStart++ for CUBIC, which leaves slow start earlier.
+- **The first two repeated acknowledgments send nothing new**, unless `sack` is on. RFC 5681 recommends sending a new packet for each (Limited Transmit).
+- **The end of a flow is not repaired early.** RACK and tail loss probes ([RFC 8985](https://www.rfc-editor.org/rfc/rfc8985)) find such losses without the timeout. Days does not have them.
+- **The first window is small.** Many systems begin with ten packets, as [RFC 6928](https://www.rfc-editor.org/rfc/rfc6928) proposes, and not with one or two.
+
+## Source, proof and code
+
+[RFC 5681](https://www.rfc-editor.org/rfc/rfc5681), [RFC 6582](https://www.rfc-editor.org/rfc/rfc6582) and [RFC 6298](https://www.rfc-editor.org/rfc/rfc6298) for Reno, [RFC 9438](https://www.rfc-editor.org/rfc/rfc9438) for CUBIC, [RFC 8257](https://www.rfc-editor.org/rfc/rfc8257) for DCTCP, [RFC 2018](https://www.rfc-editor.org/rfc/rfc2018) and [RFC 6675](https://www.rfc-editor.org/rfc/rfc6675) for selective acknowledgments · `proofs/Proof/Tcp/`, `proofs/Proof/Sack/` · `executor/src/tcp.rs`, `executor/src/sack.rs`

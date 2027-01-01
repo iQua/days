@@ -1,0 +1,124 @@
+---
+title: Collectives
+description: Let a group of hosts run an all-reduce, an all-to-all or another common operation, and see when it is complete.
+---
+
+When GPUs train a model together, they exchange data in **collectives**. In an all-reduce, for example, each GPU has a vector of numbers, and at the end all of them have the sum. You name the operation, the hosts and the size, and Days creates all messages. It also decides when each of them can start, because most have to wait for others.
+
+Days simulates the messages and their timing. It computes no sums, and the time that a GPU needs for them is not included.
+
+## Example
+
+Four hosts add up 4 MB each. A ring does this in six steps: the vector is cut into four parts, and in each step every host sends one part of 1 MB to its neighbour.
+
+```toml title="ring.toml"
+seed = 1
+duration = 0.01
+
+edges = [[0, 4], [1, 4], [2, 4], [3, 4]]   # each host at its own switch, and switch 4 between them
+hosts = [0, 1, 2, 3]
+
+[switch]
+port_rate = 100000000000
+capacity = 10000
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[[collective]]
+collective_type = "RingAllReduce"
+flow_type = "RoCE"
+flow_count = 4                    # number of hosts
+
+[collective.traffic]
+size = 4000000                  # bytes of the whole vector
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+roce = { congestion_control = "none", retransmit_timeout_ns = 1000000 }
+```
+
+```bash
+days ring.toml --engine serial --observe full --output with-ring
+```
+
+The run has 24 messages, 6 from each host. In `with-ring/arrivals.csv`, the last line with `delivered` is at 538,552 ns. This is when the all-reduce has given every host the whole sum. Each step takes 90,096 ns:
+
+- 1,000 packets, one every 86 ns: 80 ns for the packet itself, and 6 ns for an acknowledgment (ACK), because a host also acknowledges what it receives, over the same link,
+- 2,072 ns until the last packet has crossed the four links,
+- 2,024 ns until its ACK is back, because a host begins the next step only when its last message is acknowledged.
+
+With other operations and the same 4 MB, the last data arrives at these times:
+
+| `collective_type` | Messages | Last data arrives |
+| --- | ---: | ---: |
+| `"RingAllReduce"` | 24 | 0.54 ms |
+| `"RecursiveAllReduce"` | 16 | 0.53 ms |
+| `"TreeAllReduce"` | 12 | 0.99 ms |
+| `"AllGather"` | 12 | 0.27 ms |
+| `"AllToAll"` | 12 | 0.26 ms |
+
+[Algorithms of collectives](/docs/workloads/algorithms) shows who sends what to whom in each of the twelve operations.
+
+## Stages
+
+Each message is a **stage**: one flow, from one host to another, with a list of the stages that it waits for. In step 2 of the ring, a host forwards the part that it received in step 1. So its stage waits for two others: its own message of step 1 must be acknowledged, and the message of its neighbour must have arrived completely. There is no common clock for the steps. A host that is ready goes on, even if others are still in the step before.
+
+Because each stage is a flow of its own, it begins like any new flow: with the first window or rate of its protocol, and possibly on another path. A library such as NCCL keeps its connections, and with them their windows. This matters for protocols that begin slowly. With CUBIC instead of RoCE, the ring in the example needs 0.81 ms, although no packet is lost.
+
+A collective can wait for computation and for other collectives, which [Order and compute time](/docs/workloads/order) explains.
+
+## Keys
+
+These keys belong to `[[collective]]` and hold for every operation:
+
+| Key | Default | Meaning | Refused |
+| --- | --- | --- | --- |
+| `collective_type` | required | The operation and its algorithm | Any other name |
+| `flow_count` | required | Number of hosts that take part | Less than 2 for a ring or tree all-reduce; other than 2 for `"SendRecv"` |
+| `sources` | all hosts; required for `"SendRecv"` | The hosts, in the order of their ranks | Repeated hosts; an empty list; a length other than `flow_count` |
+| `sinks` | the next one in `sources` | Only for rings: the receiver of each host | Anything but the next one in `sources` |
+| `flow_type` | required | `"TCP"` or `"RoCE"` | `"PacketDistribution"` |
+| `priority` | 0 | Class for [priority flow control](/docs/network/pfc) | More than 7 |
+| `name`, `after` | | [What waits for what](/docs/workloads/order) | |
+| `rendezvous` | | [Permission from the receiver](/docs/workloads/order#clear-to-send) | |
+
+The position of a host in `sources` is its **rank**. If you leave out `sources`, all hosts take part in ascending order. A ring needs `sources` and `sinks` or neither of them. For example, `sources = [0, 2, 1, 3]` and `sinks = [2, 1, 3, 0]` make a ring 0, 2, 1, 3.
+
+The keys of `[collective.traffic]` are [those of a flow](/docs/transport/flows#how-much-and-when), with the table of its protocol: `tcp`, or `roce` with the table of a congestion control. Only `size` has another meaning:
+
+| Operation | `size` is |
+| --- | --- |
+| All-reduce, reduce-scatter | The whole vector, which every host has at the start |
+| All-gather | The whole vector, which every host has at the end |
+| All-to-all | What one host has for all hosts, itself included |
+| Broadcast, send and receive | The whole message |
+
+`size` must be at least `flow_count`, and large enough that every message has at least one byte. Neither holds for an [all-to-all with random experts](/docs/workloads/algorithms#all-to-all).
+
+All transports work except [Swift](/docs/transport/swift). `routing` and `graph` are refused, because the hosts already say who sends to whom, and the topology determines the paths.
+
+### Several groups at once
+
+In large jobs, many groups run the same collective at the same time, for example each GPU position across all servers. `[[collective_set]]` describes them together. `collective_count` is the number of groups, and `sources` and `sinks` are lists with one list for each group:
+
+```toml
+[[collective_set]]
+collective_type = "RingAllReduce"
+collective_count = 2
+flow_count = 2
+sources = [[0, 2], [1, 3]]
+sinks = [[2, 0], [3, 1]]
+flow_type = "RoCE"
+```
+
+The groups of a set wait for nothing, and nothing can wait for them, so a set has no `name`, `after` or `stream`. The keys for several rings and for special patterns (`channels`, `chunk`, `tree_channels`, `alltoall`) are missing too. All other keys are the same.
+
+## Lost packets without a timeout
+
+With RoCE, a stage has `retransmit_timeout_ns`. Do not set it to 0 for a collective if packets can be lost. If the last packet of a message is lost, only the timeout finds this. Without it, the stage never ends, and neither does anything that waits for it. Days reports no error, because the run goes on to its stop time. A sign of this is that `days` prints dropped packets and fewer received bytes than the collective has.
+
+## Source, proof and code
+
+[MPI 4.1](https://www.mpi-forum.org/docs/mpi-4.1/mpi41-report.pdf), chapter 6, for the operations · `proofs/Proof/Collective/`, `proofs/Proof/Stage/` · `src/scenario/compile/stages.rs`, `executor/src/stage_index.rs`

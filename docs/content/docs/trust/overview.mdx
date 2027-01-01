@@ -1,0 +1,47 @@
+---
+title: What is proved, tested and checked
+description: Three kinds of evidence for a result of Days, what each of them says, and what all of them leave open.
+---
+
+The result of a simulation can be wrong in three ways:
+
+1. A protocol does not do what its standard says.
+2. The parallel engine computes something else than the serial one.
+3. The model of the network differs from the real network.
+
+Against the first two, Days has proofs, tests, and a check of single runs. Against the third, there is only a comparison with real hardware, and none of the three replaces it.
+
+| | Proofs | Tests | LeanGuard |
+| --- | --- | --- | --- |
+| What is examined | The Rust code | The results of runs | The recorded steps of one run |
+| Holds for | Every scenario that Days accepts, under stated conditions | The scenarios of the tests | This one run |
+| Engines | Serial and multicore | All four | Serial and multicore |
+
+## Proofs
+
+Two statements about the Rust code are proved in [Lean](https://lean-lang.org), a language in which a small program checks each step of a proof:
+
+- **The protocols.** In a run of the serial engine, every protocol step is the step that the specification of its protocol defines.
+- **The multicore engine.** With any number of threads, it returns the same result as the serial engine. This holds for a run that goes to the stop time of its scenario, without `--observe full` and not divided into partitions.
+
+Both are about scenarios that Days accepted and runs that end without an error. [What is proved](/docs/trust/proved) has the exact statements.
+
+A proof covers scenarios that nobody has ever run. That is its advantage over a test. But it only compares the code with a specification, and a specification is written by people. If somebody has misread a standard, the proof does not notice it.
+
+## Tests
+
+The Metal and the CUDA engine have code of their own, for which there is no proof. [Tests](/docs/trust/tests) run a scenario on such an engine and on the serial engine, and compare the two results byte for byte. For 126 scenarios, there were more than 1,600 such comparisons for each of the two engines, and all results were equal.
+
+A test says nothing about a scenario that it does not run. But you can make the same comparison for your own scenario. If two engines print the same [fingerprint](/docs/run/results#the-fingerprint), they have computed the same result.
+
+## LeanGuard
+
+LeanGuard examines a run after it has finished. The run writes a file with one line for each protocol step, and a checker written in Lean computes every step again. It prints `ACCEPT`, or `REJECT` with the first wrong line. For [some protocols](/docs/trust/checkers#what-has-no-checker), such as HPCC and BBR, there is no checker.
+
+The checker shares no code with the simulator. So it can also check a protocol that you have changed and for which no proof exists. It can even check another simulator that writes the same file. In [ns-3, it found three steps](/docs/trust/leanguard#three-steps-in-ns-3) that differ from the paper or the RFC.
+
+## What none of them says
+
+**Equal is not real.** All engines agree on the result of one model. The model has whole nanoseconds, ideal clocks, and switches without internal delays, unless you add them. Each protocol page has a list of the points where Days differs from the standard.
+
+**A specification can be wrong.** Then a proof and a checker both accept a wrong step. Each specification names the document that it follows, with sections and pages, so that [you can compare them](/docs/trust/specifications).
