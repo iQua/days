@@ -148,6 +148,11 @@ export const typed: [page: string, words: string][] = [
     `| \`cuda\`, three GPUs | ${n0(Math.round(gpus.run))} s |`,
   ],
 
+  [
+    "run/results",
+    `about ${Math.round(V.iteration.bytes / 1e9)} GB for ${n0(V.iteration.gpus)} GPUs`,
+  ],
+
   ["trust/tests", `| ns-3, one thread | ${n0(sixty.ns3)} |`],
   ["trust/tests", `| ns-3, parallel | ${n0(sixty.mpi)}, but`],
   ["trust/tests", `| Unison | ${n0(sixty.unison)} |`],
