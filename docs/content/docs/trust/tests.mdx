@@ -35,7 +35,7 @@ A test is useful only if it can fail. If a scenario sends no packets, all engine
 
 If the serial engine has a fault, all others are compared with a wrong result. The proofs are the main protection against this. Another one is [ns.py](https://github.com/TL-System/ns.py), a simulator in Python that was written to be read. Its code is short, and a person can compare it with a standard line by line.
 
-For the same scenario, ns.py writes the files `departures.csv`, `arrivals.csv` and `packets.csv` with the same bytes as Days. This holds for 33 protocols. On every change, its tests compare its files with recorded files of Days for 34 scenarios. This is about the current code on GitHub and not about the release 0.6.1, which is older than some corrections in Days.
+For the same scenario, ns.py writes the files `departures.csv`, `arrivals.csv` and `packets.csv` with the same bytes as Days. This holds for all 41 protocols, from version 0.7.0 of ns.py on. On every change, its tests compare its files with those of Days for 64 scenarios.
 
 ns.py is about half as fast as ns-3 with one thread. Use it to understand a protocol, or to look for a difference in a small network.
 
