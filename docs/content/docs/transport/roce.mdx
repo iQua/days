@@ -87,7 +87,7 @@ This is the difference between the two when one packet is lost:
 
 <Figure
   src="/figures/roce-recovery.svg"
-  height={439}
+  height={446}
   alt="Packet 3 is lost on its way. With Go-back-N, the receiver throws packets 4, 5 and 6 away and returns a NACK, and the sender sends 3, 4, 5 and 6 again. With selective recovery, the receiver keeps packets 4 to 8, and after a timeout the sender sends only packet 3 again."
 />
 
