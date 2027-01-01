@@ -61,6 +61,7 @@ Some checkers also have other forms, for a part of the files or of a run:
 | `days_roce_check receiver RECEIVER` | Only the receivers |
 | `… --horizon-ns T` with `trace` or `sender` | The run ended before the simulated time `T` |
 | `days_roce_check trace … --collective COLLECTIVE` | Also when each message of a collective may start |
+| `days_roce_check selective-receiver RECEIVER`<br />`days_roce_check selective-trace SENDER RECEIVER DCQCN` | RoCE with selective recovery: only the receivers, or senders and receivers. No run writes these certificates |
 | `days_mechanisms_check spray FILE` | A certificate for spraying. No run writes one |
 | `… --coverage-out FILE` | Write which rules the rows have reached. This works for the same checkers as [`--coverage`](/docs/reference/leanguard-run) |
 
@@ -150,3 +151,5 @@ days_roce_check witnesses witnesses
 days_collective_check witnesses witnesses
 days_witness_schema witnesses
 ```
+
+The last one prints the number of rows that it has read in place of `ACCEPT`.
