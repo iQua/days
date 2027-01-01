@@ -75,6 +75,7 @@ pub fn validate_flow_spray_state(
             None => false,
         },
         SprayMode::Random | SprayMode::Permute | SprayMode::Ecmp => sf.feedback.is_none(),
+        SprayMode::Adaptive => sf.feedback.is_none() && sf.send_ordinal == 0,
     }
 }
 
@@ -235,28 +236,32 @@ pub(super) enum SeatRefusal {
     Route,
 }
 
-/// The slots of a sprayed flow are those of its two hosts, and its route is the first path of the
-/// fabric between them.
+/// The slots name the two hosts. Both routes use path zero in their own direction.
 pub(super) fn seated(
     fabric: &SprayFabric,
     flow: &SprayFlowState,
     source: u32,
     target: u32,
     route: &[LinkId],
+    reverse: &[LinkId],
 ) -> Result<(), SeatRefusal> {
     if flow.src_slot != source || flow.dst_slot != target {
         return Err(SeatRefusal::Slots);
     }
-    let Some(first) = decode_path_links(fabric, flow.src_slot as usize, flow.dst_slot as usize, 0)
-    else {
+    rank_zero(fabric, source, target, route)?;
+    rank_zero(fabric, target, source, reverse)
+}
+
+fn rank_zero(fabric: &SprayFabric, src: u32, dst: u32, path: &[LinkId]) -> Result<(), SeatRefusal> {
+    let Some(first) = decode_path_links(fabric, src as usize, dst as usize, 0) else {
         return Err(SeatRefusal::Path);
     };
-    if route.len() != first.len as usize {
+    if path.len() != first.len as usize {
         return Err(SeatRefusal::Route);
     }
     let mut i = 0;
-    while i < route.len() {
-        if route[i].0 != first.links[i].0 {
+    while i < path.len() {
+        if path[i].0 != first.links[i].0 {
             return Err(SeatRefusal::Route);
         }
         i += 1;
@@ -374,6 +379,9 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
     };
     plan(image, spray).map_err(ValidationError::new)?;
     validate_fabric_links(image, &spray.fabric)?;
+    if let Some(reason) = super::adaptive::refusal(image, spray) {
+        return Err(ValidationError::new(reason));
+    }
     if !packet_choices_sorted(&spray.packet_choices) {
         return Err(ValidationError::new(
             "spray packet_choices must be strictly sorted by ascending payload id",
@@ -493,19 +501,19 @@ pub(super) fn validate_spray_image(image: &SimulationImage) -> Result<(), Valida
         if !sf.routed() {
             continue;
         }
-        let route = flow.route.as_slice();
         seated(
             &spray.fabric,
             sf,
             src_node.state_slot,
             dst_node.state_slot,
-            route,
+            &flow.route,
+            &flow.reverse_route,
         )
         .map_err(|refusal| {
             let reason = match refusal {
                 SeatRefusal::Slots => "host slots disagree with FlowDescriptor endpoints",
                 SeatRefusal::Path => "cannot decode canonical rank-0 path",
-                SeatRefusal::Route => "FlowDescriptor::route disagrees with canonical rank-0 path",
+                SeatRefusal::Route => "FlowDescriptor route disagrees with canonical rank-0 path",
             };
             ValidationError::new(format!("spray flow {:?} {reason}", flow.id))
         })?;
@@ -735,6 +743,17 @@ pub(super) fn live_sprayed_path(
 ) -> Option<crate::spray::DecodedPath> {
     let spray = image.spray.as_deref()?;
     sprayed_path(image.seed, spray, &spray.packet_choices, packet)
+}
+
+/// The whole path of a live packet, if no switch can still change it.
+pub(super) fn settled_path(
+    image: &SimulationImage,
+    packet: &crate::PacketDescriptor,
+) -> Option<crate::spray::DecodedPath> {
+    if image.has_adaptive() {
+        return None;
+    }
+    live_sprayed_path(image, packet)
 }
 
 /// Whether a sprayed packet takes a path. Its path follows its choice once it has one.

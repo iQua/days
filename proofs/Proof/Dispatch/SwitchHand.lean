@@ -19,7 +19,7 @@ variable {sentBits : SentBits}
 theorem same_row {x y : Rust} {slot : Nat} {s : image.SwitchState} {q : image.SwitchQueueState}
     (same : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch)
     (bytes : y.switch_queue_bytes = x.switch_queue_bytes) (orders : y.switch_pfc_orders = x.switch_pfc_orders)
-    (net : y.image = x.image) (single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1)
+    (net : y.image = x.image)
     (read : x.switch_states.val[slot]? = some s) (lone : s.queues.val = [q]) :
     ∃ s' q', y.switch_states.val[slot]? = some s' ∧ s'.queues.val = [q'] ∧ erase q' = erase q ∧
       (waitingPackets q').map (·.val) = (waitingPackets q).map (·.val) ∧
@@ -29,12 +29,13 @@ theorem same_row {x y : Rust} {slot : Nat} {s : image.SwitchState} {q : image.Sw
   change (y.switch_states.val.mapIdx (row sentBits y.switch_queue_bytes y.switch_pfc_orders y.image))[slot]? = _ at here
   rw [List.getElem?_mapIdx, bytes, orders, net] at here
   obtain ⟨s', at', eq⟩ := Option.map_eq_some_iff.mp here
-  obtain ⟨q', one⟩ := List.length_eq_one_iff.mp (single s' (List.mem_of_getElem? at'))
+  have size := congrArg (fun r : Row Kept => r.rest.queues.length) eq
+  obtain ⟨q', one⟩ := List.length_eq_one_iff.mp (show s'.queues.val.length = 1 by simpa [row, lone] using size)
   refine ⟨s', q', at', one, ?_, ?_, eq⟩
   · have := congrArg (fun r : Row Kept => r.rest.queues) eq
-    simpa [row, one, lone] using this
+    simpa [row, one, lone, Row.queue, portRow] using this
   · have := congrArg Row.queue eq
-    simpa [row, one, lone] using this
+    simpa [row, one, lone, Row.queue, portRow] using this
 
 /-- Two controls that differ in their tables have the same telemetry, up to its records. -/
 theorem int_erased {q q' : image.SwitchQueueState} (same : erase q' = erase q) :
@@ -156,7 +157,8 @@ theorem left_over {HPCC TRIM : Bool} {x w v : Rust} {node : image.NodeDescriptor
     {target : core.result.Result event.NodeId scalar.ExecutionError}
     {bag : Option (alloc.vec.Vec scalar.hpcc.OutboundHpccInt)} {suffix : scalar.pfc.egress.Suffix}
     {s : image.SwitchState} {q : image.SwitchQueueState}
-    (whole : x.local_node = none) (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
+    (whole : x.local_node = none) (single : Routing.Inventory x.image x.switch_states.val)
+    (ordinary : HPCC = true → Routing.adaptive x.image = false)
     (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
     (home : port.state_slot.val = node.state_slot.val) (switch : node.kind = .Switch)
     (zero : port.queue_slot.val = 0) (gone : packet.id.val ∉ (waitingPackets q).map (·.val))
@@ -190,10 +192,10 @@ theorem left_over {HPCC TRIM : Bool} {x w v : Rust} {node : image.NodeDescriptor
             exact ((Prod.mk.inj (same pass)).2).symm
         · exact pass
     subst still
-    obtain ⟨times, went⟩ := launched_int read lone zero run
+    obtain ⟨times, went⟩ := launched_int (q := q) (fun _ => ⟨s, read, by rw [lone, zero]; rfl⟩) run
     refine ⟨times, went.elim (fun h => .inr h.1) (fun ⟨t, aim, _⟩ => .inl ⟨t, aim⟩), fun t aim => ?_⟩
     obtain ⟨left, D, is, quiet, _⟩ := departed (sentBits := sentBits) (HPCC := HPCC) (node := node.id) (target := t)
-      (now := parent.key.time_ns) (bag := bag) whole single read lone zero gone (by
+      (now := parent.key.time_ns) (bag := bag) whole single ordinary read lone zero gone (by
         obtain ⟨link, _, _, linked, source, _⟩ := times
         exact absent t aim link linked source) (by
         rcases went with ⟨eq, quiet⟩ | ⟨t', aim', on, int, run⟩
@@ -215,7 +217,7 @@ theorem left_over {HPCC TRIM : Bool} {x w v : Rust} {node : image.NodeDescriptor
     have mine := row_at (sentBits := sentBits) (hosts := HostArm.hosts sentBits) read
     rw [home] at mine
     obtain rfl := Option.some.inj (found.symm.trans mine)
-    simpa [row, lone] using gone
+    simpa [row, lone, Row.queue, portRow] using gone
   have here : ∀ p, HostArm.held x (descriptor node) p = SideRecords.port (recordIn (recordsOf q.pfc) p) (replyIn (optionsOf q.pfc) p) := by
     intro p
     have kind : (descriptor node).kind = .switch := by simp only [descriptor, switch]; rfl
@@ -225,13 +227,13 @@ theorem left_over {HPCC TRIM : Bool} {x w v : Rust} {node : image.NodeDescriptor
   obtain ⟨hz, sz, rfl, form⟩ := src.fields
   obtain ⟨hw, sw, rfl, form'⟩ := dst.fields
   have rows := dst.switches.trans src.switches
-  obtain ⟨s', q', read', lone', shape, waits, same⟩ := same_row (x := x) rows rfl rfl rfl dst.single read lone
-  obtain ⟨times, went⟩ := launched_int read' lone' zero run
+  obtain ⟨s', q', read', lone', shape, waits, same⟩ := same_row (x := x) rows rfl rfl rfl read lone
+  obtain ⟨times, went⟩ := launched_int (q := q') (fun _ => ⟨s', read', by rw [lone', zero]; rfl⟩) run
   refine ⟨times, .inl ⟨t, rfl⟩, fun t' aim' => ?_⟩
   obtain rfl := core.result.Result.Ok.inj aim'
   obtain ⟨left, D, is, quiet, replies⟩ := departed (sentBits := sentBits) (HPCC := HPCC) (node := node.id) (target := t)
     (x := { x with hosts := hw, switch_states := sw })
-    (now := parent.key.time_ns) (bag := bag) whole dst.single read' lone' zero (waits ▸ gone)
+    (now := parent.key.time_ns) (bag := bag) whole dst.single ordinary read' lone' zero (waits ▸ gone)
     (fun n mem eq => (absent n mem eq).same (dst.rows.trans src.rows) rows) (by
       rcases went with ⟨eq, quiet⟩ | ⟨t', aim', on, int, run⟩
       · exact .inl ⟨eq, quiet t rfl⟩

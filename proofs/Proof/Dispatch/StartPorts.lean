@@ -1,3 +1,4 @@
+import Proof.Dispatch.PathVia
 import Proof.Dispatch.StartLanes
 import Proof.Dispatch.SwitchFirm
 import Proof.Dispatch.Wired
@@ -113,35 +114,6 @@ structure Choosing (TRIM : Bool) (im : Image) : Prop where
   /-- No port with SACK mixes trimming with PFC or telemetry (`validate::sack`). -/
   mix : ∀ s ∈ im.switch_states.val, ∀ q ∈ s.queues.val, Compatible q.pfc
 
-/-- The engine finds a link that stands at its id. -/
-theorem link_found {id : event.LinkId} {l : image.LinkDescriptor} (at' : im.links.val[id.val]? = some l) (named : l.id = id) :
-    HostArm.linkOf im id = some l := by
-  obtain ⟨low, eq⟩ := List.getElem?_eq_some_iff.mp at'
-  have run : scalar.indexed_lookup
-      scalar.TransitionState.link.closure.Insts.CoreOpsFunctionFnTupleShared2LinkDescriptorBool
-      (alloc.vec.Vec.deref im.links) id id = ok (some l) := by
-    have whole : (alloc.vec.Vec.deref im.links).val = im.links.val := slice_val _
-    have back : (UScalar.cast .Usize id).val = id.val := by
-      rw [UScalar.cast_val_eq]
-      apply Nat.mod_eq_of_lt
-      have := (Slice.len (alloc.vec.Vec.deref im.links)).hBounds
-      simp only [UScalarTy.Usize_numBits_eq, Slice.len_val, Slice.length, whole] at this ⊢
-      omega
-    have inside : UScalar.cast .Usize id < Slice.len (alloc.vec.Vec.deref im.links) := by
-      simp only [UScalar.lt_equiv, back, Slice.len_val, Slice.length, whole]; exact low
-    have read : Slice.index_usize (alloc.vec.Vec.deref im.links) (UScalar.cast .Usize id) = ok l := by
-      unfold Slice.index_usize
-      have : (alloc.vec.Vec.deref im.links)[UScalar.cast .Usize id]? = some l := by
-        change (alloc.vec.Vec.deref im.links).val[(UScalar.cast .Usize id).val]? = some l
-        rw [back, whole]; exact at'
-      simp only [this]
-    unfold scalar.indexed_lookup
-    simp only [Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from, lift, bind_ok, ↓reduceIte,
-      inside, read, scalar.TransitionState.link.closure.Insts.CoreOpsFunctionFnTupleShared2LinkDescriptorBool,
-      scalar.TransitionState.link.closure.Insts.CoreOpsFunctionFnTupleShared2LinkDescriptorBool.call,
-      event.LinkId.Insts.CoreCmpPartialEqLinkId.eq, named, decide_true]
-  simp only [HostArm.linkOf, run, Result.match.ok]
-
 /-- `restore_queue` asks for a class order only at a FIFO queue with PFC. The queue may carry telemetry too. -/
 theorem restore_fifo {packets : Store} {node : event.NodeId} {q : image.SwitchQueueState} {m : U64}
     (run : scalar.restore_queue packets node q = ok (.Ok (m, true))) :
@@ -226,24 +198,20 @@ theorem restore_fifo {packets : Store} {node : event.NodeId} {q : image.SwitchQu
           | _ => cases same which
 
 /-- **Only a FIFO queue with PFC has a class order at the start.** -/
+theorem Starts.fifoAt (start : Starts im mode x) {i j : Nat} {s : image.SwitchState} {q : image.SwitchQueueState} {o : Order}
+    (found : im.switch_states.val[i]? = some s) (read : s.queues.val[j]? = some q)
+    (has : orderAt x.switch_pfc_orders i j = some o) : q.scheduler = .Fifo ∧ ∃ p, pfcOf q.pfc = some p := by
+  obtain ⟨s', q', _, _, _, _, own', port, paused, _⟩ := start.orderedAt has
+  obtain ⟨fifo, p, is⟩ := restore_fifo paused
+  rw [(start.copyAt found own' read port).1] at fifo is
+  refine ⟨fifo, p, ?_⟩
+  rw [← is]
+  rcases q.pfc with _ | (_ | _ | _ | _ | _ | _ | _) <;> rfl
+
 theorem Starts.fifo (start : Starts im mode x) {i : Nat} {s : image.SwitchState} {q : image.SwitchQueueState} {o : Order}
     (found : im.switch_states.val[i]? = some s) (lone : s.queues.val = [q])
     (has : orderAt x.switch_pfc_orders i = some o) : q.scheduler = .Fifo ∧ ∃ p, pfcOf q.pfc = some p := by
-  obtain ⟨s', q', _, _, _, _, own', port, paused, _⟩ := start.ordered has
-  obtain ⟨sizes, copies⟩ := List.forall₂_iff_get.mp start.switches
-  obtain ⟨low, eq⟩ := List.getElem?_eq_some_iff.mp found
-  obtain ⟨low', eq'⟩ := List.getElem?_eq_some_iff.mp own'
-  have copy := (copies i low low').2
-  simp only [List.get_eq_getElem, eq, eq', lone] at copy
-  generalize s'.queues.val = qs at copy port
-  cases copy with
-  | cons first rest =>
-    simp at port; subst port
-    obtain ⟨fifo, p, is⟩ := restore_fifo paused
-    rw [first.1] at fifo is
-    refine ⟨fifo, p, ?_⟩
-    rw [← is]
-    rcases q.pfc with _ | (_ | _ | _ | _ | _ | _ | _) <;> rfl
+  exact start.fifoAt found (j := 0) (by rw [lone]; rfl) has
 
 /-- **Each monitor has its declared channel.** -/
 theorem Linking.reaches {HPCC : Bool} {t : ChannelTable d net im.links.deref} (linking : Linking HPCC im t.controls.owners)
@@ -277,25 +245,27 @@ theorem Starts.ported {HPCC TRIM : Bool} (start : Starts im mode x) {t : Channel
     (ends : ∀ l ∈ im.links.deref.val, (∃ n ∈ net.nodes, n.id = l.source.val) ∧ ∃ n ∈ net.nodes, n.id = l.target.val)
     (channels : t.channels = im.channels.deref)
     (one : OneQueue im) (placed : ∀ i < im.switch_states.val.length, ∃ n ∈ im.nodes.val, n.kind = .Switch ∧ n.state_slot.val = i) :
-    ∀ r ∈ imageRows bits im (caches x) .switch, Ported HPCC TRIM net im r.rest := by
+    ∀ r ∈ imageRows bits im (caches x) .switch, Configured (Ported HPCC TRIM net im) r := by
   intro r mem
   obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp mem
   obtain ⟨s, found, rfl⟩ := DispatchProof.Start.indexed (f := row bits (caches x).bytes (caches x).orders im) at'
-  obtain ⟨q, lone⟩ := List.length_eq_one_iff.mp (one s (List.mem_of_getElem? found))
+  intro j port has
+  simp only [row, List.getElem?_map] at has
+  obtain ⟨q, read, rfl⟩ := Option.map_eq_some_iff.mp has
   have inS := List.mem_of_getElem? found
-  have inQ : q ∈ s.queues.val := by rw [lone]; exact List.mem_singleton_self q
+  have inQ := List.mem_of_getElem? read
   obtain ⟨n, own, kind, rfl⟩ := placed i (List.getElem?_eq_some_iff.mp found).1
   have reach := fun {m} => linking.reaches facts ends channels own kind found inQ (m := m)
   obtain ⟨egress, l, out, linked, home⟩ := linking.homed n own kind s found q inQ
   have told : Telemetric HPCC (erase q).pfc := telemetric_unrecorded.mpr (linking.plain s inS q inQ)
-  have order : (row bits (caches x).bytes (caches x).orders im n.state_slot.val s).rest.order =
-      orderAt x.switch_pfc_orders n.state_slot.val := rfl
-  have fifo : (orderAt x.switch_pfc_orders n.state_slot.val).isSome = true → q.scheduler = .Fifo ∧ ∃ p, pfcOf q.pfc = some p :=
-    fun is => start.fifo found lone (Option.some_get is).symm
-  have queues : ∀ q', (row bits (caches x).bytes (caches x).orders im n.state_slot.val s).rest.queues = [q'] → q' = erase q := by
-    intro q' one'
-    simp only [row, lone, List.map_cons, List.map_nil, List.cons.injEq, and_true] at one'
-    exact one'.symm
+  let k := atPort (row bits (caches x).bytes (caches x).orders im n.state_slot.val s) j
+  have shape := atPort_read (bits := bits) (bytes := (caches x).bytes) (orders := (caches x).orders)
+    (net := im) (slot := n.state_slot.val) read
+  have order : k.order = orderAt x.switch_pfc_orders n.state_slot.val j := shape.2.2.1
+  have fifo : (orderAt x.switch_pfc_orders n.state_slot.val j).isSome = true → q.scheduler = .Fifo ∧ ∃ p, pfcOf q.pfc = some p :=
+    fun is => start.fifoAt found read (Option.some_get is).symm
+  have queues : ∀ q', k.queues = [q'] → q' = erase q := fun _ h => List.singleton_inj.mp (h.symm.trans shape.1)
+  change Ported HPCC TRIM net im k
   refine ⟨?_, ?_, ?_⟩
   · have mine := fun p => (pfcOf_unrecorded q.pfc).trans (b := pfcOf q.pfc) (c := p)
     have lent := fun c => (creditOf_unrecorded q.pfc).trans (b := creditOf q.pfc) (c := c)
@@ -320,13 +290,13 @@ theorem Starts.ported {HPCC TRIM : Bool} (start : Starts im mode x) {t : Channel
         refine .inl (.inl fun q' one' => ?_)
         rw [queues q' one', order]
         refine ⟨mine _ paused, lent _ credits, ?_⟩
-        cases has : orderAt x.switch_pfc_orders n.state_slot.val with
+        cases has : orderAt x.switch_pfc_orders n.state_slot.val j with
         | none => rfl
         | some o =>
           obtain ⟨_, p, is⟩ := fifo (by rw [has]; rfl)
           rw [is] at paused; cases paused
       | some p =>
-        have watched : Monitored net im (row bits (caches x).bytes (caches x).orders im n.state_slot.val s).rest := by
+        have watched : Monitored net im k := by
           intro q' p' egress' l' one' which out' linked' m mem'
           rw [queues q' one'] at which out'
           obtain rfl : p = p' := Option.some.inj ((mine _ paused).symm.trans which)
@@ -346,7 +316,7 @@ theorem Starts.ported {HPCC TRIM : Bool} (start : Starts im mode x) {t : Channel
           · rw [queues q' one']
             exact ⟨⟨⟨p, mine _ paused⟩, told⟩, head⟩
           · rw [order]
-            cases has : orderAt x.switch_pfc_orders n.state_slot.val with
+            cases has : orderAt x.switch_pfc_orders n.state_slot.val j with
             | none => rfl
             | some o => exact absurd (fifo (by rw [has]; rfl)).1 (fifo_heads head)
   · intro q' one'

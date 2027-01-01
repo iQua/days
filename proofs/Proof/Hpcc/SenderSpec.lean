@@ -22,8 +22,8 @@ Sources:
 * **Pacing.** The same simulator. A packet leaves when the port is free and the queue pair is chosen (`CardSpec`). Then
   `UpdateNextAvail` delays the next one by the transmission time of the last packet at rate `R` (`m_nextAvail`).
   `LeanGuard.Days.Turn` has the pacer that all RoCE senders of Days share.
-* **Waiting and timeouts.** Days' queue pair: `docs/content/docs/configuration/flows.mdx`, "RoCE queue
-  pairs".
+* **Waiting and timeouts.** Days' queue pair: `docs/content/docs/transport/roce.mdx`, "Step by
+  step".
 
 ## Differences from the sources
 

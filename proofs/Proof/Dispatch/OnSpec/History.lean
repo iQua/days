@@ -45,11 +45,28 @@ namespace History
 
 variable {view : WireView} {C : History (r := r) X view} {h h' : X}
 
+/-- Queue membership, indexed by the link. -/
+def inLine (ps : List PortRow) (id j : Nat) : Prop :=
+  ∃ p, ps[j]? = some p ∧ id ∈ p.queue
+
+open Classical in
+/-- Read the side table of the queue that contains the packet. In a
+    synchronized state each waiting id occurs in just one queue. -/
+noncomputable def blocks (layout : Option (List PortRow)) (k : SwitchArm.Kept) (id : Nat) :
+    Option image.SackReply :=
+  match layout with
+  | none => k.options id
+  | some ps =>
+    let j := if h : ∃ j, inLine ps id j then h.choose else 0
+    (k.info j).options id
+
+theorem blocks_one (k : SwitchArm.Kept) : blocks none k = k.options := rfl
+
 def localAt (C : History (r := r) X view) (s : MachineState Rows) (h : X) :
     (n : NodeDescriptor) → RoleState Rows n.kind → Prop
   | ⟨id, .host, slot⟩, st => C.atHost s h ⟨id, .host, slot⟩ st
   | ⟨_, .switch, _⟩, st => ∀ time p, some (time, p) ∈ st.privateState.waiting →
-      C.onWire h (view.read (Since s) p (st.privateState.rest.options p.id.val))
+      C.onWire h (view.read (Since s) p (blocks st.privateState.layout st.privateState.rest p.id.val))
 
 /-- All the witnesses at one cut. -/
 structure At (C : History (r := r) X view) (s : MachineState Rows) (h : X) : Prop where

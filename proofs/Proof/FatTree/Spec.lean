@@ -27,11 +27,12 @@ subtree, and on the way down the path is unique.
 C. H. Flood, "Fast Splittable Pseudorandom Number Generators", OOPSLA 2014;
 constants of S. Vigna's `splitmix64.c`), as `SeededSpec.mix`. Days hashes the
 flow's semantic identity instead of header fields. The identity and its word
-order are Days semantics: `docs/content/docs/configuration/topology.mdx`
-(FatTree, Scenario-wide routing: "`FatTreeEcmp` selects a deterministic
-equal-cost FatTree route from semantic flow identity"),
-`docs/content/docs/verification/leanguard.mdx` (the INPUT-only ECMP manifest
-from which LeanGuard recomputes SplitMix64), and LeanGuard's checker
+order are Days semantics: `docs/content/docs/network/topologies.mdx`, "Fat tree",
+and `docs/content/docs/network/routing.mdx`, "One path for each flow" ("The hash
+is computed from the `seed` and from everything that describes the flow"),
+`docs/content/docs/reference/certificates.mdx`, "ecmp_events.csv and
+ecmp_manifest.csv" (the INPUT-only ECMP manifest from which LeanGuard recomputes
+the hash), and LeanGuard's checker
 `lean/LeanGuard/Days/EcmpEventLog.lean` (`DcqcnInputs.seedWords`,
 `mixTrafficSeed`, `fatTreeFlowHash`).
 

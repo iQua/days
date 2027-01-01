@@ -59,7 +59,7 @@ The ramp, its probability, the draw, the capacity, the queue and its service are
 ## Together with the rest
 
 * **Same instant.** Within one nanosecond, Days takes arrivals first, then ends of transmissions, then starts
-  (`docs/content/docs/components/packet.mdx`, "Time and order"). So a packet that arrives in the nanosecond in which another one leaves
+  (`docs/content/docs/design/events.mdx`, "The key of an event"). So a packet that arrives in the nanosecond in which another one leaves
   counts as waiting behind it.
 * **One draw.** A packet draws at most once in each queue, at arrival or at departure. So the option uses the same `variate`.
 * **Disciplines.** All of them choose as before, and a mark changes no choice. `leave` takes the chosen packet and the bytes behind it.

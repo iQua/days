@@ -33,8 +33,7 @@ structure Passed (im : Image) (via : Wiring.Choices) : Prop where
   carried : Carried im
   owners : validate.ownership.unique_payloads im.nodes.deref im.host_states.deref im.switch_states.deref
     im.initial_events.deref = ok (.Ok ())
-  services : validate.placement.service_events im.nodes.deref im.host_states.deref im.switch_states.deref
-    im.initial_events.deref = ok (.Ok ())
+  services : Services im
   places : ∃ (T1 : Type) (siblings : core.ops.function.Fn T1 (Raw × Raw) Bool) (s1 : T1),
     validate.placement.positions siblings im.initial_events.deref s1 = ok (.Ok ()) ∧
       Siblings im via siblings s1
@@ -81,17 +80,31 @@ theorem Passed.exact (p : Passed im via) : Slots.Exact .Host im.nodes.val im.hos
     Slots.Exact .Switch im.nodes.val im.switch_states.val.length := by
   simpa [slice_val] using Slots.state_slots p.slots
 
-/-- **Each switch LP has one queue** (`ports::check`), and each switch state belongs to an LP (`state_slots`). -/
+/-- Every switch state belongs to a descriptor. Each outgoing link
+    has a queue in the adaptive layout. -/
 theorem Passed.one (p : Passed im via) : OneQueue im := by
-  intro s mem
-  obtain ⟨slot, at'⟩ := List.mem_iff_getElem?.mp mem
-  obtain ⟨n, declared, own⟩ := List.mem_filterMap.mp ((p.exact.2.2 slot).mpr (List.getElem?_eq_some_iff.mp at').1)
+  have locate (i : Nat) (s : image.SwitchState) (at_i : im.switch_states.val[i]? = some s) :
+      ∃ n ∈ im.nodes.val, n.kind = .Switch ∧ n.state_slot.val = i := by
+    obtain ⟨n, declared, own⟩ := List.mem_filterMap.mp ((p.exact.2.2 i).mpr (List.getElem?_eq_some_iff.mp at_i).1)
+    cases kind : n.kind with
+    | Host => simp [kind, role] at own
+    | Switch => exact ⟨n, declared, kind, by simpa [kind] using own⟩
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, run⟩ := p.homed
-  cases kind : n.kind with
-  | Host => simp [kind, role] at own
-  | Switch =>
-    simp [kind] at own
+  cases policy : Routing.adaptive im with
+  | false =>
+    apply (OneQueue.single policy).mpr
+    simp only [policy, Bool.false_eq_true, ite_false] at run
+    intro s mem
+    obtain ⟨slot, at'⟩ := List.mem_iff_getElem?.mp mem
+    obtain ⟨n, declared, kind, own⟩ := locate slot s at'
     exact (ports_homed run n declared kind s (own ▸ at')).1
+  | true =>
+    apply (Routing.Inventory.ports policy).mpr
+    simp only [policy, ite_true] at run
+    intro i s at_i
+    obtain ⟨n, declared, kind, rfl⟩ := locate i s at_i
+    simpa only [slice_val] using AdaptiveProof.check_switches_queues run
+      (n := n) (ss := s) (by simpa only [slice_val] using declared) kind (by simpa only [slice_val] using at_i)
 
 theorem Passed.flows (p : Passed im via) : (im.flows.val.map (·.id.val)).Nodup := by
   simpa [slice_val] using flow_ids_unique p.flowIds
@@ -133,7 +146,7 @@ theorem Passed.named (p : Passed im via) :
   | TxComplete =>
     have low := p.targets e mem
     have declared := List.getElem_mem low
-    have served := (completions_match p.services p.nodes p.targets p.one).1 e mem kind _ declared (p.nodes _ _ (List.getElem?_eq_getElem low))
+    have served := (completions_match p.services p.owners p.exact.2 p.nodes p.targets p.one).1 e mem kind _ declared (p.nodes _ _ (List.getElem?_eq_getElem low))
     obtain ⟨q, mq, id, _⟩ := p.stands.held _ declared _ served
     exact ⟨q, mq, UScalar.eq_of_val_eq id⟩
 
@@ -154,7 +167,7 @@ theorem Passed.claimed (p : Passed im via) :
 theorem Passed.positions (p : Passed im via) (h : Imports bits im c' net)
     (distinct : ∀ q, (Wiring.courseOf net im via q).Nodup) : Positions im (Wiring.courseOf net im via) := by
   obtain ⟨_, siblings, s1, places, pairs⟩ := p.places
-  exact p.stands.positions (follows h p.flows) distinct p.claimed.2 p.services places p.nodes p.targets p.one pairs
+  exact p.stands.positions (follows h p.flows) distinct p.claimed.2 p.services p.owners p.exact.2 places p.nodes p.targets p.one pairs
     (p.lanes.course h p.flows p.links) p.made
 
 variable {H M A X Y : Type} [Ord M] {c : Containers H M A} {d : Driver A State Y} {clear : State → State}
@@ -283,7 +296,7 @@ variable {sides : Sides} {facts : SwitchArm.Facts → Prop} {via : Wiring.Choice
 theorem Passed.imports (p : Passed im via) (start : Starts im mode x) (whole : ∀ t : SwitchArm.Facts, facts t → t.kind ≠ .roceTrimmed)
     {log : List (Visit H M State)} :
     Imports (valuesAt SPRAY facts im x log).sent im (caches x) (imageAt sides SPRAY facts im x log) :=
-  start.imports p.one (completions_match p.services p.nodes p.targets p.one).2 p.exact.1 p.exact.2 p.ids p.tokens p.zero whole
+  start.imports p.one (completions_match p.services p.owners p.exact.2 p.nodes p.targets p.one).2 p.exact.1 p.exact.2 p.ids p.tokens p.zero whole
 
 /-- A run of an image with a cut packet has a header size. -/
 theorem runImage_trims {log : List (Visit H M State)} : 0 < headerSize im → (imageAt sides SPRAY facts im x log).trimming ≠ none := fun some' => by

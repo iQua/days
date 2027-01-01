@@ -1,3 +1,4 @@
+import Proof.Dispatch.PathCross
 import Proof.Dispatch.StartCuts
 import Proof.Dispatch.StartSpray
 
@@ -36,16 +37,48 @@ theorem Launch.steers (spraying : Sprayable l.im) (placing : Placing l.im) :
   | Host => simp [kind] at place
   | Switch => simp [descriptor, role, kind]
 
-/-- **The checks of cut packets, for the paths of the run.** An arriving packet of the image has the path that the image stores. -/
+/-- **The checks of cut packets, for the paths of the run.** The predecessor on the incoming channel was fixed before the run. -/
 theorem Cutting.along (cutting : Cutting l.im (imagePath l.im)) (moded : l.SPRAY = l.im.spray.isSome) (spraying : Sprayable l.im)
-    (p : Passed l.im (imagePath l.im)) (start : Starts l.im mode l.x) : Cutting l.im (pathsOf l.setting.values.chosen) where
+    (p : Passed l.im (imagePath l.im)) (start : Starts l.im mode l.x)
+    (whole : ∀ t : SwitchArm.Facts, l.fits t → t.kind ≠ .roceTrimmed)
+    (distinct : ∀ n, (l.setting.course n).Nodup) : Cutting l.im (pathsOf l.setting.values.chosen) where
   held := cutting.held
   arrives := cutting.arrives
   sized := cutting.sized
   own := cutting.own
   crossed e me kind q mem is onward path terminal way := by
     have inside := placed_import mem (is ▸ brought_placed me (.inl kind))
-    rw [p.keeps moded start inside (spraying.lively.paths q mem (.inr ⟨e, me, kind, is.symm⟩))] at way
-    exact cutting.crossed e me kind q mem is onward path terminal way
+    have agree := p.retains moded start inside (spraying.lively.paths q mem (.inr ⟨e, me, kind, is.symm⟩))
+    have incoming := agree (.incoming e.target.val) (.inr (.inl ⟨e, me, kind, congrArg UScalar.val is.symm, rfl⟩))
+    rcases incoming with eq | ⟨_, x, y, old, now, common⟩
+    · rw [← eq] at way
+      exact cutting.crossed e me kind q mem is onward path terminal way
+    have step := way
+    rw [now] at step
+    obtain ⟨f, member, flow, ends, _, links⟩ := step
+    have before : Way l.im (imagePath l.im q.id) q (Trip.asSlice x) terminal := by
+      rw [old]
+      exact ⟨f, member, flow, ends, onward, Trip.slice_links x⟩
+    have sent := cutting.crossed e me kind q mem is onward _ _ before
+    rw [Trip.slice_links] at sent
+    have used : decodedLinks x ≠ [] := by
+      obtain ⟨front, back, at'⟩ := sent
+      intro empty
+      have len := congrArg List.length at'
+      simp [Route.lps, empty] at len
+      omega
+    have nonempty := Trip.nonempty (agree _ (.inl rfl)) old now used
+    have lane : (kindOf q.kind).deliveryLane = some .service := by
+      rw [HostArm.forward_kind] at onward
+      rcases of_decide_eq_true onward with k | k <;> rw [k] <;> rfl
+    have imports : Imports l.setting.values.sent l.im (caches l.x) l.setting.image :=
+      p.imports start whole
+    have trip : l.setting.course q.id.val = (Route.lps l.im.links.deref path.val terminal).map (·.val) :=
+      follows imports p.flows q inside lane path terminal way (by rw [links]; exact nonempty)
+    have once := distinct q.id.val
+    rw [trip, links] at once
+    rw [links]
+    exact common.cross (by simpa only [Route.lps, Trip.sources, decodedLinks, List.map_append,
+      List.map_map, List.map_cons, List.map_nil, Function.comp_def] using once) sent
 
 end DispatchProof.Start

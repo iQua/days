@@ -15,9 +15,10 @@ import Proof.Tcp.Stream
 * RFC 8257 §§3.2–3.3 supply the echo on a DCTCP advance. See `Dctcp.lean`.
 * RFC 6298 §§2, 3, 5 give the estimator, timestamp samples, and start, stop,
   restart, expiry and backoff rules for the single retransmission timer.
-* Days TCP v1 is documented in `docs/content/docs/configuration/flows.mdx`. The
-  stage-release rule is in `configuration/collectives.mdx`. Payload numbering
-  and event phases are in `components/packet.mdx`. The host effects use the
+* Days TCP v1 is described in `docs/content/docs/transport/tcp.mdx`, “Step by step”,
+  and in the module documentation of `executor/src/tcp.rs`. The
+  stage-release rule is in `workloads/collectives.mdx`, “Stages”. Payload numbering
+  and event phases are in `design/events.mdx`. The host effects use the
   timer identity and ordered children of `lean/DaysExecutor/Transition.lean`.
   `lean/LeanGuard/Days/TcpWitness.lean` specifies the sender and receiver
   observations for a run from a fresh image.

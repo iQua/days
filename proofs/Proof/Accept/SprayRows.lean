@@ -39,19 +39,24 @@ def FabricTables (im : Image) (f : spray.SprayFabric) : Prop :=
 def Underway (im : Image) (q : Packet) : Prop :=
   (∃ d ∈ im.nodes.val, ∃ w, (q.id.val, w) ∈ heldAt im d) ∨ ∃ e ∈ im.initial_events.val, e.kind = .RemoteArrival ∧ e.payload = q.id
 
-/-- The return route from lowering and the checks of `validate_spray_image` and `validate_live_packet_choices`. -/
+/-- The checks of `validate_spray_image` and `validate_live_packet_choices`. -/
 structure SprayRows (im : Image) (plan : spray.SprayImage) : Prop where
-  back : Start.ReturnRoute im plan
   tables : FabricTables im plan.fabric
   hosts : ∀ x ∈ im.host_states.val.zipIdx, ∃ slot : Usize, slot.val = x.2 ∧ ∃ n ∈ im.nodes.val, n.kind = .Host ∧ n.state_slot.val = slot.val ∧
       host_links im.nodes.deref im.switch_states.deref im.links.deref plan.fabric slot n.id x.1.egress_link = ok (.Ok ())
   flows : ∃ first, earliest im.initial_events.deref = ok first ∧ ∀ f ∈ plan.flows.val, ∃ empty gbn,
     validate_flow_spray_state plan.config plan.fabric f empty gbn first = ok true
+  /-- In the adaptive case we also need the argument taken from the
+      route of this very flow in validate_spray_image. -/
+  adaptiveRoutes : plan.config.mode = .Adaptive → ∀ f ∈ im.flows.val, ∃ s gbn first,
+    entryOf plan f.id = some s ∧
+      validate_flow_spray_state plan.config plan.fabric s f.route.val.isEmpty gbn first = ok true
   /-- The check of the row of each Go-back-N pair got its flag. -/
   pairs : ∀ flow, GoBackN im flow → ∃ f empty first, plan.flows.val[(UScalar.cast .Usize flow).val]? = some f ∧
     validate_flow_spray_state plan.config plan.fabric f empty true first = ok true
   seats : ∀ f ∈ im.flows.val, ∀ s, entryOf plan f.id = some s → usesPaths s = true → ∃ a ∈ im.nodes.val, ∃ b ∈ im.nodes.val,
-    a.id = f.source ∧ b.id = f.target ∧ seated plan.fabric s a.state_slot b.state_slot f.route.deref = ok (.Ok ())
+    a.id = f.source ∧ b.id = f.target ∧
+      seated plan.fabric s a.state_slot b.state_slot f.route.deref f.reverse_route.deref = ok (.Ok ())
   sorted : packet_choices_sorted plan.packet_choices.deref = ok true
   chosen : ∀ q ∈ im.initial_packets.val, Underway im q → ∃ b, choice plan q = ok (.Ok b)
   listed : ∀ c ∈ plan.packet_choices.val, ∃ q ∈ im.initial_packets.val, q.id = c.payload ∧ Underway im q ∧ choice plan q = ok (.Ok true)
@@ -237,12 +242,12 @@ theorem array_at {T : Type} {n : Usize} {a : Array T n} {i : Usize} {x : T} (run
   cases h : a.val[i.val]? <;> simp_all
 
 theorem seated_loop_links {route : Slice event.LinkId} {links : Array event.LinkId 6#usize} (n : Nat) : ∀ {i : Usize},
-    route.val.length - i.val = n → seated_loop route links i = ok (.Ok ()) →
+    route.val.length - i.val = n → rank_zero_loop route links i = ok (.Ok ()) →
     ∀ j, i.val ≤ j → j < route.val.length → route.val[j]? = links.val[j]? := by
   induction n using Nat.strongRecOn with
   | _ n ih =>
     intro i left run j low high
-    rw [seated_loop] at run
+    rw [rank_zero_loop] at run
     split at run
     · next more =>
       have inside : i.val < route.val.length := by simpa using more
@@ -260,17 +265,12 @@ theorem seated_loop_links {route : Slice event.LinkId} {links : Array event.Link
         exact congrArg some (UScalar.eq_of_val_eq (by simpa using eq))
     · next past => exact absurd (Nat.lt_of_le_of_lt low high) (by simpa using past)
 
-theorem seated_links {f : spray.SprayFabric} {s : spray.SprayFlowState} {a b : U32} {route : Slice event.LinkId}
-    (run : seated f s a b route = ok (.Ok ())) : a = s.src_slot ∧ b = s.dst_slot ∧ ∃ path,
-      spray.decode_path_links f (UScalar.cast .Usize s.src_slot) (UScalar.cast .Usize s.dst_slot) 0#u32 = ok (some path) ∧
+/-- The check compares the full list with the decoded path, including its length. -/
+theorem rank_zero_links {f : spray.SprayFabric} {a b : U32} {route : Slice event.LinkId}
+    (run : rank_zero f a b route = ok (.Ok ())) : ∃ path,
+      spray.decode_path_links f (UScalar.cast .Usize a) (UScalar.cast .Usize b) 0#u32 = ok (some path) ∧
       route.val = decodedLinks path := by
-  unfold seated at run
-  split at run
-  · simp at run
-  next one =>
-  split at run
-  · simp at run
-  next two =>
+  unfold rank_zero at run
   simp only [lift, bind_ok] at run
   obtain ⟨o, decoded, run⟩ := bound run
   cases o with
@@ -280,7 +280,7 @@ theorem seated_links {f : spray.SprayFabric} {s : spray.SprayFlowState} {a b : U
   split at run
   · simp at run
   next size =>
-  refine ⟨(UScalar.eq_of_val_eq (by simpa using one) : s.src_slot = a).symm, (UScalar.eq_of_val_eq (by simpa using two) : s.dst_slot = b).symm, path, decoded, ?_⟩
+  refine ⟨path, decoded, ?_⟩
   have size : route.val.length = path.len.val := by simpa using size
   refine List.ext_getElem? fun j => ?_
   unfold decodedLinks
@@ -288,6 +288,34 @@ theorem seated_links {f : spray.SprayFabric} {s : spray.SprayFlowState} {a b : U
   · rw [List.getElem?_take_of_lt (size ▸ inside)]
     exact seated_loop_links _ (i := 0#usize) rfl run j (by simp) inside
   · rw [List.getElem?_eq_none outside, List.getElem?_eq_none (by rw [List.length_take]; omega)]
+
+/-- The checks use the same pair of slots in opposite directions. -/
+theorem seated_links {f : spray.SprayFabric} {s : spray.SprayFlowState} {a b : U32} {route reverse : Slice event.LinkId}
+    (run : seated f s a b route reverse = ok (.Ok ())) : a = s.src_slot ∧ b = s.dst_slot ∧
+      rank_zero f s.src_slot s.dst_slot route = ok (.Ok ()) ∧ rank_zero f s.dst_slot s.src_slot reverse = ok (.Ok ()) := by
+  unfold seated at run
+  split at run
+  · simp at run
+  next one =>
+  split at run
+  · simp at run
+  next two =>
+  have src : s.src_slot = a := UScalar.eq_of_val_eq (by simpa using one)
+  have dst : s.dst_slot = b := UScalar.eq_of_val_eq (by simpa using two)
+  subst a b
+  obtain ⟨r, first, run⟩ := bound run
+  cases r with
+  | Err e => simp [core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+  | Ok u =>
+    cases u
+    exact ⟨rfl, rfl, first, by simpa [core.result.Result.Insts.CoreOpsTry.branch] using run⟩
+
+/-- `reverse_route` comes from the return value of `seated`, including on a saved image. -/
+theorem SprayRows.back (rows : SprayRows im plan) : Start.ReturnRoute im plan := by
+  intro f mem s is routed
+  obtain ⟨_, _, _, _, _, _, run⟩ := rows.seats f mem s is routed
+  obtain ⟨path, decoded, eq⟩ := rank_zero_links (seated_links run).2.2.2
+  exact ⟨path, decoded, by simpa [slice_val] using eq⟩
 
 theorem SprayRows.seated (rows : SprayRows im plan) : Start.Seated im plan where
   back := rows.back
@@ -299,7 +327,7 @@ theorem SprayRows.seated (rows : SprayRows im plan) : Start.Seated im plan where
     exact ⟨b, inside, id, (seated_links run).2.1⟩
   first f mem s is routed := by
     obtain ⟨_, _, _, _, _, _, run⟩ := rows.seats f mem s is routed
-    obtain ⟨_, _, path, decoded, eq⟩ := seated_links run
+    obtain ⟨path, decoded, eq⟩ := rank_zero_links (seated_links run).2.2.1
     exact ⟨path, decoded, by simpa [slice_val] using eq⟩
 
 /-! ## The stored choices -/
@@ -333,9 +361,9 @@ theorem choices_from (l : List spray.SprayPacketChoice) (k : Nat) : ∀ m : Stor
 
 /-- A choice that `valid_packet_choice` accepted is the number of a path, in the modes that number the paths. -/
 theorem valid_low {config : spray.SprayConfig} {m value : U32} (run : valid_packet_choice config m value = ok true)
-    (mode : config.mode = .Random ∨ config.mode = .Permute) : value.val < m.val := by
+    (mode : config.mode = .Random ∨ config.mode = .Permute ∨ config.mode = .Adaptive) : value.val < m.val := by
   unfold valid_packet_choice spray.choice_domain at run
-  rcases mode with mode | mode <;> simpa [mode] using run
+  rcases mode with mode | mode | mode <;> simpa [mode] using run
 
 /-- It accepts none in the static mode. -/
 theorem valid_moves {config : spray.SprayConfig} {m value : U32} (run : valid_packet_choice config m value = ok true) : config.mode ≠ .Static := by

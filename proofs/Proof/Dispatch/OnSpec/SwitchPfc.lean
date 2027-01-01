@@ -199,7 +199,7 @@ theorem metered_takes (port : OnSpec.Port a.key.time_ns.val input) (plain : Mete
     obtain rfl := Option.some.inj arrive
     refine ⟨⟨seq, ?own, ?all, ?ready⟩, place, after, charged, r.values.carried a.payload.val a.target.val, placed one clock.valid joins,
       sum_of charge, rfl, ?_, rfl⟩
-    case own => exact (if (q0.egress_link.isSome && busy.toList.isEmpty && !p.wake && openAt ps.paused_by_controller lane.val) = true
+    case own => exact (if (q0.egress_link.isSome && busy.isEmpty && !p.wake && openAt ps.paused_by_controller lane.val) = true
       then [Host.wake a next] else []).map Recorded.wire
     case all =>
       change List.map _ ((Option.map _ _).toList ++ _) = _
@@ -301,11 +301,12 @@ theorem metered_sends (port : OnSpec.Port a.key.time_ns.val input) (plain : Mete
       SwitchRests a input ∧ res.nextState.privateState.rest = input.privateState.rest := by
   obtain ⟨credit, pfc, telemetry⟩ := plain
   obtain ⟨q0, one⟩ := port.single
-  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := call
+  obtain ⟨p, q, marks, _, _, ready, _, _, _, rfl, _, _, _, pick⟩ := (Serves.one port.layout).mp call
+  have single : p.layout = none := port.layout
   split at pick
   · rename_i none'
     obtain ⟨_, rfl⟩ := pick
-    exact .inr ⟨.wake ready fun q id after one choice => picks_chosen one choice none', rfl⟩
+    exact .inr ⟨.wake ready fun q id after one choice => picks_chosen one choice none', by simp [idleFrame, Private.spend, single, spent]⟩
   rename_i i picks
   obtain ⟨s, d, arr, next, leaves, _, _, rfl⟩ := pick
   have one : p.rest.queues = [q0] := one
@@ -324,7 +325,7 @@ theorem metered_sends (port : OnSpec.Port a.key.time_ns.val input) (plain : Mete
   have picks : (disciplined (HostArm.pathsOf r.values.chosen)).pick p.rest q p.waiting = some i := picks
   obtain ⟨after, chosen, start⟩ := chosen_open one credit pfc which (port.lined.controls _ one) picks leaves.at' eq
   refine .inl ⟨q0, ps, after, i, s.payload.val, time, packet, egress, lane, incoming, small, signals, u, ps', one, which, chosen,
-    leaves.at', here, link, lanes, spec, moved, ⟨seq, (servicePair s d arr next).map Recorded.wire, ?_, ?_⟩, rfl, rfl, ?_⟩
+    leaves.at', here, link, lanes, spec, moved, ⟨seq, (servicePair s d arr next).map Recorded.wire, ?_, ?_⟩, by simp only [serveFrame, Private.engage, single], rfl, ?_⟩
   · change List.map _ ((Option.map _ ((switched _).sends p.rest p.waiting i a seq)).toList ++ _) = _
     have sends : (switched (HostArm.pathsOf r.values.chosen)).sends p.rest p.waiting i a seq = frameOf p.rest.net signals.1 a seq := by
       refine (sends_open credit pfc).trans ?_
@@ -397,7 +398,7 @@ theorem commanded (port : OnSpec.Port a.key.time_ns.val input) (phase : a.key.ph
     (call : Lands r.image (landings (HostArm.pathsOf r.values.chosen) r.values.content r.values.carried) h
       (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Commanded r.values.content a input res := by
-  obtain ⟨⟨q0, one⟩, _, _, _, words⟩ := port
+  obtain ⟨⟨q0, one⟩, _, _, _, words, single⟩ := port
   obtain ⟨p, q, busy, marks, l, call⟩ := call
   have does := call.does
   rw [call.result]
@@ -406,7 +407,7 @@ theorem commanded (port : OnSpec.Port a.key.time_ns.val input) (phase : a.key.ph
   change (match (r.values.content a.payload.val a.target.val).map fun c => c.2.kind with
     | some (RustTime.image.PacketKind.Pfc _) => pauses r.values.content .switch _ a seq
     | some (RustTime.image.PacketKind.CreditReturn _) => repays r.values.content .switch _ a seq
-    | _ => (queueing _ p.rest p.wake busy.toList.isEmpty p.waiting (r.values.content a.payload.val a.target.val) a seq).map
+    | _ => (queueing _ p.rest p.wake busy.isEmpty p.waiting (r.values.content a.payload.val a.target.val) a seq).map
           (·.bring a.payload.val (r.values.carried a.payload.val a.target.val))) = some l at does
   simp only [came, Option.map_some, kind, pauses, one] at does
   obtain ⟨control, which⟩ : ∃ control, pfcOf q0.pfc = some control := by
@@ -429,9 +430,9 @@ theorem commanded (port : OnSpec.Port a.key.time_ns.val input) (phase : a.key.ph
     · cases made
   have spec := commanded_sound call.remote phase (good _ _ one which).sets step
   have key : ∀ mask, Reception.Holds HostArm.holders control.paused_by_controller mask → (∀ i, 8 ≤ i → mask.getD i [] = []) →
-      (if change.released = true ∧ busy.toList = [] ∧ p.wake = false then
+      (if change.released = true ∧ busy = [] ∧ p.wake = false then
         (HostArm.firstClear p.rest.net change.paused q p.waiting).map tokenOf else none).map UScalar.val =
-      PfcControl.wake ⟨mask, HostArm.queuedAs p.rest.net q p.waiting, busy.toList.head?, p.wake, seq.val⟩ (frameAt a header) := by
+      PfcControl.wake ⟨mask, HostArm.queuedAs p.rest.net q p.waiting, busy.head?, p.wake, seq.val⟩ (frameAt a header) := by
     intro mask before outside
     obtain ⟨released, gates, _⟩ := spec mask before
     have outside' : ∀ i, 8 ≤ i → ((frameAt a header).maskAfter mask).getD i [] = [] := fun i big =>
@@ -451,7 +452,7 @@ theorem commanded (port : OnSpec.Port a.key.time_ns.val input) (phase : a.key.ph
       obtain ⟨⟨y, s⟩, hit, rfl⟩ := Option.map_eq_some_iff.mp found
       obtain ⟨id, is⟩ := words y (List.of_mem_zip (List.mem_of_find?_eq_some hit)).1
       rw [← is, token_val]
-    have same' : change.released = PfcControl.released ⟨mask, HostArm.queuedAs p.rest.net q p.waiting, busy.toList.head?, p.wake, seq.val⟩ (frameAt a header) :=
+    have same' : change.released = PfcControl.released ⟨mask, HostArm.queuedAs p.rest.net q p.waiting, busy.head?, p.wake, seq.val⟩ (frameAt a header) :=
       released
     unfold PfcControl.wake
     rw [← same', ← first]
@@ -463,7 +464,9 @@ theorem commanded (port : OnSpec.Port a.key.time_ns.val input) (phase : a.key.ph
     rfl, rfl, rfl, rfl⟩
   have key := key mask before outside
   refine ⟨(spec mask before).2.2, ?_, ?_⟩
-  · change (p.wake || Option.isSome _) = (p.wake || Option.isSome _)
+  · change p.layout = none at single
+    simp only [landed, Landing.firstWake, single, Option.isNone_none, Bool.true_or, ite_true]
+    change (p.wake || Option.isSome _) = (p.wake || Option.isSome _)
     refine congrArg _ (Eq.trans ?_ (congrArg Option.isSome key))
     rw [Option.isSome_map]
   · exact (issued _).trans (congrArg (fun w => w.toList.map (child (frameAt a header) seq.val)) key)

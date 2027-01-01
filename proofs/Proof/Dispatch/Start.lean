@@ -96,7 +96,7 @@ def Sprayed (im : Image) (x : State) : Prop := match im.spray with
   | none => x.spray = none
   | some plan => ∃ runtime, x.spray = some runtime ∧ StoreProof.StoreInv Completion.choiceOf runtime.packets ∧
       StoreProof.storeMap Completion.choiceOf runtime.packets = choices plan.packet_choices.val ∧
-      runtime.departed.val = [] ∧ ∃ flows caches, runtime.flows = .Dense flows caches ∧ caches.val.length = flows.val.length ∧
+      runtime.departed.val = [] ∧ runtime.switches = plan.switches ∧ ∃ flows caches, runtime.flows = .Dense flows caches ∧ caches.val.length = flows.val.length ∧
         flows.val.map Completion.aim = plan.flows.val.map Completion.aim ∧ ∀ c ∈ caches.val, c.valid = false
 
 /-- Nothing has run yet. -/

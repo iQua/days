@@ -30,12 +30,12 @@ fn record<'a>(stdout: &'a str, name: &str) -> Vec<&'a str> {
 
 #[test]
 fn scalar_prints_its_counters_and_the_fingerprint() {
-    let (ok, stdout, stderr) = days(&["configs/ci/executor_smoke.toml", "--engine", "scalar"]);
+    let (ok, stdout, stderr) = days(&["configs/ci/executor_smoke.toml", "--engine", "serial"]);
     assert!(ok, "{stderr}");
-    let scalar = record(&stdout, "days_scalar");
+    let scalar = record(&stdout, "days_serial");
     assert_eq!(scalar.len(), 1, "{stdout}");
     assert!(scalar[0].starts_with(
-        "record=days_scalar config=configs/ci/executor_smoke.toml stop_time_ns=10000000 \
+        "record=days_serial config=configs/ci/executor_smoke.toml stop_time_ns=10000000 \
          next_pending_ns=None pending_events=0 certified_lookahead_ns=Some(512000) events=160 \
          sourced_packets=16 sourced_bytes=8192 received_packets=16 received_bytes=8192 \
          dropped_packets=0 dropped_bytes=0 wall_ns="
@@ -54,30 +54,37 @@ fn the_engines_agree_on_the_parallel_digest() {
         let at = result.find(" state_digest=").expect("the digest") + 14;
         (result[at..at + 16].to_owned(), result)
     };
-    let (scalar, line) = digest(&["--engine", "scalar", "--digest", "both"]);
+    let (scalar, line) = digest(&["--engine", "serial", "--digest", "both"]);
     assert!(
         line.contains(&format!(" {SMOKE_RESULT} state_digest=")),
         "{line}"
     );
-    let (cpu, line) = digest(&["--engine", "cpu", "--workers", "2", "--digest", "parallel"]);
+    let (cpu, line) = digest(&[
+        "--engine",
+        "multicore",
+        "--workers",
+        "2",
+        "--digest",
+        "parallel",
+    ]);
     assert!(!line.contains("result_fnv1a64"), "{line}");
     assert_eq!(cpu, scalar);
 }
 
 #[test]
 fn scalar_and_cpu_agree_on_the_complete_state_fingerprint() {
-    let (ok, stdout, stderr) = days(&[SMOKE, "--engine", "scalar"]);
+    let (ok, stdout, stderr) = days(&[SMOKE, "--engine", "serial"]);
     assert!(ok, "{stderr}");
     let scalar = record(&stdout, "days_result");
     assert_eq!(scalar.len(), 1);
-    assert!(scalar[0].starts_with("record=days_result engine=scalar "));
+    assert!(scalar[0].starts_with("record=days_result engine=serial "));
     assert!(scalar[0].contains(SMOKE_RESULT), "{}", scalar[0]);
 
     for workers in ["1", "2"] {
         let (ok, stdout, stderr) = days(&[
             SMOKE,
             "--engine",
-            "cpu",
+            "multicore",
             "--workers",
             workers,
             "--pin-workers=never",
@@ -85,18 +92,18 @@ fn scalar_and_cpu_agree_on_the_complete_state_fingerprint() {
             "2",
         ]);
         assert!(ok, "{stderr}");
-        let cpu = record(&stdout, "days_cpu");
+        let cpu = record(&stdout, "days_multicore");
         assert_eq!(cpu.len(), 2, "one record per repetition:\n{stdout}");
         for (repetition, line) in cpu.iter().enumerate() {
             assert!(line.starts_with(&format!(
-                "record=days_cpu config={SMOKE} repetition={repetition} mode=cpu \
+                "record=days_multicore config={SMOKE} repetition={repetition} mode=multicore \
                  workers={workers} pin_workers=no static_partition=route-load rounds=64 events=8464 "
             )));
         }
         let results = record(&stdout, "days_result");
         assert_eq!(results.len(), 2);
         for line in results {
-            assert!(line.starts_with("record=days_result engine=cpu "));
+            assert!(line.starts_with("record=days_result engine=multicore "));
             assert!(line.contains(SMOKE_RESULT), "{line}");
         }
     }
@@ -104,9 +111,9 @@ fn scalar_and_cpu_agree_on_the_complete_state_fingerprint() {
 
 #[test]
 fn cpu_defaults_to_one_worker_per_core_within_the_cpu_limit() {
-    let (ok, stdout, stderr) = days(&[SMOKE, "--engine", "cpu"]);
+    let (ok, stdout, stderr) = days(&[SMOKE, "--engine", "multicore"]);
     assert!(ok, "{stderr}");
-    let cpu = record(&stdout, "days_cpu")[0];
+    let cpu = record(&stdout, "days_multicore")[0];
     let expected = days_executor::cpu::physical_cores();
     assert!(expected <= std::thread::available_parallelism().unwrap().get());
     assert!(cpu.contains(&format!(" workers={expected} ")), "{cpu}");
@@ -118,18 +125,18 @@ fn cpu_defaults_to_one_worker_per_core_within_the_cpu_limit() {
         assert!(cpu.contains(" pin_workers=no "), "{cpu}");
     }
     assert!(record(&stdout, "days_result")[0].contains(SMOKE_RESULT));
-    let (ok, stdout, stderr) = days(&[SMOKE, "--engine", "cpu", "--pin-workers=never"]);
+    let (ok, stdout, stderr) = days(&[SMOKE, "--engine", "multicore", "--pin-workers=never"]);
     assert!(ok, "{stderr}");
-    assert!(record(&stdout, "days_cpu")[0].contains(" pin_workers=no "));
+    assert!(record(&stdout, "days_multicore")[0].contains(" pin_workers=no "));
 }
 
 #[test]
 fn pin_workers_requires_the_cpu_engine_and_always_requires_linux() {
-    for engine in ["scalar", "cuda", "metal"] {
+    for engine in ["serial", "cuda", "metal"] {
         let (ok, stdout, stderr) = days(&[SMOKE, "--engine", engine, "--pin-workers=never"]);
         assert!(!ok && stdout.is_empty());
         assert!(
-            stderr.contains("--pin-workers is a CPU-engine option"),
+            stderr.contains("--pin-workers is a multicore-engine option"),
             "{stderr}"
         );
     }
@@ -137,7 +144,7 @@ fn pin_workers_requires_the_cpu_engine_and_always_requires_linux() {
         let (ok, stdout, stderr) = days(&[
             SMOKE,
             "--engine",
-            "cpu",
+            "multicore",
             "--workers",
             "2",
             "--pin-workers=always",
@@ -156,7 +163,7 @@ fn timings_on_one_cuda_device_explain_where_the_option_works() {
     assert!(!ok && stdout.is_empty());
     assert!(
         stderr.contains(
-            "--timings requires --engine cpu or --engine cuda with at least two devices in --cuda-devices"
+            "--timings requires --engine multicore or --engine cuda with at least two devices in --cuda-devices"
         ),
         "{stderr}"
     );
@@ -164,11 +171,11 @@ fn timings_on_one_cuda_device_explain_where_the_option_works() {
 
 #[test]
 fn misuse_is_refused_with_an_explicit_error() {
-    let (ok, _, stderr) = days(&[SMOKE, "--engine", "scalar", "--workers", "2"]);
+    let (ok, _, stderr) = days(&[SMOKE, "--engine", "serial", "--workers", "2"]);
     assert!(!ok);
     assert!(stderr.contains("--workers"), "{stderr}");
 
-    let (ok, _, stderr) = days(&[SMOKE, "--engine", "cpu", "--workers", "0"]);
+    let (ok, _, stderr) = days(&[SMOKE, "--engine", "multicore", "--workers", "0"]);
     assert!(!ok);
     assert!(stderr.contains("--workers"), "{stderr}");
 
@@ -193,11 +200,19 @@ fn exit_codes_separate_argument_errors_from_run_failures() {
     let argument_errors: &[&[&str]] = &[
         &[SMOKE, "--engine", "bogus"],
         &[SMOKE],
-        &[SMOKE, "--engine", "cpu", "--workers", "1", "--chunk", "8"],
         &[
             SMOKE,
             "--engine",
-            "cpu",
+            "multicore",
+            "--workers",
+            "1",
+            "--chunk",
+            "8",
+        ],
+        &[
+            SMOKE,
+            "--engine",
+            "multicore",
             "--workers",
             "2",
             "--dedicated",
@@ -206,36 +221,36 @@ fn exit_codes_separate_argument_errors_from_run_failures() {
         &[
             SMOKE,
             "--engine",
-            "cpu",
+            "multicore",
             "--workers",
             "2",
             "--straggler-threshold",
             "5",
         ],
-        &[SMOKE, "--engine", "cpu", "--pin-workers=true"],
-        &[SMOKE, "--engine", "cpu", "--pin-workers"],
-        &[SMOKE, "--engine", "cpu", "--workers", "0"],
+        &[SMOKE, "--engine", "multicore", "--pin-workers=true"],
+        &[SMOKE, "--engine", "multicore", "--pin-workers"],
+        &[SMOKE, "--engine", "multicore", "--workers", "0"],
         &[
             SMOKE,
             "--engine",
-            "cpu",
+            "multicore",
             "--workers",
             "1",
             "--repetitions",
             "0",
         ],
-        &[SMOKE, "--engine", "scalar", "--workers", "2"],
+        &[SMOKE, "--engine", "serial", "--workers", "2"],
         &[
             SMOKE,
             "--engine",
-            "scalar",
+            "serial",
             "--round-threads-per-block",
             "64",
         ],
         &[
             SMOKE,
             "--engine",
-            "cpu",
+            "multicore",
             "--workers",
             "1",
             "--max-capacity-retries",
@@ -243,7 +258,7 @@ fn exit_codes_separate_argument_errors_from_run_failures() {
         ],
         &[SMOKE, "--engine", "metal", "--repetitions", "2"],
         &[SMOKE, "--engine", "cuda", "--workers", "2"],
-        &[SMOKE, "--engine", "scalar", "--timings"],
+        &[SMOKE, "--engine", "serial", "--timings"],
         &[SMOKE, "--engine", "metal", "--timings"],
         &[SMOKE, "--engine", "cuda", "--timings"],
     ];
@@ -262,12 +277,12 @@ fn exit_codes_separate_argument_errors_from_run_failures() {
     }
 
     assert_eq!(
-        days_exit_code(&["configs/does_not_exist.toml", "--engine", "scalar"]),
+        days_exit_code(&["configs/does_not_exist.toml", "--engine", "serial"]),
         Some(1),
         "a missing fixture is a run-time failure"
     );
     assert_eq!(
-        days_exit_code(&["configs/ci/executor_smoke.toml", "--engine", "scalar"]),
+        days_exit_code(&["configs/ci/executor_smoke.toml", "--engine", "serial"]),
         Some(0)
     );
 }
@@ -360,7 +375,7 @@ fn an_aicb_scenario_prints_its_workload_manifest() {
     let (ok, stdout, stderr) = days(&[
         "tests/fixtures/aicb/reduced-dense-simai.toml",
         "--engine",
-        "scalar",
+        "serial",
         "--exclusive-horizon-ns",
         "1000",
     ]);
@@ -376,7 +391,7 @@ fn an_aicb_scenario_prints_its_workload_manifest() {
     let lines = stdout.lines().collect::<Vec<_>>();
     let position = |prefix: &str| lines.iter().position(|line| line.starts_with(prefix));
     assert!(position("record=days_workload") < position("record=days_result"));
-    let (ok, stdout, stderr) = days(&["configs/ci/executor_smoke.toml", "--engine", "scalar"]);
+    let (ok, stdout, stderr) = days(&["configs/ci/executor_smoke.toml", "--engine", "serial"]);
     assert!(ok, "{stderr}");
     assert!(record(&stdout, "days_workload").is_empty());
 }
@@ -386,7 +401,7 @@ fn sparse_seeded_aicb_retains_the_input_gradient_all_to_alls() {
     let (ok, stdout, stderr) = days(&[
         "tests/fixtures/aicb/sparse-moe-imbalanced.toml",
         "--engine",
-        "scalar",
+        "serial",
         "--exclusive-horizon-ns",
         "1",
     ]);
@@ -408,10 +423,10 @@ fn sparse_ep36_pipeline_drains_with_the_pinned_result() {
     let (ok, stdout, stderr) = days(&[
         "tests/fixtures/aicb/sparse-moe-w144-ep36-pp2.toml",
         "--engine",
-        "scalar",
+        "serial",
     ]);
     assert!(ok, "{stderr}");
-    let scalar = record(&stdout, "days_scalar");
+    let scalar = record(&stdout, "days_serial");
     assert_eq!(scalar.len(), 1);
     assert!(
         scalar[0].contains("received_packets=144 received_bytes=5184 dropped_packets=0"),
@@ -462,12 +477,12 @@ const CPU_STDOUT: &str = include_str!("fixtures/days_cli/cpu.txt");
 #[test]
 fn smoke_stdout_matches_main() {
     for (args, golden) in [
-        (&[SMOKE, "--engine", "scalar"][..], SCALAR_STDOUT),
+        (&[SMOKE, "--engine", "serial"][..], SCALAR_STDOUT),
         (
             &[
                 SMOKE,
                 "--engine",
-                "cpu",
+                "multicore",
                 "--workers",
                 "2",
                 "--pin-workers=never",
@@ -486,8 +501,12 @@ fn output_saves_the_fingerprinted_bytes_and_every_record() {
     let root = tempfile::tempdir().unwrap();
     let mut states = Vec::new();
     for (engine, extra, repetitions) in [
-        ("scalar", &[][..], 1),
-        ("cpu", &["--workers", "2", "--repetitions", "2"][..], 2),
+        ("serial", &[][..], 1),
+        (
+            "multicore",
+            &["--workers", "2", "--repetitions", "2"][..],
+            2,
+        ),
     ] {
         let dir = root.path().join("results").join(engine);
         let mut args = vec![SMOKE, "--engine", engine, "--output", dir.to_str().unwrap()];
@@ -538,7 +557,7 @@ fn output_requires_force_for_a_nonempty_directory_and_preserves_other_files() {
     let mut args = vec![
         config.to_str().unwrap(),
         "--engine",
-        "scalar",
+        "serial",
         "--output",
         dir.path().to_str().unwrap(),
     ];
@@ -562,7 +581,7 @@ fn output_requires_force_for_a_nonempty_directory_and_preserves_other_files() {
         );
     }
     assert_eq!(
-        days_exit_code(&[SMOKE, "--engine", "scalar", "--force"]),
+        days_exit_code(&[SMOKE, "--engine", "serial", "--force"]),
         Some(2)
     );
 }
@@ -570,10 +589,10 @@ fn output_requires_force_for_a_nonempty_directory_and_preserves_other_files() {
 #[test]
 fn quiet_suppresses_every_human_line_without_changing_records_or_artifacts() {
     for (flag, engine, extra, golden) in [
-        ("-q", "scalar", &[][..], SCALAR_STDOUT),
+        ("-q", "serial", &[][..], SCALAR_STDOUT),
         (
             "--quiet",
-            "cpu",
+            "multicore",
             &["--workers", "2", "--pin-workers=never"][..],
             CPU_STDOUT,
         ),
@@ -603,7 +622,7 @@ fn quiet_suppresses_every_human_line_without_changing_records_or_artifacts() {
 
 #[test]
 fn piped_stderr_has_phases_counts_and_the_result_location_without_a_bar() {
-    let (ok, _, stderr) = days(&[SMOKE, "--engine", "cpu", "--workers", "2"]);
+    let (ok, _, stderr) = days(&[SMOKE, "--engine", "multicore", "--workers", "2"]);
     assert!(ok, "{stderr}");
     assert!(
         !stderr.contains(['\x1b', '\r', '%']) && !stderr.contains("ETA"),
@@ -612,14 +631,13 @@ fn piped_stderr_has_phases_counts_and_the_result_location_without_a_bar() {
     let mut rest = stderr.as_str();
     for expected in [
         &format!("Reading {SMOKE}"),
-        "16 hosts",
+        "Compiled 16 hosts",
         "20 switches",
         "96 directed links",
         "16 flows",
         "TCP CUBIC",
         "certified lookahead 1001 ns",
-        "CPU",
-        "2 workers",
+        "Multicore · 2 workers",
         "route-load",
         "Running",
         "8464 events",
@@ -633,8 +651,8 @@ fn piped_stderr_has_phases_counts_and_the_result_location_without_a_bar() {
         "Dropped",
         "0 packets",
         "0 bytes",
-        "Lowering",
-        "run",
+        "Compiled in",
+        "ran in",
         "simulated s/wall s",
         "102538 bytes",
         "b39c4c693ba3e330",
@@ -650,7 +668,7 @@ fn piped_stderr_has_phases_counts_and_the_result_location_without_a_bar() {
     let (ok, _, stderr) = days(&[
         SMOKE,
         "--engine",
-        "scalar",
+        "serial",
         "--exclusive-horizon-ns",
         "0",
         "--output",
@@ -661,6 +679,7 @@ fn piped_stderr_has_phases_counts_and_the_result_location_without_a_bar() {
         stderr.contains("0 events") && !stderr.contains("NaN"),
         "{stderr}"
     );
+    assert!(stderr.contains("Serial · 1 thread"), "{stderr}");
     assert!(stderr.lines().last().unwrap().contains(path), "{stderr}");
     assert!(!stderr.contains("add --output"));
 }
@@ -873,7 +892,7 @@ fn terminal_progress_leaves_stdout_and_saved_state_alone() {
             env!("CARGO_BIN_EXE_days"),
             SMOKE,
             "--engine",
-            "scalar",
+            "serial",
             "--output",
         ])
         .arg(&saved)
@@ -901,7 +920,7 @@ fn full_run(engine: &str, dir: &std::path::Path, fixture: &str) -> serde_json::V
         "--output",
         dir.to_str().unwrap(),
     ];
-    if engine == "cpu" {
+    if engine == "multicore" {
         args.extend(["--workers", "2", "--repetitions", "2"]);
     }
     let (ok, stdout, stderr) = days(&args);
@@ -912,7 +931,7 @@ fn full_run(engine: &str, dir: &std::path::Path, fixture: &str) -> serde_json::V
             .lines()
             .last()
             .unwrap()
-            .contains("/docs/reference/output-files")
+            .contains("/docs/reference/output")
     );
     let summary: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("summary.json")).unwrap()).unwrap();
@@ -938,14 +957,14 @@ fn full_run(engine: &str, dir: &std::path::Path, fixture: &str) -> serde_json::V
 #[test]
 fn full_exports_identical_host_files_with_routed_hops() {
     assert_eq!(
-        days_exit_code(&[SMOKE, "--engine", "scalar", "--observe", "full"]),
+        days_exit_code(&[SMOKE, "--engine", "serial", "--observe", "full"]),
         Some(2)
     );
     let dir = tempfile::tempdir().unwrap();
     let scalar = dir.path().join("scalar");
     let cpu = dir.path().join("cpu");
-    let first = full_run("scalar", &scalar, SMOKE);
-    let second = full_run("cpu", &cpu, SMOKE);
+    let first = full_run("serial", &scalar, SMOKE);
+    let second = full_run("multicore", &cpu, SMOKE);
     assert_eq!(first["files"], second["files"]);
     assert_eq!(first["files"]["departures.csv"]["records"], 2816);
     assert_eq!(first["files"]["arrivals.csv"]["records"], 2816);
@@ -1005,6 +1024,57 @@ fn full_exports_identical_host_files_with_routed_hops() {
     assert_eq!(links, 2816);
 }
 
+/// The route of a packet ends at the last link that a switch has chosen for it.
+#[test]
+fn full_exports_only_the_links_that_switches_have_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let [scalar, cpu] = ["scalar", "cpu"].map(|name| dir.path().join(name));
+    let example = "configs/adaptive_fattree.toml";
+    let first = full_run("serial", &scalar, example);
+    assert_eq!(
+        first["files"],
+        full_run("multicore", &cpu, example)["files"]
+    );
+    let read = |name: &str| {
+        assert_eq!(
+            std::fs::read(scalar.join(name)).unwrap(),
+            std::fs::read(cpu.join(name)).unwrap(),
+            "{name}"
+        );
+        let mut file = csv::Reader::from_path(scalar.join(name)).unwrap();
+        file.records().map(Result::unwrap).collect::<Vec<_>>()
+    };
+    let image = days::scenario::compile_config(example).unwrap();
+    let mut routes = std::collections::BTreeMap::new();
+    for row in read("packets.csv") {
+        let route: Vec<usize> = row[4]
+            .split(';')
+            .map(|link| link.parse().unwrap())
+            .collect();
+        routes.insert(row[0].to_owned(), (route, row[5].parse::<usize>().unwrap()));
+    }
+    let mut drops = 0;
+    let mut hops = std::collections::BTreeMap::<String, usize>::new();
+    for row in read("arrivals.csv") {
+        let (route, taken) = &routes[&row[0]];
+        let hop = hops.entry(row[0].to_owned()).or_default();
+        assert_eq!(row[4], route[*hop].to_string());
+        *hop += 1;
+        let node = image.links[route[*hop - 1]].target;
+        assert_eq!(row[3], node.0.to_string());
+        match &row[2] {
+            "dropped" => {
+                drops += 1;
+                assert_eq!((*hop, *hop + 1), (*taken, route.len()));
+                assert_eq!(image.links[route[*hop]].source, node);
+            }
+            "admitted" => assert_eq!(image.links[route[*hop]].source, node),
+            _ => assert_eq!((*hop, *hop), (*taken, route.len())),
+        }
+    }
+    assert!(drops > 0);
+}
+
 #[test]
 fn full_keeps_queue_transport_and_congestion_records() {
     for (name, required) in [
@@ -1024,7 +1094,7 @@ fn full_keeps_queue_transport_and_congestion_records() {
         ("rail/rail_mini_tcp_allgather", &["collective.csv"][..]),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let summary = full_run("scalar", dir.path(), &format!("configs/{name}.toml"));
+        let summary = full_run("serial", dir.path(), &format!("configs/{name}.toml"));
         for file in required {
             assert!(
                 summary["files"][file]["records"].as_u64().unwrap_or(0) > 0,
@@ -1059,7 +1129,7 @@ fn mixed_inbound_join_reports_the_unavailable_projection_and_keeps_other_files()
 fn full_device_state_and_packet_files_match_scalar() {
     let dir = tempfile::tempdir().unwrap();
     let scalar = dir.path().join("scalar");
-    full_run("scalar", &scalar, SMOKE);
+    full_run("serial", &scalar, SMOKE);
     for engine in [
         #[cfg(all(feature = "metal", target_vendor = "apple"))]
         "metal",
@@ -1088,7 +1158,7 @@ fn a_directory_in_place_of_a_csv_does_not_replace_the_old_state() {
     let (ok, _, stderr) = days(&[
         SMOKE,
         "--engine",
-        "scalar",
+        "serial",
         "--observe",
         "full",
         "--force",
@@ -1097,4 +1167,244 @@ fn a_directory_in_place_of_a_csv_does_not_replace_the_old_state() {
     ]);
     assert!(!ok, "{stderr}");
     assert_eq!(std::fs::read_to_string(state).unwrap().len(), 8);
+}
+
+/// `scalar` and `cpu` are the names these engines had. They stay accepted, and everything the
+/// program prints or saves says the new names.
+#[test]
+fn the_old_engine_names_still_run_and_print_the_new_ones() {
+    for (old, new) in [("scalar", "serial"), ("cpu", "multicore")] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let (ok, stdout, stderr) = days(&[SMOKE, "--engine", old, "--output", path]);
+        assert!(ok, "{stderr}");
+        assert_eq!(record(&stdout, &format!("days_{new}")).len(), 1, "{stdout}");
+        assert!(record(&stdout, &format!("days_{old}")).is_empty());
+        let result = record(&stdout, "days_result")[0];
+        assert!(
+            result.starts_with(&format!("record=days_result engine={new} ")),
+            "{result}"
+        );
+        assert!(result.contains(SMOKE_RESULT), "{result}");
+        let summary: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("summary.json")).unwrap())
+                .unwrap();
+        assert_eq!(summary["engine"], new);
+    }
+    let (ok, _, stderr) = days(&[SMOKE, "--engine", "cpu", "--max-capacity-retries", "0"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("does not apply to --engine multicore"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn help_and_the_parse_error_list_the_four_engine_names() {
+    let values = "[possible values: serial, multicore, metal, cuda]";
+    let (ok, stdout, stderr) = days(&["--help"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains(values), "{stdout}");
+    assert!(
+        stdout.contains("Default 64 for CUDA and 256 for Metal"),
+        "{stdout}"
+    );
+    for old in ["scalar", "Scalar", "CPU engine", "CPU:"] {
+        assert!(!stdout.contains(old), "`{old}` in:\n{stdout}");
+    }
+    let (ok, _, stderr) = days(&[SMOKE, "--engine", "bogus"]);
+    assert!(!ok);
+    assert!(stderr.contains(values), "{stderr}");
+}
+
+/// The text of a scenario with one edit.
+fn edited(path: &str, from: &str, to: &str) -> String {
+    let scenario = std::fs::read_to_string(path).unwrap();
+    assert!(scenario.contains(from), "{path} has no {from:?}");
+    scenario.replacen(from, to, 1)
+}
+
+/// The compiler refuses `scenario` with these words.
+fn assert_refusal(scenario: &str, words: &[&str]) -> String {
+    let (ok, stdout, stderr) = run_text(scenario);
+    assert!(!ok && stdout.is_empty(), "{stdout}");
+    for word in words {
+        assert!(stderr.contains(word), "`{word}` not in: {stderr}");
+    }
+    stderr
+}
+
+/// Runs the scenario in `scenario` on the serial engine.
+fn run_text(scenario: &str) -> (bool, String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("scenario.toml");
+    std::fs::write(&config, scenario).unwrap();
+    days(&[config.to_str().unwrap(), "--engine", "serial"])
+}
+
+const NO_CONTROL: &str = "configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml";
+
+#[test]
+fn a_roce_flow_without_a_controller_table_is_offered_every_other_controller() {
+    assert_refusal(
+        &edited(NO_CONTROL, "congestion_control = \"none\"\n", ""),
+        &["`\"swift\"`", "`\"hpcc\"`", "`\"nscc\"`", "`\"falcon\"`"],
+    );
+}
+
+#[test]
+fn a_paper_form_dcqcn_key_is_refused_with_the_address_of_its_page() {
+    assert_refusal(
+        &edited(
+            NO_CONTROL,
+            "congestion_control = \"none\"\nretransmit_timeout_ns = 200000\n",
+            "retransmit_timeout_ns = 200000\n\n[flow.traffic.dcqcn]\nmax_rate_gbps = 1\nrtt_ns = 1000\n",
+        ),
+        &[
+            "unsupported paper-form DCQCN key `rtt_ns`",
+            "https://days.sh/docs/transport/dcqcn",
+        ],
+    );
+}
+
+/// A receive buffer that cannot hold one packet refuses it for ever.
+#[test]
+fn a_receive_buffer_smaller_than_a_packet_is_refused() {
+    const SWIFT: &str = "configs/roce/swift_example.toml";
+    let stderr = assert_refusal(
+        &edited(SWIFT, "rx_bytes = 16000", "rx_bytes = 999"),
+        &["Swift `rx_bytes`", "1000 bytes"],
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.starts_with("error: failed to compile ")),
+        "{stderr}"
+    );
+    let (ok, _, stderr) = run_text(&edited(SWIFT, "rx_bytes = 16000", "rx_bytes = 1000"));
+    assert!(ok, "{stderr}");
+    assert_refusal(
+        &edited(
+            "configs/roce/falcon.toml",
+            "min_tlp_ns = 20_000\n",
+            "min_tlp_ns = 20_000\nrx_bytes = 3999\n",
+        ),
+        &["Falcon `rx_bytes`", "4000 bytes"],
+    );
+}
+
+/// `SP` takes its classes from `priorities`. With `weights` alone it would run as FIFO.
+#[test]
+fn sp_with_weights_and_without_priorities_is_refused() {
+    let with = |lines: &str| edited(NO_CONTROL, "discipline = \"FIFO\"\n", lines);
+    assert_refusal(
+        &with("discipline = \"SP\"\nweights = [1, 2]\n"),
+        &["`switch.priorities`", "`switch.weights`"],
+    );
+    for accepted in [
+        "discipline = \"SP\"\n",
+        "discipline = \"SP\"\nweights = [1, 2]\npriorities = [1, 2]\n",
+        "discipline = \"FIFO\"\nweights = [1, 2]\n",
+    ] {
+        let (ok, _, stderr) = run_text(&with(accepted));
+        assert!(ok, "{accepted}: {stderr}");
+    }
+}
+
+#[test]
+fn refusals_say_what_the_scenario_contains() {
+    let sprayed = edited(
+        "tests/sprayed_pair.toml",
+        "recovery = \"selective\"\nreorder_packets = 32\nretry_limit = 16\n",
+        "",
+    );
+    let stderr = assert_refusal(&sprayed, &["requires selective recovery"]);
+    assert!(!stderr.contains("R25"), "{stderr}");
+
+    let plb = std::fs::read_to_string("configs/roce/plb.toml").unwrap();
+    let other_network = format!(
+        "seed = 42\nduration = 0.001\nedges = [[0, 5]]\nhosts = [0, 5]\n[switch]{}",
+        plb.split_once("[switch]").unwrap().1
+    );
+    let stderr = assert_refusal(&other_network, &["PLB requires a canonical fat tree"]);
+    assert!(!stderr.contains("Spray"), "{stderr}");
+
+    assert_refusal(
+        &edited(
+            SMOKE,
+            "cc_algorithm = \"CUBIC\"\n",
+            "cc_algorithm = \"CUBIC\"\necn = true\n",
+        ),
+        &["Reno and CUBIC have no ECN in Days", "DCTCP"],
+    );
+}
+
+/// `--force` leaves the results of this run alone in the folder, and every other file.
+#[test]
+fn force_removes_the_result_files_that_the_new_run_does_not_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let (ok, _, stderr) = days(&[
+        SMOKE,
+        "--engine",
+        "serial",
+        "--observe",
+        "full",
+        "--output",
+        path,
+    ]);
+    assert!(ok, "{stderr}");
+    // Every name of a result file, and names that are not.
+    let stale = [
+        "aqm.csv",
+        "arrivals.csv",
+        "collective.csv",
+        "dcqcn.csv",
+        "departures.csv",
+        "drr.csv",
+        "fifo.csv",
+        "packets.csv",
+        "pfc.csv",
+        "roce_receiver.csv",
+        "roce_sender.csv",
+        "sp.csv",
+        "tcp.csv",
+        "wfq.csv",
+        "wrr.csv",
+    ];
+    for name in stale {
+        std::fs::write(dir.path().join(name), "old\n").unwrap();
+    }
+    let others = ["notes.txt", "mine.csv", "tcp.csv.bak"];
+    for name in others {
+        std::fs::write(dir.path().join(name), "mine\n").unwrap();
+    }
+    std::fs::create_dir(dir.path().join("plots")).unwrap();
+    let names = || {
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let (ok, _, stderr) = days(&[SMOKE, "--engine", "serial", "--output", path, "--force"]);
+    assert!(ok, "{stderr}");
+    assert_eq!(
+        names(),
+        [
+            "mine.csv",
+            "notes.txt",
+            "plots",
+            "state.txt",
+            "summary.json",
+            "tcp.csv.bak"
+        ]
+    );
+    for name in others {
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(name)).unwrap(),
+            "mine\n"
+        );
+    }
 }

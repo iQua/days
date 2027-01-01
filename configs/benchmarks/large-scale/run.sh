@@ -4,7 +4,7 @@
 #
 # Variables, with their defaults:
 #   CARDS="0,1,2,3"     the cards to use, numbered as in nvidia-smi
-#   WORKERS=<cores>     processor threads of the CPU engine in `reference`
+#   WORKERS=<cores>     processor threads of the multicore engine in `reference`
 #   SIZES="2048 4096"   the runs of `calibrate`
 #   DIGEST=parallel     `both` adds the slow hash of the text form of the result
 #   MIN_FREE_GB=20      a run is stopped when less host memory than this is free
@@ -44,7 +44,7 @@ known() {
     esac
 }
 
-# Host memory in GB that must be free before a run: on the cards, and with the CPU engine.
+# Host memory in GB that must be free before a run: on the cards, and with the multicore engine.
 host_need() {
     case $1 in
         cards-2048) echo 100 ;; cards-4096) echo 250 ;; cards-7168) echo 650 ;;
@@ -203,7 +203,7 @@ step_test() {
     local card
     [ -x "$DAYS" ] || blocked "run ./run.sh build first"
     cards_are_free
-    run_days test-cpu 8 --engine cpu --workers 8 "${SMOKE[@]}" && correct test-cpu smoke || return 1
+    run_days test-cpu 8 --engine multicore --workers 8 "${SMOKE[@]}" && correct test-cpu smoke || return 1
     for card in $(card_list); do
         run_days "test-card-$card" 8 --engine cuda --cuda-devices "$card" "${SMOKE[@]}" &&
             correct "test-card-$card" smoke || return 1
@@ -225,7 +225,7 @@ step_main() {
 step_reference() {
     local a b
     [ -x "$DAYS" ] || blocked "run ./run.sh build first"
-    run_days cpu-7168 "$(host_need cpu-7168)" --engine cpu --workers "$WORKERS" --digest "$DIGEST" "$HERE/w7168.toml" || return 1
+    run_days cpu-7168 "$(host_need cpu-7168)" --engine multicore --workers "$WORKERS" --digest "$DIGEST" "$HERE/w7168.toml" || return 1
     a=$(value state_digest "$OUT/cpu-7168/log") b=$(value state_digest "$OUT/cards-7168/log" 2>/dev/null)
     [ -n "$b" ] || { say "there is no finished run on the cards to compare with"; return 0; }
     [ "$a" = "$b" ] && say "the processors and the cards give the same result" ||

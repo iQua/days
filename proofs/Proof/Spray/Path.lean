@@ -33,10 +33,11 @@ theorem vec_not_ge_len {α : Type} (v : alloc.vec.Vec α) (i : Usize) (h : i.val
   intro hge
   scalar_tac
 
-/-- Static tables have the same zero configuration fields as Random. The choice
-theorems require a spray mode. A static table never supplies a spray choice. -/
+/-- This projection describes configuration fields and rank decoding only.
+Adaptive, like Random, has zero options and carries a rank directly. Its
+selection rule is in AdaptiveSpec. Static tables supply no spray choice. -/
 def modeToSpec : spray.SprayMode → SpraySpec.SprayMode
-  | .Random | .Static => .random
+  | .Random | .Static | .Adaptive => .random
   | .Permute => .permute
   | .Ecmp => .ecmp
   | .Feedback => .feedback
@@ -65,14 +66,14 @@ def ParamsMatch (kind : spray.SprayFabricKind) (param_a param_b : U32) : Prop :=
 theorem choice_domain_refines (cfg : spray.SprayConfig) (m : U32) (active : cfg.mode ≠ .Static) :
     ∃ r, spray.choice_domain cfg m = ok r ∧
       r.val = SpraySpec.choiceDomain (cfgToSpec cfg) m.val := by
-  cases hm : cfg.mode
-  · exact ⟨m, by simp [spray.choice_domain, hm], by simp [SpraySpec.choiceDomain, cfgToSpec, modeToSpec, hm]⟩
-  · exact ⟨m, by simp [spray.choice_domain, hm], by simp [SpraySpec.choiceDomain, cfgToSpec, modeToSpec, hm]⟩
-  · exact ⟨cfg.entropy_count, by simp [spray.choice_domain, hm],
+  cases hm : cfg.mode with
+  | Random | Permute | Adaptive =>
+    exact ⟨m, by simp [spray.choice_domain, hm],
       by simp [SpraySpec.choiceDomain, cfgToSpec, modeToSpec, hm]⟩
-  · exact ⟨cfg.entropy_count, by simp [spray.choice_domain, hm],
+  | Ecmp | Feedback =>
+    exact ⟨cfg.entropy_count, by simp [spray.choice_domain, hm],
       by simp [SpraySpec.choiceDomain, cfgToSpec, modeToSpec, hm]⟩
-  · exact False.elim (active hm)
+  | Static => exact False.elim (active hm)
 
 theorem ft_tree_width (w : Nat) : ({ k := 2 * w } : FatTreeSpec.Tree).width = w := by
   unfold FatTreeSpec.Tree.width; dsimp only; omega
@@ -337,8 +338,9 @@ theorem choice_to_rank_refines (kind : spray.SprayFabricKind) (param_a param_b :
     ∃ r, spray.choice_to_rank kind param_a param_b mode seed key src_sw dst_sw choice = ok r ∧
       r.map (·.val) = (fabricOf kind param_a.val param_b.val).choiceToRank
         (modeToSpec mode) seed.val key.val src_sw.val dst_sw.val choice.val := by
-  cases mode
-  · obtain ⟨m, hm, vm⟩ := candidate_count_refines kind param_a param_b src_sw dst_sw hp
+  cases mode with
+  | Random | Permute | Adaptive =>
+    obtain ⟨m, hm, vm⟩ := candidate_count_refines kind param_a param_b src_sw dst_sw hp
     unfold spray.choice_to_rank modeToSpec SpraySpec.Fabric.choiceToRank
     simp only [hm, bind_ok]
     by_cases hlt : choice.val < m.val
@@ -346,17 +348,8 @@ theorem choice_to_rank_refines (kind : spray.SprayFabricKind) (param_a param_b :
       simp only [hlt', vm ▸ hlt, ↓reduceIte]; exact ⟨some choice, rfl, rfl⟩
     · have hge' : ¬ choice < m := by scalar_tac
       simp only [hge', vm ▸ hlt, ↓reduceIte]; exact ⟨none, rfl, rfl⟩
-  · obtain ⟨m, hm, vm⟩ := candidate_count_refines kind param_a param_b src_sw dst_sw hp
-    unfold spray.choice_to_rank modeToSpec SpraySpec.Fabric.choiceToRank
-    simp only [hm, bind_ok]
-    by_cases hlt : choice.val < m.val
-    · have hlt' : choice < m := by scalar_tac
-      simp only [hlt', vm ▸ hlt, ↓reduceIte]; exact ⟨some choice, rfl, rfl⟩
-    · have hge' : ¬ choice < m := by scalar_tac
-      simp only [hge', vm ▸ hlt, ↓reduceIte]; exact ⟨none, rfl, rfl⟩
-  · exact ecmp_rank_refines kind param_a param_b seed key src_sw dst_sw choice hp
-  · exact ecmp_rank_refines kind param_a param_b seed key src_sw dst_sw choice hp
-  · exact False.elim (active rfl)
+  | Ecmp | Feedback => exact ecmp_rank_refines kind param_a param_b seed key src_sw dst_sw choice hp
+  | Static => exact False.elim (active rfl)
 
 theorem static_no_spray (cfg : spray.SprayConfig) (static : cfg.mode = .Static)
     (kind : spray.SprayFabricKind) (a b m : U32) (seed key : U64) (src dst choice : U32) :

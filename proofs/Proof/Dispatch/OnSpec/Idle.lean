@@ -1116,8 +1116,8 @@ theorem completes_attend (call : Completes r.image (ports finishing) h (⟨id, .
     CallAttends a input res := by
   have kind : a.kind ≠ .TxReady := by obtain ⟨_, _, _, _, _, _, _, is, _⟩ := call; rw [is]; simp
   have ends : ServiceEnds a seq input (if (takes input.privateState.rest.net input.privateState.rest.state input.privateState.waiting).isSome
-      then some a.payload.val else none) input.privateState.rest res := ends_of call
-  obtain ⟨next, asked, state, sends, _⟩ := ends
+      then some a.payload.val else none) input.privateState.rest res := ends_host call
+  obtain ⟨next, asked, state, sends, _⟩ := (ServiceEnds.one (completes_host call)).mp ends
   refine ⟨fun _ off _ _ _ => ?_, fun on => ?_⟩
   · rw [state] at off ⊢
     change takes input.privateState.rest.net input.privateState.rest.state input.privateState.waiting = none

@@ -52,7 +52,7 @@ theorem AckFields.fits (f : AckFields node nodes flow next next' ready q)
   obtain ⟨s, mem, row⟩ := Edges.receiver still others' (put.size f.size)
   obtain ⟨dated', edge, nscc⟩ := f.replies.plain
   obtain ⟨kind, tag, _⟩ := f.replies.fields
-  simp only [Edges.Fits, factsOf, kind, dated', f.sent, edge, nscc, tag]
+  simp only [Edges.Fits, Edges.FitsBy, factsOf, kind, dated', f.sent, edge, nscc, tag]
   exact ⟨by simp, nofun, cause, ⟨s, mem, _, row, .base _⟩, by simp, nofun⟩
 
 theorem held_deadline {now : U64} {b : falcon.FalconReply}

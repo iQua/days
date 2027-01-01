@@ -614,13 +614,13 @@ theorem ripe {S : Bool} (T : Twin n A o g l) (T' : Twin n A o x y) (own : ∀ p,
   rcases R yes (steered yes) p mem with ⟨old, table⟩ | done
   swap
   · intro z here needs on
-    have same := T'.pick (by rw [here]; nofun)
+    have same := T'.pick (by rw [here]; nofun) (by obtain ⟨_, _, _, placed, zero, _⟩ := (T'.held p).waits mem; rw [placed]; exact zero)
     exact ⟨same, fun gone => absurd (same.trans gone) (done z here needs on)⟩
   intro z here needs on
   obtain ⟨_, e, _, at', idle, _⟩ := (T.held p).waits old
   have was : packets o.2 p = some e := by rw [← at']; exact congrArg (specOf storeView · p) first.2.symm
   have read : Read n A o p := .inr ⟨own p, by unfold waiting at old ⊢; rw [← first.1]; exact old, e, was, idle⟩
-  refine ⟨T'.pick (by rw [here]; nofun), ?_⟩
+  refine ⟨T'.pick (by rw [here]; nofun) (by obtain ⟨_, _, _, placed, zero, _⟩ := (T'.held p).waits mem; rw [placed]; exact zero), ?_⟩
   exact T'.steered.ready ready p z here read (T'.still.1 ▸ T'.net ▸ needs)
 
 theorem Ripens.refl {S : Bool} (waits : waiting y = waiting l) (table : packets y = packets l) : Ripens S g l y := fun _ _ _ mem => .inl ⟨waits ▸ mem, by rw [table]⟩

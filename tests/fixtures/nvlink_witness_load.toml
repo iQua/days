@@ -143,7 +143,7 @@ sinks = [1, 2, 3, 0]
 after = "pre"
 
 [collective.traffic]
-initial_delay = 0.000003
+initial_delay = 0.0
 size = 64000
 arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }

@@ -1,0 +1,38 @@
+# Adaptive routing on a fat tree: each switch sends every packet to a lightly loaded uplink.
+# With `policy = "FatTreeEcmp"` the same flows keep one path each and lose more packets.
+seed = 7
+duration = 0.1
+
+[topology]
+category = "FatTree"
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 2
+
+[routing]
+policy = "Adaptive"
+
+[link]
+propagation_ns = 500
+
+[switch]
+port_rate = 10000000000 # 10 Gbps
+capacity = 24
+discipline = "FIFO"
+drop = "TailDrop"
+
+# TCP takes some reordered packets for losses. SACK repairs what is really missing.
+[[flow_set]]
+flow_type = "TCP"
+flow_count = 16
+pairing = "SwitchOffsetHalf"
+
+[flow_set.traffic]
+initial_delay = 0.0
+size = 400000
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow_set.traffic.tcp]
+cc_algorithm = "CUBIC"
+sack = true

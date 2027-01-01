@@ -15,9 +15,9 @@ how one emission changes them.
   (`src/applications/model/udp-client.cc`): packets of `PacketSize` bytes,
   one every `Interval`, and `Send()` schedules the next send only while
   `m_sent < m_count` (`MaxPackets`). Days counts the bound in bytes or as a
-  duration after the first departure (`docs/content/docs/configuration/flows.mdx`,
-  “Traffic”: `size` is a byte bound, `duration` is simulated time after the
-  flow starts).
+  duration after the first departure (`docs/content/docs/transport/flows.mdx`,
+  “How much, and when” and “Constant rate”: `size` is a byte bound, `duration` is
+  simulated time after the flow starts).
 * **Host injection order.** The Days design note on the host queue
   (`executor/src/scalar/host.rs`, enqueue of a sourced packet): the queue
   is ordered by `(rank, has source time, source time, flow, payload)`, where

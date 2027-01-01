@@ -1,3 +1,4 @@
+import Proof.Dispatch.Returned
 import Proof.Dispatch.RunImage
 import Proof.Dispatch.StartPorts
 
@@ -54,16 +55,39 @@ theorem cut_of_header (some' : headerSize im ≠ 0) :
     rw [is] at eq
     exact ⟨s, own, q, here, fun no => by simp [tuningOf, no] at eq⟩
 
+private theorem marks_at_one_point {qs : List image.SwitchQueueState} (same : AdaptiveProof.OneMark qs)
+    {w : Option event.LinkId × Bool × Tuning} (member : w ∈ HostArm.wiresOf qs)
+    (arrival : w.2.2.arrives = true) : (HostArm.wiresOf qs).any (·.2.2.departs) = false := by
+  obtain ⟨a, first, rfl⟩ := List.mem_map.mp member
+  obtain ⟨r, ramp⟩ : ∃ r, a.drop_mark = .EcnRamp r := by
+    change (tuningOf a).arrives = true at arrival
+    cases rule : a.drop_mark <;> simp [tuningOf, rule] at arrival ⊢
+  apply Bool.eq_false_iff.mpr
+  intro has
+  obtain ⟨v, mem, leaves⟩ := List.any_eq_true.mp has
+  obtain ⟨d, second, rfl⟩ := List.mem_map.mp mem
+  change (atDeparture d.drop_mark).isSome = true at leaves
+  cases rule : d.drop_mark with
+  | EcnRampAtDeparture t => exact same a first d second r t ramp rule
+  | _ => rw [rule] at leaves; cases leaves
+
 /-- **The model image of a run marks and cuts as the ports of the Rust image.** -/
-theorem Choosing.tuned (choosing : Choosing TRIM im) (ids : (im.nodes.val.map (·.id.val)).Nodup) {sides : Sides} {values : Values}
+theorem Choosing.tuned (choosing : Choosing TRIM im) (ids : (im.nodes.val.map (·.id.val)).Nodup)
+    (homed : Homed im) {sides : Sides} {values : Values}
     {x₀ : State} : Tuned (runImage sides values im x₀) im TRIM where
   nodes := rfl
-  departs n mem switch w at' := by
-    change departs im n.id = _
+  points n mem switch ws at' := by
     have here := nodeOf_mem ids mem
-    obtain ⟨id, kind, slot⟩ := n
-    cases switch
-    simp only [departs, here, at', Option.any_some, List.any_cons, List.any_nil, Bool.or_false]
+    have raw : n ∈ im.nodes.val.map descriptor := mem
+    obtain ⟨d, member, rfl⟩ := List.mem_map.mp raw
+    have kind : d.kind = .Switch := by cases k : d.kind <;> simp [descriptor, EventProof.role, k] at switch ⊢
+    have value : departs im (descriptor d).id = ws.any (·.2.2.departs) := by
+      rw [departs, here]
+      simp only [descriptor, EventProof.role, kind] at at' ⊢
+      rw [at']; rfl
+    refine ⟨value, fun w inside arrival => value.trans ?_⟩
+    obtain ⟨s, found, rfl⟩ := Option.map_eq_some_iff.mp (List.getElem?_map .. ▸ at')
+    exact marks_at_one_point (homed.one_mark member kind found) inside arrival
   trims some' ws mem w inside := by
     have cuts : headerSize im ≠ 0 := fun no => some' (by simp [runImage, CutMap.attach, no])
     obtain ⟨s, own, q, here, trims⟩ := cut_of_header cuts

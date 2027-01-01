@@ -54,7 +54,8 @@ theorem install_apart {x y : Rust} {payload : event.PayloadId} {choice : U32}
   · intro _ _
     simp [drawnFor, choiceAt, view, StoreSpec.Map.put, choiceOf]
   have after : Choosing { x with spray := some { rt with packets := ps } } :=
-    ⟨fun _ eq => by cases eq; exact inv, .kept (x := x) rfl (by rw [has]; rfl) before.steered⟩
+    ⟨fun _ eq => by cases eq; exact inv, .kept (x := x) rfl (by rw [has]; rfl) before.steered,
+      Remembers.kept before.memory rfl (by rw [has]; rfl)⟩
   refine ⟨fun _ => after, fun _ d _ was => path_congr (x := x)
     (y := { x with spray := some { rt with packets := ps } }) rfl before after ?_, by simp [has], fun _ p drawn => ?_,
     fun _ => ⟨rfl, fun _ => by simp only [entryNow, has, Option.bind_some]⟩, fun _ _ ⟨_, is, was⟩ => .inl ⟨rt, has, by cases is; exact was⟩⟩
@@ -145,7 +146,7 @@ theorem replied {SPRAY : Bool} {x y : Rust} {node : image.NodeDescriptor} {paren
         rw [eq] at keeps copied
         have shape : w = { x with packets := ps, spray := sp } := packets ▸ shape
         subst shape
-        exact ⟨rfl, ⟨fun b => ⟨(keeps.choosing b).table, (keeps.choosing b).steered⟩, fun b d _ was => keeps.path b d was was, keeps.sprays,
+        exact ⟨rfl, ⟨fun b => .of (keeps.choosing b) rfl rfl, fun b d _ was => keeps.path b d was was, keeps.sprays,
           fun b p now => (keeps.noted b p now).imp_right fun eq => ⟨⟨on, nofun⟩, eq⟩, keeps.counts,
           fun b p d => (keeps.drops b p d).imp_right fun h => ⟨h.1, fun _ => by_contra fun old => old (h.2 old)⟩⟩,
           fun _ before on _ h => by cases h; exact copied before on, sp, rfl⟩

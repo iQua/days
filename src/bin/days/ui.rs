@@ -50,7 +50,7 @@ pub(super) fn describe(cli: &Cli, image: &SimulationImage, lookahead: Option<u64
         transports.into_iter().collect::<Vec<_>>().join(", ")
     };
     eprintln!(
-        "Lowered {} hosts, {} switches, {} directed links, {} flows ({transports})",
+        "Compiled {} hosts, {} switches, {} directed links, {} flows ({transports})",
         image.host_states.len(),
         switches.len(),
         image.links.len(),
@@ -61,7 +61,7 @@ pub(super) fn describe(cli: &Cli, image: &SimulationImage, lookahead: Option<u64
         None => eprintln!("Validated without remote channels"),
     }
     match cli.engine {
-        Engine::Scalar => eprintln!("Scalar · 1 thread"),
+        Engine::Scalar => eprintln!("Serial · 1 thread"),
         Engine::Cpu => {} // Printed with the effective CPU configuration.
         Engine::Metal => eprintln!(
             "Metal · default device · 1 partition · {} threads per group",
@@ -191,7 +191,7 @@ pub(super) fn summary(
         s.dropped_packets, s.dropped_bytes
     );
     eprintln!(
-        "Lowering {:.3?}, run {:.3?} ({:.6} simulated s/wall s)",
+        "Compiled in {:.3?}, ran in {:.3?} ({:.6} simulated s/wall s)",
         Duration::from_nanos(lowering_ns as u64),
         Duration::from_nanos(run_ns as u64),
         simulated_ns as f64 / run_ns.max(1) as f64

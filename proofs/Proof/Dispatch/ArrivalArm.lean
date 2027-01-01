@@ -419,7 +419,7 @@ theorem Left.seats (E : Left SPRAY x y t slot.val a e h h' b before out)
   obtain ⟨_, _, _, _, count, _⟩ := E.sends
   refine
     { old := row_at (by rw [table_states table]; exact E.old), own := own, switches := switchRows
-      same := ?_, start := rfl, whole := whole, single := fun s mem => real.single s (switches ▸ mem)
+      same := ?_, start := rfl, whole := whole, single := by rw [switches, net]; exact real.single
       store := E.inv, net := net, absent := fun p mem => (E.absent p mem).1, enter := fun p mem => ?_
       kept := fun p old e' now => ?_
       intact := fun p mem => by
@@ -429,20 +429,18 @@ theorem Left.seats (E : Left SPRAY x y t slot.val a e h h' b before out)
         exact absurd (kind.symm.trans cut) (by decide)
       lengths := fun p _ => congrFun E.lengths p }
   · have busy : (rowTo sentBits x y slot.val h').busy = (rowOf sentBits x slot.val h).busy := by
-      simp only [rowOf, rowTo, row, E.busy]
+      simp only [rowOf, rowTo, row, E.busy]; rfl
     have sent : (rowTo sentBits x y slot.val h').sent = (rowOf sentBits x slot.val h).sent := by
-      simp only [rowOf, rowTo, row, E.busy]
+      simp only [rowOf, rowTo, row, E.busy]; rfl
     have departed : (rowTo sentBits x y slot.val h').departed = (rowOf sentBits x slot.val h).departed := by
       simp only [rowOf, rowTo, row, E.departed]
     have queue : (rowTo sentBits x y slot.val h').queue = _ := E.queue (sentBits := sentBits) carried
     have cursor : (rowTo sentBits x y slot.val h').cursor = _ := count
-    change _ = ({ rowOf sentBits x slot.val h with
-      queue := (planOf sentBits x slot.val h a e.descriptor carried b).join.queue
-      wake := (rowTo sentBits x y slot.val h').wake
-      cursor := h.next_origin_seq.val + b.ops.length
-      rest := (rowTo sentBits x y slot.val h').rest } : Row Kept)
-    dsimp only
+    change _ = Row.one (planOf sentBits x slot.val h a e.descriptor carried b).join.queue
+      (rowOf sentBits x slot.val h).busy (rowOf sentBits x slot.val h).sent (rowTo sentBits x y slot.val h').wake
+      (rowOf sentBits x slot.val h).departed (h.next_origin_seq.val + b.ops.length) (rowTo sentBits x y slot.val h').rest
     rw [← queue, ← cursor, ← busy, ← sent, ← departed]
+    rfl
   · obtain ⟨d, time, at', _, _, plain⟩ := E.enters p mem
     exact ⟨_, at', by rw [plain]; simp [planOf, inject], rfl, rfl⟩
   · rw [E.kept p old, StoreSpec.Map.put] at now

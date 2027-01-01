@@ -39,7 +39,7 @@ theorem ended {SPRAY : Bool} {image : SimulationImage (family (Role H))} {course
     {blank out : Children} {last : U64} {wake : Bool} {control : Option RustTime.image.SwitchLinkControl}
     {sentBits : SentBits} (sent : sentBits = fix.sent)
     (faces : Facing SPRAY x.image good fix x a slot R e)
-    (single : ∀ s ∈ x.switch_states.val, s.queues.val.length = 1)
+    (single : Routing.Inventory x.image x.switch_states.val) (ordinary : Routing.adaptive x.image = false)
     (at' : x.switch_states.val[slot]? = some s) (one : s.queues.val = [q])
     (states : y.switch_states.val = x.switch_states.val.set slot s')
     (shape : s' = { s with queues := s'.queues, next_origin_seq := last }) (one' : s'.queues.val = [q'])
@@ -71,12 +71,13 @@ theorem ended {SPRAY : Bool} {image : SimulationImage (family (Role H))} {course
   have old := row_at (sentBits := fix.sent) (hosts := HostArm.hosts fix.sent) at'
   obtain rfl := Option.some.inj (old.symm.trans faces.old)
   have M := moved_of (sentBits := fix.sent) at' states (fun i _ => by rw [bytes]) orders (by rw [one']; rfl)
-    single hosts' timers whole net (.of net spray) ⟨flag, segments, congrArg _ hosts'⟩
+    single ordinary hosts' timers whole net (.of net spray) ⟨flag, segments, congrArg _ hosts'⟩
   have line : waitingPackets q' = waitingPackets q := by rw [port]; simp only [waitingPackets, fifo]
   have kept : (row fix.sent y.switch_queue_bytes y.switch_pfc_orders y.image slot s').rest =
       { (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot s).rest with
         queues := [{ erase q with pfc := unrecorded control }], order := orderAt y.switch_pfc_orders slot } := by
-    rw [shape]; simp only [row, one, one', bytes, net, List.map_cons, List.map_nil, List.head?_cons, Option.map_some,
+    rw [shape]; simp only [row, one, one', Row.one, Row.busy, Row.sent, Row.queue, Row.wake, Row.committed, portRow, PortRow.waiting_one,
+      List.map_cons, List.map_nil, List.tail_cons, List.mapIdx_nil, bytes, net, List.map_cons, List.map_nil, List.head?_cons, Option.map_some,
       Option.bind_some, line]
     simp only [port, records, options, erase]
   have wfq : wfqOf { (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot s).rest with
@@ -97,11 +98,6 @@ theorem ended {SPRAY : Bool} {image : SimulationImage (family (Role H))} {course
                noted := by
                  obtain ⟨h, k⟩ := control'
                  simp only [Landing.notes, k]; exact .silent silent }⟩
-  · rw [← kept]
-    rw [shape]
-    simp only [row, one, one', line, rung, Landing.queue, List.head?_cons, Option.map_some, Option.bind_some,
-      Option.getD_some, Option.any_some, List.length_map, counts]
-    simp only [port]
   · intro c inside
     obtain ⟨id, _, rfl⟩ := List.mem_map.mp inside
     exact .inl ⟨rfl, rfl, rfl, rfl⟩
@@ -111,9 +107,22 @@ theorem ended {SPRAY : Bool} {image : SimulationImage (family (Role H))} {course
   · intro c inside d _ arrives
     obtain ⟨id, _, rfl⟩ := List.mem_map.mp inside
     rcases arrives with k | k <;> cases k
+  · change HostArm.wiresOf [{ erase q with pfc := unrecorded control }] = _
+    have tuned' : tuningOf { erase q with pfc := unrecorded control } = tuningOf (erase q) := by
+      rw [show ({ erase q with pfc := unrecorded control } : RustTime.image.SwitchQueueState) = erase { q with pfc := control } from rfl,
+        tuningOf_erase, tuningOf_erase, ← tuned, port]; rfl
+    simp only [HostArm.wiresOf, List.map_cons, List.map_nil, tuned']
+    simp [row, one, erase, stay]
+  · rw [← kept]
+    rw [shape]
+    simp only [row, one, one', Row.one, Row.busy, Row.sent, Row.queue, Row.wake, Row.committed, portRow, PortRow.waiting_one,
+      List.map_cons, List.map_nil, List.tail_cons, List.mapIdx_nil, line, rung, Landing.queue, List.head?_cons, Option.map_some, Option.bind_some,
+      Option.getD_some, Option.any_some, List.length_map, counts]
+    simp only [port]
   · have wire : (row fix.sent y.switch_queue_bytes y.switch_pfc_orders y.image slot s').wire =
         (row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot s).wire := by
-      rw [shape]; simp only [Row.wire, row, one, one', line, List.head?_cons, Option.map_some, Option.bind_some]
+      rw [shape]; simp only [Row.wire, row, one, one', Row.one, Row.busy, Row.sent, Row.queue, Row.wake, Row.committed, portRow, PortRow.waiting_one,
+      List.map_cons, List.map_nil, List.tail_cons, List.mapIdx_nil, line, List.head?_cons, Option.map_some, Option.bind_some]
       simp only [port]
     rw [wire]
     simp only [rung, Landing.waiting, Landing.queue]
@@ -137,11 +146,5 @@ theorem ended {SPRAY : Bool} {image : SimulationImage (family (Role H))} {course
       simp [row, one]
     · obtain rfl := List.singleton_inj.mp eq
       exact (compatible_unrecorded _).mpr mix
-  · change HostArm.wiresOf [{ erase q with pfc := unrecorded control }] = _
-    have tuned' : tuningOf { erase q with pfc := unrecorded control } = tuningOf (erase q) := by
-      rw [show ({ erase q with pfc := unrecorded control } : RustTime.image.SwitchQueueState) = erase { q with pfc := control } from rfl,
-        tuningOf_erase, tuningOf_erase, ← tuned, port]; rfl
-    simp only [HostArm.wiresOf, List.map_cons, List.map_nil, tuned']
-    simp [row, one, erase, stay]
 
 end DispatchProof.SwitchReady

@@ -64,6 +64,44 @@ fn live_pulse(exact: bool, check: impl Fn(Vec<u8>, bool)) {
     check(std::fs::read(&out).unwrap(), false);
 }
 
+/// The values of `--backend` are the engine names of `days`; `scalar` and `cpu` stay accepted.
+#[test]
+fn the_record_line_names_the_engines_serial_and_multicore() {
+    for (value, endpoint, windows) in [
+        ("serial", "Serial", "serial"),
+        ("scalar", "Serial", "serial"),
+        ("multicore", "Multicore", "multicore"),
+        ("cpu", "Multicore", "multicore"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("pulse.dvz");
+        let result = run(&[
+            "record",
+            "--backend",
+            value,
+            "--exclusive-horizon-ns",
+            "2500",
+            "--out",
+            out.to_str().unwrap(),
+            PULSE,
+        ]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let status = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            status.contains(&format!(" endpoint={endpoint} windows={windows} ")),
+            "{status}"
+        );
+    }
+    let refused = run(&["record", "--live", "--backend", "serial", PULSE]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    assert!(stderr.contains("multicore or Metal"), "{stderr}");
+}
+
 #[test]
 fn live_stdout_is_tentative_and_file_contains_only_the_confirmed_winner() {
     live_pulse(true, check_pulse);
@@ -459,7 +497,7 @@ mod pipe {
 fn live_metal_windows_record_tentative_stdout_and_committed_file() {
     // Reject invalid backend/worker combinations cleanly.
     assert!(
-        !run(&["record", "--live", "--backend", "scalar", PULSE])
+        !run(&["record", "--live", "--backend", "serial", PULSE])
             .status
             .success()
     );
@@ -849,7 +887,7 @@ mod live_equals_replay {
             "record",
             "--live",
             "--backend",
-            "cpu",
+            "multicore",
             "--workers",
             "2",
             "--tap-headroom-bytes",
@@ -890,7 +928,7 @@ mod live_equals_replay {
             "--live",
             RETRY,
             "--backend",
-            "cpu",
+            "multicore",
             "--workers",
             "2",
             "--port",
@@ -913,7 +951,7 @@ mod live_equals_replay {
             "--live",
             "--exact",
             "--backend",
-            "cpu",
+            "multicore",
             "--workers",
             "2",
             "--exclusive-horizon-ns",
@@ -951,7 +989,7 @@ mod live_equals_replay {
             "record",
             "--live",
             "--backend",
-            "cpu",
+            "multicore",
             "--out",
             preserved.to_str().unwrap(),
             "--trace",

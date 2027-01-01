@@ -155,14 +155,14 @@ theorem host_turns : Turns m false false true 64 (pins one.node) one.node ⟨loc
     rw [this]; exact .nil _
   · have own : (one.children.val.filter fun b => b.target = one.node.id) = [two.event] := by rw [first_children]; rfl
     have none' : first.after.superseded_timers.val = [] := by simp [first.after, vec_lit]
-    rw [own, none', settle, List.erase_cons_head]
+    rw [own, none', RoundProof.settle, List.erase_cons_head]
     rfl
   · have : (two.children.val.filter fun b => b.target ≠ one.node.id) = [arrival] := by rw [second_children]; rfl
     rw [this]
     exact .cons second.handed_eq rfl (.nil _)
   · have own : (two.children.val.filter fun b => b.target = one.node.id) = [timer, ending] := by rw [second_children]; rfl
     have none' : second.after.superseded_timers.val = [] := by simp [second.after, vec_lit]
-    rw [own, none', settle, List.erase_cons_head]
+    rw [own, none', RoundProof.settle, List.erase_cons_head]
     change _ = insertEvent (FelProof.Live.project m ending) [FelProof.Live.project m timer]
     rw [insertEvent, ite_eq_left (show (FelProof.Live.project m ending).key ≤ (FelProof.Live.project m timer).key from order)]; rfl
   · intro e mem

@@ -28,17 +28,18 @@ before it) are `CollectiveSpec.Waits.previous`; this file defines `CollectiveSpe
   even started the operation." A group that follows a collective at a host therefore waits for
   the collective's completion at that host only: the rank's own last sends, acknowledged, and
   the last messages to the rank, delivered.
-* **Days' semantics.** `docs/content/docs/configuration/collectives.mdx`: "`[[collective]]`
-  fields", its `[[collective_set]]` paragraph and "`[[compute]]` fields" (a collective's name is
-  optional, a set supplies neither a name nor an `after` list, names are unique across both tables,
-  lowering rejects an unknown or duplicate name and a cycle), "Host-matched `after`" (rank `r`
-  of a group waits, at its host, for each listed group that runs on that host; a send/recv
-  starts at its sender only; the coverage rules), "Release and completion" (a ring's
-  completion at a rank is its final step on each channel, local, and the final step that
-  targets it on each channel, inbound; an all-to-all's is every message the rank sends and
+* **Days' semantics.** `docs/content/docs/workloads/order.mdx`, "Keys" and "What waits for
+  what" (a collective's name is optional, names are unique across both tables, lowering rejects
+  an unknown or duplicate name and a cycle; rank `r` of a group waits, at its host, for each
+  listed group that runs on that host; a send/recv starts at its sender only; the coverage
+  rules; a collective is complete at a host when the host's messages are acknowledged and the
+  messages to it have arrived), and `docs/content/docs/workloads/collectives.mdx`, "Several
+  groups at once" (a set supplies neither a name nor an `after` list). Further rules of Days:
+  a ring's completion at a rank is its final step on each channel, local, and the final step
+  that targets it on each channel, inbound; an all-to-all's is every message the rank sends and
   every message to it; a send/recv's is the message at each endpoint; an all-to-all rank that
   sends nothing completes at its own release and its arrivals, and a group listed both by the
-  all-to-all and by the dependent counts once).
+  all-to-all and by the dependent counts once.
 
 ## Differences from the standard
 

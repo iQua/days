@@ -77,12 +77,19 @@ theorem PutBits.attached (put : PutBits x y n p row) (whole : x.local_node = non
     The separate log of departed choices cannot supply a label here. -/
 theorem echoed_label {S : Bool} {label : Option U32} (choosing : Choosing x)
     (current : ¬Spent x p.val) (read : scalar.host.TransitionState.echoed_choice S x p = ok label) :
-    label = if S then drawnFor x p else none := by
-  unfold scalar.host.TransitionState.echoed_choice at read
+    label = if S then replyLabel x.image (drawnFor x p) else none := by
   cases S with
-  | false => exact (same read).symm
+  | false => exact (same (show ok (none : Option U32) = ok label from read)).symm
   | true =>
-  simp only [ite_true, scalar.TransitionState.spray_packet_choice] at read
+  rw [echo_choice] at read
+  unfold replyLabel
+  split at read
+  · rename_i on
+    rw [ite_eq_left on]
+    exact (same read).symm
+  rename_i off
+  rw [ite_eq_right off]
+  rw [scalar.TransitionState.spray_packet_choice] at read
   simp only [ite_true, drawnFor]
   cases has : x.spray with
   | none => rw [has] at read; exact (same read).symm

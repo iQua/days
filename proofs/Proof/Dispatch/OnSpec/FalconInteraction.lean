@@ -104,7 +104,7 @@ theorem interaction (p : Premises run) (c : Input run slot a input)
   cases arm with
   | HostTxReady => exact .wake call
   | HostTxComplete =>
-    obtain ⟨pr, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ := call
+    obtain ⟨pr, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ := (Completes.one (completes_host call)).mp call
     have done : a.kind = .TxComplete := kind_injective kind.symm
     refine .beside (by simp [OtherTimer, done]) ?_ ⟨.same rfl rfl rfl (.refl _), rfl⟩
     intro e mem remote

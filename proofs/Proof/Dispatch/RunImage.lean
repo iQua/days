@@ -105,6 +105,11 @@ def nodesOnly (im : Image) : SimulationImage Rows where
   initialNextOriginSeq _ := 0
   payloadBytes _ := 0
 
+/-- The route commitments need just the node table and its initial
+    queues. The bits of transmissions are read first from the log. -/
+noncomputable def starting (im : Image) (x : State) (bits : SentBits) : SimulationImage Rows :=
+  { nodesOnly im with stateArena := fun k => (imageRows bits im (caches x) k).map (decode (imageTable im)) }
+
 /-- The image with the packet stores that its owners need. -/
 def withStores (net : SimulationImage Rows) : SimulationImage Rows :=
   { net with
@@ -162,10 +167,10 @@ noncomputable def runImage (sides : Sides) (values : Values) (im : Image) (x₀ 
 
 variable {sides : Sides} {values : Values} {im : Image} {x₀ : State}
 
-/-- **The values of a run read only the nodes of the model image.** -/
+/-- **The values of a run read only the nodes and their initial states.** -/
 theorem values_of_nodes {HeapT M : Type} (facts : Reads Rows State SwitchArm.Facts SideRecords (Option spray.DecodedPath))
     (events : List Raw) (log : List (Visit HeapT M State)) :
-    valuesOf facts (runImage sides values im x₀) x₀ events log = valuesOf facts (nodesOnly im) x₀ events log := rfl
+    valuesOf facts (runImage sides values im x₀) x₀ events log = valuesOf facts (starting im x₀ values.sent) x₀ events log := rfl
 
 /-- **`Open.listed`.** -/
 theorem runImage_listed : HostArm.Listed (runImage sides values im x₀) values.identity where
@@ -256,8 +261,8 @@ theorem nodeOf_mem (ids : (im.nodes.val.map (·.id.val)).Nodup) {n : NodeDescrip
 theorem runImage_imports (ids : (im.nodes.val.map (·.id.val)).Nodup)
     (loaded : ∀ d ∈ imported im, values.identity d.id.val = some ((factsOf d).original im))
     (whole : ∀ p t, values.identity p = some t → t.kind ≠ .roceTrimmed)
-    (sent : ∀ k, ∀ r ∈ imageRows values.sent im (caches x₀) k, ∀ p, r.busy = some p →
-      r.sent = (imageTable im p).any Resident.marked)
+    (sent : ∀ k, ∀ r ∈ imageRows values.sent im (caches x₀) k,
+      PortRow.marked r.ports = r.committed.filter (fun p => (imageTable im p).any Resident.marked))
     (tokens : Tokens im)
     (zero : ∀ d ∈ im.initial_packets.val, kindOf d.kind = .rocePacingTimer → d.size_bytes.val = 0) :
     Imports values.sent im (caches x₀) (runImage sides values im x₀) where

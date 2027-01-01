@@ -14,8 +14,8 @@ at 9f4be2a9, simulation/src/point-to-point/model/rdma-hw.cc
 (ReceiverCheckSeq and RecoverQueue) and rdma-queue-pair.cc:120–136
 (GetWin and IsWinBound).
 
-Days defines its profile in docs/content/docs/configuration/flows.mdx,
-“RoCE queue pairs”, and the executable LeanGuard.Days.Roce semantics.
+Days defines its profile in docs/content/docs/transport/roce.mdx,
+“Step by step” and “Keys”, and the executable LeanGuard.Days.Roce semantics.
 See days-gpu evidence/P15/qp-design.md §§1, 5 and 7, and evidence/P18/ackfix/qp-schema-amendment-8.md for ACK
 clocking. When a pair sends its next packet is the matter of `LeanGuard.Days.Turn`, which has its own sources.
 

@@ -26,7 +26,8 @@ theorem Serves.wires (call : Serves image port h n a mark (s.localState n) seq r
     the completion arrives with a time that is not earlier. -/
 theorem Serves.pairs (call : Serves image port h n a mark (s.localState n) seq rows req r) :
     (∀ c ∈ r.children, c.kind = .remoteArrival ∨ c.kind = .txComplete) ∧
-    (∀ p ∈ r.nextState.committedService, ∃ c ∈ r.children, c.kind = .txComplete ∧ c.target = n.id ∧ c.payload = p) ∧
+    (∀ p ∈ r.nextState.committedService, p ∈ (s.localState n).committedService ∨
+      ∃ c ∈ r.children, c.kind = .txComplete ∧ c.target = n.id ∧ c.payload = p) ∧
     ∀ c ∈ r.children, c.kind = .txComplete →
       ∃ b ∈ r.children, b.kind = .remoteArrival ∧ b.payload = c.payload ∧ c.key.timeNs ≤ b.key.timeNs := by
   have owner : n.id = a.target.val := by obtain ⟨_, _, _, _, owner, _⟩ := call; exact owner
@@ -44,9 +45,10 @@ theorem Serves.pairs (call : Serves image port h n a mark (s.localState n) seq r
       · rcases List.mem_cons.mp mem with rfl | mem
         · exact .inr rfl
         · obtain rfl := List.mem_singleton.mp mem; exact .inl rfl
-    · rw [held] at mem
-      obtain rfl := List.mem_singleton.mp mem
-      exact ⟨(({ v.done d with marked := v.marked } : Recorded)).wire, by rw [children]; simp [servicePair], rfl, owner.symm, rfl⟩
+    · rcases List.mem_cons.mp (held.mem_iff.mp mem) with rfl | old
+      swap
+      · exact .inl old
+      exact .inr ⟨(({ v.done d with marked := v.marked } : Recorded)).wire, by rw [children]; simp [servicePair], rfl, owner.symm, rfl⟩
     · rw [children] at mem
       rcases List.mem_append.mp mem with mem | mem
       · obtain ⟨x, inside, rfl⟩ := List.mem_map.mp mem
@@ -100,7 +102,7 @@ theorem Serves.resides {reads : Reads (family R) X T V W} {x y : X}
     change kind a.kind = _; rw [ready]; rfl
   obtain ⟨_, _, _, queue⟩ := call.shape
   refine
-    { waits := fun all p waits => ?_, ends := fun p came now => ?_, serves := fun p now => .inr (serves p now), pairs := pairs
+    { waits := fun all p waits => ?_, ends := fun p came now => ?_, serves := fun p now => (serves p now).imp_left fun old => ⟨old, by simp [ready]⟩, pairs := pairs
       wakes := fun c mem is => ?_, logs := logs }
   · rcases split p with ⟨_, stored⟩ | eq
     · exact stored

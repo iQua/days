@@ -23,7 +23,7 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State}
   walk
 
 @[agree] theorem egress_agree {a b : Packet} {at'} (T : Twin n A o g l) (same : b.id = a.id ∧ b.flow = a.flow ∧ b.kind = a.kind)
-    (ready : Ready n A o) (read : Read n A o b.id.val) (asked : Asked n A o g.spray l.spray b) : Agree Eq
+    (ready : Ready n A o) (read : Read n A o b.id.val) (available : Available A o b.id.val) (asked : Asked n A o g.spray l.spray b) : Agree Eq
     (scalar.TransitionState.packet_egress_link g a at') (scalar.TransitionState.packet_egress_link l b at') := by
   obtain ⟨_, flow, kind⟩ := same
   unfold scalar.TransitionState.packet_egress_link
@@ -68,21 +68,22 @@ theorem egress_header {x : State} {d : Packet} {h h' at'} (kind : d.kind = .Roce
   simp only [way, picks]
 
 theorem egress_kin {a b : Packet} {at'} (T : Twin n A o g l) (kin : Kin a b)
-    (ready : Ready n A o) (read : Read n A o b.id.val) (asked : Asked n A o g.spray l.spray b) : Agree Eq
+    (ready : Ready n A o) (read : Read n A o b.id.val) (available : Available A o b.id.val) (asked : Asked n A o g.spray l.spray b) : Agree Eq
     (scalar.TransitionState.packet_egress_link g a at') (scalar.TransitionState.packet_egress_link l b at') := by
   obtain ⟨id, flow, kind | ⟨h, h', was, now⟩⟩ := kin
-  · exact egress_agree T ⟨id, flow, kind⟩ ready read asked
+  · exact egress_agree T ⟨id, flow, kind⟩ ready read available asked
   · rw [egress_header (h' := h') was]
-    exact egress_agree T ⟨id, flow, now⟩ ready read asked
+    exact egress_agree T ⟨id, flow, now⟩ ready read available asked
 
-@[agree] theorem routed_agree {p : event.PayloadId} (T : Twin n A o g l) (kind : n.kind = .Switch) (ready : Ready n A o) : Agree (Both fun a b => a.1 = home n ∧ b.1 = 0#usize ∧ a.2 = b.2)
+@[agree] theorem routed_agree {p : event.PayloadId} (T : Twin n A o g l) (kind : n.kind = .Switch) (ready : Ready n A o) (due : Available A o p.val) : Agree (Both fun a b => a.1 = home n ∧ b.1 = 0#usize ∧ a.2 = b.2)
     (scalar.TransitionState.routed_port g n (home n) p) (scalar.TransitionState.routed_port l n 0#usize p) := by
   unfold scalar.TransitionState.routed_port
   have found := @read_kin n A o g l p T
-  have link := fun a b at' kin asked => @egress_kin n A o g l a b at' T kin ready (.inl kind) asked
+  have link := fun a (b : Packet) at' kin (id : b.id.val = p.val) asked =>
+    @egress_kin n A o g l a b at' T kin ready (.inl kind) (id ▸ due) asked
   walk
 
-@[agree] theorem port_agree {p : event.PayloadId} (T : Twin n A o g l) (kind : n.kind = .Switch) (ready : Ready n A o) : Agree (Both fun a b => a.1 = home n ∧ b.1 = 0#usize ∧ a.2 = b.2)
+@[agree] theorem port_agree {p : event.PayloadId} (T : Twin n A o g l) (kind : n.kind = .Switch) (ready : Ready n A o) (due : Available A o p.val) : Agree (Both fun a b => a.1 = home n ∧ b.1 = 0#usize ∧ a.2 = b.2)
     (scalar.TransitionState.switch_port g n p) (scalar.TransitionState.switch_port l n p) := by
   unfold scalar.TransitionState.switch_port
   walk
@@ -208,7 +209,7 @@ theorem head_waits {u : image.SwitchQueueState} {p : event.PayloadId} (head : Li
   walk
 
 @[agree] theorem ingress_agree {S : Bool} {flow at' egress} {a b : Packet} (T : Twin n A o g l) (same : b.id = a.id ∧ b.flow = a.flow ∧ b.kind = a.kind)
-    (ready : Ready n A o) (read : Read n A o b.id.val) (asked : Asked n A o g.spray l.spray b) : Agree Eq
+    (ready : Ready n A o) (read : Read n A o b.id.val) (available : Available A o b.id.val) (asked : Asked n A o g.spray l.spray b) : Agree Eq
     (scalar.TransitionState.packet_ingress S g flow a at' egress) (scalar.TransitionState.packet_ingress S l flow b at' egress) := by
   have kind := same.2.2
   unfold scalar.TransitionState.packet_ingress
@@ -409,7 +410,7 @@ local macro "stays_out " out:ident : tactic => `(tactic|
   (refine gone (u := ?_) (c := ?_) (i := ?_) (u' := ?_) (by assumption) rfl $out ?_ ?_ ?_
    pick_goal 5; assumption; pick_goal 2; rfl))
 
-@[agree] theorem admit_agree {HPCC S : Bool} {parent p q} (T : Twin n A o g l) (kind : n.kind = .Switch) (ready : Ready n A o) (asked : Asked n A o g.spray l.spray p)
+@[agree] theorem admit_agree {HPCC S : Bool} {parent p q} (T : Twin n A o g l) (kind : n.kind = .Switch) (ready : Ready n A o) (asked : Asked n A o g.spray l.spray p) (mine : A p.id.val)
     (idle : Idle l p.id.val) (out : p.id.val ∉ queued l) : Agree (Step fun a b x y => a = b ∧ Twin n A o x y ∧ (a.2.kept = true ∨ p.id.val ∉ queued y))
     (scalar.switch.TransitionState.admit_credit HPCC S g n parent p (home n) q)
     (scalar.switch.TransitionState.admit_credit HPCC S l n parent p 0#usize q) := by

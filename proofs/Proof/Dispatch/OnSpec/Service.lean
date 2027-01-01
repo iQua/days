@@ -33,9 +33,9 @@ def Dozes (input : RoleState Rows k) (res : TransitionResult Rows k) : Prop :=
     wake-up with the name `token`. -/
 def ServiceEnds (a : Raw) (seq : U64) (input : RoleState Rows k) (token : Option Nat) (rest : Role HostArm.Kept k) (res : TransitionResult Rows k) : Prop :=
   ∃ next : Option U64, next.map (·.val) = token ∧
-    let wakes := !input.privateState.wake && next.isSome
-    res.nextState = ⟨{ completed input.privateState rest wakes with cursor := seq.val + (if wakes then 1 else 0) }, input.serviceQueue, [],
-      input.marked.filter (· != a.payload.val)⟩ ∧
+    let wakes := !(input.privateState.awake a.payload.val) && next.isSome
+    res.nextState = ⟨{ completed input.privateState rest wakes a.payload.val with cursor := seq.val + (if wakes then 1 else 0) }, input.serviceQueue,
+      input.privateState.remaining a.payload.val, input.marked.filter (· != a.payload.val)⟩ ∧
     res.children = (if wakes then [(Host.wake { a with payload := next.getD a.payload } seq).wire] else []) ∧ res.supersededTimer = none
 
 section
@@ -63,28 +63,63 @@ theorem serves_ready {h : model.TransitionHandler} {id slot : Nat} {mark : Bool}
     a.kind = .TxReady := by
   obtain ⟨_, _, _, _, _, ready, _⟩ := call; exact ready
 
+theorem serves_host {h : model.TransitionHandler} {id slot : Nat} {mark : Bool} {rows : List Recorded}
+    {input : RoleState Rows .host} {res : TransitionResult Rows .host}
+    {req : Option scalar.SupersededTimer} (call : Serves image port h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    input.privateState.layout = none := by
+  obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, ⟨_, free⟩, _⟩ := call
+  exact Private.free_host free
+
 /-- **A wake-up starts the service of the packet that the port picks**, or finds none. -/
-theorem departs_or_dozes {h : model.TransitionHandler} {id slot : Nat} {mark : Bool} {rows : List Recorded}
+theorem departs_or_dozes (one : input.privateState.layout = none) {h : model.TransitionHandler} {id slot : Nat} {mark : Bool} {rows : List Recorded}
     {req : Option scalar.SupersededTimer} (call : Serves image port h (⟨id, k, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     let p := input.privateState
     port.pick k p.rest a input.serviceQueue p.waiting = none ∧ Dozes input res ∨
       ∃ i, port.pick k p.rest a input.serviceQueue p.waiting = some i ∧ Departs image port a seq input i (port.start k p.rest p.waiting i a) res := by
-  obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := call
+  obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := (Serves.one one).mp call
+  change p.layout = none at one
   split at pick
   · rename_i none'
     obtain ⟨_, rfl⟩ := pick
-    exact .inl ⟨none', rfl, rfl, rfl⟩
+    exact .inl ⟨none', by simp [Dozes, idleFrame, Private.occupied, Private.spend, one, spent]⟩
   · rename_i i picks
     obtain ⟨s, d, arr, next, leaves, _, _, rfl⟩ := pick
-    exact .inr ⟨i, picks, s, d, arr, next, leaves, rfl, rfl, rfl⟩
+    refine .inr ⟨i, picks, s, d, arr, next, leaves, ?_, rfl, rfl⟩
+    simp only [serveFrame, Private.engage, Private.moveMark, one]
 
 /-- **The end of a service.** -/
 theorem ends_of {disc : Discipline (Role HostArm.Kept)} {h : model.TransitionHandler} {id slot : Nat} {mark : Bool} {rows : List Recorded}
     {req : Option scalar.SupersededTimer} (call : Completes image disc h (⟨id, k, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     let p := input.privateState
-    ServiceEnds a seq input (disc.token k p.rest a input.serviceQueue p.waiting) (disc.finish k p.rest p.serving a) res := by
+    ServiceEnds a seq input (disc.tokenAt k p a input.serviceQueue) (disc.finishAt k p a) res := by
   obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, named, rfl, _, _, rfl⟩ := call
   exact ⟨next, named, rfl, rfl, rfl⟩
+
+theorem completes_host {disc : Discipline (Role HostArm.Kept)} {h : model.TransitionHandler} {id slot : Nat} {mark : Bool}
+    {input : RoleState Rows .host} {res : TransitionResult Rows .host} {rows : List Recorded}
+    {req : Option scalar.SupersededTimer} (call : Completes image disc h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    input.privateState.layout = none := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, holds, _⟩ := call
+  exact holds.host rfl
+
+theorem ends_host {disc : Discipline (Role HostArm.Kept)} {h : model.TransitionHandler} {id slot : Nat} {mark : Bool}
+    {input : RoleState Rows .host} {res : TransitionResult Rows .host} {rows : List Recorded}
+    {req : Option scalar.SupersededTimer} (call : Completes image disc h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
+    let p := input.privateState
+    ServiceEnds a seq input (disc.token .host p.rest a input.serviceQueue p.waiting) (disc.finish .host p.rest p.serving a) res := by
+  have ends := ends_of call
+  simpa only [Discipline.tokenAt, Discipline.finishAt, completes_host call] using ends
+
+theorem ServiceEnds.one (one : input.privateState.layout = none) :
+    ServiceEnds a seq input token after res ↔ ∃ next : Option U64, next.map (·.val) = token ∧
+      let wakes := !input.privateState.wake && next.isSome
+      res.nextState = ⟨{ input.privateState with
+        serving := [], wake := input.privateState.wake || wakes
+        departed := input.privateState.departed + 1, cursor := seq.val + (if wakes then 1 else 0)
+        rest := after }, input.serviceQueue, [], input.marked.filter (· != a.payload.val)⟩ ∧
+      res.children = (if wakes then [(Host.wake { a with payload := next.getD a.payload } seq).wire] else []) ∧
+      res.supersededTimer = none := by
+  simp [ServiceEnds, Private.awake, Private.remaining, Private.services, Model.completed, one]
 
 end
 

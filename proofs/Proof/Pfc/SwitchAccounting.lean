@@ -22,9 +22,9 @@ discusses reservation of waiting space.
 
 * days-gpu `evidence/P10c/pfc-design.md`, “F4 service semantics” and
   “Threshold and occupancy transitions”, defines waiting, admission
-  vetoes and nonpreemptive service. `docs/content/docs/configuration/l2.mdx`,
-  “Days PFC”, and `docs/content/docs/components/packet.mdx`, “Time and
-  order”, specify the gate, selection and transmission.
+  vetoes and nonpreemptive service. `docs/content/docs/network/pfc.mdx`,
+  “Step by step”, and `docs/content/docs/design/events.mdx`, “The key of an
+  event”, specify the gate, selection and transmission.
 * `DaysExecutor.Transition`, `PfcTrigger` and `OutOfBandChildValid`,
   specifies the packet and child order. `LeanGuard.Days.LinkReplay`
   and `TailDropLog` specify the before and after byte counts.

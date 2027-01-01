@@ -1719,11 +1719,15 @@ impl TransitionState<'_> {
         self.mark_terminal_mode::<SPRAY>(packet.id)
     }
 
-    /// The path choice that a sprayed packet carries, for the reply that echoes it.
+    /// The path choice that a sprayed packet carries, for the reply that echoes it. Under adaptive
+    /// routing the switches choose the way of the reply.
     #[inline(always)]
     fn echoed_choice<const SPRAY: bool>(&self, payload: PayloadId) -> Option<u32> {
         if SPRAY {
-            self.spray_packet_choice(payload)
+            match &self.image.spray {
+                Some(plan) if plan.adaptive() => Some(0),
+                _ => self.spray_packet_choice(payload),
+            }
         } else {
             None
         }

@@ -106,7 +106,8 @@ variable {sentBits : SentBits} {HPCC SPRAY TRIM : Bool}
 set_option maxHeartbeats 1000000 in
 /-- **The effect at a credited port.** -/
 theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDescriptor} {parent : event.Event}
-    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x) (switch : node.kind = .Switch)
+    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x) (ordinary : Routing.adaptive x.image = false)
+    (switch : node.kind = .Switch)
     (fitted : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → Fitted TRIM r.rest)
     (plain : TRIM = false)
     (good : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → Credited HPCC image net r.rest)
@@ -128,7 +129,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
   rcases run with ⟨⟨a, b⟩, rfl, run⟩ | ⟨e, rfl, run⟩
   swap
   · failed run
-  obtain ⟨home, zero, s, q, at', lone⟩ := port_found real.whole real.single port
+  obtain ⟨home, zero, s, q, at', lone⟩ := port_found real.whole (real.one ordinary) port
   dsimp only at run
   obtain ⟨s0, readS, run⟩ := bound run
   obtain ⟨q0, readQ, run⟩ := bound run
@@ -144,7 +145,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
   have which : creditOf q.pfc = some c := (creditOf_unrecorded q.pfc).symm.trans is
   have low : high q.pfc = [] := high_paid which
   have queueR : (row sentBits x.switch_queue_bytes x.switch_pfc_orders x.image a.val s).queue =
-      q.queue.contents.map (·.val) := by simp [row, lone, waits_low low]
+      q.queue.contents.map (·.val) := by simp [row, lone, Row.queue, portRow, waits_low low]
   have known : Telemetric HPCC q.pfc := telemetric_unrecorded.mp told
   cases link' : q.egress_link with
   | none => rw [link'] at run; cases (Prod.mk.inj (same run)).1
@@ -176,10 +177,10 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
     subst after
     rw [← home]
     refine ⟨_, _, .idle (moved_of at' written (fun _ _ => rfl) (fun _ _ => rfl) (by rw [one]; rfl)
-      real.single rfl rfl rfl rfl (.of rfl rfl) ⟨rfl, rfl, rfl⟩) (by simp [row, lone, free]) nothing ?_ rfl quiet
+      real.single ordinary rfl rfl rfl rfl (.of rfl rfl) ⟨rfl, rfl, rfl⟩) (by simp [row, lone, free, Row.busy, portRow]) nothing ?_ rfl quiet
       (fun m p => HostArm.held_switch at' written rfl (fun _ _ => by rw [one, lone]; rfl) (fun _ _ => by rw [one, lone]; rfl)) rfl⟩
     rw [shape]
-    simp [row, lone, one, erase, waitingPackets]
+    simp [row, lone, one, erase, waitingPackets, Row.one, Row.queue, Row.busy, Row.sent, portRow]
   unfold scalar.switch.TransitionState.switch_credit_tx_ready at run
   obtain ⟨s0, readS, run⟩ := bound run
   obtain ⟨q0, readQ, run⟩ := bound run
@@ -515,7 +516,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
             scheduler := kind, pfc := putCredit (some { egress := egress', ingresses := putPorts (write watch') })
             queue := left', in_service := some payload, tx_ready_pending := false } }
           switch_queue_bytes := putBytes (putByte bytes'), packets := ps })
-        real switch at' lone home zero free link' (fitted _ (home ▸ old)) unique ahead ?_ ?_ ?_ ?_
+        real ordinary switch at' lone home zero free link' (fitted _ (home ▸ old)) unique ahead ?_ ?_ ?_ ?_
         (by change (credits via _ _ _ _).isSome = true; rw [settles]; rfl) (.none fun on => by cases on) ⟨mechanism, rfl⟩
         (by simp only [Forwards, Bool.false_eq_true, ite_false]) send ?_
       · exact {
@@ -527,7 +528,7 @@ theorem credited_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
           tuned := tuningOf_withCredit which _ rfl (by dsimp only; rw [putCredit'])
           records := by dsimp only; rw [putCredit']; exact (withCredit_int which _).2
           gauge := by dsimp only; rw [putCredit']; exact (withCredit_int which _).1
-          states := ⟨_, fresh _, rfl, writeState _⟩
+          states := ⟨_, by rw [fresh, lone]; rfl, rfl, writeState _⟩
           bytes := .inl ⟨low, v, b0, bytes', putByte bytes', atBytes, by rw [zero] at atByte; exact atByte, less,
             by rw [writeByte, zero], writeBytes _⟩
           frame := ⟨_, _, ps, _, _, rfl⟩
@@ -610,7 +611,8 @@ theorem switched_frames {via : Paths} {course : Course} {fits : SwitchArm.Facts 
 
 /-- **The effect at every port.** -/
 theorem switched_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDescriptor} {parent : event.Event}
-    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x) (switch : node.kind = .Switch)
+    {before out : alloc.vec.Vec event.Event} (real : Real (hostStorage sentBits) x) (ordinary : Routing.adaptive x.image = false)
+    (switch : node.kind = .Switch)
     (fitted : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → Fitted TRIM r.rest)
     (good : ∀ r ∈ (hostStorage sentBits).rows x .switch, Linked HPCC TRIM image net r.rest)
     (single : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r →
@@ -622,7 +624,7 @@ theorem switched_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
     ∃ R N, Took sentBits HPCC SPRAY TRIM (switched via) x y node parent before out node.state_slot.val R N := by
   by_cases credit : ∃ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r ∧ onCredit r.rest = true
   · obtain ⟨r, slot, is⟩ := credit
-    obtain ⟨R, N, T⟩ := credited_took (image := image) (net := net) (via := via) real switch fitted
+    obtain ⟨R, N, T⟩ := credited_took (image := image) (net := net) (via := via) real ordinary switch fitted
       ((good _ (List.mem_of_getElem? slot)).credited is).1 (fun r' at' => by
       obtain rfl := Option.some.inj (slot.symm.trans at')
       exact ((good _ (List.mem_of_getElem? slot)).credited is).2) single ahead moded owner run
@@ -631,7 +633,7 @@ theorem switched_took {via : Paths} {x y : Rust} {node : RustTime.image.NodeDesc
     exact ⟨_, N, T.policy pick.symm start.symm sends.symm (Policy.owes_yes is).symm⟩
   · have none' : ∀ r, ((hostStorage sentBits).rows x .switch)[node.state_slot.val]? = some r → onCredit r.rest = false :=
       fun r at' => by simpa using fun is => credit ⟨r, at', is⟩
-    obtain ⟨R, N, T⟩ := controlled_took (image := image) (net := net) (via := via) real switch fitted
+    obtain ⟨R, N, T⟩ := controlled_took (image := image) (net := net) (via := via) real ordinary switch fitted
       (fun r at' => (good r (List.mem_of_getElem? at')).free (none' r at')) single lines ahead run
     obtain ⟨pick, start, sends⟩ := Policy.by_no (yes := credited via) (no := controlled via) (none' R T.moved.old)
     exact ⟨R, N, T.policy pick.symm start.symm sends.symm (Policy.owes_no (none' R T.moved.old)).symm⟩

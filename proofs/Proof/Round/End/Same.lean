@@ -1,3 +1,8 @@
+import Proof.Accept.AdaptiveChecks
+import Proof.Accept.AdaptiveRuntime
+import Proof.Dispatch.OnSpec.SprayMemory
+import Proof.Dispatch.OnSpec.SprayStart
+import Proof.Round.End.Memory
 import Proof.Round.End.Result
 import Proof.Round.End.Ends
 import Proof.Dispatch.Sorted
@@ -135,6 +140,25 @@ theorem same_sprays {g : Start.State} {plan : spray.SprayImage} {y : scalar.Spra
     · rintro ⟨y', my, e, has, eq⟩
       exact ⟨e, (all.choices y on _ e).mpr ⟨y', my, has⟩, eq⟩
 
+/-- Without switch memory the gather has no row to update. -/
+private theorem AddsAll.no_memory {P : fel.PendingHeap HeapT} {F : fel.TimerMap M}
+    {lps a b u v} (adds : AddsAll P F lps a b u v) (empty : a.switches.val = []) : b.switches.val = [] := by
+  induction adds with
+  | nil => exact empty
+  | cons one _ ih =>
+    apply ih
+    rw [one.memory, addMemory, empty]
+    split <;> rfl
+
+/-- Finishing a sprayer transfers the full vector, including empty memories. -/
+theorem finish_memory {r : scalar.SprayRuntime} {ids s}
+    (run : scalar.SprayRuntime.finish r = ok (ids, s)) : s.switches = r.switches := by
+  unfold scalar.SprayRuntime.finish at run
+  obtain ⟨⟨_, _⟩, _, run⟩ := Start.bound run
+  obtain ⟨_, _, run⟩ := Start.bound run
+  obtain ⟨_, _, run⟩ := Start.bound run
+  cases Start.same run; rfl
+
 /-! ## The whole result -/
 
 variable [Ord M] {HPCC SPRAY SWIFT TRIM : Bool} {d : Driver A Start.State Y} {sides : Sides} {x : Start.State} {log : List (Visit HeapT M Start.State)} {last' : Notes}
@@ -227,7 +251,25 @@ theorem same_of_calls (a : Accepted HPCC SPRAY SWIFT TRIM im last')
         obtain ⟨ids, s, eq', finish⟩ := sprays
         obtain ⟨_, _, _, _, _, starts⟩ := a.flows
         rw [eq, eq', Option.map_some, Option.map_some]
-        refine congrArg some (same_sprays still.choosing (net ▸ is) on (net ▸ (plan_checked (a.planned plan is)).2.2.2.2.2.2) (fun i w at' => ?_) (net ▸ flows_start starts) G.spray finish (net ▸ join))
+        have rows : s.switches = all.switches := by
+          rw [finish_memory finish]
+          apply vec_eq
+          by_cases active : plan.config.mode = .Adaptive
+          · have checked : AdaptiveProof.Initial.Passed im plan :=
+              ⟨is, active, (a.planned plan is).1, (a.planned plan is).2⟩
+            exact (L.memories (gather_adds gather) (net ▸ checked) still.choosing.memory on
+              (by rw [B.memory, is]; rfl)).symm
+          · have empty := AdaptiveProof.Initial.other_empty (a.planned plan is).2 active
+            have none' := (gather_adds gather).no_memory (by rw [B.memory, is]; exact empty)
+            obtain ⟨image, runtime, made', has⟩ := OnSpec.new_runtime is new
+            have stays := OnSpec.calls_memory ops calls (by
+              intro other row
+              rw [image, is] at row
+              cases row; exact active)
+            unfold OnSpec.memories at stays
+            rw [has, on, Option.map_some, Option.map_some, AdaptiveProof.Initial.load_rows.1 made'] at stays
+            rw [Option.some.inj stays, empty, none']
+        refine congrArg some (Prod.ext (same_sprays (t := t') still.choosing (net ▸ is) on (net ▸ (plan_checked (a.planned plan is).1).2.2.2.2.2.2) (fun i w at' => ?_) (net ▸ flows_start starts) G.spray finish (net ▸ join)) rows)
         rw [net] at at'
         obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp at'
         simpa [slice_val, eq] using flow_ids_dense a.flowIds i (by simpa [slice_val] using inside)

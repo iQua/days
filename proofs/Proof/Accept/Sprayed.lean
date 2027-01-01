@@ -48,17 +48,6 @@ theorem tabled : FabricTables compiled plan.fabric := by
         | refine ⟨_, 3#u64, 1#u64, rfl, rfl, rfl, ?_⟩
       compute [core.slice.Slice.get, core.slice.index.Usize.get, Slice.getElem?_Usize_eq, lit_val, switches]
 theorem rows : SprayRows compiled plan where
-  back := by
-    intro f mf s is _
-    look [] at mf
-    subst mf
-    look [plan, entryOf] at is
-    subst is
-    refine ⟨?path, ?_, ?_⟩
-    rotate_left
-    · unfold plan
-      compute [Array.index_usize, Array.make]; rfl
-    · look [SprayProof.decodedLinks]
   tables := tabled
   hosts := by
     each [List.zipIdx_cons, List.zipIdx_nil]
@@ -72,6 +61,18 @@ theorem rows : SprayRows compiled plan where
     refine ⟨false, false, ?_⟩
     unfold plan
     compute
+  adaptiveRoutes mode := by
+    simp [plan, compiled] at mode
+    all_goals
+      intro f mem
+      look [] at mem
+      subst mem
+      have row : entryOf plan 0#u64 = some ?_ := by
+        look [plan, entryOf]
+        rfl
+      refine ⟨_, false, some 0#u64, row, ?_⟩
+      unfold plan
+      compute
   pairs := by
     rintro flow ⟨h, mh, pair⟩
     exfalso
@@ -100,10 +101,11 @@ theorem sprayed : Sprayed compiled := fun p is => by rw [planned] at is; cases i
 set_option hygiene false in
 /-- `spray::plan` returned `Ok`, for a plan that sprays the packets. -/
 macro "sprayed_plan" : command => `(
-theorem plan_accepted : ∀ p, compiled.spray = some p → validate.spray.plan compiled p = ok (.Ok ()) := by
+theorem plan_accepted : Planned compiled := by
   intro p is
   rw [planned] at is
   cases is
+  refine ⟨?_, by unfold plan; compute⟩
   refine plan_accepted_of (labels := false) ?_ (fun _ => ⟨?_, ?_⟩) nofun flag ?_ ((plan_fits_iff _ _).mpr ⟨?_, ?_⟩) ?_ ?_ ?_
   · compute
   · compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]
@@ -146,7 +148,7 @@ theorem noted : ∃ last, Noted compiled last := by
     cases back <;> exact congrArg some (lit_val _ (by decide)).symm, ?one, ?two, untrimmed, rfl⟩
   case one =>
     compute [usesPaths, railHops, answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward, HostArm.kindOf, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, HostArm.tcpRows, no_links, noting, Notes.put, note, leastAt,
-      imagePath, choices, StoreSpec.Map.empty]
+      settledPath, Routing.adaptive, imagePath, choices, StoreSpec.Map.empty]
     rfl
   case two =>
     compute [usesPaths, railHops, reads, answers, replyBytes, hasData, HostArm.receiversOf, HostArm.tcpRows, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,

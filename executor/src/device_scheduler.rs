@@ -5,10 +5,11 @@
     allow(dead_code)
 )]
 
+use crate::device_ports::PortRows;
 use crate::{DropMarkPolicy, NodeKind, SchedulerKind, SimulationImage, SwitchQueueState};
 
 pub(crate) const WFQ_DEVICE_REFUSAL: &str =
-    "WFQ requires exact unbounded arithmetic. Run it on Scalar or CPU.";
+    "WFQ requires exact unbounded arithmetic. Run it on the serial or the multicore engine.";
 
 pub(crate) const QUEUE_META_WORDS: usize = 5;
 
@@ -59,17 +60,19 @@ pub(crate) fn device_class_count(scheduler: &SchedulerKind) -> Result<usize, Str
 }
 
 pub(crate) fn device_scheduler_word_count(image: &SimulationImage) -> Result<usize, String> {
-    let mut words = image
-        .nodes
-        .len()
+    let ports = PortRows::new(image);
+    let mut words = ports
+        .count()
         .checked_mul(SCHEDULER_NODE_WORDS)
         .ok_or_else(|| "device scheduler metadata size overflows usize".to_owned())?;
-    for node in image
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Switch)
-    {
-        let Some(queue) = image.switch_states[node.state_slot as usize].queues.first() else {
+    for (node, _, port) in ports.each(image) {
+        if node.kind != NodeKind::Switch {
+            continue;
+        }
+        let Some(queue) = image.switch_states[node.state_slot as usize]
+            .queues
+            .get(port)
+        else {
             continue;
         };
         if queue.drop_mark != DropMarkPolicy::TailDrop {
@@ -98,22 +101,23 @@ pub(crate) fn device_scheduler_word_count(image: &SimulationImage) -> Result<usi
 }
 
 pub(crate) fn prepare_device_schedulers(image: &SimulationImage) -> Result<Vec<u64>, String> {
-    let fixed_words = image
-        .nodes
-        .len()
+    let ports = PortRows::new(image);
+    let fixed_words = ports
+        .count()
         .checked_mul(SCHEDULER_NODE_WORDS)
         .ok_or_else(|| "device scheduler metadata size overflows usize".to_owned())?;
     let mut words = vec![0_u64; fixed_words];
-    for node in &image.nodes {
-        let slot = usize::try_from(node.id.0)
-            .map_err(|_| "device scheduler node index overflows usize".to_owned())?;
-        let node_base = slot * SCHEDULER_NODE_WORDS;
+    for (node, row, port) in ports.each(image) {
+        let node_base = row * SCHEDULER_NODE_WORDS;
         words[node_base + SCHEDULER_CLASS_OFFSET] = NONE;
         if node.kind != NodeKind::Switch {
             continue;
         }
 
-        let Some(queue) = image.switch_states[node.state_slot as usize].queues.first() else {
+        let Some(queue) = image.switch_states[node.state_slot as usize]
+            .queues
+            .get(port)
+        else {
             continue;
         };
         match queue.drop_mark {
@@ -123,7 +127,7 @@ pub(crate) fn prepare_device_schedulers(image: &SimulationImage) -> Result<Vec<u
                 words[node_base + SCHEDULER_AQM_RECORD] = words.len() as u64;
                 words[node_base + SCHEDULER_AQM_CAPACITY] = policy.capacity_bytes;
                 words[node_base + SCHEDULER_AQM_KMIN] = policy.kmin_bytes;
-                words.extend(ecn_record(&policy, image.seed, node.id.0)?);
+                words.extend(ecn_record(&policy, (image.seed, node.id.0, port as u64))?);
             }
         }
         words[node_base + SCHEDULER_KIND] = u64::from(queue.scheduler.code());
@@ -158,29 +162,29 @@ pub(crate) fn prepare_device_schedulers(image: &SimulationImage) -> Result<Vec<u
     Ok(words)
 }
 
-/// The ECN ramp's appended record for switch LP `node` (`SCHEDULER_AQM_RECORD`).
+/// The ECN ramp's appended record (`SCHEDULER_AQM_RECORD`) for a queue, named by the seed, the
+/// switch LP and the queue's position there.
 fn ecn_record(
     policy: &crate::EcnRampPolicy,
-    seed: u64,
-    node: u64,
+    (seed, node, slot): (u64, u64, u64),
 ) -> Result<[u64; AQM_RECORD_WORDS], String> {
     let mut record = [0; AQM_RECORD_WORDS];
     record[AQM_RECORD_KMAX] = policy.kmax_bytes;
     record[AQM_RECORD_PMAX_NUMERATOR] = policy.pmax_numerator;
     record[AQM_RECORD_SPAN] = crate::ecn_ramp::ecn_ramp_span(policy)
         .ok_or_else(|| "device ECN ramp span exceeds u64".to_owned())?;
-    // A switch LP owns one queue (validation), so its slot is 0.
-    record[AQM_RECORD_QUEUE_KEY] = crate::ecn_ramp::ecn_queue_key(seed, node, 0);
+    record[AQM_RECORD_QUEUE_KEY] = crate::ecn_ramp::ecn_queue_key(seed, node, slot);
     Ok(record)
 }
 
+/// Restores the queue in `row`. `key` names it for the ECN ramp as in [`ecn_record`].
 pub(crate) fn restore_device_scheduler(
-    node: usize,
-    seed: u64,
+    row: usize,
+    key: (u64, u64, u64),
     words: &[u64],
     queue: &mut SwitchQueueState,
 ) -> Result<(), String> {
-    let node_base = node
+    let node_base = row
         .checked_mul(SCHEDULER_NODE_WORDS)
         .ok_or_else(|| "device scheduler node offset overflows usize".to_owned())?;
     let encoded_kind = *words
@@ -201,7 +205,7 @@ pub(crate) fn restore_device_scheduler(
         DropMarkPolicy::EcnRamp(policy) | DropMarkPolicy::EcnRampAtDeparture(policy) => {
             let record = usize::try_from(words[node_base + SCHEDULER_AQM_RECORD])
                 .map_err(|_| "device ECN record offset overflows usize".to_owned())?;
-            let expected = ecn_record(&policy, seed, node as u64)?;
+            let expected = ecn_record(&policy, key)?;
             if words[node_base + SCHEDULER_AQM_KIND] != aqm_kind(queue.drop_mark)
                 || words[node_base + SCHEDULER_AQM_CAPACITY] != policy.capacity_bytes
                 || words[node_base + SCHEDULER_AQM_KMIN] != policy.kmin_bytes

@@ -595,11 +595,15 @@ variable {HeapT M A Y : Type} {r : Setting HeapT M A Y} {id : Nat} {h : model.Tr
 theorem Adds.wakes {write} {via : Paths} (tame : Tame W input.privateState.waiting)
     (call : Wakes r.image write via (writing write r.port) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res) :
     Adds W input.privateState.rest res.nextState.privateState.rest res.nextState.privateState.waiting := by
-  rcases call with ⟨_, _, _, _, _, _, d, _, _, _, _, _, call⟩ | ⟨_, p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩
+  rcases call with ⟨_, _, _, _, _, _, d, _, _, _, _, _, call⟩ | ⟨_, call⟩
   · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := call.does
     obtain rfl := call.read
     rw [call.result]; exact ⟨tame, rfl⟩
-  · split at pick
+  · have one := serves_host call
+    obtain ⟨p, q, marks, _, _, _, _, _, _, rfl, _, _, _, pick⟩ := (Serves.one one).mp call
+    change p.layout = none at one
+    simp only [idleFrame, Private.spend, one] at pick
+    split at pick
     · obtain ⟨_, rfl⟩ := pick; exact ⟨tame, rfl⟩
     · obtain ⟨_, _, _, _, _, _, _, rfl⟩ := pick
       exact ⟨fun t d mem => tame t d (List.mem_of_mem_eraseIdx mem), rfl⟩
@@ -626,7 +630,9 @@ theorem Adds.step (now : OccursAt r.net slot input.privateState.rest) (one : One
     Adds W input.privateState.rest res.nextState.privateState.rest res.nextState.privateState.waiting := by
   have complete : Completes r.image (ports finishing) h (⟨id, .host, slot⟩ : NodeDescriptor) a mark input seq rows req res →
       Adds W input.privateState.rest res.nextState.privateState.rest res.nextState.privateState.waiting := by
-    rintro ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩
+    intro complete
+    obtain ⟨p, q, marks, next, reserve, _, _, _, _, _, _, rfl, _, _, _, _, _, _, rfl⟩ :=
+      (Completes.one (completes_host complete)).mp complete
     exact ⟨tame, rfl⟩
   cases h with
   | HostTxReady => exact .wakes (write := fun _ d => d) tame (by rw [writing_none]; exact call)

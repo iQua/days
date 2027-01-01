@@ -30,9 +30,13 @@ theorem Straight.away (T : Straight im) {egress : event.LinkId} {l : image.LinkD
   obtain ⟨-, rfl⟩ := link_known here
   obtain ⟨front, back, eq⟩ := steps_on (T.source here) inside (terminal := (trip none f (forward packet.kind)).2) (t := t) (by
     split at next
-    · obtain ⟨m, look, rfl⟩ := Option.map_eq_some_iff.mp next
+    · rename_i id atNext
+      rw [atNext]
+      obtain ⟨m, look, rfl⟩ := Option.map_eq_some_iff.mp next
       exact T.source look
-    · exact Option.some.inj next)
+    · rename_i atEnd
+      rw [atEnd]
+      exact Option.some.inj next)
   have nodup : ((lps im.links.deref (trip none f (forward packet.kind)).1 (trip none f (forward packet.kind)).2).map (·.val)).Nodup := by
     refine List.Nodup.map_on (fun _ _ _ _ eq => UScalar.eq_of_val_eq eq) ?_
     have both := T.routes f (flow_known found).1

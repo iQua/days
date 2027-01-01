@@ -19,7 +19,7 @@ fn incast_queue_statistics() {
         .args([
             "tests/fixtures/days_cli/incast.toml",
             "--engine",
-            "scalar",
+            "serial",
             "--observe",
             "full",
             "--output",
@@ -64,4 +64,103 @@ fn incast_queue_statistics() {
         "{csv}"
     );
     assert!(rows.contains(&"4,0,4,0,0,0,0,0,0,0,0,0,0,0.0,0.0"), "{csv}");
+}
+
+/// With adaptive routing one node has all queues of a switch, and the route tells which one drops.
+#[test]
+fn a_switch_with_several_queues() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("Skipping port_stats.py because python3 is unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let example = "configs/adaptive_fattree.toml";
+    cargo_bin_cmd!("days")
+        .args([
+            example,
+            "--engine",
+            "serial",
+            "--observe",
+            "full",
+            "--output",
+        ])
+        .arg(dir.path())
+        .assert()
+        .success();
+    let stats = Command::new("python3")
+        .arg("examples/port_stats.py")
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(stats.status.success(), "{stats:?}");
+    let image = days::scenario::compile_config(example).unwrap();
+    let run = days_executor::run_scalar(&image, None).unwrap();
+    let mut rows = csv::Reader::from_reader(&*stats.stdout);
+    let mut seen = 0;
+    let mut drops = vec![0; run.switch_states.len()];
+    for row in rows.records() {
+        let row = row.unwrap();
+        let number = |i: usize| row[i].parse::<u64>().unwrap();
+        let state = image.nodes[number(0) as usize].state_slot as usize;
+        let queue = &run.switch_states[state].queues[number(1) as usize];
+        assert_eq!(number(2), queue.egress_link.unwrap().0);
+        assert_eq!(number(3), number(5), "a packet stays in {row:?}");
+        drops[state] += number(7);
+        seen += 1;
+    }
+    assert_eq!(seen, 80);
+    let expected: Vec<_> = run
+        .switch_states
+        .iter()
+        .map(|s| s.dropped_packets)
+        .collect();
+    assert_eq!(drops, expected);
+}
+
+/// A trimmed packet arrives with its data and leaves as a header, in the second queue of the port.
+#[test]
+fn a_run_with_trimmed_packets() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("Skipping port_stats.py because python3 is unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let example = "configs/roce/trim.toml";
+    cargo_bin_cmd!("days")
+        .args([
+            example,
+            "--engine",
+            "serial",
+            "--observe",
+            "full",
+            "--output",
+        ])
+        .arg(dir.path())
+        .assert()
+        .success();
+    let stats = Command::new("python3")
+        .arg("examples/port_stats.py")
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(stats.status.success(), "{stats:?}");
+    let image = days::scenario::compile_config(example).unwrap();
+    let run = days_executor::run_scalar(&image, None).unwrap();
+    assert!(run.pending_events.is_empty());
+    let mut rows = csv::Reader::from_reader(&*stats.stdout);
+    let (mut packets, mut bytes, mut peak) = (0_u128, 0_u128, 0);
+    for row in rows.records() {
+        let row = row.unwrap();
+        let number = |i: usize| row[i].parse::<u64>().unwrap();
+        assert_eq!(number(7), 0, "nothing is dropped: {row:?}");
+        assert_eq!(number(3), number(5), "every packet leaves: {row:?}");
+        assert_eq!(number(4), number(6), "with the bytes it holds: {row:?}");
+        packets += u128::from(number(3));
+        bytes += u128::from(number(4));
+        peak = peak.max(number(12));
+    }
+    // The run counts a trimmed packet as admitted with the size of its header.
+    assert_eq!(packets, run.summary.admitted_packets);
+    assert_eq!(bytes, run.summary.admitted_bytes);
+    assert!(peak > 0);
 }

@@ -112,8 +112,8 @@ fn scalar(
         sample: 0,
         order: "warmup",
         predecessor: "none",
-        engine: "scalar",
-        backend: "scalar",
+        engine: "serial",
+        backend: "serial",
         workers: 1,
         pin_workers: "no",
         fixed_method: "zero_round_calibration",
@@ -181,7 +181,7 @@ fn cpu(
         order: "warmup",
         predecessor: "none",
         engine,
-        backend: "cpu",
+        backend: "multicore",
         workers,
         pin_workers,
         fixed_method: "round_wall_sum",
@@ -663,7 +663,7 @@ pub fn main() {
 
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(&fixture);
     let image = compile_config(&path)
-        .unwrap_or_else(|error| panic!("failed to lower {}: {error}", path.display()));
+        .unwrap_or_else(|error| panic!("failed to compile {}: {error}", path.display()));
     let workload = benchmark_workload(&image);
     let w4 = CpuConfig {
         workers: 4,
@@ -796,7 +796,7 @@ pub fn main() {
         }
     }
 
-    for engine in ["scalar", "w4", "wbest", "cuda"] {
+    for engine in ["serial", "w4", "wbest", "cuda"] {
         let pooled = measurements
             .iter()
             .filter(|measurement| measurement.engine == engine)
@@ -841,7 +841,7 @@ pub fn main() {
     };
     let scalar_samples = measurements
         .iter()
-        .filter(|measurement| measurement.engine == "scalar")
+        .filter(|measurement| measurement.engine == "serial")
         .count();
     let w4_samples = retained_marginals("w4");
     let wbest_samples = retained_marginals("wbest");

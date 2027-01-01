@@ -19,12 +19,29 @@ def PairedWith (b a : Event) : Prop :=
 structure InFlight (image : SimulationImage S) (s : MachineState S) : Prop where
   phases : ∀ b ∈ s.pending, b.key.phase = eventPhase b.kind
   localOrigin : ∀ b ∈ s.pending, b.kind = .txComplete → b.key.originNode = b.target
+  /-- For feedback as well as data, once the corresponding arrival
+      leaves the queue, this completion is due before any later start.
+      This weaker timing clause does not require that every remote
+      arrival with that payload is a service event. -/
+  covered : ∀ b ∈ s.pending, b.kind = .txComplete →
+    (∃ a ∈ s.pending, PairedWith b a) ∨ ∀ a ∈ s.pending, b.key.timeNs ≤ a.key.timeNs
   /-- Either the arrival is still pending, or only the completion
       remains and every pending event is at least as late. -/
   paired : ∀ b ∈ s.pending, b.kind = .txComplete → (image.packetIdentity b.payload).kind = .data →
     (∃ a ∈ s.pending, PairedWith b a) ∨
     (∀ a ∈ s.pending, a.kind = .remoteArrival → a.payload ≠ b.payload) ∧
       ∀ a ∈ s.pending, b.key.timeNs ≤ a.key.timeNs
+
+/-- An arrival concurrent with an outstanding transmission of its
+    payload cannot be earlier than the completion of that transmission. -/
+theorem InFlight.due (flying : InFlight image s) (on : OnCourse image course s)
+    (pending : e ∈ s.pending) (arrived : e.kind = .remoteArrival)
+    (mem : b ∈ s.pending) (done : b.kind = .txComplete) (same : b.payload = e.payload) :
+    b.key.timeNs ≤ e.key.timeNs := by
+  rcases flying.covered b mem done with ⟨a, held, remote, id, le, _⟩ | first
+  · obtain rfl := on.single a held e pending (.inl remote) (.inl arrived) (id.trans same)
+    exact le
+  · exact first e pending
 
 theorem InFlight.sibling (flying : InFlight image s) (on : OnCourse image course s)
     (least : IsLeastEligible (FelSpec.Eligible image.stopTimeNs cut) e s.pending)
@@ -51,17 +68,27 @@ theorem InFlight.step (flying : InFlight image s) (on : OnCourse image course s)
   have later : ∀ a ∈ s'.pending, e.key.timeNs ≤ a.key.timeNs :=
     fun a mem => time_le (EventKey.lt_implies_le
       (strictly_later_pending canonical least (fun c child => (headers c child).1) a mem))
-  refine ⟨fun b mem => ?_, fun b mem done => ?_, fun b mem done data => ?_⟩
+  have sent : ∀ b ∈ r.children, b.kind = .txComplete → ∃ a ∈ s'.pending, PairedWith b a := by
+    intro b child done
+    obtain ⟨a, emitted, remote, same, le⟩ := pairs b child done
+    exact ⟨a, (mem_insertEvents_iff ..).mpr (.inl emitted), remote, same, le,
+      (headers b child).2.1.trans (headers a emitted).2.1.symm⟩
+  refine ⟨fun b mem => ?_, fun b mem done => ?_, fun b mem done => ?_, fun b mem done data => ?_⟩
   · rcases after b mem with child | ⟨old, _⟩
     · exact (headers b child).2.2
     · exact flying.phases b old
   · rcases after b mem with child | ⟨old, _⟩
     · exact (headers b child).2.1.trans (localChild b child done).symm
     · exact flying.localOrigin b old done
+  · rcases after b mem with child | ⟨old, _⟩
+    · exact .inl (sent b child done)
+    rcases flying.covered b old done with ⟨a, held, pair⟩ | first
+    · by_cases same : a = e
+      · subst a; exact .inr fun c h => pair.2.2.1.trans (later c h)
+      · exact .inl ⟨a, non_timer_stays held same (by rw [pair.1]; decide), pair⟩
+    · exact .inr fun c h => (first e least.1).trans (later c h)
   rcases after b mem with child | ⟨old, ne⟩
-  · obtain ⟨a, sent, remote, same, le⟩ := pairs b child done
-    exact .inl ⟨a, (mem_insertEvents_iff ..).mpr (.inl sent), remote, same, le,
-      (headers b child).2.1.trans (headers a sent).2.1.symm⟩
+  · exact .inl (sent b child done)
   -- Once the arrival has run, phase 1 of the completion blocks phase 2.
   have last : b.key.timeNs ≤ e.key.timeNs →
       (∀ a ∈ s.pending, a.kind = .remoteArrival → a.payload = b.payload → a = e) →

@@ -417,5 +417,13 @@ theorem whole : Whole m left pin (serial, fun n => (seat n).state) serial pendin
     cases List.mem_singleton.mp mem
     exact ⟨by simp [pending, mail, Mail.shown], rfl, _, rfl, rfl, rfl, rfl⟩⟩
   books := ⟨[], [], .nil _, .nil, nofun, fun n _ => .nil _⟩
+  earlier := by
+    intro n mem q old
+    rcases all_nodes.mp mem with rfl | rfl | rfl | rfl
+    · rw [at₀] at old; exact (old.1 rfl).elim
+    · rw [at₁] at old; exact (old.1 rfl).elim
+    · rw [at₂] at old; exact (old.1 rfl).elim
+    · rw [at₃] at old; exact (old.1 rfl).elim
+  unowned := fun _ _ => rfl
 
 end RoundCase

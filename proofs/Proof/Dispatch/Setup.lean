@@ -232,7 +232,7 @@ include p start o made in
     channels are those that the validator's lane checks claimed. -/
 theorem Passed.ported (choosing : Choosing l.TRIM l.im) (linking : Linking l.HPCC l.im t.channels.controls.owners)
     (channels : t.channels.channels = l.im.channels.deref) :
-    ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, SwitchReady.Ported l.HPCC l.TRIM l.setting.image l.im r.rest := by
+    ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, Configured (SwitchReady.Ported l.HPCC l.TRIM l.setting.image l.im) r := by
   have h := p.imports (sides := l.sides) (SPRAY := l.SPRAY) (facts := l.fits) start made (log := l.log)
   have owned := DispatchProof.Projects.owned h.toProjects p.exact.1 p.exact.2
   have nodes := o.tabled.nodes
@@ -264,7 +264,7 @@ include p start o made in
 theorem Passed.whole (cutting : Cutting l.im (pathsOf l.setting.values.chosen)) (single : Edges.Single l.im)
     (steers : HostArm.ChosenRelayed l.setting.image l.im (pathsOf l.setting.values.chosen)) (mix : ∀ s ∈ l.im.switch_states.val, ∀ q ∈ s.queues.val, Compatible q.pfc)
     (paced : Paced l.im) (flowing : Flowing l.im)
-    (ported : ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, l.good r.rest)
+    (ported : ∀ r ∈ imageRows l.setting.values.sent l.im (caches l.x) .switch, Configured l.good r)
     (fallback : (n : NodeDescriptor) → RoleState Assembly.Rows n.kind) {q last : Queue HeapT M} {y : Y} {final : State}
     (startup : Startup l.c l.setting.image q)
     (calls : Calls l.c l.d q l.x y (alloc.vec.Vec.new Raw) (alloc.vec.Vec.new scalar.SupersededTimer) l.log last final)

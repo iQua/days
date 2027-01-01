@@ -4771,8 +4771,8 @@ fn scheduled_active_timer_preserves_validate_execute_checkpoint_closure() {
     assert_eq!(
         outcomes,
         [
-            format!("Scalar: rejected input: {expected}"),
-            format!("Cpu: rejected input: {expected}"),
+            format!("serial: rejected input: {expected}"),
+            format!("multicore: rejected input: {expected}"),
         ]
     );
 }

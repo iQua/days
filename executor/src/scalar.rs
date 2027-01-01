@@ -1,5 +1,6 @@
 //! Canonical serial priority-queue execution.
 
+mod adaptive;
 pub(crate) mod card;
 pub(crate) mod credit;
 mod host;
@@ -938,7 +939,10 @@ impl fmt::Display for ExecutionError {
                  {exclusive_horizon_ns} after its drain"
             ),
             Self::InvalidCpuConfig(message) => {
-                write!(formatter, "invalid CPU executor configuration: {message}")
+                write!(
+                    formatter,
+                    "invalid multicore engine configuration: {message}"
+                )
             }
             Self::WorkerFailed { worker, round } => {
                 write!(formatter, "CPU worker {worker} failed during round {round}")
@@ -1793,6 +1797,8 @@ pub(crate) struct SprayRuntime {
     packets: PacketStore<SprayPacketEntry>,
     /// Full observation only: choices whose packet has left this LP.
     departed: Vec<crate::SprayPacketChoice>,
+    /// Under adaptive routing, the memory of the switches of this owner, by local state slot.
+    switches: Vec<crate::adaptive::AdaptiveState>,
 }
 
 impl SprayRuntime {
@@ -1808,8 +1814,14 @@ impl SprayRuntime {
             flows,
             packets: choices(&self.packets.into_sorted()),
             departed: self.departed,
+            switches: self.switches,
         };
         (ids, parts)
+    }
+
+    /// The memory of a CPU LP's switch under adaptive routing.
+    pub(crate) fn memory(&self) -> Option<crate::adaptive::AdaptiveState> {
+        self.switches.first().copied()
     }
 
     #[cold]
@@ -1828,6 +1840,7 @@ impl SprayRuntime {
             },
             packets,
             departed: Vec::new(),
+            switches: plan.switches.clone(),
         }
     }
 
@@ -1856,7 +1869,20 @@ impl SprayRuntime {
             },
             packets,
             departed: Vec::new(),
+            switches: own_memory(plan, node),
         }
+    }
+}
+
+/// The memory of the switch `node` under adaptive routing.
+fn own_memory(
+    plan: &crate::SprayImage,
+    node: NodeDescriptor,
+) -> Vec<crate::adaptive::AdaptiveState> {
+    let slot = node.state_slot as usize;
+    match node.kind {
+        NodeKind::Switch if slot < plan.switches.len() => vec![plan.switches[slot]],
+        _ => Vec::new(),
     }
 }
 
@@ -2701,6 +2727,8 @@ impl<'image> TransitionState<'image> {
             crate::SprayMode::Static => {
                 return Err(ExecutionError::InvalidSchedulerState(NodeId(0)));
             }
+            // A switch chooses later.
+            crate::SprayMode::Adaptive => Some((0, sf.send_ordinal)),
             crate::SprayMode::Random => {
                 crate::spray::select_random(self.image.seed, sf.flow_key, m, sf.send_ordinal)
             }
@@ -2992,8 +3020,12 @@ impl<'image> TransitionState<'image> {
                 self.switch_tx_complete::<SPRAY>(node, parent, children)
             }
             #[rustfmt::skip]
-            TransitionHandler::SwitchRemoteArrival =>
-                self.switch_remote_arrival::<HPCC, SPRAY, TRIM_OR_DEPARTURE>(node, parent, children, #[cfg(feature = "viz")] &mut ()),
+            TransitionHandler::SwitchRemoteArrival => {
+                if SPRAY {
+                    self.adaptive_choice(node, parent.payload)?;
+                }
+                self.switch_remote_arrival::<HPCC, SPRAY, TRIM_OR_DEPARTURE>(node, parent, children, #[cfg(feature = "viz")] &mut ())
+            }
             TransitionHandler::HostRetransmissionTimeout => {
                 self.dispatch_host_retransmission_timeout::<HPCC, SPRAY>(node, parent, children)
             }
@@ -3366,8 +3398,8 @@ impl<'image> TransitionState<'image> {
         }
     }
 
-    /// Only an unvalidated image gives a switch several queues, or none. The route of the packet
-    /// names the one it takes.
+    /// Under adaptive routing a switch has several queues, and an unvalidated image can have none.
+    /// The route of the packet names the one it takes.
     #[cold]
     #[inline(never)]
     fn routed_port(

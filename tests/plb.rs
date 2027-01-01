@@ -139,8 +139,8 @@ fn fixed_label_on_every_frame_and_its_reply() {
 #[cfg(target_pointer_width = "64")]
 fn path_storage_stays_within_its_existing_size() {
     assert_eq!(size_of::<SprayFlowState>(), 128);
-    assert_eq!(size_of::<SprayImage>(), 256);
-    assert_eq!(size_of::<SprayRunState>(), 72);
+    assert_eq!(size_of::<SprayImage>(), 280);
+    assert_eq!(size_of::<SprayRunState>(), 96);
     assert_eq!(size_of::<RunResult>(), 432);
     assert_eq!(size_of::<FlowGeneratorState>(), 344);
     assert_eq!(size_of::<PacketDescriptor>(), 64);

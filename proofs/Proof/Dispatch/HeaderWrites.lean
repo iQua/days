@@ -29,7 +29,7 @@ theorem serviced_row {x : Rust} {n : RustTime.image.NodeDescriptor} {R : Row Kep
     (at' : (hosts sentBits x)[n.state_slot.val]? = some R) : serviced x n = R.busy := by
   rw [hosts, List.getElem?_mapIdx] at at'
   obtain ⟨s, here, rfl⟩ := Option.map_eq_some_iff.mp at'
-  simp only [serviced, here, Option.bind_some, row]
+  simp only [serviced, here, Option.bind_some, row]; rfl
 
 /-- The run `y` is `x` after the write to the packet `p`, if there is one. -/
 structure Written (write : U64 → RustTime.image.PacketDescriptor → RustTime.image.PacketDescriptor) (x y : Rust)
@@ -200,7 +200,7 @@ def writing (write : U64 → RustTime.image.PacketDescriptor → RustTime.image.
 theorem writing_none {port : Port (Role Kept)} :
     writing (fun _ d => d) port = port := by
   obtain ⟨pick, path, start, hands, ahead, departure, notes, sends⟩ := port
-  simp only [writing, Port.mk.injEq, true_and]
+  simp only [writing, Port.mk.injEq, true_and, and_true]
   funext k seen a
   cases k with
   | host => simp

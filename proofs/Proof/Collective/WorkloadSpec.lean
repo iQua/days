@@ -18,12 +18,12 @@ dependency specifications apply to them.
 * **Days' semantics.** `src/scenario/workload.rs` documents the typed workload: `groups` (each
   the hosts of its ranks, in rank order), `transports`, and `operations`, whose `after` lists are
   indices into the operations and whose `stream` is SimAI's issue queue (0 the compute stream).
-  `docs/content/docs/configuration/workloads.mdx` ("A scenario", "Fidelity", "Issue order")
-  describes how the AICB adapter fills them. `docs/content/docs/configuration/collectives.mdx`
-  (the `[[collective_set]]` paragraph of "Days collectives"): a set declares
-  `collective_count` members with per-member `sources` and `sinks` lists, each member lowering
-  as the same `[[collective]]` would; a set has no `name`, `after`, `stream`, `channels`,
-  `chunk` or `alltoall`.
+  `docs/content/docs/workloads/aicb.mdx` ("Keys", "Like SimAI, or like Megatron")
+  describes how the AICB adapter fills them. `docs/content/docs/workloads/collectives.mdx`,
+  "Several groups at once": a set declares
+  `collective_count` members with per-member `sources` and `sinks` lists. Further rules of
+  Days: each member lowers as the same `[[collective]]` would, and a set has no `name`,
+  `after`, `stream`, `channels`, `chunk` or `alltoall`.
 
 ## Differences from the standard
 

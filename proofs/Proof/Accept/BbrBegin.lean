@@ -310,7 +310,7 @@ theorem Found.initial (rows : e.Found board row) (a : Accepted HPCC SPRAY SWIFT 
     obtain ⟨n, mn, rfl, r, here, same⟩ := imports.toProjects.state mem (init.2.2.2.2.2.2.2.2.1 node mem).1
     refine e.unqueued a fresh mq (flow ▸ own) (kind ▸ tells) mn true ?_
     rw [same] at queued
-    rw [row_at passed.one here, ← id]
+    rw [(row_at passed.one here).mem_iff, ← id]
     simpa [decode] using queued
   refine ⟨?_, ?_⟩
   · rintro ⟨id, role, slot⟩ mem

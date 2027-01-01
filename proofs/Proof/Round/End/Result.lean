@@ -1,4 +1,5 @@
 import Proof.Round.End.Flows
+import Proof.Dispatch.Cloned
 import Proof.Round.End.Merged
 import Proof.Round.End.Gives
 
@@ -18,7 +19,7 @@ theorem vec_eq {α : Type} {v w : alloc.vec.Vec α} (eq : v.val = w.val) : v = w
 
 /-- **`run_result` does not read the choices of the packets that have left**, if there are no diagnostics. -/
 theorem run_alike {p q : result.RunParts} (off : q.diagnostics = none) (parts : p = { q with spray := p.spray })
-    (sprays : p.spray.map (fun s => (s.flows, s.packets)) = q.spray.map fun s => (s.flows, s.packets)) : result.run_result p = result.run_result q := by
+    (sprays : p.spray.map (fun s => ((s.flows, s.packets), s.switches)) = q.spray.map fun s => ((s.flows, s.packets), s.switches)) : result.run_result p = result.run_result q := by
   rw [parts]
   cases q with | mk hs ws sum rs os ds ars dia evs sp =>
   obtain rfl : dia = none := off
@@ -27,7 +28,7 @@ theorem run_alike {p q : result.RunParts} (off : q.diagnostics = none) (parts : 
   · rfl
   · rename_i s t
     cases s; cases t
-    obtain ⟨rfl, rfl⟩ := sprays
+    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := sprays
     simp only [result.run_result, core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ite_false, bind_ok, Std.uncurry_apply_pair]
 
 /-! ## The multicore engine -/
@@ -47,13 +48,14 @@ theorem gather_lps_is {r : cpu.end.GatheredLps} (run : cpu.end.gather_lps P F im
       fel.sort_events all.pending_events = ok (.Ok r.pending_events) ∧
       match im.spray with
       | none => r.spray = none
-      | some _ => ∃ s, r.spray = some s ∧ cpu.end.join_sprayed (alloc.vec.Vec.len im.flows) ys = ok (.Ok s) := by
+      | some _ => ∃ s, r.spray = some { s with switches := all.switches } ∧ cpu.end.join_sprayed (alloc.vec.Vec.len im.flows) ys = ok (.Ok s) := by
   unfold cpu.end.gather_lps at run
   dsimp only at run
   obtain ⟨hs, free, run⟩ := bound run
   obtain ⟨ws, free', run⟩ := bound run
   obtain ⟨sum, zero, run⟩ := bound run
   obtain ⟨os, empty, run⟩ := bound run
+  obtain ⟨memory, initial, run⟩ := bound run
   obtain ⟨⟨e, all, ys⟩, gather, run⟩ := bound run
   obtain ⟨cf, branch, run⟩ := bound run
   rcases Start.carried branch with ⟨⟨⟩, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
@@ -80,13 +82,19 @@ theorem gather_lps_is {r : cpu.end.GatheredLps} (run : cpu.end.gather_lps P F im
   dsimp only at run
   have blank : Blank im { host_states := hs, switch_states := ws, summary := sum, resident_packets := alloc.vec.Vec.new _, tcp_segment_ledger := alloc.vec.Vec.new _, observed_packets := os,
                           departures := alloc.vec.Vec.new _, arrivals := alloc.vec.Vec.new _, tcp_transitions := alloc.vec.Vec.new _, aqm_transitions := alloc.vec.Vec.new _,
-                          mechanism_transitions := alloc.vec.Vec.new _, pending_events := alloc.vec.Vec.new _, spray := none } :=
+                          mechanism_transitions := alloc.vec.Vec.new _, pending_events := alloc.vec.Vec.new _, spray := none, switches := memory } :=
     { hosts := by simpa using absent_is free
       switches := by simpa using absent_is free'
       summary := by cases same zero; rfl
       residents := rfl, segments := rfl
       observed := by cases same empty; rfl
-      departures := rfl, arrivals := rfl, events := rfl }
+      departures := rfl, arrivals := rfl, events := rfl
+      memory := by
+        cases is : im.spray <;> rw [is] at initial
+        · cases same initial; rfl
+        · dsimp only at initial
+          rw [Cloned.vec (c := adaptive.AdaptiveState.Insts.CoreCloneClone) (fun _ => rfl)] at initial
+          cases same initial; rfl }
   have apart := (gather_adds gather).apart
   have packets := sort_packets_is (pay := (·.id)) (fun _ => rfl) equal sort
   have ledger := sort_packets_is (pay := (·.id)) (fun _ => rfl) equal sort'
@@ -105,6 +113,9 @@ theorem gather_lps_is {r : cpu.end.GatheredLps} (run : cpu.end.gather_lps P F im
     rcases Start.carried branch with ⟨s, rfl, rfl⟩ | ⟨e, rfl, rfl⟩
     swap
     · simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual] at run
+    obtain ⟨⟨rows, _⟩, take, run⟩ := bound run
+    simp only [core.mem.take, alloc.vec.Vec.Insts.CoreDefaultDefault, alloc.vec.Vec.Insts.CoreDefaultDefault.default, bind_ok] at take
+    cases same take
     cases same run
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, packets, ledger, events, s, rfl, join⟩
 

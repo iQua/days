@@ -289,24 +289,22 @@ theorem Turn.seats (E : Turn SPRAY x y slot a h h' own b before out mark token g
   obtain ⟨_, _, _, _, count, _, _, _, fate⟩ := E.sends
   refine
     { old := ?_, own := rowsY, switches := switchRows, same := ?_, start := rfl, whole := whole
-      single := fun s mem => real.single s (switches ▸ mem), store := E.inv, net := net
+      single := by rw [switches, net]; exact real.single, store := E.inv, net := net
       absent := fun p mem => (E.absent p mem).1, enter := fun p mem => ?_, kept := fun p old e' now => ?_
       intact := fun p mem ⟨e, at', cut⟩ => ?_, lengths := E.lengths }
   · change (hosts sentBits x)[slot]? = _
     rw [hosts, List.getElem?_mapIdx, E.old]; rfl
-  · have busy : (tickRow sentBits x y slot h' mark).busy = (rowOf sentBits x slot h).busy := by simp only [rowOf, row, E.busy]
-    have sent : (tickRow sentBits x y slot h' mark).sent = (rowOf sentBits x slot h).sent := by simp only [rowOf, row, E.busy]
+  · have busy : (tickRow sentBits x y slot h' mark).busy = (rowOf sentBits x slot h).busy := by simp only [rowOf, row, E.busy]; rfl
+    have sent : (tickRow sentBits x y slot h' mark).sent = (rowOf sentBits x slot h).sent := by simp only [rowOf, row, E.busy]; rfl
     have departed : (tickRow sentBits x y slot h' mark).departed = (rowOf sentBits x slot h).departed := by
       simp only [rowOf, row, E.departed]
     have queue : (tickRow sentBits x y slot h' mark).queue = _ := E.queue (sentBits := sentBits)
     have cursor : (tickRow sentBits x y slot h' mark).cursor = _ := count
-    change _ = ({ rowOf sentBits x slot h with
-      queue := (tickPlan (hostOf sentBits x slot h) a own b mark bitmap).join.queue
-      wake := (tickRow sentBits x y slot h' mark).wake
-      cursor := h.next_origin_seq.val + b.ops.length
-      rest := (tickRow sentBits x y slot h' mark).rest } : Row Kept)
-    dsimp only
+    change _ = Row.one (tickPlan (hostOf sentBits x slot h) a own b mark bitmap).join.queue
+      (rowOf sentBits x slot h).busy (rowOf sentBits x slot h).sent (tickRow sentBits x y slot h' mark).wake
+      (rowOf sentBits x slot h).departed (h.next_origin_seq.val + b.ops.length) (tickRow sentBits x y slot h' mark).rest
     rw [← queue, ← cursor, ← busy, ← sent, ← departed]
+    rfl
   · obtain ⟨d, time, at', from'⟩ := E.enters p mem
     have plain := from'.fields.1
     exact ⟨_, at', by rw [plain]; simp [tickPlan], rfl, rfl⟩
@@ -429,7 +427,7 @@ theorem turn_handles {image : SimulationImage (family (Role Kept))} {A Y : Type}
       have := below _ mem (owner.trans home.symm)
       rw [here] at this
       exact absurd this (Nat.not_lt.mpr above)
-    exact run.made there called p _ (identity_whole at' fun cut => by unfold Edges.Fits at meets; rw [show (factsOf e.descriptor).kind = _ from cut] at meets; exact meets.2.2) issued (sized _ meets)
+    exact run.made there called p _ (identity_whole at' fun cut => by unfold Edges.Fits Edges.FitsBy at meets; rw [show (factsOf e.descriptor).kind = _ from cut] at meets; exact meets.2.2) issued (sized _ meets)
   obtain ⟨blank, hN, own, b, mark, ack, bitmap, empty, meets, E, reverse, does, renewed⟩ := turns prior there called kindA real own' stateAt (by rw [← owner, here]; rfl) older (fun books => by
     refine ⟨fun waits => ?_, fun mine => ?_⟩
     · have := nowhere books _ mem

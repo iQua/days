@@ -77,7 +77,7 @@ pub fn samples(
             let h = u64::try_from(round.exclusive_horizon_ns)
                 .map_err(|_| "invalid intermediate horizon")?;
             let prefix =
-                run_scalar(image, Some(h)).map_err(|err| format!("Scalar prefix {h}: {err}"))?;
+                run_scalar(image, Some(h)).map_err(|err| format!("serial prefix {h}: {err}"))?;
             gauges(dict, &prefix, &mut rows[i])?;
         }
     }
@@ -201,12 +201,12 @@ fn capture(
     let diagnostics = full
         .diagnostics
         .take()
-        .ok_or("missing Scalar diagnostics")?;
+        .ok_or("missing serial diagnostics")?;
     full.observed_packets = Box::default();
     full.departures.clear();
     full.arrivals.clear();
     if full != *summary {
-        return Err("normalized Scalar Full differs from requested Summary".into());
+        return Err("normalized serial Full differs from requested Summary".into());
     }
     Ok((trace.ecmp_tx_starts, diagnostics))
 }

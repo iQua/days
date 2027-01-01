@@ -78,7 +78,7 @@ struct Cli {
     #[arg(long)]
     exclusive_horizon_ns: Option<u64>,
 
-    /// Emit the 30-table witness directory and run the named witness checker(s)
+    /// Emit the 29-table witness directory and run the named witness checker(s)
     /// (`--engine days` only; repeatable or comma-separated).
     #[arg(long = "witness-checker", value_enum, value_delimiter = ',')]
     witness_checkers: Vec<WitnessChecker>,
@@ -352,32 +352,42 @@ fn main() {
             }
         }
         Engine::Days => {
-            if matches!(cli.mode, Mode::SimulateAndCheck) {
-                match run_days_and_emit(
+            // The checkers take the scenario's stop time, which no CSV records. Check-only
+            // reads it from the scenario, without running it.
+            let simulate = matches!(cli.mode, Mode::SimulateAndCheck);
+            let stop_time_ns = if simulate {
+                run_days_and_emit(
                     &cli.config,
                     &config_toml,
                     &log_path,
                     cli.exclusive_horizon_ns,
                     &witness_checkers,
-                ) {
-                    Ok(stop_time_ns) => {
-                        summary.days = DaysStatus::Ok;
-                        days_stop_time_ns = Some(stop_time_ns);
-                    }
-                    Err(error) => {
-                        summary.days = DaysStatus::Error;
-                        summary.days_error = Some(error);
-                        summary.trace_discovery = TraceDiscoverySummary {
-                            mode: TraceDiscoveryMode::ScanFallback,
-                            traces: Vec::new(),
-                        };
-                        summary.checker_results = Vec::new();
-                        summary.accept = false;
-                        emit_and_exit(summary, 1);
-                    }
-                }
+                )
             } else {
-                summary.days = DaysStatus::Skipped;
+                compile_config(&cli.config)
+                    .map(|image| image.stop_time_ns)
+                    .map_err(|e| format!("Failed to compile config: {e}"))
+            };
+            match stop_time_ns {
+                Ok(stop_time_ns) => {
+                    summary.days = if simulate {
+                        DaysStatus::Ok
+                    } else {
+                        DaysStatus::Skipped
+                    };
+                    days_stop_time_ns = Some(stop_time_ns);
+                }
+                Err(error) => {
+                    summary.days = DaysStatus::Error;
+                    summary.days_error = Some(error);
+                    summary.trace_discovery = TraceDiscoverySummary {
+                        mode: TraceDiscoveryMode::ScanFallback,
+                        traces: Vec::new(),
+                    };
+                    summary.checker_results = Vec::new();
+                    summary.accept = false;
+                    emit_and_exit(summary, 1);
+                }
             }
         }
     }
@@ -550,11 +560,11 @@ fn run_days_and_emit(
 
     let (result, capture, witnesses) = if !witness_checkers.is_empty() {
         let (result, witnesses) = run_scalar_with_witnesses(&image, exclusive_horizon_ns)
-            .map_err(|e| format!("Days scalar witness capture failed: {e}"))?;
+            .map_err(|e| format!("Days serial witness capture failed: {e}"))?;
         let capture = if want_taildrop || want_ecmp {
             let (_, capture) =
                 run_scalar_with_certificate_capture(&image, exclusive_horizon_ns, capture_request)
-                    .map_err(|e| format!("Days scalar certificate capture failed: {e}"))?;
+                    .map_err(|e| format!("Days serial certificate capture failed: {e}"))?;
             Some(capture)
         } else {
             None
@@ -563,12 +573,12 @@ fn run_days_and_emit(
     } else if want_taildrop || want_ecmp {
         let (result, capture) =
             run_scalar_with_certificate_capture(&image, exclusive_horizon_ns, capture_request)
-                .map_err(|e| format!("Days scalar certificate capture failed: {e}"))?;
+                .map_err(|e| format!("Days serial certificate capture failed: {e}"))?;
         (result, Some(capture), None)
     } else {
         let result =
             run_scalar_with_observations(&image, exclusive_horizon_ns, ObservationMode::Full)
-                .map_err(|e| format!("Days scalar run failed: {e}"))?;
+                .map_err(|e| format!("Days serial run failed: {e}"))?;
         (result, None, None)
     };
 
@@ -621,7 +631,7 @@ fn emit_days_outputs(
     let diagnostics = result
         .diagnostics
         .as_ref()
-        .ok_or_else(|| "Days scalar run did not return Full diagnostics".to_string())?;
+        .ok_or_else(|| "Days serial run did not return Full diagnostics".to_string())?;
     let records = &diagnostics.mechanism_transitions;
     let mut primary = Vec::new();
 
@@ -645,7 +655,15 @@ fn emit_days_outputs(
         }
     }
     let tcp_csv = fmt_cert("TCP", tcp_transitions_csv(&diagnostics.tcp_transitions))?;
-    emit_primary(log_path, &mut primary, "tcp_events.csv", &tcp_csv)?;
+    let mut generators = image.host_states.iter().flat_map(|host| &host.generators);
+    if generators.any(|g| {
+        matches!(g.kind, days_executor::FlowGeneratorKind::Tcp(tcp)
+            if matches!(tcp.control, days_executor::TcpCongestionControl::Dctcp(..)))
+    }) {
+        eprintln!("The TCP certificate does not describe DCTCP. Skipping tcp_events.csv.");
+    } else {
+        emit_primary(log_path, &mut primary, "tcp_events.csv", &tcp_csv)?;
+    }
 
     let aqm_csv = fmt_cert(
         "AQM",
@@ -758,7 +776,18 @@ fn emit_days_outputs(
         &roce_receiver_csv,
     )?;
 
-    if image.host_states.iter().any(|host| {
+    let mut stages = image
+        .host_states
+        .iter()
+        .flat_map(|host| host.stages.iter().flatten());
+    if stages.any(|stage| {
+        matches!(stage.role, days_executor::StageRole::Collective(identity)
+            if identity.rendezvous.is_some())
+    }) {
+        eprintln!(
+            "The collective certificate does not describe clear-to-send. Skipping collective_events.csv."
+        );
+    } else if image.host_states.iter().any(|host| {
         host.generators.iter().zip(&host.stages).any(|(g, stage)| {
             stage.is_some()
                 && (matches!(g.kind, days_executor::FlowGeneratorKind::Falcon(_))

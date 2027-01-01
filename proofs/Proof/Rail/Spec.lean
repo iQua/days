@@ -169,7 +169,7 @@ structure Config where
   token : Bool
 
 /-- The parameters that must be positive, in the documented order
-(`docs/content/docs/configuration/topology.mdx`, Spectrum-X). -/
+(`docs/content/docs/network/rail-fabrics.mdx`, "Keys"). -/
 def Config.positive (c : Config) : List Nat :=
   [c.gpus, c.perServer, c.nicsPerAsw, c.psws, c.nicRate, c.uplinkRate, c.nvlinkRate,
     c.linkDelay, c.nvlinkDelay]
@@ -191,7 +191,7 @@ inductive Refusal where
 
 def Config.fabric (c : Config) : Fabric := ⟨c.gpus, c.perServer, c.nicsPerAsw, c.psws⟩
 
-/-- Days' checks in their documented order: the first that fails names the refusal. -/
+/-- Days' checks in their order (`src/topos/rail.rs`): the first that fails names the refusal. -/
 def Config.checks (c : Config) : List (Bool × Refusal) :=
   let f := c.fabric
   (List.range 9).map (fun i => (decide (c.positive[i]! ≠ 0), Refusal.zero i)) ++

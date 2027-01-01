@@ -15,10 +15,11 @@ in their own rows; the policies set them after the shared fields and change noth
   reliable-connection queue pair acknowledges data with ACK and NACK packets (InfiniBand Trade
   Association, *InfiniBand Architecture Specification*, volume 1, chapter 9 (transport), and
   its *Annex A17: RoCEv2*, 2014), which Days lets ride a priority of their own.
-* **Days' semantics.** `docs/content/docs/components/flows.mdx` ("Lowering creates a
-  `FlowDescriptor` with a stable `FlowId`, source and target `NodeId` values, priority, a
-  directed data route, and a reverse feedback route"); `docs/content/docs/configuration/flows.mdx`,
-  `feedback_priority` row (a queue pair's ACK and NACK class, default `priority`).
+* **Days' semantics.** `docs/content/docs/transport/flows.mdx`, "One flow", and
+  `docs/content/docs/design/packet.mdx`: lowering gives each flow a stable `FlowId`, source and
+  target `NodeId` values, a priority, a directed data route and a reverse feedback route.
+  `docs/content/docs/transport/roce.mdx`, "Keys", row `feedback_priority` (a queue pair's ACK
+  and NACK class, default `priority`).
 
 ## Differences from the standard
 

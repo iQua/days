@@ -52,5 +52,5 @@ case "$1" in
   gbn_admit)
     mutate gbn_admit "$val" Admit.validate_flow_spray_state_refuses_gbn \
       '    if is_roce_gbn {' \
-      '    if is_roce_gbn && !route_is_empty {' '' ;;
+      '    if is_roce_gbn && !route_is_empty {' 'unsolved goals' ;;
 esac

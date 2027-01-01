@@ -21,14 +21,23 @@ def Routed (im : Image) : Prop :=
     (carrier : core.ops.function.Fn B image.FlowDescriptor validate.flows.Carrier) (a a' : A) (b : B),
     validate.flows.check sender carrier im.nodes.deref im.links.deref im.switch_states.deref im.flows.deref a b = ok (.Ok (), a')
 
-/-- `ports::check` accepted the switch ports of the image. -/
+/-- The switch-port check selected by the validator accepted the image. -/
 def Homed (im : Image) : Prop :=
   ∃ (E A B C : Type)
     (room : core.ops.function.Fn A (image.NodeDescriptor × Std.Usize × image.SwitchQueueState) (core.result.Result Unit E))
     (claim : core.ops.function.FnMut B (image.NodeDescriptor × event.LinkId) (core.result.Result Unit E))
     (service : core.ops.function.Fn C (image.NodeDescriptor × Std.Usize × image.SwitchQueueState × event.LinkId) (core.result.Result Unit E))
     (r : A) (k k' : B) (v : C),
-    validate.ports.check room claim service im.nodes.deref im.links.deref im.switch_states.deref r k v = ok (.Ok (), k')
+    (if Routing.adaptive im then validate.ports.check_switches else validate.ports.check) room claim service im.nodes.deref im.links.deref im.switch_states.deref r k v = ok (.Ok (), k')
+
+theorem Homed.one {im : Image} (ordinary : Routing.adaptive im = false) :
+    Homed im ↔ ∃ (E A B C : Type)
+    (room : core.ops.function.Fn A (image.NodeDescriptor × Std.Usize × image.SwitchQueueState) (core.result.Result Unit E))
+    (claim : core.ops.function.FnMut B (image.NodeDescriptor × event.LinkId) (core.result.Result Unit E))
+    (service : core.ops.function.Fn C (image.NodeDescriptor × Std.Usize × image.SwitchQueueState × event.LinkId) (core.result.Result Unit E))
+    (r : A) (k k' : B) (v : C),
+    validate.ports.check room claim service im.nodes.deref im.links.deref im.switch_states.deref r k v = ok (.Ok (), k') := by
+  simp only [Homed, ordinary, Bool.false_eq_true, ite_false]
 
 /-- `packets::check` accepted the packets of the image. The packets that its first function takes for tokens of
     a compute stage belong to a flow with a sender: the validator looks them up in the table of senders. -/
@@ -52,7 +61,23 @@ theorem Routed.classed (routed : Routed im) : SwitchArrive.Classed im := by
 theorem Homed.homed (homed : Homed im) : ∀ n ∈ im.nodes.val, n.kind = .Switch → ∀ s, im.switch_states.val[n.state_slot.val]? = some s →
     ∀ q ∈ s.queues.val, ∃ egress l, q.egress_link = some egress ∧ HostArm.linkOf im egress = some l ∧ l.source = n.id := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, run⟩ := homed
-  exact fun n mem kind s at' => (ports_homed run n mem kind s at').2
+  split at run
+  · exact switches_homed run
+  · exact fun n mem kind s at' => (ports_homed run n mem kind s at').2
+
+/-- A ramp that marks on arrival and one that marks on departure never
+    share a switch. This also holds at the boundary of a saved run. -/
+theorem Homed.one_mark (homed : Homed im) {n : image.NodeDescriptor}
+    (mem : n ∈ im.nodes.val) (kind : n.kind = .Switch) {s : image.SwitchState}
+    (at' : im.switch_states.val[n.state_slot.val]? = some s) :
+    AdaptiveProof.OneMark s.queues.val := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, run⟩ := homed
+  split at run
+  · exact (AdaptiveProof.check_switches_ports run (by simpa [slice_val] using mem) kind
+      (ss := s) (by simpa [slice_val] using at')).2.1
+  · obtain ⟨q, one⟩ := List.length_eq_one_iff.mp (ports_homed run n mem kind s at').1
+    rw [one]
+    exact AdaptiveProof.OneMark.single
 
 theorem Carried.full (carried : Carried im) : ∀ q ∈ im.initial_packets.val, ∀ d, q.kind = .TcpData d → 1 ≤ q.size_bytes.val := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, run, _⟩ := carried

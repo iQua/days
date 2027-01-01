@@ -447,7 +447,7 @@ fn full_tcp_corpora_are_byte_identical_across_available_backends() {
     let corpora = selected_campaign_corpora();
     let mut compared = Vec::new();
     for corpus in corpora.iter().copied() {
-        let mut backends = vec!["scalar"];
+        let mut backends = vec!["serial"];
         let image = compile_config(path(corpus.file))
             .unwrap_or_else(|error| panic!("{} should lower: {error}", corpus.file));
         let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
@@ -463,7 +463,7 @@ fn full_tcp_corpora_are_byte_identical_across_available_backends() {
         )
         .unwrap_or_else(|error| panic!("{} CPU failed: {error}", corpus.file));
         assert_result_eq(&format!("{} CPU", corpus.file), &cpu.result, &scalar);
-        backends.push("CPU");
+        backends.push("multicore");
 
         #[cfg(all(feature = "metal", target_vendor = "apple"))]
         {

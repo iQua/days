@@ -157,6 +157,15 @@ def imagePath (im : Image) : Wiring.Choices := fun id => do
     else none
   else none
 
+/-- The callback `validate::spray::settled_path`. Adaptive packets,
+    including those already underway, can still take a different branch.
+    The delay check walks every path in that case. -/
+def settledPath (im : Image) : Wiring.Choices := fun id =>
+  if Routing.adaptive im then none else imagePath im id
+
+theorem settled_off (off : Routing.adaptive im = false) : settledPath im = imagePath im := by
+  funext id; simp [settledPath, off]
+
 /-- Without spraying no packet has a path of its own. -/
 theorem imagePath_off (off : im.spray = none) : imagePath im = fun _ => none := by
   funext id; simp [imagePath, off]
@@ -225,14 +234,14 @@ theorem Lively.decodes {SPRAY : Bool} (lively : Lively im) (start : Starts im mo
 
 /-! ## The choices of the run -/
 
-/-- Lowering installs the rank-zero return route for a packet without a recorded choice.
-    This is checked directly on the compiled image, independently of `seated`. -/
+/-- The rank-zero return route for a packet without a recorded choice.
+    The second call of `rank_zero` in `seated` checks it with the host slots exchanged. -/
 def ReturnRoute (im : Image) (plan : spray.SprayImage) : Prop :=
   ∀ f ∈ im.flows.val, ∀ s, entryOf plan f.id = some s → usesPaths s = true → ∃ path,
     spray.decode_path_links plan.fabric (UScalar.cast .Usize s.dst_slot) (UScalar.cast .Usize s.src_slot) 0#u32 = ok (some path) ∧
       f.reverse_route.val = decodedLinks path
 
-/-- The validator checks both host slots and the forward route. Lowering supplies the return route. -/
+/-- The validator checks both host slots and the rank-zero route in each direction. -/
 structure Seated (im : Image) (plan : spray.SprayImage) : Prop where
   back : ReturnRoute im plan
   source : ∀ f ∈ im.flows.val, ∀ s, entryOf plan f.id = some s → usesPaths s = true →

@@ -167,6 +167,10 @@ theorem Alike.passes {s : Step} (A : Alike s.before k) (B : Alike s.called k') (
   alone := by simpa only [Step.on, MayStamp, A.serves, A.lines, B.serves, A.image, B.packets] using P.alone
   timers := by simp only [Step.on, Step.timers, B.timers]; exact P.timers
   crosses := by simp only [Step.on, B.serves, B.spray]; exact P.crosses
+  carries := by simp only [Step.on, B.spray]; exact P.carries
+  overlap := by simp only [Step.on, A.image, A.serves]; exact P.overlap
+  ordered := by simp only [Step.on, A.image]; exact P.ordered
+  later := P.later
   marks := by simp only [Step.on, A.lines, A.packets, B.packets]; exact P.marks
 
 /-- A worker has the same packets, events and results. Its telemetry records may differ. -/
@@ -190,7 +194,7 @@ theorem Whole.alike (W : Whole m left pin o k es flight x) (A : Alike g k) (same
     (part : ∀ n ∈ g.image.nodes.val, Part n g (y n).state) : Whole m left pin o g es flight y := by
   have inside : ∀ {n}, n ∈ g.image.nodes.val → n ∈ k.image.nodes.val := fun h => A.image ▸ h
   refine ⟨part, fun n mem host => (same n mem).seated (W.seated n (inside mem) host), fun n mem => (same n mem).timers ▸ W.clean n (inside mem), fun n mem => (same n mem).events.trans (W.events n (inside mem)),
-    fun n mem q => ?_, fun n mem q idle => ?_, fun n mem e => ?_, fun n mem q is => ?_, ⟨W.flies.1, fun f mem => ?_⟩, ?_⟩
+    fun n mem q => ?_, fun n mem q idle => ?_, fun n mem e => ?_, fun n mem q is => ?_, ⟨W.flies.1, fun f mem => ?_⟩, ?_, fun n mem q old => ?_, ?_⟩
   · rw [(same n mem).packets, W.counts n (inside mem), A.serves]
   · unfold Idle at idle
     rw [(same n mem).packets] at idle
@@ -205,6 +209,9 @@ theorem Whole.alike (W : Whole m left pin o k es flight x) (A : Alike g k) (same
   · obtain ⟨all, all', one, two, three, four⟩ := W.books
     rw [A.image] at three
     exact ⟨all, all', one.frame rfl A.ledger.symm, two, three, fun n mem => (four n (inside mem)).frame rfl (same n mem).ledger⟩
+  · rw [(same n mem).spray, ← A.spray] at old
+    simpa only [A.image] using W.earlier n (inside mem) q old
+  · simpa only [A.image, A.spray] using W.unowned
 
 /-! ## The records on their way -/
 

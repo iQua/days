@@ -1,3 +1,4 @@
+import Proof.Dispatch.HostPort
 import Proof.Dispatch.Queues
 import Proof.Dispatch.HostState
 import Proof.Dispatch.CompletionArm
@@ -26,10 +27,10 @@ structure Seats (sentBits : SentBits) (x y : Rust) (slot : Nat) (R N : Row Kept)
   old : ((hostStorage sentBits).rows x .host)[slot]? = some R
   own : (hostStorage sentBits).rows y .host = ((hostStorage sentBits).rows x .host).set slot N
   switches : (hostStorage sentBits).rows y .switch = (hostStorage sentBits).rows x .switch
-  same : N = { R with queue := j.queue, wake := N.wake, cursor := seq.val + sends, rest := N.rest }
+  same : N = Row.one j.queue R.busy R.sent N.wake R.departed (seq.val + sends) N.rest
   start : R.cursor = seq.val
   whole : y.local_node = x.local_node
-  single : ∀ s ∈ y.switch_states.val, s.queues.val.length = 1
+  single : Routing.Inventory y.image y.switch_states.val
   store : StoreProof.StoreInv StoreProof.payloadOf y.packets
   net : y.image = x.image
   /-- The new packets were not in the store. They enter it alive, and an echo with the
@@ -163,7 +164,7 @@ structure Settled (sentBits : SentBits) (image : SimulationImage (family (Role K
   real : Real (hostStorage sentBits) y
   keeps : Keeps image before n (wire a mark) r
   moves : Moves image (counters payloads) course before n (wire a mark) r
-  stores : Stores image reads' x y before n (wire a mark) r
+  stores : Stores image course reads' x y before n (wire a mark) r
   /-- The packet that leaves has no CE bit. -/
   plain : ∀ row ∈ rows, j.Leaves image a row → ∃ u, content y row.event.payload.val = some u ∧ u.2.ecn_marked = false
 
@@ -333,7 +334,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
     change ((hostStorage sentBits).rows x .host)[place]?.map _ = _ at this
     rw [old] at this
     exact (Option.some.inj this).symm
-  have held : (before.localState mid).wireCopies = R.queue ++ R.busy.toList := by rw [here]; rfl
+  have held : (before.localState mid).wireCopies = R.queue ++ R.busy.toList := by rw [here, decode_host (host_layout E.old)]; rfl
   have once : (R.queue ++ R.busy.toList).Nodup := held ▸ sound.copies mid mem
   have start' : R.rest.payloads = counters payloads (before.localState mid) := by rw [here]; rfl
   have stop : N.rest.payloads = counters payloads r.nextState := by rw [after]; rfl
@@ -343,7 +344,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
   have around : j.Around mid a mark R.queue ((before.localState mid).marked) R.busy rows before
       (before.localState mid).privateState r.nextState.privateState r := by
     refine ⟨?_, by rw [after]; rfl, sent⟩
-    rw [here]; rfl
+    rw [here, decode_host (host_layout E.old)]
   have unissued := joins.unissued issued mem start'
   have moves := joins.moves issued booked on distinct canonical ids mem live owner around once start' stop starts home onward heads phases
   have keeps := joins.keeps around on distinct mem once (fun p mem => (unissued p mem).2) (booked.unused _ live) phases
@@ -370,12 +371,12 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
         | switch => exact E.switches
       others := fun k i r at' _ => .of (fun p inside => tableAt k i r at' p inside) fun p serves =>
         serving_stored (E.lengths p) (tableAt k i r at' p (List.mem_append_right _ serves)) }
-  have busyN : N.busy = R.busy := by rw [E.same]
-  have queueN : N.queue = j.queue := by rw [E.same]
+  have busyN : N.busy = R.busy := by rw [E.same]; rfl
+  have queueN : N.queue = j.queue := by rw [E.same]; rfl
   have marksR : ∀ p, p ∈ (before.localState mid).marked ↔
       (p ∈ R.queue ∧ ((hostStorage sentBits).table x p).any Resident.marked = true) ∨
       (p ∈ R.busy.toList ∧ R.sent = true) := by
-    intro p; rw [here]; simp [decode, and_comm]
+    intro p; rw [here, decode_host (host_layout E.old)]; simp [and_comm]
   obtain ⟨waits, _, two⟩ := List.nodup_append.mp once
   have bits : ∀ p ∈ j.queue, ((hostStorage sentBits).table y p).any Resident.marked =
       j.bit a mark ((before.localState mid).marked) p := by
@@ -430,39 +431,32 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       · rintro (⟨waiting, _⟩ | ⟨_, bit⟩)
         · exact absurd rfl (two p waiting p serves)
         · exact bit
-    have cursor : N.cursor = seq.val + sends := by rw [E.same]
-    have departed : N.departed = R.departed := by rw [E.same]
-    have bit : N.sent = R.sent := by rw [E.same]
+    have cursor : N.cursor = seq.val + sends := by rw [E.same]; rfl
+    have departed : N.departed = R.departed := by rw [E.same]; rfl
+    have bit : N.sent = R.sent := by rw [E.same]; rfl
     have served : R.busy.toList.map ((hostStorage sentBits).table y).serving =
         (before.localState mid).privateState.serving := by
-      rw [here]
+      rw [here, decode_host (host_layout E.old)]
       exact List.map_congr_left fun p serves =>
-        serving_stored (E.lengths p) (tableAt .host place R E.old p (List.mem_append_right _ serves))
+        serving_stored (E.lengths p) (tableAt .host place R E.old p
+          (List.mem_append_right _ (show p ∈ R.committed by rwa [R.committed_one (host_layout E.old)])))
     have left' : R.departed = (before.localState mid).privateState.departed := by rw [here]; rfl
-    simp only [decode, hostAfter, queueN, busyN, departed, bit, front, back, Join.marks, served, left']
-    rfl
+    rw [decode_host (R := N) (by rw [E.same]; rfl)]
+    simp only [hostAfter, queueN, busyN, departed, bit, front, back, Join.marks, served, left']
+    have layout : (before.localState mid).privateState.layout = none := by rw [here]; exact host_layout E.old
+    erw [layout]
   have real' : Real (hostStorage sentBits) y := by
     have countN : ∀ p, serving (hostStorage sentBits) y p = serving (hostStorage sentBits) x p := by
       intro p
-      have count := countP_replaced (P := fun r : Row (Role Kept .host) => decide (r.busy = some p))
-        (b := N) E.old
-      simp only [serving, E.own, E.switches]
+      have count := host_serving E.old E.own E.switches p
       rw [busyN] at count
-      omega
+      exact Nat.add_right_cancel count
     refine ⟨E.whole.trans real.whole, E.single, E.store, ?_, ?_, ?_⟩
     · intro p e' stored
       rw [countN]
       by_cases fresh : p ∈ j.fresh ++ j.later
       · have none : serving (hostStorage sentBits) x p = 0 := by
-          have away : ∀ k, ((hostStorage sentBits).rows x k).countP (fun r => decide (r.busy = some p)) = 0 := by
-            intro k
-            rw [List.countP_eq_zero]
-            intro r inside busy
-            obtain ⟨i, at'⟩ := List.mem_iff_getElem?.mp inside
-            refine nowhere p fresh k i r at' (List.mem_append_right _ ?_)
-            simpa using busy
-          simp only [serving]
-          exact Nat.add_eq_zero_iff.mpr ⟨away .host, away .switch⟩
+          exact no_transmissions (nowhere p fresh)
         obtain ⟨e, now, _, _, idle⟩ := E.enter p fresh
         rw [stored] at now
         obtain rfl := Option.some.inj now
@@ -488,7 +482,8 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
           rw [E.own] at inside
           rcases List.mem_or_eq_of_mem_set inside with old' | rfl
           · exact rowsX r old'
-          · rw [queueN]
+          · change p ∉ r.queue
+            erw [queueN]
             rcases apart.ended p e' fresh stored gone with ⟨e, was, dead⟩ | ⟨off, _⟩
             · intro waiting
               rcases joins.mem.mp waiting with waited | own | new'
@@ -546,7 +541,7 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       sends := fun c inside came => ?_
       carries := fun c inside books => ?_
       flies := fun c inside is => ?_
-      resides := E.resides apart joins (by rw [here]; exact ⟨rfl, rfl⟩) (by rw [after]; exact ⟨rfl, rfl⟩) sent kind'
+      resides := E.resides apart joins (by rw [here, decode_host (host_layout E.old)]; exact ⟨rfl, rfl⟩) (by rw [after]; exact ⟨rfl, rfl⟩) sent kind'
         (fun p waits => tableAt .host place R E.old p (List.mem_append_left _ waits))
         (fun on => (arrives on).1) (fun r there tick later => (laters r there tick later).1) now holds logs
       unchanged := fun p was here => ?_
@@ -568,12 +563,12 @@ theorem Seats.settles {a : Raw} {mark : Bool} {course : Course} {rows : List Rec
       change chosenPath SPRAY x p = _ at chose
       simp [chosenPath, gone] at chose
     · obtain ⟨e, was, alike, _⟩ := E.kept p fresh e' now
-      exact chosen_stays E.net still.choosing paths E.store was now alike chose
+      exact .inl (chosen_stays E.net still.choosing paths E.store was now alike chose)
   · rw [after] at inside
     rcases joins.mem.mp inside with waiting | new'
     · exact .inl (by rw [here]; exact waiting)
     · obtain ⟨⟨e, stored, goes⟩, chosen⟩ := queued p (List.mem_append.mpr new')
-      refine .inr ⟨⟨(factsOf e.descriptor).original net, ?_, goes.original net⟩, chosen⟩
+      refine .inr ⟨⟨(factsOf e.descriptor).original net, ?_, goes.original net⟩, chosen, .inl rfl⟩
       exact Option.map_eq_some_iff.mpr ⟨e, stored, rfl⟩
   · by_cases fresh : p ∈ j.fresh ++ j.later
     · exact .inr (.inr (.inr (.inl (unissued p fresh).1)))
@@ -885,7 +880,7 @@ theorem Seats.placed {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kep
       (before.localState ⟨id, .host, place⟩) seq rows req r →
       seq.val = before.nextOriginSeq id → children.val = rows.map Recorded.event →
       (∀ row ∈ rows, marks row.event = row.marked) → (hostStorage sentBits).timers y = req.toList →
-      Stores image (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
+      Stores image course (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
       Moves image (counters payloads) course before ⟨id, .host, place⟩ (project marks a) r →
       reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before))
     {source : Nat → Option CutSource}
@@ -921,7 +916,7 @@ theorem Seats.placed {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kep
     ((before.localState mid).marked) plan with supersededTimer := timer }
   have after : result.nextState =
       hostAfter (before.localState mid) ((hostStorage sentBits).table y) a (marks a) R N plan.join := by
-    have cursor : N.cursor = seq.val + plan.ops.length := by rw [E.same]
+    have cursor : N.cursor = seq.val + plan.ops.length := by rw [E.same]; rfl
     simp only [result, queued, hostAfter, waiting, wake, rest, cursor]
   have phases : ∀ row ∈ rows, row.event.key.phase.val = eventPhase (kind row.event.kind) := by
     intro row inside
@@ -988,10 +983,10 @@ theorem Seats.placed {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kep
       (before.localState mid).privateState R.busy ((before.localState mid).marked) plan) :=
     ⟨(before.localState mid).privateState, R.queue, R.busy, (before.localState mid).marked, _, _, plan,
       { member := mem, owner := owner, host := rfl, branch := role, ready := ready, completes := completes, remote := remote
-        timer := rfl, event := event, read := by rw [here]; rfl
+        timer := rfl, event := event, read := by rw [here, decode_host (host_layout E.old)]
         once := by
           have := sound.copies mid mem
-          rw [here] at this; exact this
+          rw [here, decode_host (host_layout E.old)] at this; exact this
         valid := sound.marks mid mem, does := does, joins := settled.joins, copies := order'
         sent := ⟨last, children, batch⟩, wires := wires, result := rfl }⟩
   refine ⟨seq, rows, req, result, ⟨into call, start, grown, marked', ?_, ?_, ?_, ?_, fun sees => ?_, ?_⟩⟩
@@ -1030,7 +1025,7 @@ theorem Seats.placed {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kep
   · change Model.arena (hostStorage sentBits) y = _
     rw [settled.wrote.arena, settled.written]; rfl
   · refine settled.wrote.cursor owned ids range mem ?_
-    rw [E.same, count]
+    rw [E.same, count]; rfl
   · rw [rest']
     have late : ∀ c ∈ result.children, a.key.time_ns.val ≤ c.key.timeNs := fun c inside => by
       rw [show result.children = rows.map Recorded.wire from wires.symm] at inside
@@ -1124,7 +1119,7 @@ theorem Seats.shown {A Y : Type} {d : Driver A Rust Y} {plans : Plans (Role Kept
       (before.localState ⟨id, .host, place⟩) seq rows req r →
       seq.val = before.nextOriginSeq id → children.val = rows.map Recorded.event →
       (∀ row ∈ rows, marks row.event = row.marked) → (hostStorage sentBits).timers y = req.toList →
-      Stores image (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
+      Stores image course (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
       Moves image (counters payloads) course before ⟨id, .host, place⟩ (project marks a) r →
       reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before))
     {source : Nat → Option CutSource}

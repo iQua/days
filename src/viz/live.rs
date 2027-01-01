@@ -143,10 +143,10 @@ impl Source {
             windows,
         } = *self
         else {
-            return Err("streaming requires a live CPU or Metal source".into());
+            return Err("streaming requires a live multicore or Metal source".into());
         };
         if matches!(backend, Backend::Scalar) {
-            return Err("streaming requires a live CPU or Metal source".into());
+            return Err("streaming requires a live multicore or Metal source".into());
         }
         #[cfg(not(all(feature = "metal", target_vendor = "apple")))]
         if matches!(backend, Backend::Metal) {

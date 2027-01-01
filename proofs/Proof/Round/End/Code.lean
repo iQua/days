@@ -275,6 +275,19 @@ def Placed (n : Node) (a b : cpu.end.GatheredLps) : scalar.LocalNodeState → Pr
 def Used (lp : cpu.CpuLp H M) (es : List event.Event) (s : scalar.LocalNodeState) (q : event.PayloadId) : Prop :=
   q ∈ lp.pinned_packets.entries ∨ (∃ e ∈ es, e.payload = q) ∨ q ∈ ports s
 
+/-- A worker returns its own row at local index zero. Only this
+    worker can write the corresponding global slot. -/
+def addMemory (n : Node) (before : List adaptive.AdaptiveState) (runtime : Option scalar.SprayRuntime) :
+    List adaptive.AdaptiveState :=
+  match runtime.bind (fun r => r.switches.val.head?) with
+  | none => before
+  | some row => before.set (home n).val row
+
+theorem runtime_memory (r : scalar.SprayRuntime) : r.memory = ok r.switches.val.head? := by
+  simp [scalar.SprayRuntime.memory, core.slice.Slice.first, alloc.vec.Vec.deref,
+    core.option.OptionShared0T.copied]
+  <;> cases r.switches.val <;> rfl
+
 /-- **What one LP adds**, if `gather_lp` returns `Ok`. `n` is the node of its state, `s` the state of this node, and `es` are its pending events. -/
 structure Adds (P : fel.PendingHeap H) (F : fel.TimerMap M) (lp : cpu.CpuLp H M) (n : Node) (s : scalar.LocalNodeState) (es : alloc.vec.Vec event.Event)
     (a b : cpu.end.GatheredLps) (u v : List scalar.SprayRuntime) : Prop where
@@ -293,6 +306,7 @@ structure Adds (P : fel.PendingHeap H) (F : fel.TimerMap M) (lp : cpu.CpuLp H M)
   spray : v = u ++ lp.transitions.spray.toList
   /-- The sprayers are kept apart, so the record itself stays without one. -/
   apart : b.spray = a.spray
+  memory : b.switches.val = addMemory n a.switches.val lp.transitions.spray
 
 theorem install_state_puts {n : Node} {s : scalar.LocalNodeState} {a b : cpu.end.GatheredLps} (run : cpu.end.install_state n s a = ok (.Ok (), b)) :
     Placed n a b s ∧ ∃ hs ws, b = { a with host_states := hs, switch_states := ws } := by
@@ -432,9 +446,10 @@ theorem gather_lp_adds {lp : cpu.CpuLp H M} {a b : cpu.end.GatheredLps} {u v : a
       fun | .inl p => .inr (.inr p) | .inr (.inl e) => .inr (.inl e) | .inr (.inr p) => .inl p⟩
   have facts {b : cpu.end.GatheredLps} (host : b.host_states = hs) (switch : b.switch_states = ws) (e₁ : b.pending_events = pending) (e₂ : b.summary = total)
       (e₃ : b.resident_packets = ps) (e₄ : b.tcp_segment_ledger = ss) (e₅ : b.observed_packets = os) (e₆ : b.departures = ds) (e₇ : b.arrivals = ars)
-      {v : List scalar.SprayRuntime} (e₈ : v = u.val ++ l.spray.toList) (e₉ : b.spray = a.spray) : Adds P F lp l.node l.state es a b u.val v := by
+      {v : List scalar.SprayRuntime} (e₈ : v = u.val ++ l.spray.toList) (e₉ : b.spray = a.spray)
+      (rows : b.switches.val = addMemory l.node a.switches.val l.spray) : Adds P F lp l.node l.state es a b u.val v := by
     refine ⟨node, out, ?_, drained, by rw [e₁]; exact appended events, by rw [e₂, summary_adds add, summary], ?_, by rw [e₄, install_flows_adds flows, sent],
-      by rw [e₅, observed_adds _ rfl observed, seen], by rw [e₆, appended deps, departed], by rw [e₇, appended arrs, arrived], by rw [e₈, sprayed], e₉⟩
+      by rw [e₅, observed_adds _ rfl observed, seen], by rw [e₆, appended deps, departed], by rw [e₇, appended arrs, arrived], by rw [e₈, sprayed], e₉, by rw [← sprayed]; exact rows⟩
     · cases is : l.state <;> rw [is] at put <;> simpa [Placed, host, switch] using put
     · refine ⟨_, by rw [e₃]; exact install_residents_adds residents, fun inv d => ?_⟩
       simp only [List.mem_filter, decide_eq_true_eq, use, alloc.vec.Vec.deref, Slice.from_val, resident inv d]
@@ -442,12 +457,21 @@ theorem gather_lp_adds {lp : cpu.CpuLp H M} {a b : cpu.end.GatheredLps} {u v : a
   | none =>
     rw [is] at run
     cases same run
-    exact ⟨_, _, _, facts rfl rfl rfl rfl rfl rfl rfl rfl rfl (by simp [is]) rfl⟩
+    exact ⟨_, _, _, facts rfl rfl rfl rfl rfl rfl rfl rfl rfl (by simp [is]) rfl (by rw [is]; rfl)⟩
   | some y =>
-    rw [is] at run
+    simp only [is, runtime_memory, bind_ok] at run
+    obtain ⟨rows, save, run⟩ := bound run
     obtain ⟨v', push, run⟩ := bound run
     cases same run
-    exact ⟨_, _, _, facts rfl rfl rfl rfl rfl rfl rfl rfl rfl (by rw [pushed push, is]; rfl) rfl⟩
+    refine ⟨_, _, _, facts rfl rfl rfl rfl rfl rfl rfl rfl rfl (by rw [pushed push, is]; rfl) rfl ?_⟩
+    simp only [addMemory, is, Option.bind_some]
+    cases row : y.switches.val.head? <;> rw [row] at save
+    · cases same save; rfl
+    · obtain ⟨i, cast, save⟩ := bound save
+      obtain rfl : home l.node = i := same cast
+      obtain ⟨⟨_, back⟩, read, save⟩ := bound save
+      cases same save
+      exact (SwitchArm.taken read).2 _
 
 /-! ## All LPs -/
 

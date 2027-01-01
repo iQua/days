@@ -20,7 +20,7 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State}
   walk
 
 @[agree] theorem target_agree {S : Bool} {p p' : Packet} {e} (T : Twin n A o g l) (h : Near p p')
-    (ready : Ready n A o) (read : Read n A o p'.id.val) (asked : Asked n A o g.spray l.spray p') : Agree Eq
+    (ready : Ready n A o) (read : Read n A o p'.id.val) (available : Available A o p'.id.val) (asked : Asked n A o g.spray l.spray p') : Agree Eq
     (scalar.TransitionState.packet_remote_target_for_mode S g p e) (scalar.TransitionState.packet_remote_target_for_mode S l p' e) := by
   obtain ⟨_, rfl, _⟩ := h
   unfold scalar.TransitionState.packet_remote_target_for_mode scalar.TransitionState.packet_remote_target_for scalar.TransitionState.next_lp
@@ -28,7 +28,7 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State}
   cases S <;> walk
 
 @[agree] theorem step_agree {S : Bool} {p p' : Packet} {e} (T : Twin n A o g l) (h : Near p p')
-    (ready : Ready n A o) (read : Read n A o p'.id.val) (asked : Asked n A o g.spray l.spray p') :
+    (ready : Ready n A o) (read : Read n A o p'.id.val) (available : Available A o p'.id.val) (asked : Asked n A o g.spray l.spray p') :
     Agree (Both Eq) (scalar.TransitionState.packet_step S g p e) (scalar.TransitionState.packet_step S l p' e) := by
   obtain ⟨_, rfl, _⟩ := h
   unfold scalar.TransitionState.packet_step
@@ -38,7 +38,7 @@ variable {n : Node} {A : Owned} {o : State × State} {g l : State}
   Agree.ret T.sprays.both.symm
 
 @[agree] theorem incoming_agree {p p' : Packet} {at'} (T : Twin n A o g l) (h : Near p p')
-    (ready : Ready n A o) (read : Read n A o p'.id.val) (asked : Asked n A o g.spray l.spray p') :
+    (ready : Ready n A o) (read : Read n A o p'.id.val) (available : Available A o p'.id.val) (asked : Asked n A o g.spray l.spray p') :
     Agree (Both Eq) (scalar.TransitionState.packet_incoming_link g p at') (scalar.TransitionState.packet_incoming_link l p' at') := by
   obtain ⟨_, rfl, _⟩ := h
   unfold scalar.TransitionState.packet_incoming_link
@@ -83,8 +83,8 @@ theorem begins_agree {at' : event.NodeId} {p : event.PayloadId} {ps ps' : Packet
   refine ⟨⟨C.near (whole _), UScalar.eq_of_val_eq (T.asked hereL).1, (T.asked hereL).2, b, hereL, rfl⟩, T.restore' inv inv' (fun q H M => ?_) (fun q => (congrFun lengths' q).trans (T.bare q)) (fun q z h => ?_) (fun q mem idle => ?_) (fun q h => ?_) fun q h => ?_⟩
   rotate_left
   · rw [y] at h; split at h
-    · subst q; cases h; exact .inl ⟨b, hereL, rfl, rfl⟩
-    · exact .inl ⟨z, h, rfl, rfl⟩
+    · subst q; cases h; exact .inl ⟨b, hereL, rfl, rfl, by simp [QueueSpec.Resident.start]⟩
+    · exact .inl ⟨z, h, rfl, rfl, id⟩
   · rw [y]
     by_cases h : q = p.val
     · subst h; exact .inl (out' mem)
@@ -161,7 +161,7 @@ theorem lined_fewer {a v : image.SwitchState} {i : Usize} {u u' : image.SwitchQu
     (fewer : ∀ x ∈ waitingPackets u', x ∈ waitingPackets u) : Lined l a v :=
   .sub fun x mem => (lined_put (P := fun _ => False) now lent (fun x h => .inl (fewer x h)) x mem).resolve_right id
 
-@[agree] theorem serve_head_agree {S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (ready : Ready n A o) (once : (queued l).Nodup) (fits : Suits l K₁) :
+@[agree] theorem serve_head_agree {S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (clear : CaughtUp o) (ready : Ready n A o) (once : (queued l).Nodup) (fits : Suits l K₁) :
     Agree (Step fun a b x y => Served K₁ a b ∧ Twin n A o x y)
       (scalar.switch.TransitionState.serve_head S g parent ⟨home n, q, e⟩)
       (scalar.switch.TransitionState.serve_head S l parent ⟨0#usize, q, e⟩) := by
@@ -169,6 +169,7 @@ theorem lined_fewer {a v : image.SwitchState} {i : Usize} {u u' : image.SwitchQu
   have single : ∀ {s b b'}, Kept n vec g.switch_states l.switch_states s b b' → (lined s).Nodup := fun K => by
     unfold queued at once; rw [K.was] at once; exact once
   walk <;> first
+    | exact Or.inr (clear _)
     | exact .some (by assumption) (fits _ (stands_here (by assumption) (by assumption) (head_waits (by assumption))) _ (by assumption))
     | exact .joins rfl (by assumption) fun x mem => .inl ((head_took (by assumption) (by assumption)).1 x mem)
     | (refine lined_take (u := ?_) (c := ?_) (i := ?_) (u' := ?_) (single (by assumption)) ?_ ?_ ?_
@@ -193,12 +194,13 @@ theorem stands_first {s : image.SwitchState} {u : image.SwitchQueueState} {j p} 
   unfold queued; rw [here]
   exact List.mem_flatMap.mpr ⟨u, List.mem_of_getElem? (vec_get read), List.mem_map_of_mem (data_waits (List.mem_of_getElem? (found _ _ rfl)))⟩
 
-@[agree] theorem serve_first_agree {H S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (ready : Ready n A o) (once : (queued l).Nodup) (fits : Suits l K₁) :
+@[agree] theorem serve_first_agree {H S : Bool} (T : Twin n A o g l) (kind : n.kind = .Switch) (own : ∀ p, ¬A p) (dry : Dry o) (clear : CaughtUp o) (ready : Ready n A o) (once : (queued l).Nodup) (fits : Suits l K₁) :
     Agree (Step fun a b x y => Served K₁ a b ∧ Twin n A o x y)
       (scalar.switch.TransitionState.serve_first H S g n parent ⟨home n, q, e⟩)
       (scalar.switch.TransitionState.serve_first H S l n parent ⟨0#usize, q, e⟩) := by
   unfold scalar.switch.TransitionState.serve_first
   walk <;> first
+    | exact Or.inr (clear _)
     | exact .some (by assumption) (fits _ (stands_first (by assumption) (by assumption) (by assumption)) _ (by assumption))
     | exact first_left once (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by rfl) rfl (by assumption) (side' := pfc_back (by assumption) _)
 

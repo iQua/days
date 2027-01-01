@@ -1,4 +1,4 @@
-//! Ply's fixed-grid serving scheduler.
+//! The fixed-grid serving scheduler.
 
 mod batch;
 mod config;

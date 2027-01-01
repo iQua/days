@@ -1051,7 +1051,7 @@ pub struct PfcIngressState {
 pub struct SwitchState {
     /// Stable physical topology identity shared by every egress LP of the same switch.
     pub physical_switch: u64,
-    /// Lowered images contain exactly one queue. Hand-built images with zero queues remain useful
+    /// Lowered images contain exactly one queue, or one per link with adaptive routing. Hand-built images with zero queues remain useful
     /// for terminal validation fixtures.
     pub queues: Vec<SwitchQueueState>,
     /// Deterministic child-emission sequence owned only by this LP.
@@ -2453,7 +2453,7 @@ impl fmt::Debug for SimulationImage {
     }
 }
 
-fn marks_at_departure(queues: &[SwitchQueueState]) -> bool {
+pub(crate) fn marks_at_departure(queues: &[SwitchQueueState]) -> bool {
     let mut i = 0;
     while i < queues.len() {
         if matches!(
@@ -2718,6 +2718,14 @@ impl SimulationImage {
             i += 1;
         }
         false
+    }
+
+    /// Whether the switches choose the way of each packet.
+    pub fn has_adaptive(&self) -> bool {
+        match &self.spray {
+            Some(plan) => plan.adaptive(),
+            None => false,
+        }
     }
 
     /// Whether any packet paths are chosen at transmission (spraying or PLB).

@@ -1,3 +1,5 @@
+import Proof.Dispatch.PathVia
+import Proof.Dispatch.HostPort
 import Proof.Dispatch.HeaderWrites
 
 /-! # The arm `host_tx_ready` at D1g's interface
@@ -17,8 +19,7 @@ variable {image : SimulationImage (family (Role Kept))}
 /-- The image's packet table describes this packet. -/
 abbrev Agrees := Wiring.Tells (S := family (Role Kept))
 
-/-- The path that a sprayed run chose for each packet. It is fixed when the
-    packet is injected, before it waits at its host. Without spraying, and for
+/-- The path determined by the hops of each packet in the run. Without spraying, and for
     a packet that is not sprayed, there is none. -/
 abbrev Paths := event.PayloadId → Option spray.DecodedPath
 
@@ -76,6 +77,7 @@ def Identified (net : RustTime.image.SimulationImage) (fits : Facts → Prop) (i
     the next LP of its course. A declared channel covers it, if it is `used`. -/
 structure Wired (image : SimulationImage (family (Role Kept))) (net : RustTime.image.SimulationImage)
     (via : Paths) (course : Course) (used : Nat → Prop) : Prop where
+  table : net.nodes.val.map descriptor = image.nodes
   nodes : ∀ n ∈ net.nodes.val, descriptor n ∈ image.nodes
   link : ∀ id l, linkOf net id = some l → TimeProof.link l ∈ image.links
   onward : ∀ {d : RustTime.image.PacketDescriptor} {egress : event.LinkId} {l : RustTime.image.LinkDescriptor}
@@ -88,7 +90,7 @@ structure Wired (image : SimulationImage (family (Role Kept))) (net : RustTime.i
 /-- The same wiring, for fewer packets. -/
 theorem Wired.mono {net : RustTime.image.SimulationImage} {via : Paths} {course : Course} {used some' : Nat → Prop}
     (wired : Wired image net via course used) (less : ∀ p, some' p → used p) : Wired image net via course some' :=
-  ⟨wired.nodes, wired.link, fun agrees path here => wired.onward agrees path (less _ here)⟩
+  ⟨wired.table, wired.nodes, wired.link, fun agrees path here => wired.onward agrees path (less _ here)⟩
 
 /-- **A host port** when the card takes a packet of the queue: `picked` names its place, and a credited port pays for it.
     HPCC and SACK feedback take their records to the next LP. `other` is the
@@ -112,7 +114,7 @@ def hostPort (net : RustTime.image.SimulationImage) (HPCC : Bool) (carried : Car
     | .host => fun _ _ _ _ _ => none
     | .switch => other.ahead .switch
   departure k := match k with
-    | .host => fun _ _ _ _ => false
+    | .host => fun _ _ _ _ _ => false
     | .switch => other.departure .switch
   notes k := match k with
     | .host => fun _ seen i => seen[i]?.join.any fun entry => nsccAck (selectiveOn net) entry.2.kind
@@ -120,6 +122,9 @@ def hostPort (net : RustTime.image.SimulationImage) (HPCC : Bool) (carried : Car
   sends k := match k with
     | .host => fun seen a => seen.map (·.map fun s => (s.1, nsccWrite (selectiveOn net) a.key.time_ns s.2))
     | .switch => other.sends .switch
+  slot := other.slot
+  focus := other.focus
+  install := other.install
 
 /-! ## `Real` after the call -/
 
@@ -183,7 +188,7 @@ theorem Took.real (T : Took sentBits HPCC SPRAY x y node parent before out seq R
       have : N.busy = none := by rw [after]; exact free
       simp [this]
     | @serve _ payload e _ _ _ _ _ _ _ sent =>
-      have busy : N.busy = some payload.val := by rw [sent.after]
+      have busy : N.busy = some payload.val := by rw [sent.after]; rfl
       have stored := sent.stored
       rw [sent.table] at stored'
       by_cases h : p = payload.val
@@ -204,11 +209,16 @@ theorem Took.real (T : Took sentBits HPCC SPRAY x y node parent before out seq R
   · intro p e' stored'
     obtain ⟨e, stored, _, more⟩ := entry p e' stored'
     have counted := real.counted p e stored
-    have count := countP_replaced (P := fun r : Row (Role Kept .host) => decide (r.busy = some p))
-      (b := N) old
-    simp only [T.free, reduceCtorEq, decide_false, Bool.false_eq_true, ite_false, Nat.add_zero,
-      decide_eq_true_eq] at count
-    simp only [serving, F.switches, rows] at counted ⊢
+    have count := host_serving old rows F.switches p
+    have add : N.busy.toList.count p = if N.busy = some p then 1 else 0 := by
+      cases N.busy with
+      | none => rfl
+      | some v =>
+        by_cases same : v = p
+        · subst v; simp only [Option.toList_some, List.count_cons, beq_self_eq_true, List.count_nil, ↓reduceIte]
+        · rw [if_neg (fun h => same (Option.some.inj h))]
+          exact List.count_eq_zero_of_not_mem (by simp only [Option.toList_some, List.mem_singleton]; exact Ne.symm same)
+    rw [add, T.free, Option.toList_none, List.count_nil] at count
     omega
   · intro p e' stored' gone k r mem
     obtain ⟨e, stored, same, _⟩ := entry p e' stored'
@@ -382,7 +392,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
     {fix : Fixed Facts SideRecords (Option spray.DecodedPath)}
     (owned : ExactStateOwnership image) (ids : UniqueNodeIds image)
     (distinct : ∀ p, (course p).Nodup)
-    (writes : HeaderWrites write)
+    (writes : HeaderWrites write) (ordinary : HPCC = true → Routing.adaptive net = false)
     (lone : Lone image course fix.sent reached)
     (routes : ReadyRoutes d (step HPCC SPRAY) write)
     (wired : Wired image net (pathsOf fix.chosen) course (Known reached))
@@ -449,7 +459,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
       (hosts fix.sent x)[n.state_slot.val]? = some R → R.queue[i]? = some payload.val →
       packets x payload.val = some e → e.descriptor.id = payload →
       kindOf e.descriptor.kind ≠ .roceTrimmed ∧ Agrees image e.descriptor ∧ (image.packetIdentity payload.val).kind.deliveryLane = some .service ∧
-        ∀ {v}, decodes SPRAY x e.descriptor = ok v → v = via e.descriptor.id := by
+        ∀ {v}, decodes SPRAY x e.descriptor = ok v → Trip.Matches (Trip.Shares net) .origin v (via e.descriptor.id) := by
     intro R i payload e at3 waits stored named
     have here : payload.val ∈ (before.localState mid).serviceQueue := by
       rw [rowAt mid mem R at3]; exact List.mem_of_getElem? waits
@@ -460,12 +470,13 @@ theorem ready_writes {HPCC SPRAY : Bool}
         rw [stored, Option.map_some, Facts.intact (show (factsOf e.descriptor).kind ≠ .roceTrimmed from plain)])
     obtain ⟨⟨t, is, travels⟩, path⟩ := run.waits trace mid mem _ here
     obtain rfl := Option.some.inj (identity.symm.trans is)
-    obtain ⟨w, now, fixed⟩ := path (by
+    obtain ⟨w, u, now, fixed, alignment⟩ := path (by
       change (packets x payload.val).map _ ≠ none
       rw [stored]; simp)
     refine ⟨plain, listed.agrees (by rw [named]; exact identity) plain, by rw [listed.packet identity]; exact travels, fun decoded => ?_⟩
     rw [chosen_decodes stored now decoded, named]
     simp only [via, pathsOf, fixed, Option.join_some]
+    exact alignment
   have recorded : ∀ {payload : event.PayloadId} {e}, packets x payload.val = some e →
       Known reached payload.val := fun stored => ⟨x, before, trace, by rw [stored]; simp⟩
   have single : ∀ R, (hosts fix.sent x)[n.state_slot.val]? = some R → R.queue.Nodup := by
@@ -478,14 +489,16 @@ theorem ready_writes {HPCC SPRAY : Bool}
       (hosts fix.sent x)[n.state_slot.val]? = some R → R.queue[i]? = some payload.val →
       packets x payload.val = some e → e.descriptor.id = payload → decodes SPRAY x e.descriptor = ok via' →
       pathVia x.image via' R.rest.state.egress_link e.descriptor = some (link, t) → link.source = n.id →
-      via' = via e.descriptor.id ∧ Next course payload.val id t.val := by
+      pathVia x.image (via e.descriptor.id) R.rest.state.egress_link e.descriptor = some (link, t) ∧
+      Next course payload.val id t.val := by
     intro R i payload e link via' t at3 waits stored named decoded path source
     obtain ⟨plain, agrees, lane, path'⟩ := known at3 waits stored named
-    obtain rfl := path' decoded
-    have onward := wired.onward agrees (onNet ▸ path) (by rw [named]; exact recorded stored)
+    have step := Trip.launched (m := mid) (l := link) rfl (wired.table.symm ▸ mem)
+      (by rw [source]; exact owner'.trans owner.symm) (path' decoded) (onNet ▸ path)
+    have onward := wired.onward agrees step (by rw [named]; exact recorded stored)
       (by rw [named]; exact lane) ⟨fun h => absurd h plain, fun _ => by
         rw [named, source, show n.id.val = id from owner'.trans owner.symm]; exact uncutHere at3 waits⟩
-    refine ⟨rfl, ?_⟩
+    refine ⟨onNet.symm ▸ step, ?_⟩
     have next := onward.2.1
     rw [named, source, show n.id.val = id from owner'.trans owner.symm] at next
     exact next
@@ -509,7 +522,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
       seq0.val = R.cursor ∧ Shifted fix.sent x x1 n.state_slot.val N ∧
         Took fix.sent HPCC SPRAY x x1 n a blank children seq0 R N ∧
         AfterStamp (selectiveOn net) a.key.time_ns N.busy x1 realStep := by
-    obtain ⟨_, old, _, ⟨seq, N, z, first, F, T, stamp⟩ | ⟨place, _, _, _, _, _, _, picks, _⟩⟩ := took real.whole isHost real.single real.store
+    obtain ⟨_, old, _, ⟨seq, N, z, first, F, T, stamp⟩ | ⟨place, _, _, _, _, _, _, picks, _⟩⟩ := took real.whole isHost real.single (by rw [onNet]; exact ordinary) real.store
       (fun _ link here port => (run.still trace).orderly here link port) single (fun at3 _ => apart at3) arm
     · exact ⟨seq, _, N, z, old, first, F, T, by rw [(run.still trace).flag] at stamp; exact stamp⟩
     · exact absurd ⟨_, old, _, picks⟩ queue
@@ -525,7 +538,8 @@ theorem ready_writes {HPCC SPRAY : Bool}
   let p := (decode (R := Role Kept) (k := .host) ((hostStorage fix.sent).table x) R).privateState
   let bits := (decode (R := Role Kept) (k := .host) ((hostStorage fix.sent).table x) R).marked
   have inputEq : before.localState mid = ⟨p, R.queue, [], bits⟩ := by
-    rw [input]; simp only [decode, busyR, p, bits, Option.toList_none]
+    rw [input]; simp only [p, bits, decode_host (host_layout (bits := fix.sent) (x := x) oldRow), busyR, Option.toList_none]
+  have layoutP : p.layout = none := host_layout (bits := fix.sent) (x := x) oldRow
   have unique : R.queue.Nodup := single R oldRow
   have localMarks : LocalMarksValid image (before.localState mid) := sound.marks _ mem
   have declared := cursorAt_declared (S := hostStorage fix.sent) ids range mem
@@ -639,7 +653,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
   have real' := W.real writesAll (real_observed real1 realStep)
   have issuedN : N.rest.payloads = R.rest.payloads := by
     cases T with
-    | idle _ _ after => rw [after]
+    | idle _ _ after => rw [after]; rfl
     | serve _ sent => rw [sent.after]; rfl
   have quiet : Quiet x shown := senders_kept oldRow F.own (by
     cases T with
@@ -677,18 +691,22 @@ theorem ready_writes {HPCC SPRAY : Bool}
     · change Model.arena (hostStorage fix.sent) shown = _
       rw [stateN.arena, written]; rfl
     · exact stateN.cursor owned ids range mem advanced
-    · have travels := body.travels course forwards mem
+    · have none : ∀ seq, framed (writing write (portOf net HPCC fix other)) before mid a seq = none := by
+        intro seq
+        simp only [framed, inputEq, layoutP, Port.select_one]
+        exact Option.bind_eq_none_iff.mpr fun _ _ => rfl
+      have travels := body.travels course forwards mem (fun _ is => by rw [none] at is; contradiction)
       have wire := body.effects before
       have grows : payloads (before.localState mid) ≤ payloads r.nextState := by
         rw [← written, input]
         exact Nat.le_of_eq issuedN.symm
       have on' := on.step distinct wf.1 ids mem live.1 owner travels
-      have issued' := issued.step (e := project fix.marks a) wf.1 ids mem (body.issues issued mem grows)
+      have issued' := issued.step (e := project fix.marks a) wf.1 ids mem (body.issues issued mem grows (fun _ is => by rw [none] at is; contradiction))
       have keeps := body.keeps on distinct mem owner travels
       have moves : Moves image (counters payloads) course before mid (project fix.marks a) r := by
         have old : ∀ p, (p ∈ r.nextState.serviceQueue ∨ ∃ c ∈ r.children, Arrives c ∧ c.payload = p) →
             ¬Unused image before p := fun p used unused =>
-          unused.1 mid mem (List.mem_append_left _ (body.old p (used.imp (List.mem_append_left _) fun sent => sent)))
+          unused.1 mid mem (List.mem_append_left _ (body.old p used (none _)))
         exact ⟨travels, fun p waits unused => absurd unused (old p (.inl waits)),
           fun c inside came unused => absurd unused (old _ (.inr ⟨c, inside, came, rfl⟩)),
           fun c inside timer => absurd timer.1 (body.untimed c inside), keeps.starts,
@@ -704,14 +722,14 @@ theorem ready_writes {HPCC SPRAY : Bool}
           ((congrArg (fun t => t.val) F.timers).trans sync.valid.1)
           (stores (s := before) (n := mid) (r := r) (e := project fix.marks a)
             (run.still trace) F.net quiet (.of F.net F.choices) real'.store previous grows
-            (fun p waits => body.old p (.inl (List.mem_append_left _ waits))) records
+            (fun p waits => body.old p (.inl waits) (none _)) records
             (fun p => by
               by_cases here : serviced x1 n = some p
               · exact .inr (.inl (went here).1)
               · refine .inl (Eq.trans ?_ (congrFun T.content p))
                 unfold SwitchArm.content
                 rw [W.elsewhere here]) alive (fun c inside timer => body.untimed c inside timer.1)
-             (fun c inside kind => body.old _ (.inr ⟨c, inside, .inl kind, rfl⟩)) mem body.portUse
+             (fun c inside kind => body.old _ (.inr ⟨c, inside, .inl kind, rfl⟩) (none _)) mem body.portUse
              (body.resides (reads := reads SPRAY net fits payloads) (x := x) (y := shown) (fun p other => by
                refine Eq.trans ?_ (congrFun T.content p)
                change SwitchArm.content shown p = _
@@ -763,7 +781,8 @@ theorem ready_writes {HPCC SPRAY : Bool}
   cases T with
   | idle _ pick after same none' records =>
     refine finish (seq := seq0) (rows := []) (r := (idleFrame image mid p R.queue bits a).result)
-      ⟨p, R.queue, bits, mem, owner, kindA, rfl, phase, silent, inputEq, unique, ⟨localMarks, valid⟩, rfl, ?_⟩
+      ((Serves.one (by rw [inputEq]; exact layoutP)).mpr
+        ⟨p, R.queue, bits, mem, owner, kindA, rfl, phase, silent, inputEq, unique, ⟨localMarks, valid⟩, rfl, ?_⟩)
       start ?_ ?_ ?_ ?_ (by simp) (fun m _ q => .inl (by rw [W.held]; exact congrFun (congrFun records m) q))
       (fun c inside => absurd inside List.not_mem_nil) [] rfl
       (.silent (logs.trans ((congrArg ledger (stamp.idle (by rw [left, after]; exact busyR))).trans silent1)))
@@ -776,7 +795,8 @@ theorem ready_writes {HPCC SPRAY : Bool}
     · have tables : ∀ q, (hostStorage fix.sent).table shown q = (hostStorage fix.sent).table x q :=
         fun q => elsewhere (by rw [left, after]; exact fun is => absurd (is.symm.trans busyR) nofun)
       rw [after]
-      simp only [decode, idleFrame, spent, p, bits, busyR, Option.toList_none, List.map_nil, tables]
+      erw [decode_host_row]
+      simp only [idleFrame, Private.spend, Private.occupied, Option.map_none, Option.getD_none, spent, p, bits, decode_host (host_layout (bits := fix.sent) (x := x) oldRow), busyR, Option.toList_none, List.map_nil, tables]
     · rw [after, first]; rfl
     · intro i v _ _ _ _ none''
       simp [idleFrame] at none''
@@ -792,7 +812,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
       congrArg (Option.map resident) stored
     obtain ⟨plain, agrees, lane, _⟩ := known oldRow atR stored named
     have wireless : blank = noChildren := alloc.vec.Vec.ext _ _ empty
-    obtain ⟨rfl, forwards⟩ := ahead oldRow atR stored named choice path source
+    obtain ⟨path, forwards⟩ := ahead oldRow atR stored named choice path source
     have forwarded : ∀ {d : RustTime.image.PacketDescriptor}, d.flow = e.descriptor.flow →
         d.kind = e.descriptor.kind → pathVia R.rest.net (via e.descriptor.id) R.rest.state.egress_link d =
           pathVia R.rest.net (via e.descriptor.id) R.rest.state.egress_link e.descriptor := by
@@ -843,7 +863,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
         refine ⟨reply, mine, ?_⟩
         exact (congrArg (fun r : SideRecords => r.read (SackTable.tagged reply))
           (arrival'.trans (congrFun (congrFun W.held _) _))).trans theirs
-    have leaves' : serviced x1 n = some payload.val := by rw [left, after]
+    have leaves' : serviced x1 n = some payload.val := by rw [left, after]; rfl
     -- The packet in service has the write, and it keeps its bit.
     have stored1 : packets shown payload.val = some { e with
         resident := { e.resident with transmitters := e.resident.transmitters + 1 }
@@ -870,7 +890,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
       rw [show ((hostStorage fix.sent).table shown payload.val).any Resident.marked =
         ((hostStorage fix.sent).table x payload.val).any Resident.marked by rw [entry1, entry]; rfl]
       have old' : bits = R.queue.filter fun i => ((hostStorage fix.sent).table x i).any Resident.marked := by
-        simp only [bits, decode, busyR, Option.toList_none, List.filter_nil, List.append_nil]
+        simp only [bits, decode_host (host_layout (bits := fix.sent) (x := x) oldRow), busyR, Option.toList_none, List.filter_nil, List.append_nil]
       rw [old', Bool.eq_iff_iff, List.contains_iff_mem, List.mem_filter]
       exact ⟨fun bit => ⟨List.mem_of_getElem? atR, bit⟩, And.right⟩
     have markS : (reads (H := Kept) SPRAY net fits payloads).mark shown payload.val = bits.contains payload.val := by
@@ -961,7 +981,8 @@ theorem ready_writes {HPCC SPRAY : Bool}
         { started p ((writing write (portOf net HPCC fix other)).start .host p.rest p.waiting i a) i seq0.val with
           serving := (writing write (portOf net HPCC fix other)).sends .host p.waiting[i]?.toList a } R.queue bits i v
         departure arrival nxt none (recordedAt image (writing write (portOf net HPCC fix other)) p i v)).result)
-      ⟨p, R.queue, bits, mem, owner, kindA, rfl, phase, silent, inputEq, unique, ⟨localMarks, valid⟩, rfl, ?_⟩
+      ((Serves.one (by rw [inputEq]; exact layoutP)).mpr
+        ⟨p, R.queue, bits, mem, owner, kindA, rfl, phase, silent, inputEq, unique, ⟨localMarks, valid⟩, rfl, ?_⟩)
       start ?_ ?_ ?_ ?_ marked' ?_ ?_
       (nsccNotes (selectiveOn net) a.key.time_ns e.descriptor) ?_ (note.frame silent1 logs) ?_
     · rw [show (writing write (portOf net HPCC fix other)).pick mid.kind p.rest a R.queue p.waiting = some i by
@@ -972,7 +993,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
     · rw [grown, empty]; rfl
     · rw [after]
       have old' : bits = R.queue.filter fun i => ((hostStorage fix.sent).table x i).any Resident.marked := by
-        simp only [bits, decode, busyR, Option.toList_none, List.filter_nil, List.append_nil]
+        simp only [bits, decode_host (host_layout (bits := fix.sent) (x := x) oldRow), busyR, Option.toList_none, List.filter_nil, List.append_nil]
       have marksN : ((R.queue.eraseIdx i).filter
           fun i => ((hostStorage fix.sent).table shown i).any Resident.marked) ++
             [payload.val].filter (fun _ => fix.sent .host n.state_slot.val payload.val) = remark bits payload.val := by
@@ -995,11 +1016,11 @@ theorem ready_writes {HPCC SPRAY : Bool}
         change spend R.rest p.waiting[i]?.join = _
         rw [waitI, Option.join_some]
       have keptMarks : atService bits v.payload.val v.marked = bits := atService_old _ _
-      simp only [decode, Option.toList_some, marksN, servingN, waitingN, count, serveFrame, keptMarks]
-      have both : started p ((writing write (portOf net HPCC fix other)).start .host p.rest p.waiting i a) i seq0.val =
-          started p (spend R.rest (some (resident e).seen)) i seq0.val := by rw [restN]
-      exact congrArg (fun q => (⟨{ q with serving := (writing write (portOf net HPCC fix other)).sends .host p.waiting[i]?.toList a },
-        R.queue.eraseIdx i, [payload.val], remark bits payload.val⟩ : RoleState (family (Role Kept)) .host)) both.symm
+      erw [decode_host_row]
+      simp only [Option.toList_some, marksN, servingN, waitingN, count, serveFrame, Private.engage, Private.moveMark, layoutP, keptMarks]
+      have layout : p.layout = none := host_layout (bits := fix.sent) (x := x) oldRow
+      simp only [started, layout, restN]
+      rfl
     · rw [after]; exact count
     · intro _ v' _ _ _ found same'
       have eq : v'.payload = v.payload ∧ v'.target = v.target := by
@@ -1015,7 +1036,7 @@ theorem ready_writes {HPCC SPRAY : Bool}
       rw [W.held]
       refine (records m p).imp_right ?_
       rintro ⟨rfl, ours | ⟨n', declared', aim, there⟩⟩
-      · exact .inl ⟨sole owned declared mem ours, .inl (List.mem_append_right _ (List.mem_singleton_self _))⟩
+      · exact .inl ⟨sole owned declared mem ours, .inl (List.mem_append_right _ (by simp only [serveFrame, Private.engage, layoutP]; exact .head _))⟩
       · obtain rfl := sole owned declared (wired.nodes n' (onNet ▸ declared')) there
         exact .inr ⟨_, List.mem_cons_of_mem _ (List.mem_singleton_self _), .inl rfl, rfl,
           (congrArg UScalar.val aim).symm⟩

@@ -55,8 +55,8 @@ theorem dated_twin {ps ps' : Packets} {e f : Entry} {p : event.PayloadId} {t} (T
   · rw [y] at h
     unfold StoreSpec.Map.put at h
     by_cases e : q = p.val
-    · subst e; simp only [ite_true, Option.some.injEq] at h; exact ⟨f, hereL, h ▸ rfl, h ▸ rfl⟩
-    · simp only [e, ite_false] at h; exact ⟨z, h, rfl, rfl⟩
+    · subst e; simp only [ite_true, Option.some.injEq] at h; exact ⟨f, hereL, h ▸ rfl, h ▸ rfl, h ▸ id⟩
+    · simp only [e, ite_false] at h; exact ⟨z, h, rfl, rfl, id⟩
   · rw [x] at h
     unfold StoreSpec.Map.put at h
     by_cases e : q = p.val

@@ -15,7 +15,7 @@ namespace DispatchProof.Wiring
 
 open Aeneas Aeneas.Std Result RustTime DaysExecutor DispatchSpec EventProof FelProof FelProof.Live
 open Model Completion SwitchArm HostArm
-open Start (imagePath Offered entryOf sprays_iff)
+open Start (settledPath Offered entryOf sprays_iff)
 open SprayProof (decodedLinks pathHops)
 
 /-- **The validator walked the path of the packets of a flow** for at most `bytes` bytes: the path `via` of
@@ -55,12 +55,12 @@ def Fanned {T : Type} (n : Notebook T) (last : T) (net : RustTime.image.Simulati
     routes, with the least size of a packet and of an answer. For a sprayed flow it notes the
     hops of every path in both directions. A flow with data in the image can also be answered.
 
-    `early` is about a sprayed packet that has not left its source: it has no choice yet, so all paths of its flow are noted. A packet that the image has
+    `early` is about a sprayed packet whose path can still change, so all paths of its flow are noted. A packet that the image has
     already cut is walked with its own length (`skip` in `packets::packet`). -/
 structure Walks {T : Type} (n : Notebook T) (last : T) (net : RustTime.image.SimulationImage) : Prop where
-  given : ∀ q ∈ net.initial_packets.val, (factsOf q).travels → (sprays net q = true → imagePath net q.id ≠ none) →
-    Walked n last net (imagePath net q.id) q.flow (forward q.kind) (decide (kindOf q.kind = .roceTrimmed)) q.size_bytes.val
-  early : ∀ q ∈ net.initial_packets.val, sprays net q = true → imagePath net q.id = none →
+  given : ∀ q ∈ net.initial_packets.val, (factsOf q).travels → (sprays net q = true → settledPath net q.id ≠ none) →
+    Walked n last net (settledPath net q.id) q.flow (forward q.kind) (decide (kindOf q.kind = .roceTrimmed)) q.size_bytes.val
+  early : ∀ q ∈ net.initial_packets.val, sprays net q = true → settledPath net q.id = none →
     Fanned n last net q.flow (forward q.kind) (decide (kindOf q.kind = .roceTrimmed)) q.size_bytes.val
   data : ∀ s ∈ net.host_states.val, ∀ g ∈ s.generators.val, ¬Idle g → fanned net g.flow = false →
     Walked n last net none g.flow true false (fixedOf g).2.least
@@ -214,7 +214,7 @@ theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage 
       ∃ way, Offered net f data way ∧ (trip none f data).1 = decodedLinks way)
     (stored : ∀ p, used p → ∃ t, identity p = some t ∧
       ((∃ q ∈ net.initial_packets.val, q.id.val = p ∧ (factsOf q).original net = t ∧
-        ((sprays net q = true → imagePath net q.id ≠ none) → via q.id = imagePath net q.id)) ∨ Edges.Fits net t))
+        ((sprays net q = true → settledPath net q.id ≠ none) → via q.id = settledPath net q.id)) ∨ Edges.Fits net t))
     (offered : ∀ p : RustTime.image.PacketDescriptor, used p.id.val → Tells image p → ∀ way, via p.id = some way →
       fanned net p.flow = true ∧ ∀ f : RustTime.image.FlowDescriptor, f.id = p.flow → Offered net f (forward p.kind) way) :
     Covered image net via used := by
@@ -276,7 +276,7 @@ theorem covered_run {A Y : Type} {d : Driver A Rust Y} {image : SimulationImage 
       · rename_i cut; rw [cut]; rfl
       · exact travels
     have told : Reported net via (n.limit last) (n.needed last) p (kindOf q.kind = .roceTrimmed) q.size_bytes.val := by
-      by_cases has : sprays net q = true → imagePath net q.id ≠ none
+      by_cases has : sprays net q = true → settledPath net q.id ≠ none
       · have walked := walks.given q mem travels has
         rw [flow, data] at walked
         exact (walk (id ▸ agree has) walked).more tabled.rates of_decide_eq_true le_rfl

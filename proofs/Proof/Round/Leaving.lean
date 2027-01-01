@@ -57,7 +57,9 @@ include E T member owner
 theorem Shipped.leaving (first : First r) (host : n.kind = .Host) (due : s.parent.kind = .TxReady) {q : Nat} (leaves : serves s.called n q ≠ 0) :
     (r.course q).head? = some (descriptor n).id := by
   have is := E.node T member owner
-  obtain ⟨_, now, _, sends⟩ := (E.started T).ready due
+  have start := E.started T
+  have free := (start.ready due).1.1 (by rw [is]; exact congrArg EventProof.role host)
+  obtain ⟨now, _, sends⟩ := start.one due free
   have here : q ∈ f.result.nextState.committedService := by
     by_contra no
     exact leaves (by rw [(E.served T member owner q).2, ite_eq_right no])

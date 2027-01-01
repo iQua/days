@@ -8,7 +8,7 @@ CanonicalSerialThroughStop) and DaysExecutor.Transition (the handler and
 channel contracts). The trace is the parent and ordered children exposed
 to the Scalar callback in executor/src/scalar.rs, run_scalar_event_loop.
 The six public result fields come from projectRunResult. The source of
-the key and phase order is Days, *Packets & Events*, “Time and order”.
+the key and phase order is Days, *Events and their order*, “The key of an event”.
 
 ## Differences from the standard
 

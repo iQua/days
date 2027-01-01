@@ -347,6 +347,11 @@ theorem four_indices {P : Usize → Prop} (a : P 0#usize) (b : P 1#usize) (c : P
   · exact (UScalar.eq_of_val_eq (by simpa using h) : i = 2#usize) ▸ c
   · exact (UScalar.eq_of_val_eq (by simpa using h) : i = 3#usize) ▸ d
 
+/-- One counter per physical switch for the validator's outgoing-link pass. -/
+theorem port_counts (n : Usize) :
+    alloc.vec.from_elem_global core.clone.CloneUsize 0#usize n = ok ⟨Small.lit (List.replicate n.val 0#usize)⟩ := by
+  rw [Small.clones _ _ rfl, Small.vslice]
+
 set_option hygiene false in
 /-- The returns of the checks that read the whole image. The argument is the number of the LPs. -/
 macro "table_premises" count:term : command => `(
@@ -354,8 +359,11 @@ theorem slots : validate.structure.state_slots compiled.nodes.deref compiled.hos
     compiled.switch_states.len = ok (.Ok ()) := by compute
 theorem owners : validate.ownership.unique_payloads compiled.nodes.deref compiled.host_states.deref compiled.switch_states.deref
     compiled.initial_events.deref = ok (.Ok ()) := by compute
-theorem services : validate.placement.service_events compiled.nodes.deref compiled.host_states.deref compiled.switch_states.deref
-    compiled.initial_events.deref = ok (.Ok ()) := by compute
+theorem services : Services compiled := by
+  unfold Services
+  first
+  | rw [show Routing.adaptive compiled = false by rfl, if_neg (by decide : false ≠ true)]; compute
+  | rw [show Routing.adaptive compiled = true by rfl, if_pos (rfl : true = true)]; compute
 theorem places : validate.placement.positions (never _) compiled.initial_events.deref () = ok (.Ok ()) := by compute
 theorem flow_ids : validate.structure.flow_ids compiled.flows.deref = ok (.Ok ()) := by compute
 theorem packet_ids : validate.structure.packet_ids compiled.initial_packets.deref = ok (.Ok ()) := by compute
@@ -367,7 +375,7 @@ theorem scanned : Nonempty (Scanned compiled.nodes.deref compiled.initial_events
       core.cmp.impls.OrdU16.cmp]⟩⟩
 theorem homed : Homed compiled :=
   ⟨Unit, Unit, Unit, Unit, answers _ _ (.Ok ()), answers' _ _ (.Ok ()), answers _ _ (.Ok ()), (), (), (), (), by
-    compute [answers', answers]⟩
+    compute [Routing.adaptive, answers', answers, port_counts, List.replicate_succ, List.replicate_zero]⟩
 theorem reserved : ∃ next : event.NodeId → U64,
     Nonempty (Reserved compiled.nodes.deref compiled.initial_events.deref compiled.initial_packets.deref next) ∧
       ∀ d ∈ compiled.nodes.val, (next d.id).val = originAt compiled d := by
@@ -433,7 +441,7 @@ set_option hygiene false in
 macro "note_loops" : tactic => `(tactic| (
   case one =>
     compute [answers, reads, token, ownToken, HostArm.sprays, HostArm.needsChoice, HostArm.forward, image.PacketKind.is_data, reader, wayOf, senderOf, staged, computes, HostArm.receiversOf, HostArm.tcpRows, no_links, noting, Notes.put, note, leastAt,
-      imagePath]
+      settledPath, Routing.adaptive, imagePath]
     rfl
   case two =>
     compute [answers, reads, replyBytes, hasData, HostArm.receiversOf, HostArm.tcpRows, HostArm.recorded, HostArm.forward, image.PacketKind.is_data, noting,

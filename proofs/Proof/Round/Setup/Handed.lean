@@ -64,7 +64,7 @@ theorem uses_cases (a : Accept.Accepted HPCC SPRAY SWIFT TRIM im last) (here : i
       obtain ⟨_, _, _, places, _⟩ := V.places
       exact absurd kind ((Placed.positions places).quiet e (by simpa [slice_val] using listed))
     | TxComplete =>
-      have served := (Start.completions_match V.services V.nodes V.targets V.one).1 e listed kind n (List.mem_of_getElem? here) (congrArg UScalar.val target).symm
+      have served := (Start.completions_match V.services V.owners V.exact.2 V.nodes V.targets V.one).1 e listed kind n (List.mem_of_getElem? here) (congrArg UScalar.val target).symm
       rcases held_at.mp served with ⟨no, _⟩ | ⟨_, sends⟩
       · cases no
       · exact .inr (.inr (id ▸ mem_vals.mp sends))

@@ -1,4 +1,4 @@
-//! Record committed runs, stream tentative CPU rounds or replay a recording.
+//! Record committed runs, stream tentative multicore rounds or replay a recording.
 
 #[cfg(unix)]
 mod pipe;
@@ -21,14 +21,16 @@ use viz::{Backend, Source};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum Engine {
-    Scalar,
-    Cpu,
+    #[value(alias = "scalar")]
+    Serial,
+    #[value(alias = "cpu")]
+    Multicore,
     Metal,
 }
 
 #[derive(clap::Args)]
 struct RunOptions {
-    /// Sample CPU windows about every 33 ms. Only END confirms a tentative stream.
+    /// Sample multicore windows about every 33 ms. Only END confirms a tentative stream.
     #[arg(long)]
     live: bool,
     /// Use exact per-round DVIZ v1 instead of sampled DVIZ v2.
@@ -40,7 +42,7 @@ struct RunOptions {
     /// Live ring size in 64-record pages (default 4), charged to tap headroom.
     #[arg(long, requires = "live")]
     tap_pages: Option<NonZeroUsize>,
-    /// CPU worker count (default 1).
+    /// Worker threads of the multicore engine (default 1).
     #[arg(long, value_parser = parse_workers)]
     workers: Option<NonZeroUsize>,
     /// Optional exclusive cut in nanoseconds.
@@ -65,14 +67,16 @@ fn parse_workers(value: &str) -> std::result::Result<NonZeroUsize, &'static str>
 impl RunOptions {
     fn source(&self, engine: Engine) -> Result<Source> {
         let workers = self.workers.map_or(1, NonZeroUsize::get);
-        if self.workers.is_some() && !matches!(engine, Engine::Cpu) {
-            return Err("--workers is only valid for CPU".into());
+        if self.workers.is_some() && !matches!(engine, Engine::Multicore) {
+            return Err("--workers is only valid for the multicore engine".into());
         }
         if self.live {
             let backend = match engine {
-                Engine::Cpu => Backend::Cpu(workers),
+                Engine::Multicore => Backend::Cpu(workers),
                 Engine::Metal => Backend::Metal,
-                Engine::Scalar => return Err("--live requires the CPU or Metal backend".into()),
+                Engine::Serial => {
+                    return Err("--live requires the multicore or Metal backend".into());
+                }
             };
             return Ok(Source::Live {
                 backend,
@@ -82,8 +86,8 @@ impl RunOptions {
             });
         }
         Ok(Source::Offline(match engine {
-            Engine::Cpu => Backend::Cpu(workers),
-            Engine::Scalar => Backend::Scalar,
+            Engine::Multicore => Backend::Cpu(workers),
+            Engine::Serial => Backend::Scalar,
             Engine::Metal => Backend::Metal,
         }))
     }
@@ -169,7 +173,7 @@ fn run(cmd: Command) -> Result<()> {
             trace,
             options,
         } => {
-            let backend = backend.unwrap_or(Engine::Cpu);
+            let backend = backend.unwrap_or(Engine::Multicore);
             let source = options.source(backend)?;
             let run_id = rand::random();
             #[cfg(unix)]
@@ -241,9 +245,9 @@ fn run(cmd: Command) -> Result<()> {
             };
             staged.persist(&out)?;
             let windows = match backend {
-                Engine::Cpu => "cpu",
+                Engine::Multicore => "multicore",
                 Engine::Metal if options.live => "metal",
-                _ => "scalar",
+                _ => "serial",
             };
             let status = writeln!(
                 stdout,
@@ -298,7 +302,7 @@ fn run(cmd: Command) -> Result<()> {
                         let mut output = socket.try_clone()?;
                         #[cfg(unix)]
                         output.set_nonblocking(true)?;
-                        let source = options.source(backend.unwrap_or(Engine::Cpu))?;
+                        let source = options.source(backend.unwrap_or(Engine::Multicore))?;
                         let run_id = rand::random();
                         let emit = move |frame: &[u8], deadline: Option<Instant>| {
                             #[cfg(unix)]
@@ -425,7 +429,7 @@ mod tests {
         .unwrap() else {
             unreachable!()
         };
-        let source = options.source(Engine::Cpu).unwrap();
+        let source = options.source(Engine::Multicore).unwrap();
         let bytes = source.record(&file, Some(2500), None, 2).unwrap();
         let frames = replay(&bytes, None).unwrap();
         assert_eq!(&frames[1].0[..7], b"DVIZ\x02\0\x07");

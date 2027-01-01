@@ -6,4 +6,4 @@ k64/f32768.
 
 The `fattree_k64_f32768_st.toml` fixture uses open-loop constant packet generation,
 FIFO service, TailDrop, fixed packet size, and fixed link rate. `threading = "single"` controls
-only the legacy runner. Scalar and CPU run the same lowered image.
+only the legacy runner. The serial and the multicore engine run the same lowered image.

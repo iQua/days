@@ -95,7 +95,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         path: "partition/run.rs",
         predicate: r#"not(feature = "viz")"#,
         count: 2,
-        purpose: "Call the CPU engine without a tap when visualization is compiled out",
+        purpose: "Call the multicore engine without a tap when visualization is compiled out",
     },
     AllowedFeatureGate {
         path: "partition/run.rs",

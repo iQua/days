@@ -1,3 +1,4 @@
+import Proof.Dispatch.OnSpec.AdaptiveRun
 import Proof.Dispatch.OnSpec
 import Proof.Dispatch.OnSpec.StageRun
 import Proof.Dispatch.OnSpec.SwiftReceiver
@@ -91,6 +92,7 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
     (fits : r.fits = Edges.Fits r.net) {q last : Queue HeapT M} {before after : MachineState Rows} {x final : Rust} {y : Y}
     {log : List (Visit HeapT M Rust)} {frames : List (Frame Rows)} (start : Start.Starts im mode x)
     (run : Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after)
+    (grouped : GroupedFrames r frames)
     (stands : ∀ {id slot : Nat} {a : Raw} {mark : Bool} {input : RoleState Rows .host} {res : TransitionResult Rows .host},
       (⟨⟨id, .host, slot⟩, wire a mark, input, res⟩ : Frame Rows) ∈ frames →
         HostStands im input.privateState.rest ∧ Heeds r a input.privateState.rest) :
@@ -112,8 +114,13 @@ theorem swift_steps_on_spec {im : image.SimulationImage} {via : Wiring.Choices} 
     exact swift_host_step p.single pairs checks.stages.joined checked.controlled checks.stages.staffed hpcc (occurs sync member) old heeds good
       (fun kind _ _ came => (brought_sized listed fits sync pending kind came).1) branch called
   | switch =>
-    subst eq
-    exact .switch (switch_step (port sync member pending) (phased sync pending) p.routed.classed queues (swift_at_switch called))
+    cases layout : input.privateState.layout with
+    | none =>
+      subst eq
+      exact .switch (switch_step (port sync member pending layout) (phased sync pending) p.routed.classed queues (swift_at_switch called))
+    | some _ =>
+      obtain ⟨many, row⟩ := grouped mem layout (swift_at_switch called)
+      exact .switch (.switchPorts many row)
 
 section
 open Start
@@ -130,6 +137,7 @@ theorem swift_run_on_spec [Ord M] (p : SwiftApproved SPRAY im) (checks : Checked
       Execution c d r.image (pinned (Dispatched (swiftBodies r)) origin) r.shape q before x y last final log frames after) :
     ∀ f ∈ frames, Numbered (SwiftOnSpec (Start.first false SPRAY TRIM c d sides im x log).setting) f :=
   swift_steps_on_spec (r := (Start.first false SPRAY TRIM c d sides im x log).setting) p.toPassed p.sources p.bound checks runImage_listed rfl rfl rfl start run
+    (shipped_groups p.toScreened checks start o swift_at_switch run)
     (swift_stands p checks.toHostsStart start init o run)
 
 end

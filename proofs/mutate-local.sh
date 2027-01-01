@@ -10,7 +10,7 @@ proof_dir=Dispatch mutate sack-stays-host executor/src/scalar/host.rs HostReady.
   'self.forward_sack(node, &Ok(node.id), &packet)?;' 'Type mismatch'
 # The same at a switch.
 # SwitchLeave checks the same SACK destination first. SwitchHandover.switches_as fails too (checked by hand on Dec 30).
-proof_dir=Dispatch mutate sack-stays-switch executor/src/scalar/switch.rs SwitchLeave.arm_served \
+proof_dir=Dispatch mutate sack-stays-switch executor/src/scalar/switch.rs SwitchLeave.arm_served_at \
   'self.forward_sack(node, &target, &packet)?;' \
   'self.forward_sack(node, &Ok(node.id), &packet)?;' 'Type mismatch'
 # A length is saved only for a packet that is still in transmission. A worker never has one.

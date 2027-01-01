@@ -292,7 +292,7 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1, high = 1 }
     );
     assert_eq!(
         compile_text("flow-dependency", &config).unwrap_err(),
-        "unsupported inter-flow start dependencies; executor generators must be independently scheduled in the lowered image"
+        "unsupported inter-flow start dependencies: a flow starts by its own `initial_delay`, and collectives can wait with `after`"
     );
 }
 
@@ -738,4 +738,40 @@ cc_algorithm = "TCPReno"
         "the scenario must put plain flows beside stages"
     );
     run_everywhere(&image, "mixed hosts");
+}
+
+#[test]
+fn a_collective_with_after_cannot_have_a_positive_initial_delay() {
+    const REFUSAL: &str = "a collective with `after` cannot have a positive `initial_delay`: \
+                           it starts when the groups in `after` are complete";
+    let one = collective_config("AllGather");
+    let compute = "\n[[compute]]\nname = \"first\"\nhosts = [0, 1, 2, 3]\nduration_ns = 50\n";
+    let pair = |delay: &str| {
+        one.replace("[[collective]]", "[[collective]]\nafter = \"first\"")
+            .replace("initial_delay = 0.0", delay)
+            + compute
+    };
+
+    let error = compile_text("after-delay", &pair("initial_delay = 0.000003")).unwrap_err();
+    assert!(error.ends_with(REFUSAL), "{error}");
+    compile_text("after-zero", &pair("initial_delay = 0.0")).expect("a zero delay with `after`");
+    compile_text(
+        "delay-alone",
+        &one.replace("initial_delay = 0.0", "initial_delay = 0.000003"),
+    )
+    .expect("a positive delay without `after`");
+
+    // The collectives of a workload template wait with `after` too.
+    let template = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/configs/workloads/inkling-mini.toml"
+    ))
+    .unwrap();
+    assert_eq!(template.matches("initial_delay = 0.0").count(), 1);
+    let error = compile_text(
+        "template-delay",
+        &template.replace("initial_delay = 0.0", "initial_delay = 0.000001"),
+    )
+    .unwrap_err();
+    assert!(error.ends_with(REFUSAL), "{error}");
 }

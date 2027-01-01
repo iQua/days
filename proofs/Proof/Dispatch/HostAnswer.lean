@@ -135,7 +135,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
       (before.localState ⟨id, .host, place⟩) seq rows req r →
       seq.val = before.nextOriginSeq id → children.val = rows.map Recorded.event →
       (∀ row ∈ rows, marks row.event = row.marked) → (hostStorage sentBits).timers y = req.toList →
-      Stores image (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
+      Stores image course (reads SPRAY net fits payloads) x y before ⟨id, .host, place⟩ (project marks a) r →
       Moves image (counters payloads) course before ⟨id, .host, place⟩ (project marks a) r →
       reached y (materializeScalarResult image ⟨id, .host, place⟩ (project marks a) r before))
     {source : Nat → Option CutSource}
@@ -172,7 +172,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
     ((before.localState mid).marked) plan timer
   have after : result.nextState =
       hostAfter (before.localState mid) ((hostStorage sentBits).table y) a (marks a) R N plan.join := by
-    have cursor : N.cursor = seq.val + plan.ops.length := by rw [E.same]
+    have cursor : N.cursor = seq.val + plan.ops.length := by rw [E.same]; rfl
     simp only [result, answered, queued, hostAfter, waiting, wake, rest, cursor]
   have phases : ∀ row ∈ rows, row.event.key.phase.val = eventPhase (kind row.event.kind) := by
     intro row inside
@@ -229,14 +229,14 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
   have replied : Replied image replies h mid a (marks a) (before.localState mid) seq rows req result :=
     ⟨(before.localState mid).privateState, R.queue, R.busy, (before.localState mid).marked, _, _, plan, timer,
       { member := mem, owner := owner, host := rfl, branch := role, remote := remote
-        request := request, event := event, read := by rw [here]; rfl
+        request := request, event := event, read := by rw [here, decode_host (host_layout E.old)]
         once := by
           have := sound.copies mid mem
-          rw [here] at this; exact this
+          rw [here, decode_host (host_layout E.old)] at this; exact this
         valid := sound.marks mid mem
         absent := by
           have := sound.coming _ live.1 (.inl (by change kind a.kind = _; rw [remote]; rfl)) mid mem owner
-          rw [here] at this; exact this
+          rw [here, decode_host (host_layout E.old)] at this; exact this
         does := does, joins := settled.joins, copies := order', trimmed := trimmed, silent := silent
         sent := ⟨last, children, batch⟩, wires := wires, result := rfl }⟩
   have body : Answers image replies h mid a (marks a) (before.localState mid) seq rows req result :=
@@ -288,7 +288,7 @@ theorem Seats.answers {A Y : Type} {d : Driver A Rust Y} {replies : Replies (Rol
   · change Model.arena (hostStorage sentBits) y = _
     rw [settled.wrote.arena, settled.written]; rfl
   · refine settled.wrote.cursor owned ids range mem ?_
-    rw [E.same, count]
+    rw [E.same, count]; rfl
   · rw [rest']
     have remote' : (project marks a).kind = .remoteArrival := by change kind a.kind = _; rw [remote]; rfl
     have late : ∀ c ∈ result.children, a.key.time_ns.val ≤ c.key.timeNs := fun c inside => by

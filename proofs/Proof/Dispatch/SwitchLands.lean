@@ -31,6 +31,8 @@ structure Landing (T : Type) where
   rows : List Recorded
   /-- A newly shortened packet charges the admitted header length. -/
   shortened : Option U64 := none
+  /-- The indexed queue receiving the packet. The insertion position is in the node's queue. -/
+  port : Nat := 0
 
 /-- The landing of the event `a` at an LP in the state `input`, from the sequence number `seq` on. -/
 abbrev Landings (R : NodeKind → Type) :=
@@ -57,9 +59,27 @@ def Landing.bit (l : Landing T) (a : Raw) (mark : Bool) (marks : List Nat) (p : 
   marks.contains p || (p == a.payload.val && (mark || l.mark))
 
 /-- The CE marks after the call, in the order of the wire. -/
-def Landing.marks (l : Landing T) (a : Raw) (mark : Bool) (q : List Nat) (busy : Option Nat) (marks : List Nat) :
+def Landing.marks (l : Landing T) (a : Raw) (mark : Bool) (q : List Nat) (busy : List Nat) (marks : List Nat) :
     List Nat :=
-  (l.queue a q).filter (l.bit a mark marks) ++ busy.toList.filter marks.contains
+  (l.queue a q).filter (l.bit a mark marks) ++ busy.filter marks.contains
+
+theorem Landing.marks_one (l : Landing T) (a : Raw) (mark : Bool) (q : List Nat) (busy : Option Nat) (marks : List Nat) :
+    l.marks a mark q busy.toList marks =
+      (l.queue a q).filter (l.bit a mark marks) ++ busy.toList.filter marks.contains := rfl
+
+/-- The selected queue alone changes. A position in the global queue is
+    relative to the waiting packets strictly before this port. -/
+def Landing.install (l : Landing T) (a : Raw) (ports : List PortRow) : List PortRow :=
+  ports.modify l.port fun p =>
+    { p with wake := l.wake, queue := match l.place with
+      | none => p.queue
+      | some i => p.queue.insertIdx (i - (PortRow.waiting (ports.take l.port)).length) a.payload.val }
+
+def Landing.firstWake (l : Landing T) (p : Private T) : Bool :=
+  if p.layout.isNone || l.port == 0 then l.wake else p.wake
+
+theorem Landing.firstWake_one (l : Landing T) {p : Private T} (one : p.layout = none) :
+    l.firstWake p = l.wake := by simp [firstWake, one]
 
 theorem Landing.bit_iff {l : Landing T} {a : Raw} {mark : Bool} {marks : List Nat} {u : Nat} :
     l.bit a mark marks u = true ↔ u ∈ marks ∨ u = a.payload.val ∧ (mark = true ∨ l.mark = true) := by
@@ -75,10 +95,12 @@ def Landing.ends {T : Type} (l : Landing T) : scalar.ArrivalDisposition := if l.
 
 /-- The result of the call. A pause frame and a credit return leave no record. -/
 def landed (image : SimulationImage (family R)) {n : NodeDescriptor} (a : Raw) (mark : Bool) (seq : Nat)
-    (p : Private (R n.kind)) (q : List Nat) (busy : Option Nat) (marks : List Nat) (l : Landing (R n.kind)) :
+    (p : Private (R n.kind)) (q : List Nat) (busy : List Nat) (marks : List Nat) (l : Landing (R n.kind)) :
     TransitionResult (family R) n.kind where
-  nextState := ⟨{ p with rest := l.rest, wake := l.wake, waiting := l.waiting p.waiting, cursor := seq + l.rows.length },
-    l.queue a q, busy.toList, l.marks a mark q busy marks⟩
+  nextState := ⟨{ p with
+      rest := l.rest, wake := l.firstWake p, waiting := l.waiting p.waiting, cursor := seq + l.rows.length
+      layout := p.layout.map (l.install a) },
+    l.queue a q, busy, l.marks a mark q busy marks⟩
   children := l.rows.map Recorded.wire
   packetReferenceIncrements := (l.own a).map (ownedQueueReference image n.id)
   packetReferenceConsumptions := eventPacketReferences image (wire a mark)
@@ -92,6 +114,26 @@ def landed (image : SimulationImage (family R)) {n : NodeDescriptor} (a : Raw) (
   departures := []
   decisions := []
 
+theorem landed_one (image : SimulationImage (family R)) {n : NodeDescriptor} (a : Raw) (mark : Bool) (seq : Nat)
+    (p : Private (R n.kind)) (q : List Nat) (busy : Option Nat) (marks : List Nat) (l : Landing (R n.kind))
+    (one : p.layout = none) :
+    landed image (n := n) a mark seq p q busy.toList marks l =
+    { nextState := ⟨{ p with rest := l.rest, wake := l.wake, waiting := l.waiting p.waiting, cursor := seq + l.rows.length },
+        l.queue a q, busy.toList, l.marks a mark q busy.toList marks⟩
+      children := l.rows.map Recorded.wire
+      packetReferenceIncrements := (l.own a).map (ownedQueueReference image n.id)
+      packetReferenceConsumptions := eventPacketReferences image (wire a mark)
+      summaryDelta := if isPfcPayload image a.payload.val then RunSummary.zero else
+        (Trace.received l.ends ((l.shortened.map (·.val)).getD
+          (image.wirePacket (wire a mark)).sizeBytes)).add RunSummary.zero
+      observedPackets := if isPfcPayload image a.payload.val then [] else [arrivalRecord image a (mark || l.mark)]
+      arrivals := if isPfcPayload image a.payload.val then [] else
+        [⟨(wire a mark).key, a.payload.val, a.key.time_ns.val,
+          if l.shortened.isSome then .trimmed else Trace.disposition l.ends⟩]
+      departures := []
+      decisions := [] } := by
+  simp only [landed, l.firstWake_one one, one, Option.map_none]
+
 /-- A ready event of this LP. -/
 structure Woken (a : Raw) (c : Recorded) : Prop where
   kind : c.event.kind = .TxReady
@@ -103,7 +145,7 @@ structure Woken (a : Raw) (c : Recorded) : Prop where
 structure Lands.Call (image : SimulationImage (family R)) (landing : Landings R) (h : model.TransitionHandler)
     (n : NodeDescriptor) (a : Raw) (mark : Bool) (input : RoleState (family R) n.kind) (seq : U64)
     (rows : List Recorded) (req : Option scalar.SupersededTimer) (r : TransitionResult (family R) n.kind)
-    (p : Private (R n.kind)) (q : List Nat) (busy : Option Nat) (marks : List Nat) (l : Landing (R n.kind)) :
+    (p : Private (R n.kind)) (q : List Nat) (busy : List Nat) (marks : List Nat) (l : Landing (R n.kind)) :
     Prop where
   member : n ∈ image.nodes
   owner : n.id = a.target.val
@@ -112,11 +154,11 @@ structure Lands.Call (image : SimulationImage (family R)) (landing : Landings R)
   remote : a.kind = .RemoteArrival
   timer : req = none
   event : EventMarkValid image (wire a mark)
-  read : input = ⟨p, q, busy.toList, marks⟩
-  once : (q ++ busy.toList).Nodup
+  read : input = ⟨p, q, busy, marks⟩
+  once : (q ++ busy).Nodup
   valid : LocalMarksValid image input
   /-- The arriving packet was not here. -/
-  absent : a.payload.val ∉ q ++ busy.toList
+  absent : a.payload.val ∉ q ++ busy
   does : landing n.kind input a seq = some l
   within : ∀ i, l.place = some i → i ≤ q.length
   /-- Only a data packet that joins the queue gets a new mark. -/
@@ -140,8 +182,25 @@ def Lands (image : SimulationImage (family R)) (landing : Landings R) : Body (fa
 variable {image : SimulationImage (family R)} {landing : Landings R} {h : model.TransitionHandler}
   {n : NodeDescriptor} {a : Raw} {mark : Bool} {seq : U64} {rows : List Recorded}
   {req : Option scalar.SupersededTimer} {r : TransitionResult (family R) n.kind}
-  {input : RoleState (family R) n.kind} {p : Private (R n.kind)} {q : List Nat} {busy : Option Nat}
+  {input : RoleState (family R) n.kind} {p : Private (R n.kind)} {q : List Nat} {busy : List Nat}
   {marks : List Nat} {l : Landing (R n.kind)}
+
+/-- A single-port service list has the former optional representation. -/
+theorem Lands.one (single : input.committedService.length ≤ 1) :
+    Lands image landing h n a mark input seq rows req r ↔
+      ∃ p q, ∃ b : Option Nat, ∃ marks l, Lands.Call image landing h n a mark input seq rows req r p q b.toList marks l := by
+  constructor
+  · rintro ⟨p, q, busy, marks, l, call⟩
+    rw [call.read] at single
+    change busy.length ≤ 1 at single
+    cases busy with
+    | nil => exact ⟨p, q, none, marks, l, call⟩
+    | cons u rest =>
+      have : rest = [] := by simpa using single
+      subst rest
+      exact ⟨p, q, some u, marks, l, call⟩
+  · rintro ⟨p, q, b, marks, l, call⟩
+    exact ⟨p, q, b.toList, marks, l, call⟩
 
 namespace Lands.Call
 
@@ -160,7 +219,7 @@ theorem mem (call : Call image landing h n a mark input seq rows req r p q busy 
 
 /-- No packet is at the LP twice after the call. -/
 theorem unique (call : Call image landing h n a mark input seq rows req r p q busy marks l) :
-    (l.queue a q ++ busy.toList).Nodup := by
+    (l.queue a q ++ busy).Nodup := by
   rw [(call.order.append_right _).nodup_iff, List.append_assoc]
   unfold Landing.own
   split
@@ -168,7 +227,7 @@ theorem unique (call : Call image landing h n a mark input seq rows req r p q bu
   · exact call.once
 
 theorem mem_marks {u : Nat} : u ∈ l.marks a mark q busy marks ↔
-    (u ∈ l.queue a q ∧ l.bit a mark marks u = true) ∨ (u ∈ busy.toList ∧ u ∈ marks) := by
+    (u ∈ l.queue a q ∧ l.bit a mark marks u = true) ∨ (u ∈ busy ∧ u ∈ marks) := by
   simp [Landing.marks]
 
 /-- A child is a wake of this LP, or it goes over a link. -/
@@ -217,14 +276,14 @@ theorem effects (call : Call image landing h n a mark input seq rows req r p q b
   subst old result
   have after : ownedRoleStateReferences image n (landed image a mark seq.val p q busy marks l).nextState =
       (l.queue a q).map (ownedQueueReference image n.id) ++
-        busy.toList.map (ownedInServiceReference image n.id) := rfl
-  have before : ownedRoleStateReferences image n (⟨p, q, busy.toList, marks⟩ : RoleState (family R) n.kind) =
-      q.map (ownedQueueReference image n.id) ++ busy.toList.map (ownedInServiceReference image n.id) := rfl
+        busy.map (ownedInServiceReference image n.id) := rfl
+  have before : ownedRoleStateReferences image n (⟨p, q, busy, marks⟩ : RoleState (family R) n.kind) =
+      q.map (ownedQueueReference image n.id) ++ busy.map (ownedInServiceReference image n.id) := rfl
   have kindA : (wire a mark).kind = .remoteArrival := by change kind a.kind = _; rw [call.remote]; rfl
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · dsimp only
     refine .of_eq ?_
-    have none : stateReferenceConsumptions image n (⟨p, q, busy.toList, marks⟩ : RoleState (family R) n.kind)
+    have none : stateReferenceConsumptions image n (⟨p, q, busy, marks⟩ : RoleState (family R) n.kind)
         (landed image a mark seq.val p q busy marks l).nextState = [] := by
       apply List.eq_nil_iff_forall_not_mem.mpr
       intro x mem
@@ -280,7 +339,7 @@ theorem effects (call : Call image landing h n a mark input seq rows req r p q b
           · exact absurd (List.mem_append_right _ held) call.absent
       · intro u inside
         have incoming : u ∈ marks ∨ a.payload.val = u ∧ mark = true →
-            incomingMark (wire a mark) (⟨p, q, busy.toList, marks⟩ : RoleState (family R) n.kind) u = true :=
+            incomingMark (wire a mark) (⟨p, q, busy, marks⟩ : RoleState (family R) n.kind) u = true :=
           fun h => by simpa [incomingMark, wire] using h
         rcases mem_marks.mp inside with ⟨held, bit⟩ | ⟨_, was⟩
         · rcases Landing.bit_iff.mp bit with was | ⟨rfl, brought | new⟩
@@ -369,9 +428,7 @@ theorem Lands.determinate : Determinate (Lands image landing) := by
   rintro h n a mark input seq rows rows' req req' r r' ⟨p, q, busy, marks, l, one⟩ ⟨p', q', busy', marks', l', two⟩
   have same := one.read.symm.trans two.read
   simp only [RoleState.mk.injEq] at same
-  obtain ⟨rfl, rfl, busy_eq, rfl⟩ := same
-  have : busy = busy' := by cases busy <;> cases busy' <;> simp_all
-  subst this
+  obtain ⟨rfl, rfl, rfl, rfl⟩ := same
   obtain rfl := Option.some.inj (one.does.symm.trans two.does)
   rw [one.result, two.result]
 
@@ -454,7 +511,7 @@ include call
 
 theorem came : Arrives (wire a mark) := .inl (by change kind a.kind = _; rw [call.remote]; rfl)
 
-theorem held : (s.localState n).wireCopies = q ++ busy.toList := by rw [call.read]; rfl
+theorem held : (s.localState n).wireCopies = q ++ busy := by rw [call.read]; rfl
 
 theorem unissued (member : n ∈ image.nodes) (novel : Novel image next course s n r l) {c : Recorded}
     (inside : c ∈ l.rows) (goes : Arrives c.wire) : ¬Below image next s c.wire.payload := by
@@ -465,7 +522,7 @@ theorem unissued (member : n ∈ image.nodes) (novel : Novel image next course s
 theorem below (issued : Issued image next s) (member : n ∈ image.nodes) (live : wire a mark ∈ s.pending)
     {u : Nat} (held' : u ∈ r.nextState.wireCopies) : Below image next s u := by
   rw [call.result] at held'
-  rcases List.mem_append.mp (show u ∈ l.queue a q ++ busy.toList from held') with waits | serves
+  rcases List.mem_append.mp (show u ∈ l.queue a q ++ busy from held') with waits | serves
   · rcases call.mem.mp waits with ⟨_, rfl⟩ | waits
     · exact issued.flying _ live call.came
     · exact issued.held n member u (by rw [call.held]; exact List.mem_append_left _ waits)
@@ -532,7 +589,7 @@ theorem keeps (on : OnCourse image course s) (distinct : ∀ p, (course p).Nodup
   · rw [call.read] at serves; rw [call.result]; exact serves
   · rw [call.held]
     rw [call.result] at held'
-    rcases List.mem_append.mp (show u ∈ l.queue a q ++ busy.toList from held') with waits | serves
+    rcases List.mem_append.mp (show u ∈ l.queue a q ++ busy from held') with waits | serves
     · rcases call.mem.mp waits with ⟨_, rfl⟩ | waits
       · exact .inr (.inl ⟨call.came, rfl⟩)
       · exact .inl (List.mem_append_left _ waits)

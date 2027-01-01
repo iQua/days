@@ -33,10 +33,10 @@ not from the Rust handlers.
 * **First come, first served.** Waiting packets leave in arrival order.
   Under PFC a paused priority is skipped (IEEE 802.1Qbb §8.6.8; see
   `Proof/Pfc/SwitchRole.lean`), so service takes the first eligible packet.
-* **Days rules.** `docs/content/docs/configuration/switches.mdx`, "Drop and
-  ECN policies" and "Days: the ECN ramp"; `components/schedulers.mdx`,
-  "Service sequence" and "Admission and ECN"; `components/packet.mdx`,
-  "Time and order" (service time and event phases).
+* **Days rules.** `docs/content/docs/network/queues.mdx`, "A packet arrives"
+  and "The link becomes free"; `network/ecn.mdx`, "Step by step";
+  `design/events.mdx`, "The key of an event" (event phases), "Whole
+  nanoseconds" (service time) and "Random choices".
 * **Counters.** RFC 2863 (The Interfaces Group MIB), §3.1.6 "Interface
   Numbering" (64-bit packet and octet counters) and §6, `ifInDiscards`:
   "The number of inbound packets which were chosen to be discarded even
@@ -46,11 +46,11 @@ not from the Rust handlers.
 * **A mark persists.** RFC 3168, §5: "When a CE packet (i.e., a packet that
   has the CE codepoint set) is received by a router, the CE codepoint is
   left unchanged".
-* **Records.** `docs/content/docs/reference/output-files.mdx`, "Packet
-  files" (`departures.csv`, `arrivals.csv` with its four dispositions,
-  `packets.csv` with "the retained descriptor") and "FIFO and switch
-  delivery" (`fifo.csv` event kinds `enqueue`, `schedule` and `depart`;
-  "Unmonitored FIFO events use priority zero"). LeanGuard's
+* **Records.** `docs/content/docs/reference/output.mdx`, "departures.csv",
+  "arrivals.csv" (with the four dispositions of a run without trimming) and
+  "packets.csv" (one row for each observed packet), and
+  `reference/transitions.mdx`, "fifo.csv" (event kinds `enqueue`, `schedule`
+  and `depart`). Unmonitored FIFO events use priority zero. LeanGuard's
   `FifoEventLog.lean` reads the same rows: paused priorities strictly
   increase, lie below 8 and are empty without a monitor.
 
@@ -65,7 +65,8 @@ not from the Rust handlers.
   RFC 8257 §3.1 make marking certain only above the threshold.
 * The random variate is a fixed function of the scenario seed, the switch
   egress, its queue slot and the packet's payload identity, SplitMix64's
-  output function applied as in `switches.mdx`. It is read as `u / 2^64`.
+  output function applied as `variate` below does (`design/events.mdx`,
+  "Random choices"). It is read as `u / 2^64`.
 * An ECN queue tail-drops at a **byte** capacity. A TailDrop queue counts
   packets, and capacity zero means unlimited.
 * Only data (plain, TCP and RoCE data) is ECN-capable. Feedback and control
@@ -132,7 +133,7 @@ structure Ramp where
 
 def Ramp.pmax (r : Ramp) : ℚ := (r.num : ℚ) / r.den
 
-/-- The configurations lowering accepts (`switches.mdx`): a positive
+/-- The configurations lowering accepts (`network/ecn.mdx`, "Keys"): a positive
 capacity, `1 ≤ kmin ≤ kmax ≤ capacity`, `0 < Pmax ≤ 1` in lowest terms,
 `Pmax = 1` on a step, and the span `den · (kmax − kmin)` within a word. -/
 def Ramp.admissible (r : Ramp) : Prop :=
@@ -157,7 +158,7 @@ def Ramp.decide (r : Ramp) (capable : Bool) (waitingBytes bytes u : Nat) : Actio
   else if capable ∧ (u : ℚ) / (word : ℚ) < r.probability d then .mark
   else .enqueue
 
-/-- Days' variate for one arrival (`switches.mdx`): the payload identity
+/-- Days' variate for one arrival (`design/events.mdx`, "Random choices"): the payload identity
 mixed with a key of the seed, the switch egress and the queue slot. -/
 def domain : Nat := 0x45434e5f52414d50
 
@@ -255,7 +256,7 @@ def Port.serve (p : Port) (open_ : Packet → Bool) : Option (Port × Option Pac
     | none => some (spent, none)
     | some (i, x) => some ({ spent with busy := some x, waiting := p.waiting.eraseIdx i }, some x)
 
-/-- `components/packet.mdx`: serialization `⌈8 · bytes · 10^9 / rate⌉`,
+/-- `design/events.mdx`, "Whole nanoseconds": serialization `⌈8 · bytes · 10^9 / rate⌉`,
 then propagation. The completion is at the departure, the delivery after
 propagation. -/
 def serviceTimes (now bytes rate propagation : Nat) : Nat × Nat :=
@@ -357,9 +358,9 @@ def Totals.source (t : Totals) (x : Packet) : Option Totals :=
 
 /-! ## Records under full observation
 
-`output-files.mdx`: full observation also keeps the observed descriptors,
-one row per processed arrival and per completed transmission, and the
-events of each FIFO switch queue. -/
+`reference/output.mdx`: full observation also keeps the observed descriptors,
+one row per processed arrival and per completed transmission, and
+(`reference/transitions.mdx`, "fifo.csv") the events of each FIFO switch queue. -/
 
 /-- `arrivals.csv`: the payload, its arrival time and its disposition. -/
 structure ArrivalRow where

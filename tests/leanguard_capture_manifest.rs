@@ -138,7 +138,9 @@ fn ungated_notify_and_tcp_roots_keep_group_label_start_and_lane() {
 
 #[test]
 fn named_join_keeps_both_dependencies_issue_order_and_channel_permutations() {
-    let text = RAIL.replace(
+    // A collective with `after` cannot have a delay of its own.
+    let ungated = RAIL.replace("initial_delay = 0.000005", "initial_delay = 0.0");
+    let text = ungated.replace(
         SINKS,
         r#"
 name = "x,y"
@@ -160,7 +162,7 @@ duration_ns = 8
 "#;
     let inputs = capture(&text);
     assert!(inputs.groups_csv.contains(
-        "collective,0,0x782c79,0x62;0x61,0;1;2;3;4;5;6;7,,0;1;2;3;4;5;6;7|3;2;1;0;7;6;5;4,allgather,uniform_floor,tcp,9,2,5000,"
+        "collective,0,0x782c79,0x62;0x61,0;1;2;3;4;5;6;7,,0;1;2;3;4;5;6;7|3;2;1;0;7;6;5;4,allgather,uniform_floor,tcp,9,2,0,"
     ));
     assert!(
         inputs

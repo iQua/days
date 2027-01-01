@@ -50,7 +50,7 @@ theorem Arrived.counts {net : image.SimulationImage} {node : event.NodeId} {now 
   exact ⟨{ b with stages := keptStages stages, index := index, causes := causes }, by have := counted_spec counts; exact this, rfl, follows⟩
 
 /-- The receiver reads the data packet's choice in `x` before delivery.
-    If there is an answer, it sends the answer with that value from `w` to `y`. -/
+    A reply gets rank zero under Adaptive and the read value otherwise. -/
 def AnswerSent (S : Bool) (x w y : Rust) (packet : image.PacketDescriptor) (node : image.NodeDescriptor) (a : Raw) (blank mid : Children) :
     Option (image.PacketDescriptor × Bool) → Prop
   | none => y = w ∧ mid = blank
@@ -58,17 +58,20 @@ def AnswerSent (S : Bool) (x w y : Rust) (packet : image.PacketDescriptor) (node
       (S = true → scalar.host.TransitionState.echoed_choice S x packet.id = ok echoed) ∧
       scalar.host.TransitionState.send_reply S w node a reply echoed ready blank = ok (.Ok (), y, mid)
 
-/-- **The answer gets the choice of the data packet**, if it gets one: the receiver read it in `x`. -/
+/-- **A reply gets its label at this arrival**, from the packet or the adaptive reset. -/
 theorem echoed_back {S : Bool} {x : Rust} {a : Raw} {packet reply : image.PacketDescriptor} {echoed : Option U32} (choosing : Choosing x)
     (read : S = true → scalar.host.TransitionState.echoed_choice S x packet.id = ok echoed) (named : packet.id = a.payload)
     (incoming : S = true → ∃ e, packets x a.payload.val = some e ∧ e.descriptor = packet ∧ forward packet.kind = true)
     (flow : reply.flow = packet.flow) (given : S = true ∧ echoed ≠ none) : Echoes x a.payload reply := by
   obtain ⟨rfl, given⟩ := given
   obtain ⟨e, stored, rfl, _⟩ := incoming rfl
-  refine ⟨e, stored, flow, .inl fun none' => given ?_⟩
+  refine ⟨e, stored, flow, .inl ?_⟩
   have read := read rfl
-  unfold scalar.host.TransitionState.echoed_choice scalar.TransitionState.spray_packet_choice at read
-  rw [ite_eq_left rfl, named] at read
+  rw [echo_choice] at read
+  split at read
+  · exact .inr (by assumption)
+  refine .inl fun none' => given ?_
+  rw [scalar.TransitionState.spray_packet_choice, named] at read
   unfold drawnFor at none'
   cases has : x.spray with
   | none => rw [has] at read; exact (same read).symm
@@ -152,7 +155,7 @@ theorem receiver_parts {x : Rust} {node : image.NodeDescriptor} {v : scalar.Host
     fun _ _ _ _ _ _ _ _ _ => ⟨_, rfl, Prod.ext (at' ▸ E.indexed _ _) (E.formed _ _), (at' ▸ E.stored _ _).trans (by simp only [puts, rerowed_self]; rfl)⟩⟩
 
 /-- The receiver reads the active choice of the data packet. Its answer
-    carries that value under a new id, so the decoder uses the same rank. -/
+    uses that value or, with adaptive routing, the initial rank zero. -/
 theorem Copied.return_path {x w y : Rust} {e : StoreSpec.Entry image.PacketDescriptor}
     {reply : image.PacketDescriptor} {echoed : Option U32}
     (copy : Copied true w y reply echoed) (steers : Steers true x) (before : KeepsPaths x w)
@@ -165,17 +168,32 @@ theorem Copied.return_path {x w y : Rust} {e : StoreSpec.Entry image.PacketDescr
   obtain ⟨eligible, plan, f, is, at', routed⟩ := Start.sprays_iff.mp need
   obtain ⟨runtime, entry, path, has, live, way⟩ := Start.chosen_active steers.choosing (steers.on rfl)
     stored current chosen (by simp [ordinaryReply, data]) (choice_forward data) is (flow ▸ at') routed
-  have echo : echoed = some entry.value := by
-    unfold scalar.host.TransitionState.echoed_choice scalar.TransitionState.spray_packet_choice at read
-    rw [ite_eq_left rfl, has] at read
+  let value := if Routing.adaptive x.image then 0#u32 else entry.value
+  have echo : echoed = some value := by
+    unfold value
+    rw [echo_choice] at read
+    split at read
+    · rename_i on
+      rw [ite_eq_left on]
+      exact (same read).symm
+    rename_i off
+    rw [ite_eq_right off]
+    rw [scalar.TransitionState.spray_packet_choice, has] at read
     dsimp only at read
     rw [StoreProof.store_get choiceInst choiceCopy choiceOf choice_reads _ (steers.choosing.table runtime has),
       bind_ok, live] at read
     simpa [core.option.Option.map,
       scalar.TransitionState.spray_packet_choice.closure.Insts.CoreOpsFunctionFnOnceTupleShared1SprayPacketEntryU32.call_once] using read.symm
   have assigned := copy rfl (before.choosing steers.choosing) (before.sprays.trans (steers.on rfl)) _ echo
-  obtain ⟨rt, holds, value⟩ := Option.bind_eq_some_iff.mp assigned
-  rw [Start.decodes_choice after (net ▸ is) holds eligible at' routed, value, forward_kind, kind, net]
+  obtain ⟨rt, holds, rank⟩ := Option.bind_eq_some_iff.mp assigned
+  rw [Start.decodes_choice after (net ▸ is) holds eligible at' routed, rank, forward_kind, kind, net]
+  unfold value
+  dsimp only
+  split
+  · rename_i adaptive
+    obtain ⟨plan', eq, mode⟩ := Routing.adaptive_iff.mp adaptive
+    cases Option.some.inj (eq.symm.trans is)
+    exact (steers.charted rfl plan is).zero (List.mem_of_getElem? at') routed _ mode true
   rw [data] at way
   exact Start.leads_reply (steers.charted rfl plan is) (List.mem_of_getElem? at') routed way
 
@@ -191,7 +209,7 @@ theorem delivered_whole {x : Rust} {p : Nat} {e : StoreSpec.Entry RustTime.image
     ∀ e', packets x p = some e' → (some scalar.ArrivalDisposition.Delivered = some .Trimmed ↔ kindOf e'.descriptor.kind = .roceTrimmed) :=
   fun e' stored' => ⟨nofun, fun is => absurd (Option.some.inj (stored'.symm.trans stored) ▸ is) whole⟩
 
-/-- **The answer has its path**: it takes over the choice of the data packet (`Copied.return_path`). -/
+/-- **The answer has its path**: it takes over its return rank (`Copied.return_path`). -/
 theorem AnswerSent.steered {S : Bool} (listed : Listed image fix.identity)
     (run : InRun d image (reads SPRAY net fits payloads) course fix arm (Answers image replies) reached)
     (sprayer : Sprayer SPRAY net) {x w x1 : Rust} {before : MachineState (family (Role Kept))} {n : RustTime.image.NodeDescriptor} {a : Raw}

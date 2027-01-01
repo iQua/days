@@ -548,7 +548,7 @@ theorem telemetric_unrecorded {HPCC : Bool} {control : Option image.SwitchLinkCo
 
 /-- **What the service of the packet at position `i` leaves in the port**, before
     the children are sent. `q'` is the queue after it. -/
-structure Started (SPRAY : Bool) (x y : Rust) (slot : Nat) (s : image.SwitchState)
+structure StartedAt (j : Nat) (SPRAY : Bool) (x y : Rust) (slot : Nat) (s : image.SwitchState)
     (q q' : image.SwitchQueueState) (egress : event.LinkId) (i : Nat) (payload : event.PayloadId)
     (e : StoreSpec.Entry image.PacketDescriptor)
     (target : core.result.Result event.NodeId scalar.ExecutionError) : Prop where
@@ -563,11 +563,11 @@ structure Started (SPRAY : Bool) (x y : Rust) (slot : Nat) (s : image.SwitchStat
   mark : q'.drop_mark = q.drop_mark
   tuned : tuningOf q' = tuningOf q
   gauge : intOf q'.pfc = intOf q.pfc
-  states : ∃ s', s'.queues.val = [q'] ∧ s' = { s with queues := s'.queues } ∧
+  states : ∃ s', s'.queues.val = s.queues.val.set j q' ∧ s' = { s with queues := s'.queues } ∧
     y.switch_states.val = x.switch_states.val.set slot s'
   /-- The bytes of a packet of the discipline leave the counter. A packet of the high FIFO is not in it. -/
-  bytes : (high q.pfc = [] ∧ ∃ v b b' v', x.switch_queue_bytes.val[slot]? = some v ∧ v.val[0]? = some b ∧
-    U64.checked_sub b e.descriptor.size_bytes = some b' ∧ v'.val = v.val.set 0 b' ∧
+  bytes : (high q.pfc = [] ∧ ∃ v b b' v', x.switch_queue_bytes.val[slot]? = some v ∧ v.val[j]? = some b ∧
+    U64.checked_sub b e.descriptor.size_bytes = some b' ∧ v'.val = v.val.set j b' ∧
     y.switch_queue_bytes.val = x.switch_queue_bytes.val.set slot v') ∨
     (high q.pfc ≠ [] ∧ y.switch_queue_bytes = x.switch_queue_bytes ∧ (trimOf q.pfc).isSome = true)
   frame : ∃ states bytes ps orders probe, y = { x with
@@ -585,15 +585,18 @@ structure Started (SPRAY : Bool) (x y : Rust) (slot : Nat) (s : image.SwitchStat
     ∃ way, decodes SPRAY x e.descriptor = ok way ∧ pathVia x.image way egress e.descriptor = some (l, t)
 
 /-- What `serve` does at a port: nothing may leave, or one packet starts. -/
-def Serving (SPRAY : Bool) (x y : Rust) (slot : Nat) (s : image.SwitchState) (q : image.SwitchQueueState)
+def ServingAt (j : Nat) (SPRAY : Bool) (x y : Rust) (slot : Nat) (s : image.SwitchState) (q : image.SwitchQueueState)
     (egress : event.LinkId) (pick : Option Nat)
     (after : Nat → PfcControl.Threshold.Signals → image.SwitchQueueState → Prop) :
     Option scalar.switch.ServedPacket → Prop
-  | none => pick = none ∧ ∃ s' states, s'.queues.val = [{ q with tx_ready_pending := false }] ∧
+  | none => pick = none ∧ ∃ s' states, s'.queues.val = s.queues.val.set j { q with tx_ready_pending := false } ∧
       s' = { s with queues := s'.queues } ∧ y = { x with switch_states := states } ∧
       states.val = x.switch_states.val.set slot s'
   | some v => ∃ i q' payload e, pick = some i ∧ after i v.update q' ∧ v.packet = e.descriptor ∧
-      Started SPRAY x y slot s q q' egress i payload e v.target
+      StartedAt j SPRAY x y slot s q q' egress i payload e v.target
+
+abbrev Started := StartedAt 0
+abbrev Serving := ServingAt 0
 
 /-- No header waits: the discipline serves the port. -/
 theorem waits_low {q : image.SwitchQueueState} (low : high q.pfc = []) : waitingPackets q = q.queue.contents := by
@@ -603,10 +606,10 @@ theorem served_head {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : s
     {s : image.SwitchState} {q : image.SwitchQueueState}
     {served : Option scalar.switch.ServedPacket}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
-    (zero : port.queue_slot.val = 0) (low : high q.pfc = [])
+    (read : x.switch_states.val[port.state_slot.val]? = some s)
+    (found : s.queues.val[port.queue_slot.val]? = some q) (low : high q.pfc = [])
     (run : scalar.switch.TransitionState.serve_head SPRAY x parent port = ok (.Ok served, y)) :
-    q.in_service = none ∧ Serving SPRAY x y port.state_slot.val s q port.egress_link
+    q.in_service = none ∧ ServingAt port.queue_slot.val SPRAY x y port.state_slot.val s q port.egress_link
       (if (waitingPackets q).map (·.val) = [] then none else some 0)
       (fun i u q' => i = 0 ∧ u = (none, none) ∧ y.switch_pfc_orders = x.switch_pfc_orders ∧
         q' = { q with queue := q'.queue, in_service := q'.in_service, tx_ready_pending := false }) served := by
@@ -616,10 +619,8 @@ theorem served_head {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : s
   obtain ⟨atState, writeState⟩ := taken readState
   obtain ⟨atQueue, writeQueue⟩ := taken readQueue
   obtain rfl : s = s0 := Option.some.inj (read.symm.trans atState)
-  obtain rfl : q = q0 := by
-    rw [lone, zero] at atQueue; simpa using atQueue
-  have fresh : ∀ z, (putQueue z).val = [z] := by
-    intro z; rw [writeQueue, lone, zero]; rfl
+  obtain rfl : q = q0 := Option.some.inj (found.symm.trans atQueue)
+  have fresh : ∀ z, (putQueue z).val = s.queues.val.set port.queue_slot.val z := writeQueue
   obtain ⟨⟨r, wake⟩, claim, run⟩ := bound run
   dsimp only at run claim
   unfold scalar.pfc.egress.claim at claim
@@ -684,8 +685,8 @@ theorem served_head {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : s
           left := by rw [stays, waits_low low, tail, left]; rfl
           busy := rfl, wake := rfl, records := rfl, options := rfl, mark := rfl, tuned := rfl, gauge := rfl
           states := ⟨_, fresh _, rfl, writeState _⟩
-          bytes := .inl ⟨low, v, b, b', putByte b', atBytes, by rw [zero] at atByte; exact atByte, less,
-            by rw [writeByte, zero], writeBytes _⟩
+          bytes := .inl ⟨low, v, b, b', putByte b', atBytes, atByte, less,
+            writeByte _, writeBytes _⟩
           frame := ⟨_, _, _, _, _, rfl⟩
           orders := fun _ _ => rfl
           stored := stored, named := named, store := inv, lengths := lengths, table := table
@@ -748,23 +749,21 @@ theorem served_high {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : s
     {s : image.SwitchState} {q : image.SwitchQueueState} {head : event.PayloadId} {rest : List event.PayloadId}
     {served : scalar.switch.ServedPacket}
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
-    (read : x.switch_states.val[port.state_slot.val]? = some s) (lone : s.queues.val = [q])
-    (zero : port.queue_slot.val = 0) (first : high q.pfc = head :: rest)
+    (read : x.switch_states.val[port.state_slot.val]? = some s)
+    (found : s.queues.val[port.queue_slot.val]? = some q) (first : high q.pfc = head :: rest)
     (run : scalar.switch.TransitionState.serve_high SPRAY x parent port head = ok (.Ok served, y)) :
     q.in_service = none ∧ ∃ q' e, served.packet = e.descriptor ∧ served.update = (none, none) ∧
       y.switch_pfc_orders = x.switch_pfc_orders ∧
       erase q' = { erase q with pfc := shortened e.descriptor.size_bytes (erase q).pfc } ∧
-      Started SPRAY x y port.state_slot.val s q q' port.egress_link 0 head e served.target := by
+      StartedAt port.queue_slot.val SPRAY x y port.state_slot.val s q q' port.egress_link 0 head e served.target := by
   unfold scalar.switch.TransitionState.serve_high at run
   obtain ⟨⟨s0, putState⟩, readState, run⟩ := bound run
   obtain ⟨⟨q0, putQueue⟩, readQueue, run⟩ := bound run
   obtain ⟨atState, writeState⟩ := taken readState
   obtain ⟨atQueue, writeQueue⟩ := taken readQueue
   obtain rfl : s = s0 := Option.some.inj (read.symm.trans atState)
-  obtain rfl : q = q0 := by
-    rw [lone, zero] at atQueue; simpa using atQueue
-  have fresh : ∀ z, (putQueue z).val = [z] := by
-    intro z; rw [writeQueue, lone, zero]; rfl
+  obtain rfl : q = q0 := Option.some.inj (found.symm.trans atQueue)
+  have fresh : ∀ z, (putQueue z).val = s.queues.val.set port.queue_slot.val z := writeQueue
   obtain ⟨⟨r, wake⟩, claim, run⟩ := bound run
   dsimp only at run claim
   unfold scalar.pfc.egress.claim at claim
@@ -810,17 +809,19 @@ theorem served_high {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : s
           core.option.Option.Insts.CoreCmpPartialEqOption.eq, event.PayloadId.Insts.CoreCmpPartialEqPayloadId.eq, this] at differ
   obtain ⟨_, left, view, config⟩ := taken_high take ⟨_, rfl⟩
   -- Only the part that trims is new.
-  obtain ⟨tops, tail, record, reply, gauge, trims, trimmed, eq, sacks, cuts⟩ : DispatchProof.Completion.high q.pfc = high.high.contents ∧
+  obtain ⟨tops, tail, record, reply, gauge, trims, trimmed, eq, sacks, controls, cuts⟩ : DispatchProof.Completion.high q.pfc = high.high.contents ∧
       DispatchProof.Completion.high (back (some high')) = high'.high.contents ∧ recordsOf (back (some high')) = recordsOf q.pfc ∧
       optionsOf (back (some high')) = optionsOf q.pfc ∧ intOf (back (some high')) = intOf q.pfc ∧
       (trimOf (back (some high'))).isSome = true ∧ (trimOf q.pfc).isSome = true ∧
       unrecorded (back (some high')) = shortened e.descriptor.size_bytes (unrecorded q.pfc) ∧
       (match back (some high') with | some (.Sack _) => true | _ => false) = (match q.pfc with | some (.Sack _) => true | _ => false) ∧
+      ((pfcOf (back (some high'))).isSome || (creditOf (back (some high'))).isSome) =
+        ((pfcOf q.pfc).isSome || (creditOf q.pfc).isSome) ∧
       (trimOf (back (some high'))).map (·.config.size_bytes) = (trimOf q.pfc).map (·.config.size_bytes) := by
     clear go run
     rcases control : q.pfc with _ | (_ | _ | _ | _ | _ | _ | ⟨_, _, _, _ | _⟩) <;> rw [control] at lend <;>
       simp only [image.SwitchLinkControl.trim_mut] at lend <;> cases same lend <;>
-      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl, (by simp only [trimOf, Option.map_some, config])⟩ <;>
+      refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl, rfl, (by simp only [trimOf, Option.map_some, config])⟩ <;>
       simp only [unrecorded, shortened, Option.map_some, view] <;> rfl
   obtain ⟨r, step, go⟩ := bound go
   cases r with
@@ -836,7 +837,7 @@ theorem served_high {SPRAY : Bool} {x y : Rust} {parent : event.Event} {port : s
             fits := Nat.zero_le _
             left := by rw [waits]; simp only [waitingPackets, tail, shorter']; rfl
             busy := rfl, wake := rfl, records := record, options := reply, mark := rfl
-            tuned := by simp only [tuningOf, trims, trimmed, cuts]; exact congrArg (fun b => Tuning.mk _ true b _) sacks
+            tuned := by simp only [tuningOf, trims, trimmed, cuts, controls]; exact congrArg (fun b => Tuning.mk _ true b _ _ _) sacks
             gauge := gauge
             states := ⟨_, fresh _, rfl, writeState _⟩
             bytes := .inr ⟨by simp [first], rfl, trimmed⟩

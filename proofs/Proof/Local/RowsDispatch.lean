@@ -1,4 +1,5 @@
-import Proof.Local.RowsSwitchReady
+import Proof.Local.RowsAdaptive
+import Proof.Dispatch.ArrivalStep
 
 /-! # Dispatch with the SACK replies in flight removed -/
 
@@ -19,7 +20,8 @@ namespace Rows
   have shifted (probe) : Undue R n { g with stage_probe := probe } a.payload h := by
     cases h <;> exact own
   unfold dispatch_selected
-  cases h <;> dsimp only [Undue] at own ⊢ <;> walk
+  cases h <;> dsimp only [Undue] at own ⊢
+  all_goals walk
 
 theorem returned {α : Type} {m m' : Result (core.result.Result Unit scalar.ExecutionError × State × α)}
     {r : α} (same : Follow (Steps fun u v x y => u = v ∧ Side R x y) m m')

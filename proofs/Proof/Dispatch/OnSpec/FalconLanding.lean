@@ -40,9 +40,9 @@ variable {p : Pair} {l : Landing SwitchArm.Kept} {via : Paths} {kept : SwitchArm
   {port : RoleState Rows .switch} {out : TransitionResult Rows .switch}
   {stamp : Option Nat}
 
-theorem options_plain
-    (call : arrival kept wake idle waiting where_ a seq = some l) : l.rest.options = kept.options := by
-  unfold arrival at call
+theorem options_plain {j : Nat}
+    (call : arrivalAt j kept wake idle waiting where_ a seq = some l) : l.rest.options = kept.options := by
+  unfold arrivalAt at call
   split at call
   · split at call
     · dsimp only at call

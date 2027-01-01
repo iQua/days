@@ -804,13 +804,14 @@ pub(crate) fn scheduler_words(
         return device_scheduler_word_count(image);
     };
     // PFC adds a row directory and a class word per flow after the scheduler.
-    let mut words = image
-        .nodes
-        .len()
-        .saturating_mul(SCHEDULER_NODE_WORDS + 1)
+    let ports = crate::device_ports::PortRows::new(image);
+    let mut words = ports
+        .count()
+        .saturating_mul(SCHEDULER_NODE_WORDS)
+        .saturating_add(image.nodes.len())
         .saturating_add(image.flows.len());
     let row_words = PFC_ROW_HEADER_WORDS + 8 * max_controllers.div_ceil(64);
-    for node in &image.nodes {
+    for (node, _, port) in ports.each(image) {
         let slot = node.state_slot as usize;
         match node.kind {
             NodeKind::Host => {
@@ -822,7 +823,7 @@ pub(crate) fn scheduler_words(
                 }
             }
             NodeKind::Switch => {
-                let Some(queue) = image.switch_states[slot].queues.first() else {
+                let Some(queue) = image.switch_states[slot].queues.get(port) else {
                     continue;
                 };
                 if let Some(pfc) = queue.pfc_state() {

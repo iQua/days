@@ -42,6 +42,7 @@ pub(super) fn packets(
     result: &RunResult,
 ) -> Result<(), String> {
     let route = |packet| engine::observed_route(flows, spray, result, packet);
+    let adaptive = spray.is_some_and(|(_, plan)| plan.adaptive());
     // Each plane is in event order. Every payload starts on its first link
     // and follows its own route, possibly stopping at a drop or a cutoff.
     let packets = &result.observed_packets;
@@ -105,8 +106,11 @@ pub(super) fn packets(
             "ecn_marked",
         ])?;
         for (packet, hop) in packets.iter().zip(hops) {
+            // The switches that the packet has not reached have not chosen its links yet.
+            let known = if adaptive { hop + 1 } else { usize::MAX };
             let path = route(packet)
                 .iter()
+                .take(known)
                 .map(|link| link.0.to_string())
                 .collect::<Vec<_>>()
                 .join(";");

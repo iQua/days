@@ -230,7 +230,8 @@ fn spray(plan: &SprayImage) -> String {
         .iter()
         .map(|row| fields!(row; flow_key, src_slot, dst_slot, send_ordinal, feedback, plb))
         .collect();
-    fields!(plan; config, fabric, flows = format!("list![{}]", rows.join(", ")), packet_choices)
+    fields!(plan; config, fabric, flows = format!("list![{}]", rows.join(", ")), packet_choices,
+        switches)
 }
 
 fn part<T>(name: &str, ty: &str, rows: &[T], show: impl Fn(&T) -> String) -> String {

@@ -42,7 +42,7 @@ theorem _root_.DispatchProof.TcpTimeout.Moved.seats {SPRAY : Bool} {x y : Rust} 
   have news : plan.join.fresh ++ plan.join.later = ps.map (·.id.val) := by rw [M.join]; simp
   refine
     { old := ?_, own := M.hosts, switches := ?_, same := ?_, start := rfl, whole := whole
-      single := fun s mem => real.single s (switches ▸ mem), store := M.store, net := net
+      single := by rw [switches, net]; exact real.single, store := M.store, net := net
       absent := fun p mem => ?_, enter := fun p mem => ?_, kept := fun p old e' now => ?_
       intact := fun p mem => ?_, lengths := fun p _ => congrFun M.lengths p }
   · have here : (hosts sentBits x)[node.state_slot.val]? =
@@ -52,7 +52,7 @@ theorem _root_.DispatchProof.TcpTimeout.Moved.seats {SPRAY : Bool} {x y : Rust} 
   · change y.switch_states.val.mapIdx _ = x.switch_states.val.mapIdx _
     rw [switches, M.tables.1, M.tables.2, net]
   · rw [M.join]
-    simp only [row, busy, departed, count]
+    simp only [row, busy, departed, count]; rfl
   · rw [news] at mem
     obtain ⟨d, inside, rfl⟩ := List.mem_map.mp mem
     exact M.absent d inside

@@ -47,7 +47,7 @@ mutate local-segments executor/src/scalar.rs Loaded.new_local_loads \
 # A worker needs the path choices of the packets that it has, not of the others.
 mutate local-choices executor/src/scalar.rs Sprayers.choices_local \
   '            if resident.contains_key(&choice.payload) {' \
-  '            if !resident.contains_key(&choice.payload) {' ''
+  '            if !resident.contains_key(&choice.payload) {' 'Application type mismatch'
 # The worker of a host has the sprayed flows that start at the host, not those that end there.
 mutate local-flows executor/src/scalar.rs Sprayers.sourced_loop \
   '            if network.flows[i].source == source {' \

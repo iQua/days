@@ -28,7 +28,7 @@ theorem joins {kept : Kept} {q : RustTime.image.SwitchQueueState} {v : alloc.vec
       | none => rfl
       | some c => cases c <;> simp_all [trimOf, Completion.high]
     simp [SwitchArm.headers, one, this]
-  simp [arrival, gate, behind, high, low, one, bytes, empty, none', count, decides, tail, room, QueueRole.policyOf, QueueSpec.Policy.decide,
+  simp [arrival, arrivalAt, gate, behind, high, low, one, bytes, empty, none', count, decidesAt, tail, room, QueueRole.policyOf, QueueSpec.Policy.decide,
     QueueSpec.tailDrop, QueueSpec.maxWord, QueueSpec.word, QueueRole.onEntry, QueueRole.markPoint, QueueRole.packetOf, QueueSpec.kept, joined, fifo, small, charge, out]
 
 theorem overflows {kept : Kept} {q : RustTime.image.SwitchQueueState} {v : alloc.vec.Vec U64} {a : Raw} {seq : U64}
@@ -45,7 +45,7 @@ theorem overflows {kept : Kept} {q : RustTime.image.SwitchQueueState} {v : alloc
       | none => rfl
       | some c => cases c <;> simp_all [trimOf, Completion.high]
     simp [SwitchArm.headers, one, this]
-  simp [arrival, gate, behind, high, low, one, bytes, waits, none', none'', count, lost, decides, tail, full, QueueRole.policyOf,
+  simp [arrival, arrivalAt, gate, behind, high, low, one, bytes, waits, none', none'', count, lost, decidesAt, tail, full, QueueRole.policyOf,
     QueueSpec.Policy.decide, QueueSpec.tailDrop, QueueSpec.maxWord, QueueSpec.word, QueueRole.onEntry, QueueRole.markPoint, QueueRole.packetOf, QueueSpec.kept, small]
 
 /-- The route of the flow leads over the links 5 and 2, the sprayed path over 7, 1 and 2. -/

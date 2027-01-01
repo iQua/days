@@ -9,9 +9,9 @@
 //! pair's receiver state. Words `4..=6` stay zero for the TCP receive-range compaction pass.
 
 pub(crate) use crate::kernel_modules::{
-    MECHANISM_BBR, MECHANISM_CREDIT, MECHANISM_FALCON, MECHANISM_HPCC, MECHANISM_MARK_AT_DEPARTURE,
-    MECHANISM_NSCC, MECHANISM_PLB, MECHANISM_ROCE_SELECTIVE, MECHANISM_SPRAY, MECHANISM_SWIFT,
-    MECHANISM_TCP_SACK, MECHANISM_TRIM,
+    MECHANISM_ADAPTIVE, MECHANISM_BBR, MECHANISM_CREDIT, MECHANISM_FALCON, MECHANISM_HPCC,
+    MECHANISM_MARK_AT_DEPARTURE, MECHANISM_NSCC, MECHANISM_PLB, MECHANISM_ROCE_SELECTIVE,
+    MECHANISM_SPRAY, MECHANISM_SWIFT, MECHANISM_TCP_SACK, MECHANISM_TRIM,
 };
 use crate::tcp::{TcpCubic, TcpReno};
 use crate::{FlowGeneratorKind, PacketKind, SimulationImage, TcpCongestionControl, TcpPhase};
@@ -191,6 +191,9 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
         flags |= MECHANISM_SPRAY;
         if image.has_plb() {
             flags |= MECHANISM_PLB;
+        }
+        if image.has_adaptive() {
+            flags |= MECHANISM_ADAPTIVE;
         }
     }
     flags

@@ -52,8 +52,12 @@ structure Projects (bits : SentBits) (im : Image) (c : Caches)
   cursors : ∀ n ∈ net.nodes, ∀ r, (imageRows bits im c n.kind)[n.stateSlot]? = some r →
     net.initialNextOriginSeq n.id = r.cursor
 
-/-- Every switch LP of the image has one queue. -/
-def OneQueue (im : Image) : Prop := ∀ s ∈ im.switch_states.val, s.queues.val.length = 1
+/-- Each switched link has one queue in the layout chosen by the validator. -/
+def OneQueue (im : Image) : Prop := Routing.Inventory im im.switch_states.val
+
+theorem OneQueue.single {im : Image} (ordinary : Routing.adaptive im = false) :
+    OneQueue im ↔ ∀ s ∈ im.switch_states.val, s.queues.val.length = 1 :=
+  Routing.Inventory.one ordinary
 
 /-! ## The returned state is the image's -/
 
@@ -81,30 +85,6 @@ theorem QueueCopy.fields {a b : image.SwitchQueueState} (h : QueueCopy a b) :
   refine ⟨same, ?_, ?_, ?_, ?_⟩ <;> rw [eq]
   simp [erase, (copied_control a.pfc).1]
 
-theorem SwitchCopy.row {a b : image.SwitchState} (h : SwitchCopy a b) (bits : SentBits)
-    (bytes : Slice (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrders)
-    (im : Image) (slot : Nat) : row bits bytes orders im slot b = row bits bytes orders im slot a := by
-  obtain ⟨eq, queues⟩ := h
-  have erased : b.queues.val.map erase = a.queues.val.map erase := by
-    clear eq
-    generalize a.queues.val = l at queues ⊢
-    generalize b.queues.val = m at queues ⊢
-    induction queues with
-    | nil => rfl
-    | cons one _ ih => simp only [List.map_cons, ih, one.fields.2.2.2.2]
-  rw [eq]
-  cases shape : a.queues.val <;> cases shape' : b.queues.val <;> rw [shape, shape'] at queues <;>
-    cases queues
-  · simp [SwitchArm.row, shape, shape']
-  · rename_i head _
-    obtain ⟨contents, busy, wake, control, _⟩ := head.fields
-    rw [shape, shape'] at erased
-    have high := fun c => (copied_control c).2.1
-    have int := fun c => (copied_control c).2.2.1
-    have sack := fun c => (copied_control c).2.2.2
-    simp [SwitchArm.row, shape, shape', Completion.waitingPackets, contents, busy, wake, control, high, int, sack] at erased ⊢
-    exact erased
-
 theorem mapped {α β : Type} {R : α → α → Prop} {l m : List α} (all : List.Forall₂ R l m)
     (f : Nat → α → β) (same : ∀ i a b, R a b → f i b = f i a) : m.mapIdx f = l.mapIdx f := by
   apply List.ext_getElem?
@@ -117,6 +97,44 @@ theorem mapped {α β : Type} {R : α → α → Prop} {l m : List α} (all : Li
     simp only [Option.map_some, Option.some.injEq]
     exact same i _ _ (by simpa using pair)
   · rw [List.getElem?_eq_none (Nat.not_lt.mp h), List.getElem?_eq_none (len ▸ Nat.not_lt.mp h)]
+
+theorem queue_map {α : Type} {l m : List image.SwitchQueueState} (pairs : List.Forall₂ QueueCopy l m)
+    (f : image.SwitchQueueState → α) (same : ∀ a b, QueueCopy a b → f b = f a) : m.map f = l.map f := by
+  induction pairs with
+  | nil => rfl
+  | cons copy _ ih => rw [List.map_cons, List.map_cons, same _ _ copy, ih]
+
+theorem QueueCopy.port {a b : image.SwitchQueueState} (h : QueueCopy a b) (bits : SentBits)
+    (slot : Nat) : portRow bits slot b = portRow bits slot a := by
+  obtain ⟨contents, busy, wake, control, _⟩ := h.fields
+  simp only [portRow, Completion.waitingPackets, contents, busy, wake, control, (copied_control a.pfc).2.1]
+
+theorem QueueCopy.info {a b : image.SwitchQueueState} (h : QueueCopy a b)
+    (orders : Option scalar.PfcClassOrders) (table : ReplyTable) (slot i : Nat) :
+    portInfo orders slot table i b = portInfo orders slot table i a := by
+  obtain ⟨contents, _, _, control, _⟩ := h.fields
+  obtain ⟨_, high, records, _⟩ := copied_control a.pfc
+  simp only [portInfo, Completion.waitingPackets, contents, control, high, records]
+
+theorem SwitchCopy.row {a b : image.SwitchState} (h : SwitchCopy a b) (bits : SentBits)
+    (bytes : Slice (alloc.vec.Vec U64)) (orders : Option scalar.PfcClassOrders)
+    (im : Image) (slot : Nat) : row bits bytes orders im slot b = row bits bytes orders im slot a := by
+  obtain ⟨eq, queues⟩ := h
+  have ports := queue_map queues (portRow bits slot) fun _ _ copy => copy.port ..
+  have erased := queue_map queues erase fun _ _ copy => copy.fields.2.2.2.2
+  rw [eq]
+  simp only [SwitchArm.row, ports, erased]
+  cases shape : a.queues.val <;> cases shape' : b.queues.val <;> rw [shape, shape'] at queues <;>
+    cases queues
+  all_goals try rfl
+  · rename_i head rest
+    obtain ⟨contents, _, _, control, _⟩ := head.fields
+    have high := fun c => (copied_control c).2.1
+    have int := fun c => (copied_control c).2.2.1
+    have sack := fun c => (copied_control c).2.2.2
+    have more := fun table => mapped rest (fun i => portInfo orders slot table (i+1)) fun _ _ _ copy => copy.info ..
+    simp only [replies, shape, shape', List.head?_cons, Option.map_some, Option.bind_some, List.tail_cons, more,
+      Completion.waitingPackets, contents, control, high, int, sack]
 
 variable {im : Image} {mode : scalar.ObservationMode} {x : State} {bits : SentBits}
   {net : SimulationImage (family (Role HostArm.Kept))}
@@ -250,44 +268,74 @@ theorem count_hosts (f : Nat → image.HostState → Row HostArm.Kept)
     | none => simp [hostSends, here]
     | some q => by_cases eq : q.val = p <;> simp [hostSends, here, eq]
 
+theorem row_services (bits : SentBits) (bytes : Slice (alloc.vec.Vec U64))
+    (orders : Option scalar.PfcClassOrders) (im : Image) (slot : Nat) (s : image.SwitchState) :
+    (row bits bytes orders im slot s).committed = (s.queues.val.filterMap (·.in_service)).map (·.val) := by
+  rw [Row.committed_eq]
+  simp only [row, PortRow.committed]
+  generalize s.queues.val = l
+  induction l with
+  | nil => rfl
+  | cons q l ih => cases eq : q.in_service <;> simp [portRow, eq, ih]
+
 theorem count_switches (bytes : Slice (alloc.vec.Vec U64))
-    (orders : Option scalar.PfcClassOrders) (l : List image.SwitchState)
-    (one : ∀ s ∈ l, s.queues.val.length = 1) (from' p : Nat) :
-    (l.mapIdx fun i s => row bits bytes orders im (from' + i) s).countP (·.busy = some p) =
+    (orders : Option scalar.PfcClassOrders) (l : List image.SwitchState) (from' p : Nat) :
+    transmissions (l.mapIdx fun i s => row bits bytes orders im (from' + i) s) p =
       ((switchSends l).map (·.val)).count p := by
   induction l generalizing from' with
   | nil => rfl
   | cons a l ih =>
-    have rest := ih (fun s mem => one s (List.mem_cons_of_mem _ mem)) (from' + 1)
-    obtain ⟨q, shape⟩ := List.length_eq_one_iff.mp (one a List.mem_cons_self)
-    rw [List.mapIdx_cons, List.countP_cons]
+    rw [List.mapIdx_cons, transmissions_cons, row_services]
     have shift : (fun i s => row bits bytes orders im (from' + (i + 1)) s) =
         fun i s => row bits bytes orders im (from' + 1 + i) s := by
       funext i s; rw [show from' + (i + 1) = from' + 1 + i by omega]
-    rw [shift, rest]
-    cases busy : q.in_service with
-    | none => simp [switchSends, row, shape, busy]
-    | some r => by_cases eq : r.val = p <;> simp [switchSends, row, shape, busy, eq]
+    rw [shift, ih]
+    simp only [switchSends, List.flatMap_cons, List.map_append, List.count_append]
+
+theorem Starts.inventory (h : Starts im mode x) (one : OneQueue im) :
+    Routing.Inventory x.image x.switch_states.val := by
+  rw [h.image]
+  have pair := List.forall₂_iff_get.mp h.switches
+  cases policy : Routing.adaptive im with
+  | false =>
+    rw [Routing.Inventory.one policy]
+    intro s mem
+    obtain ⟨i, bound, rfl⟩ := List.mem_iff_getElem.mp mem
+    have copy := pair.2 i (pair.1 ▸ bound) bound
+    exact copy.2.length_eq.symm.trans ((OneQueue.single policy).mp one _ (List.get_mem ..))
+  | true =>
+    rw [Routing.Inventory.ports policy]
+    intro i s at_i
+    obtain ⟨bound, rfl⟩ := List.getElem?_eq_some_iff.mp at_i
+    have inside : i < im.switch_states.val.length := by rw [pair.1]; exact bound
+    have copy := pair.2 i inside bound
+    refine Eq.trans (queue_map copy.2 image.SwitchQueueState.egress_link ?_)
+      ((Routing.Inventory.ports policy).mp one i _ (List.getElem?_eq_getElem inside))
+    intro a b cloned
+    rw [cloned.1]
 
 /-- **`new` establishes the state invariant of the arms.** -/
 theorem Starts.real (h : Starts im mode x) (one : OneQueue im) : Real (store bits) x where
   whole := h.whole
-  single := by
-    intro s mem
-    obtain ⟨i, bound, rfl⟩ := List.mem_iff_getElem.mp mem
-    have pair := List.forall₂_iff_get.mp h.switches
-    have copy := pair.2 i (pair.1 ▸ bound) bound
-    exact copy.2.length_eq.symm.trans (one _ (List.get_mem ..))
+  single := h.inventory one
   store := h.store
   counted := by
     intro p e here
-    have hostCount : ((store bits).rows x .host).countP (·.busy = some p) =
+    have hostCount : transmissions ((store bits).rows x .host) p =
         ((hostSends im.host_states.val).map (·.val)).count p := by
-      rw [h.rows]; exact count_hosts _ (fun _ _ => rfl) _ p
-    have switchCount : ((store bits).rows x .switch).countP (·.busy = some p) =
+      rw [h.rows]
+      rw [transmissions_one]
+      · exact count_hosts _ (fun _ _ => rfl) _ p
+      · intro r mem
+        obtain ⟨i, read⟩ := List.mem_iff_getElem?.mp mem
+        change (im.host_states.val.mapIdx (HostArm.row bits (caches x).indices (caches x).ledger im))[i]? = some r at read
+        rw [List.getElem?_mapIdx] at read
+        obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp read
+        rfl
+    have switchCount : transmissions ((store bits).rows x .switch) p =
         ((switchSends im.switch_states.val).map (·.val)).count p := by
       rw [h.rows]
-      have count := count_switches (im := im) (bits := bits) x.switch_queue_bytes x.switch_pfc_orders _ one 0 p
+      have count := count_switches (im := im) (bits := bits) x.switch_queue_bytes x.switch_pfc_orders im.switch_states.val 0 p
       simp only [Nat.zero_add] at count
       exact count
     replace here : Start.packets x p = some e := here
@@ -325,7 +373,7 @@ theorem production_new {q last : Queue HeapT M} {final : State} {y : Y}
     {good : Kept → Prop} {course : Course} {reached : Reached HostArm.Kept}
     (ran' : scalar.TransitionState.new im mode = ok (.Ok x))
     (one : OneQueue im) (projects : Projects bits im (caches x) net)
-    (configured : ∀ r ∈ imageRows bits im (caches x) .switch, good r.rest)
+    (configured : ∀ r ∈ imageRows bits im (caches x) .switch, Configured good r)
     (buf : TimerBuffer d (view (store bits) net (Arms bits net good course reached)))
     (held : buf.held = (store bits).timers)
     (rest' : buf.rest = Rest (store bits) net (Arms bits net good course reached))
