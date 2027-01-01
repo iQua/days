@@ -122,9 +122,10 @@ mod cuda_plan_tests {
             },
         )
         .unwrap();
-        // Transition bound, inbound control lanes and packing. The debug
-        // codec additionally compares its packed length to the independent size.
-        assert_eq!(scans, 3 + usize::from(cfg!(debug_assertions)));
+        // Inbound control lanes and packing. The transition bound uses the answer of the planner's
+        // one pass over the switches. The debug codec additionally compares its packed length to
+        // the independent size.
+        assert_eq!(scans, 2 + usize::from(cfg!(debug_assertions)));
     }
 
     #[test]
