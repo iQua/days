@@ -244,9 +244,11 @@ jobs:
         run: |
           set -o pipefail
           passed=0
-          for target in planner_bit_equal stage_sizing; do
+          for target in "--test planner_bit_equal" "--test stage_sizing" \
+            "--test device_mechanism_planes" "--bin device-sizing-report"; do
+            # Unquoted on purpose: the option and the name of the target are two words.
             cargo test --locked -p days --features cuda-planner-test \
-              --test "$target" -- --show-output | tee planner.log
+              $target -- --show-output | tee planner.log
             count=$(awk '/^test result: ok\./ { p += $4 } END { print p + 0 }' planner.log)
             if [ "$count" -le 0 ]; then
               echo "::error::expected at least one passing test in $target"
