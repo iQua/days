@@ -165,8 +165,12 @@ if (process.argv.includes("--check")) {
   const hash = (text) => createHash("sha256").update(text).digest("hex");
   const all = { ...tables };
   if (inDays)
-    for (const file of readdirSync(`${root}figures/data`))
-      all[file.slice(0, -4)] ??= read(`figures/data/${file}`);
+    for (const file of readdirSync(`${root}public/figures`)) {
+      const name = read(`public/figures/${file}`).match(
+        /<!-- (\S+)\.csv sha256/,
+      )?.[1];
+      if (name) all[name] ??= read(`figures/data/${name}.csv`) ?? "";
+    }
   for (const [name, text] of Object.entries(all))
     for (const end of ["", "-dark"])
       expect(
