@@ -49,7 +49,7 @@ A check that always succeeds is worth nothing. So plant an error:
 
 This script changes one place in the Rust code of a temporary copy, checks again, and expects that one named proof fails. Then it goes on with the next place. One of its changes exchanges two time intervals in the calculation that selects a path for a [DCQCN](/docs/transport/dcqcn) flow. Tests that compare engines cannot notice this, because all engines get their paths from the same code. The proof fails, because the specification has the other order.
 
-All scripts with the name `proofs/mutate-*.sh` work in this way. Together, they have 743 such errors.
+All scripts with the name `proofs/mutate-*.sh` work in this way. Together, they have 803 such errors.
 
 ## The model of the rounds
 

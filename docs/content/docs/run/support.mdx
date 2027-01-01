@@ -54,7 +54,7 @@ Some mechanisms exclude each other on every engine, such as priority flow contro
 The message begins with `error:`, names the file and says what the engine cannot do:
 
 ```text
-error: failed to compile scenario.toml: Metal rejected this image. WFQ requires exact unbounded arithmetic. Run it on the serial or the multicore engine.
+error: failed to compile scenario.toml: invalid scenario: compiled image failed validation: Metal rejected this image. WFQ requires exact unbounded arithmetic. Run it on the serial or the multicore engine.
 ```
 
 If a scenario contains an unknown word, the message shows its line and all permitted words:

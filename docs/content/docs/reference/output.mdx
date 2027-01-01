@@ -134,11 +134,11 @@ A packet that is still on a link at the end has a row in `departures.csv` and no
 
 ## Statistics for each port
 
-`python3 examples/port_stats.py results` reads these files and prints one line for each port of a switch. It needs a run with a CPU engine and does not work with [trimming](/docs/network/trimming) or adaptive routing.
+`python3 examples/port_stats.py results` reads these files and prints one line for each port of a switch. It needs a run with the serial or the multicore engine. A [trimmed](/docs/network/trimming) packet counts with the size of its header from the port that cuts it.
 
 | Column | Meaning |
 | --- | --- |
-| `node_id`, `queue_id`, `egress_link` | The process, the number of its queue (0), and its link |
+| `node_id`, `queue_id`, `egress_link` | The process, the number of its queue, and its link. The queue is always 0, except with [adaptive routing](/docs/network/adaptive-routing), where one process holds all ports of a switch |
 | `enqueued_packets`, `enqueued_bytes` | What was put into the queue |
 | `departed_packets`, `departed_bytes` | What was sent |
 | `dropped_packets`, `dropped_bytes` | What was dropped |
