@@ -31,7 +31,7 @@ Complete state 102538 bytes, FNV-1a 0xb39c4c693ba3e330
 add --output DIR to save the complete state and a summary
 ```
 
-The number after `FNV-1a` is the fingerprint, a hash of the complete final state. Run the command again with `--engine multicore`: the fingerprint is the same. For scripts, it also stands in the line that starts with `record=days_result`. [A first run](https://days.sh/docs/quickstart) in the manual explains such an output line by line.
+The number after `FNV-1a` is the fingerprint, a hash of the complete final state. Run the command again with `--engine multicore`: the fingerprint is the same. For scripts, it also stands in the line that starts with `record=days_result`. [A first run](https://days.sh/docs/quickstart) in the book about Days explains such an output line by line.
 
 ## The four engines
 
@@ -48,7 +48,7 @@ How does Days run in parallel and still return one result? It divides the networ
 
 ## What you can simulate
 
-Days has 41 protocols, and the [table in the documentation](https://days.sh/docs#what-you-can-simulate) leads from each one to its settings:
+Days has 41 protocols, and the [table in the book about Days](https://days.sh/docs#what-you-can-simulate) leads from each one to its settings:
 
 - **TCP:** Reno, CUBIC and DCTCP, with or without selective acknowledgments, and BBR version 3.
 - **RDMA:** RoCE with Go-back-N or selective recovery, DCQCN, HPCC, Swift, NSCC and Falcon.
@@ -79,12 +79,12 @@ cargo test -p days-executor   # the engines and the protocols
 | [`configs/`](configs) | Scenarios, benchmarks and test inputs ([examples](https://days.sh/docs/examples)) |
 | [`tests/`](tests), [`validation/`](validation) | Tests of the main package, and tests that compare the engines |
 | [`viz/`](viz/README.md) | The 3D viewer and its recorder |
-| [`docs/`](docs/README.md) | The documentation site, and how to build it |
-| [`legacy/`](legacy/README.md) | The first engine: retired, without support ([documentation](https://days.sh/docs/legacy)) |
+| [`docs/`](docs/README.md) | The book about Days and its website |
+| [`legacy/`](legacy/README.md) | The first engine: retired, without support ([description](https://days.sh/docs/legacy)) |
 
-## Documentation and papers
+## Book and papers
 
-The manual is at [days.sh/docs](https://days.sh/docs/). Two papers describe Days and LeanGuard:
+The book about Days is at [days.sh/docs](https://days.sh/docs/). Two papers describe Days and LeanGuard:
 
 - [Days: Discrete-Event Network Simulation on Steroids](https://days.sh/papers/days.pdf), IEEE INFOCOM 2026. It describes the first engine, which is retired.
 - [LeanGuard: Trace-Driven Conformance Guardrails for Protocol Simulation](https://iqua.ece.toronto.edu/papers/leanguard-infocom27.pdf), IEEE INFOCOM 2027.

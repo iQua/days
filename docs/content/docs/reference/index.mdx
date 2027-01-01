@@ -1,0 +1,22 @@
+---
+title: A. Commands and file formats
+description: Every option of the programs, and every column of the files that they write.
+---
+
+You know what you are looking for, but not what it is called, or what a column means. The pages of this appendix are lists, and nobody has to read them from the beginning to the end.
+
+**I want to run something**
+
+- [days](/docs/reference/days): all options, the lines that it prints, and its exit codes
+- [leanguard-run](/docs/reference/leanguard-run): run a scenario and check it
+- [leanguard-testgen](/docs/reference/leanguard-testgen): generate scenarios and check them
+- [Other programs](/docs/reference/programs): `days-viz`, and the programs that report the memory and the speed of a GPU engine
+
+**I want to read a file**
+
+- [State, summary and packet files](/docs/reference/output): what `--output` saves, and the times of every packet
+- [Protocol step files](/docs/reference/transitions): the decisions of queues and protocols, such as each new window of TCP
+- [Files for LeanGuard](/docs/reference/certificates): what `leanguard-run` writes and the checkers read
+- [Recordings](/docs/reference/recordings): every byte of a `.dvz` file, for a program of your own that reads or makes one
+
+The columns of a file are explained with an example where a name alone does not say enough.

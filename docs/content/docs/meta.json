@@ -1,20 +1,23 @@
 {
   "title": "Days Documentation",
   "pages": [
+    "---Start---",
     "index",
     "install",
     "quickstart",
     "scenario",
     "examples",
+    "---Chapters---",
     "design",
     "network",
     "transport",
     "workloads",
     "run",
+    "watch",
     "trust",
     "speed",
-    "watch",
     "develop",
+    "---Appendices---",
     "reference",
     "legacy/index"
   ]

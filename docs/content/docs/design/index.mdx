@@ -1,0 +1,24 @@
+---
+title: 1. How Days works
+description: What happens between the scenario that you write and the result that you read.
+---
+
+You give Days a text file, and it tells you to the nanosecond when each packet arrived. What does it do in between? And how can a laptop and a GPU come to the same result, down to the last byte?
+
+This chapter answers both questions and uses one small network for most examples: three hosts, three switches, and a queue in which one packet has to wait.
+
+Afterwards you can say
+
+- which steps a packet goes through, and which parts of a real network Days leaves out,
+- what Days does with two events that happen in the same nanosecond,
+- why some networks keep many processor cores busy and others do not.
+
+Read the pages in order. Each uses words that the page before it explains.
+
+1. [The design at a glance](/docs/design/overview): the way from a scenario to a result, and the example.
+2. [The path of a packet](/docs/design/packet): where a packet spends its time between two hosts.
+3. [Events and their order](/docs/design/events): what a run consists of, and why its order never changes.
+4. [How processes run at the same time](/docs/design/rounds): how far one part of the network can go without waiting for another.
+5. [Inside the four engines](/docs/design/engines): the same work on one core, on many cores, and on two kinds of GPU.
+
+You can use Days without knowing any of this. It helps when you want to know whether a result applies to your network, or why a run takes long.

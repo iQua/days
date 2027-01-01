@@ -1,0 +1,23 @@
+---
+title: 9. Extend Days
+description: How to change the code, test the change, and prove it.
+---
+
+You need a protocol that Days does not have, or a rule that differs from the standard. Where do you begin, and how do you know that the change is right?
+
+This chapter takes one protocol from its specification to the tests and the proof, and shows the parts of the code that you meet on the way. You should know Rust. Lean is needed only for the specification and the proof.
+
+Afterwards you can find the place for a change, make it in every engine, and show that all engines still agree.
+
+Begin with these two:
+
+1. [Find your way in the code](/docs/develop/code): from the command to the result through the source files.
+2. [Add a protocol](/docs/develop/protocol): all steps, with protective load balancing as the example.
+
+The others go deeper into one part:
+
+- [What the validator checks](/docs/develop/validator): rules that a scenario must meet before it runs
+- [Inside the GPU engines](/docs/develop/gpu): memory, kernels, and the way of the result back to the CPU
+- [Test a change](/docs/develop/tests): which tests to run, and how to write one that can fail
+- [Prove a change](/docs/develop/proofs): what to do when a proof no longer holds
+- [Inside the visualization](/docs/develop/viewer): from a run to the picture in the browser

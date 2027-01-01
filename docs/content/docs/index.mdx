@@ -36,6 +36,24 @@ target/release/days configs/tcp_sack.toml --engine serial
 
 Three senders share a link, lose 11 packets and send them again. [A first run](/docs/quickstart) explains the answer line by line, with an even smaller network.
 
+## How this book is organized
+
+If Days is new to you, begin with three pages: [install it](/docs/install), do [a first run](/docs/quickstart), and [write a scenario](/docs/scenario) of your own. After them, you can open the chapters in any order. The first page of each says what it is about.
+
+| You want to | Chapter |
+| --- | --- |
+| Know what happens inside a run | [1. How Days works](/docs/design) |
+| Choose switches, links, paths and queues | [2. Describe the network](/docs/network) |
+| Create flows with TCP or RDMA | [3. Choose the transport](/docs/transport) |
+| Simulate training, inference or a collective | [4. Model an AI workload](/docs/workloads) |
+| Use many cores or a GPU, and read the output | [5. Run it](/docs/run) |
+| See the network in 3D while packets cross it | [6. Watch a run](/docs/watch) |
+| Know what is proved and tested, or check a run | [7. Can you trust the result?](/docs/trust) |
+| Compare Days with other simulators | [8. How fast is Days?](/docs/speed) |
+| Change a protocol or add one | [9. Extend Days](/docs/develop) |
+| Look up an option or a column of a file | [A. Commands and file formats](/docs/reference) |
+| Repeat a result of the first version of Days | [B. Legacy Days](/docs/legacy) |
+
 ## What you can simulate
 
 Days has 41 protocols. You can combine them, with a few exceptions that their pages name. All but weighted fair queueing run on [every engine](/docs/run/support).

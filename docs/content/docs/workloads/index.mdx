@@ -1,0 +1,26 @@
+---
+title: 4. Model an AI workload
+description: Traffic in which messages wait for each other and for computation, from one all-reduce to a whole training step.
+---
+
+When many GPUs train a model, how much of the time do they wait for the network? Single flows cannot answer this. In training, a GPU computes, exchanges data with others, and goes on only when the data has arrived. One late message can hold up all of them.
+
+Afterwards you can simulate such a workload and see when each part of it ends. There are three ways to describe it.
+
+**Write it yourself.** This suits a small example, or a single operation.
+
+- [Collectives](/docs/workloads/collectives): a group of hosts runs an all-reduce or another common operation
+- [Algorithms of collectives](/docs/workloads/algorithms): who sends what to whom in each of them
+- [Order and compute time](/docs/workloads/order): what has to end before something else begins
+
+**Take a trace.** Somebody else has already written down what each GPU does.
+
+- [Replay an AICB trace](/docs/workloads/aicb): the format that SimAI reads
+- [Replay a Chakra trace](/docs/workloads/chakra): the format that ASTRA-sim reads
+
+**Describe the model.** Days creates the traffic from its size and from the way in which it is divided among GPUs.
+
+- [Generate a training step](/docs/workloads/training-step): from the forward pass to the new parameters
+- [Generate inference](/docs/workloads/inference): from the prompt to the last token
+
+If collectives are new to you, read the first page before the others.

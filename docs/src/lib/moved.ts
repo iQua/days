@@ -35,7 +35,6 @@ export const moved = new Map([
   ['legacy/nexosim/simulation', 'legacy'],
   ['legacy/nexosim/time', 'legacy'],
   ['legacy/runtime', 'legacy'],
-  ['reference', 'reference/days'],
   ['reference/cli', 'reference/programs'],
   ['reference/cli/days', 'reference/days'],
   ['reference/cli/days-legacy', 'legacy'],
