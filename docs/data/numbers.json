@@ -53,7 +53,7 @@
     "cost": "Machine A. Fitted to the four UDP loads, and compared with six other runs. Errors in percent.",
     "threads": "Machine E, TCP Reno, 8,192 flows. Medians of three runs.",
     "nspy": "`revision`: the commit of the release of ns.py that these pages describe. `scenarios`: the scenarios whose Days records the tests of ns.py compare with, 34 and 30. `scenariosCurrent`: how many of them Days f5a4c4fc3 writes again; the other one has a DCQCN flow type that Days no longer has. `sharedProtocols`: the protocols that both have and that are compared. `rows`: the README of ns.py. One core of a virtual machine with a Xeon processor, medians of 10 to 12 runs. Measured by the ns.py project, not with the runs of Days.",
-    "proofs": "The proof check of Days (`./proofs/check.sh`) and the planted errors of `proofs/mutate-*.sh` at d7060734b. Each planted error ran between December 25 and 31, 2026, on a commit where the change, the function that it changes and the theorem that refuses it are the same as at d7060734b. `check`: the whole check on an Apple M5 Max with 18 cores and 128 GB, December 31, 2026, before pull request 308.",
+    "proofs": "The proof check of Days (`./proofs/check.sh`) and the planted errors of `proofs/mutate-*.sh` at 8224be43c. Each planted error ran between December 25, 2026 and January 1, 2027, on a commit where the change, the function that it changes and the theorem that refuses it are the same as at 8224be43c. `check`: the whole check on an Apple M5 Max with 18 cores and 128 GB, December 31, 2026, before pull request 308.",
     "leanguard": "`record`: `configs/leanguard/tcp_reno.toml`, run with `leanguard-run` on December 29, 2026, at the tag leanguard-infocom27; equal to the committed file `lean/fixtures/days/tcp/reno-compiled-tcp-events.csv`. `ifBefore` and `ifAfter`: what `days_tcp_check` prints when the number of duplicate ACKs before or after this row is one larger. `ns3`: rows recorded with unmodified ns-3 3.47 for the LeanGuard paper; the messages are those of `legacy_aqm_check` and `legacy_cubic_check` on these rows, December 27, 2026. `lines`: length of the three test programs. `big`, `tlc` and `large` (certificates with 100,000 rows or more, and how many of them TLC finished): medians of five runs on an M5 Max with 18 cores and 128 GB, December 29, 2026, Days and checkers at the tag leanguard-infocom27 (c2ea0aa7f), TLA+ 1.7.4 with 8 GB of memory, one worker and 120 s for each run. The time of TLC includes writing its input. The data of the LeanGuard paper."
   },
   "comparisons": [
@@ -1194,7 +1194,7 @@
   },
   "proofs": {
     "protocols": 41,
-    "planted": { "rust": 787, "lean": 16 },
+    "planted": { "rust": 796, "lean": 17 },
     "check": { "minutes": 45 }
   }
 }
