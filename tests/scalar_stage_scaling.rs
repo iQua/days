@@ -30,9 +30,9 @@
 //! midpoint, 2.
 //!
 //! Each case requires the `test` feature.
-//! * `cargo test -p days --features test --test scalar_stage_scaling ring_all_reduce`
-//! * `cargo test -p days --features test --test scalar_stage_scaling compute_chain`
-//! * `cargo test -p days --features test --test scalar_stage_scaling roce_ring`
+//! * `cargo test -p days-sh --features test --test scalar_stage_scaling ring_all_reduce`
+//! * `cargo test -p days-sh --features test --test scalar_stage_scaling compute_chain`
+//! * `cargo test -p days-sh --features test --test scalar_stage_scaling roce_ring`
 #![cfg(feature = "test")]
 
 #[path = "collective_tcp.rs"]

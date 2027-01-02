@@ -65,7 +65,7 @@ reader.join().unwrap();
 
 The observer uses no memory without permission, because it would take it away from the simulation. If `with_host_headroom` is missing or gives too little, the observer closes before its first record. The simulation then runs as usual.
 
-If one program has to run both with and without the viewer, and the runs without it must be as fast as in a usual build, `executor/build-viz.py` builds it. It compiles Days twice, puts both versions into the program, and checks that the machine code of the usual one has not changed. `executor/VIZ.md` explains what your program must do for this.
+If one program has to run both with and without the viewer, and the runs without it must be as fast as in a usual build, `executor/build-viz.py` builds it. It compiles Days twice and puts both versions into the program. For the routines that do most of the work, it checks that the machine code matches a usual build. `executor/VIZ.md` explains what your program must do for this.
 
 ## The viewer
 

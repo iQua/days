@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 fn inputs() -> Vec<PathBuf> {
     let Some(dir) = std::env::var_os("ADAPTIVE_WITNESS_DIR") else {
-        return ["rail", "tree", "overlap"]
+        return ["rail", "tree", "overlap", "pfc"]
             .map(|s| format!("tests/adaptive/witness_{s}.toml").into())
             .to_vec();
     };
@@ -257,7 +257,7 @@ fn capture(file: &Path) -> String {
         if p[0] != "final" {
             original
                 .entry(PayloadId(p[1].parse().unwrap()))
-                .or_insert(p[4]);
+                .or_insert((p[3], p[4]));
         }
     }
     let mut progress = BTreeMap::new();
@@ -283,6 +283,12 @@ fn capture(file: &Path) -> String {
         let id = PayloadId(e[8].parse().unwrap());
         match (e[1], e[6]) {
             ("dispatch", "remote_arrival") => {
+                let (kind, bytes) = original[&id];
+                // Link-local controls have no hop, route rank or admission.
+                if kind == "pfc" {
+                    assert!(e[10].is_empty());
+                    continue;
+                }
                 let p = &whole.observed_packets[whole
                     .observed_packets
                     .binary_search_by_key(&id, |p| p.id)
@@ -316,8 +322,8 @@ fn capture(file: &Path) -> String {
                     "trimmed" => 2,
                     _ => panic!("unexpected arrival {line}"),
                 };
-                writeln!(rows,"a {time} {} {} {s} {} {} {src} {dst} {b} {hop} {old} {rank} {out} {} {disposition}",
-                    e[4], e[5], id.0, u8::from(forward), original[&id]).unwrap();
+                writeln!(rows,"a {time} {} {} {s} {} {} {src} {dst} {b} {hop} {old} {rank} {out} {bytes} {disposition}",
+                    e[4], e[5], id.0, u8::from(forward)).unwrap();
                 *hop += 1;
                 if disposition != 1 {
                     assert!(queued.insert((s, id), out).is_none());

@@ -28,37 +28,18 @@ theorem bare_one (real : Real (hostStorage fix.sent) x) (ordinary : Routing.adap
   have one := switch_layout real ordinary F.old
   obtain ⟨p, ps⟩ := R.singleton one
   obtain ⟨queue, busy, sent, wake, service, _⟩ := R.single ps
-  have all : PerPort (fun k => Bare k ∧ Steady HPCC k) a.key.time_ns.val ((hostStorage fix.sent).table x) R := by
-    intro i w at'
-    rw [ps] at at'
-    obtain rfl : w = p := List.mem_singleton.mp (List.mem_of_getElem? at')
-    rw [atPort_one one]
-    refine ⟨⟨bare, steady⟩, ?_, F.behind, ?_⟩
-    · have clock := F.clock
-      rw [Row.wire, queue, busy, service] at clock
-      exact clock
-    · have lines := F.lines
-      rw [queue] at lines
-      exact lines
+  have all : PerPort (fun k => Bare k ∧ Steady HPCC k) a.key.time_ns.val ((hostStorage fix.sent).table x) R :=
+    F.per_port one ⟨bare, steady⟩
   obtain ⟨_, j, w, N, l, seq, _, found, T, does⟩ :=
     bare_touched (course := course) (fits := fits) real empty owner F.toAtQueue all
-      (fun _ => R.layout_length.mp one) (by intro i _ _; rw [atPort_one one]; exact suited.admitting) goes run
+      (fun _ => R.layout_length.mp one) (fun _ facts v eq => (facts.2 v eq).2.1)
+      (fun _ _ _ _ found => (all _ _ found).configured) (by intro i _ _; rw [atPort_one one]; exact suited.admitting) goes run
+  have localResult := T.one one found
   have size := (List.getElem?_eq_some_iff.mp found).1
   rw [ps] at size found
   have zero : j.val = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ size)
   obtain rfl : w = p := List.mem_singleton.mp (List.mem_of_getElem? found)
   rw [zero, atPort_one one] at does
-  have effect := T.toArrivalEffect
-  rw [atPort_one one, ← queue] at effect
-  refine ⟨N, l, seq, { effect with row := ?_, good := T.good, clock := ?_, behind := T.behind, lines := ?_ },
-    by rw [queue, busy, wake]; exact does⟩
-  · have ports : N.ports = [l.enqueue a w] := by rw [T.ports, ps, zero]; rfl
-    have row := (N.single ports).2.2.2.2.2.2
-    rw [T.departed, T.cursor, T.rest, putPort_one one] at row
-    rw [queue, busy, sent]
-    exact row
-  · rw [Row.wire, N.committed_eq, Row.queue, T.ports, ps, zero, queue, busy]
-    exact T.clock
-  · rw [queue]; exact T.lines
+  exact ⟨N, l, seq, localResult, by rw [queue, busy, wake]; exact does⟩
 
 end DispatchProof.SwitchArrive

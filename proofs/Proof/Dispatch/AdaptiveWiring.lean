@@ -12,7 +12,9 @@ open RailSpec (Node)
 
 open scoped Classical
 
-private noncomputable def cable (f : spray.SprayFabric) (x : Node) (d : Nat) : Option event.LinkId :=
+/-- The fabric table entry from a neighbouring host or switch into
+    switch `d`. This also identifies the ingress at a monitored port. -/
+noncomputable def cable (f : spray.SprayFabric) (x : Node) (d : Nat) : Option event.LinkId :=
   let a := f.param_a.val
   let b := f.param_b.val
   match x with
@@ -26,7 +28,8 @@ private noncomputable def cable (f : spray.SprayFabric) (x : Node) (d : Nat) : O
 
 noncomputable def table (f : spray.SprayFabric) (ep : EndsOf) (l : event.LinkId) : Node × Node :=
   match ep l with
-  | (x, .host h) => (x, .host h)
+  | (x, .host h) =>
+    if f.host_downlink.val[h]? = some l then (x, .host h) else (.host 0, .host 0)
   | (x, .switch d) =>
     if cable f x d = some l then (x, .switch d) else (.host 0, .host 0)
 
@@ -37,7 +40,7 @@ theorem table_iff : table f ep l = (x, .switch d) ↔
   constructor
   · unfold table
     split
-    · simp
+    · split <;> simp
     · split
       · rintro ⟨⟩
         exact ⟨by assumption, by assumption⟩
@@ -58,7 +61,7 @@ theorem wiring (shape : Shape f) (w : SprayProof.FabricWired f ep) : Wiring f (t
   · intro h hh hu
     exact table_iff.mpr ⟨w.host_up_ep h hh hu, List.getElem?_eq_getElem hu⟩
   · intro h hh hd
-    simp only [table, w.host_down_ep h hh hd]
+    simp only [table, w.host_down_ep h hh hd, List.getElem?_eq_getElem hd, ↓reduceIte]
   · intro k e g he hg hi
     refine table_iff.mpr ⟨w.ft_ep_a k e g he hg hi, ?_⟩
     simp only [cable, he, ↓reduceIte, Nat.add_assoc, Nat.add_sub_cancel_left, rem _ hg]

@@ -123,7 +123,7 @@ theorem metered : Metered compiled := by
          each []
          all_goals
            refine ⟨_, rfl, _, rfl, ?_⟩
-           refine ⟨?delay, rfl, rfl, ?time, ?run⟩
+           refine ⟨?_, rfl, rfl, ?time, ?run⟩
            case time => (compute; try rfl)
            case run => unfold quiet; compute [Small.eight, Array.index_usize, array_val, mul_wide, sub_wide]; done))
 

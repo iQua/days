@@ -1647,7 +1647,7 @@ mod tests {
 
     #[test]
     fn boundary_allows_legacy_to_depend_on_shared() {
-        let json = r#"{"workspace_root":"/repo","workspace_members":["legacy","days"],"packages":[{"id":"legacy","name":"days-legacy","manifest_path":"/repo/legacy/Cargo.toml"},{"id":"days","name":"days","manifest_path":"/repo/Cargo.toml"}],"resolve":{"nodes":[{"id":"legacy","deps":[{"pkg":"days","dep_kinds":[{"kind":null}]}]},{"id":"days","deps":[]}]}}"#;
+        let json = r#"{"workspace_root":"/repo","workspace_members":["legacy","days"],"packages":[{"id":"legacy","name":"days-legacy","manifest_path":"/repo/legacy/Cargo.toml"},{"id":"days","name":"days-sh","manifest_path":"/repo/Cargo.toml"}],"resolve":{"nodes":[{"id":"legacy","deps":[{"pkg":"days","dep_kinds":[{"kind":null}]}]},{"id":"days","deps":[]}]}}"#;
         assert!(audit_boundary_metadata(json, &[]).is_ok());
     }
 
@@ -1773,7 +1773,7 @@ mod tests {
 
     #[test]
     fn boundary_requires_exactly_one_legacy_package() {
-        let json = r#"{"workspace_root":"/repo","workspace_members":["days"],"packages":[{"id":"days","name":"days","manifest_path":"/repo/Cargo.toml"}],"resolve":{"nodes":[{"id":"days","deps":[]}]}}"#;
+        let json = r#"{"workspace_root":"/repo","workspace_members":["days"],"packages":[{"id":"days","name":"days-sh","manifest_path":"/repo/Cargo.toml"}],"resolve":{"nodes":[{"id":"days","deps":[]}]}}"#;
         assert!(audit_boundary_metadata(json, &[]).is_err());
     }
 

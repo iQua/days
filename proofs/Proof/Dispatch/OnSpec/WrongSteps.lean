@@ -756,7 +756,7 @@ theorem out_of_order_not_started {payload : Nat}
     (data : SwitchArm.headers (input.privateState.rest.focus (r.values.slot a)) = 0)
     (after : res.nextState.privateState.layout = some next) (read : next[r.values.slot a]? = some p')
     (service : p'.busy = some payload)
-    (wrong : ∀ state, ¬Chosen q (fun _ => true)
+    (wrong : ∀ state, ¬Chosen q (SwitchReady.unpaused (input.privateState.rest.focus (r.values.slot a)))
       (waitingAt ps (r.values.slot a) p input.privateState.waiting) payload state) :
     ¬OnSpec r seq ⟨⟨id, .switch, slot⟩, wire a mark, input, res⟩ := by
   intro row
@@ -769,7 +769,7 @@ theorem out_of_order_not_started {payload : Nat}
 theorem neighbour_not_changed {k : Nat}
     (many : input.privateState.rest.queues.length ≠ 1) (layout : input.privateState.layout = some ps)
     (after : res.nextState.privateState.layout = some next)
-    (away : (if a.kind = .TxComplete then Private.slot ps a.payload.val else r.values.slot a) ≠ k)
+    (away : affected r a input ps ≠ k)
     (wrong : next[k]? ≠ ps[k]? ∨
       res.nextState.privateState.rest.focus k ≠ { input.privateState.rest.focus k with
         arrived := res.nextState.privateState.rest.arrived, dropped := res.nextState.privateState.rest.dropped } ∨

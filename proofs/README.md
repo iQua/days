@@ -1093,7 +1093,7 @@ and a `group.toml`. Only the group's tests need to live elsewhere. For
 example, a group extracting a new `days` entry could use this manifest.
 
 ```toml
-crate = "days"
+crate = "days-sh"
 imports = ["Proof.Example.Witness"]
 checks = [
   { test = "example_witness", expect = ["PASS 3 examples"] },
@@ -1104,8 +1104,8 @@ results = [
 ]
 ```
 
-- For a new extraction, add `roots` with the same crate on line one and
-  one entry per subsequent line. Plain paths start at `crate::`. See
+- For a new extraction, put the Cargo package name on the first line
+  of `roots` and one entry on each subsequent line. Plain paths start at `crate::`. See
   [Endpoints](Proof/Endpoints/roots) for explicit Charon selectors.
   Add row-specific entries in `roots.d/<row>`; fragments are read in
   sorted filename order after `roots`, with duplicate entries removed.

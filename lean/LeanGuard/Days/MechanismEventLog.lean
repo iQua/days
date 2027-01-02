@@ -221,6 +221,7 @@ deriving DecidableEq, Repr
 
 structure ReplayState where
   monitors : Std.HashMap (Nat × Nat × Nat × Nat) MonitorState := {}
+  asking : Std.HashMap (Nat × Nat × Nat) Nat := {}
   queues : Std.HashMap (Nat × Nat × Nat × Nat) (List Nat) := {}
   pending : Std.HashMap (Nat × Nat × Nat × Bool) Nat := {}
   lastKey : Option DaysExecutor.EventKey := none
@@ -248,25 +249,34 @@ def stepRow (state : ReplayState) (row : Row) : Except String ReplayState := do
         require row.srcLine (priorControllers = row.beforeControllers)
           s!"PFC controller-set discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId}, controlled_link={row.controlledLink}, priority={row.priority})"
   checkRow row
-  let pending :=
-    match row.controlAction with
-    | none => state.pending
-    | some action =>
-        let key := (row.controller.getD row.nodeId, row.controlledLink, row.priority, action == .pause)
-        let count := state.pending.getD key 0
-        if row.kind == .threshold then state.pending.insert key (count + 1)
-        else if count > 0 then state.pending.insert key (count - 1)
-        else state.pending
   match row.kind with
   | .threshold =>
+      -- Ports keep independent monitors. Only the first PAUSE and last RESUME need delivery.
+      let holder := (row.nodeId, row.controlledLink, row.priority)
+      let count := state.asking.getD holder 0
+      -- A trace may start with an already asserted monitor. Only subtract a known request.
+      let others := if row.beforeAsserted == some true && state.monitors.contains id then
+          count - 1 else count
+      let next := if row.afterAsserted == some true then others + 1 else others
+      let asking := if next == count then state.asking else state.asking.insert holder next
+      let pending :=
+        match row.controlAction with
+        | some action =>
+            let key := (row.nodeId, row.controlledLink, row.priority, action == .pause)
+            if others == 0 then state.pending.insert key (state.pending.getD key 0 + 1)
+            else state.pending
+        | none => state.pending
       let monitor : MonitorState :=
         { xonBytes := row.xonBytes
           xoffBytes := row.xoffBytes
           bufferCapacityBytes := row.bufferCapacityBytes
           afterOccupancyBytes := row.afterOccupancyBytes
           afterAsserted := row.afterAsserted }
-      pure { state with monitors := state.monitors.insert id monitor, pending, lastKey := some row.key }
+      pure { state with monitors := state.monitors.insert id monitor, asking, pending, lastKey := some row.key }
   | .control =>
+      let key := (row.key.originNode, row.controlledLink, row.priority, row.controlAction == some .pause)
+      let count := state.pending.getD key 0
+      let pending := if count > 0 then state.pending.insert key (count - 1) else state.pending
       pure { state with queues := state.queues.insert id row.afterControllers, pending, lastKey := some row.key }
 
 def recordCover (coverage : CoverageState) (row : Row) : CoverageState :=

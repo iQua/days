@@ -10,7 +10,7 @@ open RustTime.event RustTime.image RustTime.validate RustTime.validate.pfc.reser
 /-- Image acceptance supplies the logical controller and peer and
 the physical reverse link taken by the shipped delivery routine. -/
 theorem routed {L S P D C : Type} {links : LinkRead L} {sites : SiteRead S}
-    {ports : PortRead P} {l : L} {s : S} {u : P} {controllers : Insert D (LinkId × NodeId)}
+    {ports : PortRead P} {l : L} {s : S} {u : LinkId → P} {controllers : Insert D (LinkId × NodeId)}
     {lanes : Insert C Usize} {before after : D} {unused used : C}
     {owner : NodeId} {m : PfcIngressState} {channels : Slice RemoteChannel}
     {xs : List Ingress} {parent : Event} {request : Threshold.Request}

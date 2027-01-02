@@ -5,7 +5,7 @@
 //! Each device planner and the host projection must report exactly eight bytes per distinct
 //! route word. The planner hooks require no device execution.
 //!
-//! Run `cargo test -p days --features test,metal --test route_plane` on macOS or use
+//! Run `cargo test -p days-sh --features test,metal --test route_plane` on macOS or use
 //! `--features test,cuda` on a CUDA host.
 #![cfg(all(
     feature = "test",

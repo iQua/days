@@ -2300,9 +2300,11 @@ fn validate_sp_pfc_priorities(
         if let Some(link) = sp::ambiguous(flow, &forward, generic_from, |link| {
             let source = image.links[link.0 as usize].source;
             let slot = image.nodes[source.0 as usize].state_slot;
-            let queue = image.switch_states[slot as usize].queues.first()?;
-            if queue.egress_link != Some(link)
-                || queue.pfc_state().is_none()
+            let queue = image.switch_states[slot as usize]
+                .queues
+                .iter()
+                .find(|q| q.egress_link == Some(link))?;
+            if queue.pfc_state().is_none()
                 || !matches!(queue.scheduler, SchedulerKind::StaticPriority { .. })
             {
                 return None;
@@ -2379,22 +2381,28 @@ fn validate_pfc_causal_consistency(
                 let upstream = node(image, controlled.source)
                     .expect("link validation established the controlled-link source");
                 // The structural check established the controlled port.
-                // A switch LP, like a host, owns at most one queue.
-                let upstream_paused_sets = match upstream.kind {
+                let (upstream_queue, upstream_paused_sets) = match upstream.kind {
                     NodeKind::Switch => image.switch_states[upstream.state_slot as usize]
                         .queues
-                        .first()
-                        .and_then(|queue| queue.pfc_state())
-                        .map(|pfc| &pfc.paused_by_controller),
+                        .iter()
+                        .enumerate()
+                        .find(|(_, q)| q.egress_link == Some(controlled.id))
+                        .and_then(|(i, q)| q.pfc_state().map(|p| (i, &p.paused_by_controller))),
                     NodeKind::Host => image.host_states[upstream.state_slot as usize]
                         .pfc_state()
-                        .map(|pfc| &pfc.paused_by_controller),
+                        .map(|pfc| (0, &pfc.paused_by_controller)),
                 }
                 .expect("PFC structural validation established upstream controller state");
 
                 let held = |priority: usize, id| upstream_paused_sets[priority].contains(&id);
                 let history = |lane, priority| control::history(actions, lane, priority);
-                if let Some(priority) = control::mismatch(controller.id, ingress, held, history) {
+                if let Some(priority) = control::mismatch(
+                    controller.id,
+                    &controller_state.queues,
+                    ingress,
+                    held,
+                    history,
+                ) {
                     let upstream_paused = held(priority, controller.id);
                     let asserted = ingress.pause_asserted[priority];
                     let pending = history(ingress.control_channel_index, priority as u8)
@@ -2402,7 +2410,7 @@ fn validate_pfc_causal_consistency(
                         .map(|pause| if *pause { "pause" } else { "resume" })
                         .collect::<Vec<_>>();
                     return Err(ValidationError::new(format!(
-                        "switch node {:?} queue 0 PFC causal pause-state mismatch for controlled link {:?} priority {priority} and controller {:?} queue {controller_queue_index}: upstream paused={upstream_paused}, controller asserted={asserted}, in-flight actions={pending:?}",
+                        "switch node {:?} queue {upstream_queue} PFC causal pause-state mismatch for controlled link {:?} priority {priority} and controller {:?} queue {controller_queue_index}: upstream paused={upstream_paused}, controller asserted={asserted}, in-flight actions={pending:?}",
                         upstream.id, controlled.id, controller.id
                     )));
                 }

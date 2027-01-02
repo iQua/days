@@ -1,4 +1,5 @@
 import Proof.Dispatch.OnSpec.DepthDebit
+import Proof.Dispatch.OnSpec.DepthPfc
 import Proof.Dispatch.OnSpec.PortReady
 import Proof.Dispatch.OnSpec.PortEnds
 
@@ -21,7 +22,7 @@ theorem BalancedPorts.ready (before : BalancedPorts st) (input : PortPairs st) (
   have here := before ps layout j p found
   have inside := (List.getElem?_eq_some_iff.mp found).1
   rcases move with ⟨_, _, done, waiting, rest, _⟩ |
-      ⟨i, payload, bit, q, u, time, d, one, _, picked, at', wait, done, waiting, rest, _⟩
+      ⟨i, payload, bit, q, u, time, d, one, _, at', wait, done, waiting, start, _⟩
   · rw [Option.some.inj (write.symm.trans done)] at lookup ⊢
     rw [List.getElem?_set_self inside] at lookup
     cases Option.some.inj lookup
@@ -31,9 +32,17 @@ theorem BalancedPorts.ready (before : BalancedPorts st) (input : PortPairs st) (
     rw [update, List.getElem?_set_self inside] at lookup
     cases Option.some.inj lookup
     have fits := (List.getElem?_eq_some_iff.mp at').1
-    rw [update, waiting, rest, interval_erase found (input.bound layout j)
+    rw [update, waiting, interval_erase found (input.bound layout j)
       (input.line layout found) (List.length_eraseIdx_of_lt fits) fits]
-    exact here.picked one picked wait
+    rcases start with ⟨_, picked, rest⟩ | ⟨low, _, p0, p1, lane, _, _, which, _, _, rest⟩
+    · rw [rest]; exact here.picked one picked wait
+    · have empty : Completion.high q.pfc = [] := by
+        simp only [SwitchArm.headers, one] at low
+        exact List.length_eq_zero_iff.mp low
+      obtain ⟨m, read, size⟩ := here.low one empty
+      obtain ⟨left, debited, total⟩ := debit_data wait read size
+      rw [rest]
+      exact here.updated one which empty (after := u) (p' := p1) rfl left debited total
 
 theorem BalancedPorts.completed (before : BalancedPorts st) (input : PortPairs st) (output : PortPairs res.nextState)
     (layout : st.privateState.layout = some ps) (beside : Neighbours st res.nextState ps j)

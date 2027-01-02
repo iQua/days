@@ -1,0 +1,46 @@
+# Two uplinks of the first leaf pause host 0 together.
+seed = 7
+duration = 0.0001
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 2
+gpus_per_server = 1
+nics_per_asw = 1
+psws = 2
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 8000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "Adaptive"
+
+[switch]
+discipline = "FIFO"
+drop = "TailDrop"
+capacity = 0
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 0
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 10000
+arr_dist = { type = "Uniform", low = 0.000000080, high = 0.000000080 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+xoff = [1500, 1500, 0, 0, 0, 0, 0, 0]
+xon = [1000, 1000, 0, 0, 0, 0, 0, 0]
+buffer_capacity = [200000, 200000, 0, 0, 0, 0, 0, 0]

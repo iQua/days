@@ -33,6 +33,31 @@ fn taildrop_should_certify_a_non_fifo_switch_queue() {
 }
 
 #[test]
+fn two_adaptive_ports_require_one_pause_and_one_resume() {
+    let image = compile_config("tests/adaptive/pfc.toml").unwrap();
+    let result = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    let csv = pfc_transitions_csv(&result.diagnostics.unwrap().mechanism_transitions).unwrap();
+    let rows = |kind: &str| csv.lines().filter(|line| line.contains(kind)).count();
+    assert_eq!(rows(",control,"), 2);
+    assert_eq!(rows(",pause,") + rows(",resume,"), 6);
+    let check = |text: &str| {
+        Command::new("lean/.lake/build/bin/days_mechanisms_check")
+            .args(["pfc", "/dev/stdin"])
+            .write_stdin(text)
+            .assert()
+    };
+    check(&csv).success();
+    let missing = csv
+        .lines()
+        .filter(|row| !(row.contains(",control,") && row.contains(",resume,")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    check(&missing)
+        .failure()
+        .stderr(predicates::str::contains("missing PFC control delivery"));
+}
+
+#[test]
 fn sp_with_a_paused_higher_priority_class_should_certify() {
     // Flow 0 takes priority over flow 1 except when PFC pauses its class.
     let dir = tempdir().unwrap();

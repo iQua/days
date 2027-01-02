@@ -7,7 +7,7 @@
 //! `Drop` between `executed` and `read_back`. Releases during readback must cover the entire
 //! plan. A release after `read_back` is too late to count.
 //!
-//! Run `cargo test --release -p days --features test,metal --test readback_releases_device`
+//! Run `cargo test --release -p days-sh --features test,metal --test readback_releases_device`
 //! on macOS or use `--features test,cuda` on a CUDA host.
 #![cfg(all(
     feature = "test",

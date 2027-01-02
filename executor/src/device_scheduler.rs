@@ -92,7 +92,7 @@ pub(crate) fn device_scheduler_word_count(image: &SimulationImage) -> Result<usi
             .ok_or_else(|| "device scheduler class arena size overflows usize".to_owned())?;
     }
     words = words
-        .checked_add(crate::device_pfc::pfc_region_words(image))
+        .checked_add(crate::device_pfc::pfc_region_words(image, &ports))
         .ok_or_else(|| "device PFC region size overflows usize".to_owned())?;
     words = words
         .checked_add(crate::device_credit::credit_region_words(image))

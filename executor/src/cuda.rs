@@ -3138,6 +3138,7 @@ impl CudaPlan {
         crate::device_sizing::add_port_events(image, &mut legacy_fel_caps);
 
         // Whether a switch sends PFC frames, a link uses credit, and a host has a card.
+        let mut pfc_channels = crate::device_sizing::PfcChannels::default();
         let mut has_pfc = false;
         let mut has_credit = false;
         let mut has_card = false;
@@ -3153,7 +3154,10 @@ impl CudaPlan {
                 NodeKind::Switch => {
                     let state = &image.switch_states[node.state_slot as usize];
                     let queue = state.queues.get(port);
-                    has_pfc |= queue.is_some_and(|q| q.pfc_state().is_some());
+                    if let Some(pfc) = queue.and_then(|q| q.pfc_state()) {
+                        has_pfc = true;
+                        pfc_channels.note(image, pfc);
+                    }
                     has_credit |= queue.is_some_and(|q| q.credit_state().is_some());
                     let initial = queue.map_or(0, |queue| queue.queue.len());
                     resident_queue_packets[slot] = initial;
@@ -3350,6 +3354,7 @@ impl CudaPlan {
         }
         let streams = prepare_streams(
             image,
+            &pfc_channels,
             &capacity_context,
             &flow_packet_counts,
             &flow_feedback_counts,
@@ -3428,8 +3433,12 @@ impl CudaPlan {
             config.capacity_floors.queue_packets_per_lp,
         );
         let queue_slots = checked_sum_usize(&queue_caps, "queue slots")?;
-        let (inbound, max_controllers) =
-            crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc, has_credit);
+        let (inbound, max_controllers) = crate::device_sizing::inbound_producers(
+            image,
+            notify.as_ref(),
+            has_pfc.then_some(&pfc_channels),
+            has_credit,
+        );
         // A host with a card has a row in the PFC region also when no switch sends PFC frames.
         let controllers = max_controllers.or((has_card && !has_credit).then_some(0));
         let inbound_words = inbound.iter().map(|row| row.len()).sum();
@@ -3502,7 +3511,7 @@ impl CudaPlan {
             inbound: inbound_words,
             stream_state: streams.state.words,
             stream_records: streams.records.len(),
-            scheduler: crate::planner_capacity::scheduler_words(image, controllers)
+            scheduler: crate::planner_capacity::scheduler_words(image, controllers, &pfc_channels)
                 .map_err(CudaError::Validation)?,
         };
         let exchange = partition
@@ -3568,7 +3577,7 @@ impl CudaPlan {
             prepare_device_schedulers(image).map_err(CudaError::Validation)?;
         let pfc_param = if (has_pfc || has_card) && !has_credit {
             scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
-            let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
+            let offset = crate::device_pfc::append_pfc_region(image, &ports, &mut scheduler_state)
                 .map_err(CudaError::Validation)?;
             debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
             offset.map_or(NONE, |offset| offset as u64)
@@ -3745,6 +3754,7 @@ impl CudaPlan {
                                 pfc_region,
                                 packet,
                                 node.id,
+                                ports.split().then_some(port),
                             );
                             record[10] |= crate::device_spray::encode_spray_bits(image, packet.id);
                             push_queue(ring, record, true)?;
@@ -4223,6 +4233,7 @@ fn derived_remote_capacities(
 #[allow(clippy::too_many_arguments)] // One prepare-time boundary owns all arena sizing inputs.
 fn prepare_streams(
     image: &SimulationImage,
+    pfc: &crate::device_sizing::PfcChannels,
     capacity_context: &PlannerCapacityContext,
     counts: &[usize],
     feedback_counts: &[usize],
@@ -4286,6 +4297,7 @@ fn prepare_streams(
         .ok_or_else(|| CudaError::Validation("generator stream count overflows usize".into()))?;
     let mut channel_caps = derived_channel_stream_capacities(
         image,
+        pfc,
         capacity_context,
         counts,
         feedback_counts,
@@ -4361,7 +4373,8 @@ fn prepare_streams(
 
     let mut outbound = vec![Vec::<(u64, u64)>::new(); node_count];
     for (channel, descriptor) in image.channels.iter().enumerate() {
-        outbound[descriptor.source.0 as usize].push((descriptor.target.0, channel as u64));
+        let target = pfc.target(channel, descriptor.target.0);
+        outbound[descriptor.source.0 as usize].push((target, channel as u64));
     }
     for (slot, entries) in outbound.iter_mut().enumerate() {
         if !plan_owns(ownership, slot) {
@@ -4497,6 +4510,7 @@ fn prepare_streams(
 
 fn derived_channel_stream_capacities(
     image: &SimulationImage,
+    pfc: &crate::device_sizing::PfcChannels,
     capacity_context: &PlannerCapacityContext,
     counts: &[usize],
     feedback_counts: &[usize],
@@ -4506,7 +4520,7 @@ fn derived_channel_stream_capacities(
     // horizon. Constant propagation can retain at most ceil(propagation/serialization) older
     // events, and two additional records provide outward-rounded slack. The channel's finite
     // whole-run packet count remains an absolute cap on semantic events, before slack.
-    let channels = crate::device_sizing::packet_channel_indices(image);
+    let channels = crate::device_sizing::packet_channel_indices(image, pfc);
     let mut packet_counts = vec![0_usize; image.channels.len()];
     let mut minimum_serialization = vec![None::<u64>; image.channels.len()];
     for (flow_index, flow) in image.flows.iter().enumerate() {
@@ -6158,6 +6172,7 @@ impl CudaBuffers {
                                 &scheduler_state,
                                 pfc_offset,
                                 lp,
+                                ports.split().then_some(port),
                                 switch_queue,
                             )
                             .map_err(CudaError::Validation)?;

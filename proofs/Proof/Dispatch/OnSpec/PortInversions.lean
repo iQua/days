@@ -38,19 +38,27 @@ theorem ByPort.ready (row : ByPort r a mark input res ps) (wake : a.kind = .TxRe
   · cases wake.symm.trans on
   · cases wake.symm.trans on
 
+/-- A completion reads the busy slot. A remote control message reads
+    the controlled link. A ready event already has its port. -/
+noncomputable def affected (r : Setting H M A Y) (a : Raw) (input : RoleState Rows .switch)
+    (ps : List PortRow) : Nat :=
+  if a.kind = .TxComplete then Private.slot ps a.payload.val
+  else if a.kind = .RemoteArrival then receiver r a input else r.values.slot a
+
 theorem ByPort.others (row : ByPort r a mark input res ps) :
     Neighbours input res.nextState ps
-      (if a.kind = .TxComplete then Private.slot ps a.payload.val else r.values.slot a) := by
-  rcases row with ⟨on, _, same⟩ | ⟨on, _, same⟩ | ⟨on, _, _, same⟩ <;> simpa [on] using same
+      (affected r a input ps) := by
+  rcases row with ⟨on, _, same⟩ | ⟨on, _, same⟩ | ⟨on, _, _, same⟩ <;> simpa [affected, on] using same
 
 /-- Read the packet in service at this index after a wake-up.
-    When the header lane is empty its scheduler alone chooses. -/
+    When the header lane is empty the scheduler chooses among open classes. -/
 theorem PortReady.served (ready : PortReady a input res ps j)
     (found : ps[j]? = some p) (single : (input.privateState.rest.focus j).queues = [q])
     (data : SwitchArm.headers (input.privateState.rest.focus j) = 0)
     {next : List PortRow} {p' : PortRow} (layout : res.nextState.privateState.layout = some next)
     (after : next[j]? = some p') (busy : p'.busy = some payload) :
-    ∃ state, Chosen q (fun _ => true) (waitingAt ps j p input.privateState.waiting) payload state := by
+    ∃ state, Chosen q (SwitchReady.unpaused (input.privateState.rest.focus j))
+      (waitingAt ps j p input.privateState.waiting) payload state := by
   have lt := (List.getElem?_eq_some_iff.mp found).1
   obtain ⟨_, eq, idle, rests | ⟨i, chosen, bit, starts⟩⟩ := ready
   · cases found.symm.trans eq
@@ -58,12 +66,18 @@ theorem PortReady.served (ready : PortReady a input res ps j)
     cases after
     cases idle.symm.trans busy
   · cases found.symm.trans eq
-    obtain ⟨_, state, _, _, one, _, pick, _, _, row, _⟩ := starts
+    obtain ⟨_, state, _, _, one, _, _, _, row, _, step, _⟩ := starts
     cases single.symm.trans one
     rw [Option.some.inj (layout.symm.trans row), List.getElem?_set_self lt] at after
     cases after
     change some chosen = some payload at busy
     cases busy
-    exact ⟨state, by simpa only [Picked, data, ite_true] using pick⟩
+    rcases step with ⟨off, pick, _⟩ | ⟨_, pick, _⟩
+    · have none' : pfcOf q.pfc = none := by simpa [SwitchReady.paused, single] using off
+      have open' : SwitchReady.unpaused (input.privateState.rest.focus j) = fun _ => true := by
+        funext d; simp only [SwitchReady.unpaused, single, none']; rfl
+      rw [open']
+      exact ⟨state, by simpa only [Picked, data, ite_true] using pick⟩
+    · exact ⟨state, pick⟩
 
 end DispatchProof.OnSpec

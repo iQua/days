@@ -41,9 +41,13 @@ theorem whole_on_spec [Ord M] (a : Admissible HPCC true SWIFT im) (checks : Chec
   have net := network valid checks start o has active
   have machine := net.machine
   have linking := valid.linking watching
-  refine whole_of net ?_ few made (valid.tallied net.on) valid.stands.raised exec ?_ spraying ?_ cut
-  · have off : HPCC = false := Bool.eq_false_iff.mpr fun on => by cases valid.alone on
-    rw [off] at ops
+  have off : HPCC = false := Bool.eq_false_iff.mpr fun on => by cases valid.alone on
+  let launch := Start.first HPCC true TRIM c d sides im x log
+  refine whole_of net ?_ few made (valid.tallied net.on) valid.stands.raised valid.bound off
+    (Pause.routes_of (l := launch) valid.spraying)
+    (fun enabled => ⟨machine.static, net.switching, net.on, enabled, options.choosing,
+      valid.routed.classed, Start.Launch.rooted (l := launch) linking⟩) exec ?_ spraying ?_ cut
+  · rw [off] at ops
     exact ops
   · cases SWIFT with
     | false =>

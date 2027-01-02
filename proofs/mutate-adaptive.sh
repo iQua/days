@@ -79,6 +79,8 @@ mutate adaptive_trim_direction executor/src/image.rs Locate.travels_forward \
   'self.is_data() || matches!(self, Self::RoceTrimmed(_))' 'self.is_data()' 'unsolved goals'
 mutate adaptive_off "$join" Locate.without_policy \
   '_ => Ok(()),' '_ => Err(ExecutionError::UnknownPacket(payload)),' 'Tactic `rfl` failed'
+mutate adaptive_frame_rank "$join" Locate.control_unchanged \
+  'if packet.kind.is_control_frame() {' 'if !packet.kind.is_control_frame() {' 'unsolved goals'
 mutate adaptive_direct "$join" Locate.direct_unchanged \
   'Some(_) => return Ok(()),' 'Some(_) => return Err(ExecutionError::CounterOverflow(node.id)),' 'Tactic `rfl` failed'
 mutate adaptive_read_row "$join" Locate.direct_unchanged \
@@ -144,12 +146,16 @@ mutate adaptive_return_rank "$spray" SprayRows.rank_zero_links \
   'decode_path_links(fabric, src as usize, dst as usize, 1)' 'Application type mismatch'
 mutate adaptive_return_link "$spray" SprayRows.seated_loop_links \
   'path[i].0 != first.links[i].0' 'path[i].0 != first.links[0].0' 'Tactic `rewrite` failed'
-mutate adaptive_with_pfc "$cut" AdaptiveChecks.checked_switches \
-  'if has_pfc(&im.switch_states) {' 'if !has_pfc(&im.switch_states) {' 'Application type mismatch'
+mutate adaptive_with_credit "$cut" AdaptiveChecks.checked_switches \
+  'if crate::device_pfc::image_has_credit(im) {' 'if !crate::device_pfc::image_has_credit(im) {' 'Application type mismatch'
 
 # Use the selected queue for admission, its draw and service, and the
 # transmitting queue for completion even after another arrival.
 proof_dir=Dispatch
+mutate adaptive_suppress_first "$switch" SwitchReady.published_selected \
+  ') > usize::from(header.pause)' ') >= usize::from(header.pause)' '`simp` made no progress'
+mutate adaptive_two_queues "$switch" SwitchReady.published_selected \
+  'if queues.len() > 1' 'if queues.len() > 2' 'unsolved goals'
 mutate adaptive_routed_port "$scalar" AdaptiveEgress.egress \
   'Ok((state_slot, queue_slot))' 'Ok((state_slot, 0))' 'Application type mismatch'
 mutate adaptive_port_owner "$scalar" PortAddress.port_address \

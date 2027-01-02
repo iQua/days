@@ -10,7 +10,7 @@
 //! the 98- and 287-slot stage-notify lanes intact. Each notify lane needs enough slots for
 //! all the unfired notifications that lowering assigns to its host pair.
 //!
-//! Run `cargo test --release -p days --features test,metal --test ring_caps` on macOS or
+//! Run `cargo test --release -p days-sh --features test,metal --test ring_caps` on macOS or
 //! use `--features test,cuda` on a CUDA host.
 #![cfg(all(
     feature = "test",

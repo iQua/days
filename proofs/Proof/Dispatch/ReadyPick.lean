@@ -49,6 +49,8 @@ structure Access (x : Rust) (R L : Row Kept) (a : Raw) (j : Nat) (P Q : Port (Ro
     Q.ahead .switch L.rest (seenIn x L.queue) i a
   hands : ∀ i, P.hands .switch R.rest (seenIn x R.queue) (PortRow.offset R.ports j + i) =
     Q.hands .switch L.rest (seenIn x L.queue) i
+  confirmed : ∀ i next, P.confirmed .switch R.rest next (seenIn x R.queue) (PortRow.offset R.ports j + i) =
+    Q.confirmed .switch L.rest next (seenIn x L.queue) i
   notes : ∀ i, P.notes .switch R.rest (seenIn x R.queue) (PortRow.offset R.ports j + i) =
     Q.notes .switch L.rest (seenIn x L.queue) i
   departure : ∀ i, P.departure .switch R.rest (seenIn x R.queue) (PortRow.offset R.ports j + i) a 0#u64 =
@@ -59,11 +61,12 @@ theorem Installed.access {hpcc trim : Bool} {policy : Policy}
     {fix : Fixed Facts SideRecords (Option spray.DecodedPath)} {other : Port (Role H)} {a : Raw}
     (M : Installed bits x y slot (fix.slot a) R N p L K) :
     let Q := portOf hpcc trim fix policy other
-    Access x R L a (fix.slot a) (Q.select R.layout a) Q := by
+    Access x R L a (fix.slot a) (Q.select R.layout a)
+      (portOf hpcc trim fix (policy.atRow R (fix.slot a)) other) := by
   dsimp only
   by_cases one : R.layout = none
   · obtain ⟨zero, _, eq⟩ := M.singlePort one
-    rw [one, Port.select_one, zero, eq]
+    rw [Policy.atRow_one one, one, Port.select_one, zero, eq]
     have off : PortRow.offset R.ports 0 = 0 := rfl
     constructor
     · simp only [off, Nat.zero_add, Option.map_id_fun', id_eq]
@@ -71,6 +74,7 @@ theorem Installed.access {hpcc trim : Bool} {policy : Policy}
     · intro i; simp only [putPort, one, off, Nat.zero_add]
     · intro i; rw [off, Nat.zero_add]
     · intro i; rw [off, Nat.zero_add]
+    · intro i next; rw [off, Nat.zero_add]
     · intro i; rw [off, Nat.zero_add]
     · intro i; rw [off, Nat.zero_add]; rfl
     · exact fun _ => rfl
@@ -85,9 +89,9 @@ theorem Installed.access {hpcc trim : Bool} {policy : Policy}
   · rfl
   case sends => exact fun _ => rfl
   all_goals
-    intro i
+    intros
     simp only [portOf, switchPort, M.found, Option.map_some, Option.getD_some, PortRow.offset,
-      take, Nat.add_sub_cancel_left, putPort, Row.layout_some one]
+      take, Nat.add_sub_cancel_left, putPort, Policy.atRow, Row.layout_some one]
     rfl
 
 end DispatchProof.SwitchReady

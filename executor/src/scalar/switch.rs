@@ -1140,6 +1140,27 @@ impl TransitionState<'_> {
         suffix: egress::Suffix,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
+        // The crossing has already changed this port's monitor. Its own contribution
+        // is one on PAUSE and zero on RESUME. Only the first PAUSE and last RESUME
+        // spend an origin sequence number and create a frame.
+        let plan = match plan {
+            Some(frame) => {
+                let queues = &self.switch_states[state_slot].queues;
+                let header = frame.header;
+                if queues.len() > 1
+                    && crate::adaptive::pause_requests(
+                        queues,
+                        header.controlled_link,
+                        usize::from(header.priority),
+                    ) > usize::from(header.pause)
+                {
+                    None
+                } else {
+                    Some(frame)
+                }
+            }
+            None => None,
+        };
         egress::publish(
             parent,
             plan,

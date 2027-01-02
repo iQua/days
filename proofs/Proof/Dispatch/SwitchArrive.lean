@@ -359,7 +359,7 @@ theorem taken_touched (real : Real (hostStorage fix.sent) x) (empty : before.val
       rw [queues]; simp only [rest1, erased]
     let l : Landing Kept := { rest := rest1, wake := q.tx_ready_pending, place := none, seen := none, mark := false, rows := [] }
     have picked : atPort (row fix.sent bytes x.switch_pfc_orders x.image slot.val u) index.val = rest1 :=
-      dropped_port portRead T.queues physical (by rw [bytesN, vEq, T.bytes]) pfcQ optionsN contentsN
+      dropped_port portRead T.queues physical (by rw [bytesN, vEq, T.bytes]) (congrArg recordsOf pfcQ) optionsN contentsN
     have installed := row_replace portRead (u := u) T.queues physical optionsN T.bytes bytesN T.byte T.byte' picked
     refine ⟨_, l, s.next_origin_seq,
       { old := M.old, own := new, single := M.single, hosts := by rw [yEq], segments := by rw [yEq], timers := M.timers
@@ -416,10 +416,13 @@ theorem taken_touched (real : Real (hostStorage fix.sent) x) (empty : before.val
 /-- **A port without link control admits according to its own discipline.**
     The slot is the one returned by the actual lookup, whether it used
     a unique queue or followed the packet's current egress link. -/
-theorem bare_touched (real : Real (hostStorage fix.sent) x) (empty : before.val = []) (owner : node.id = a.target)
+theorem bare_touched {good : Kept → Prop} (real : Real (hostStorage fix.sent) x) (empty : before.val = []) (owner : node.id = a.target)
     (input : AtQueue x.image fix x a node.state_slot.val R e)
-    (all : PerPort (fun k => Bare k ∧ Steady HPCC k) a.key.time_ns.val ((hostStorage fix.sent).table x) R)
+    (all : PerPort good a.key.time_ns.val ((hostStorage fix.sent).table x) R)
     (solo : HPCC = true → R.ports.length = 1)
+    (knows : ∀ k, good k → ∀ v, k.queues = [v] → Telemetric HPCC v.pfc)
+    (plain : ∀ slot j, scalar.TransitionState.switch_port x node a.payload = ok (.Ok (slot, j)) →
+      ∀ p, R.ports[j.val]? = some p → Bare (atPort R j.val) ∧ Steady HPCC (atPort R j.val))
     (tuned : ∀ i p, R.ports[i]? = some p → Admitting image TRIM a.target.val (atPort R i))
     (goes : (factsOf e.descriptor).travels)
     (run : scalar.switch.TransitionState.queued_arrival HPCC SPRAY TRIM x node a e.descriptor before = ok (.Ok (), y, out)) :
@@ -434,8 +437,8 @@ theorem bare_touched (real : Real (hostStorage fix.sent) x) (empty : before.val 
   obtain rfl : row fix.sent x.switch_queue_bytes x.switch_pfc_orders x.image slot.val s = R :=
     Option.some.inj ((row_at read).symm.trans input.old)
   have F := focused (HPCC := HPCC) input all read portRead (fun hp => by simpa only [row, List.length_map] using solo hp)
-    (fun _ facts v eq => (facts.2 v eq).2.1)
-  obtain ⟨bare, steady⟩ := (all _ _ (port_read portRead)).configured
+    knows
+  obtain ⟨bare, steady⟩ := plain _ _ selected _ (port_read portRead)
   have suited := tuned _ _ (port_read portRead)
   have queues : (localPort fix.sent x slot.val index.val s).queues = [erase q] := (atPort_read portRead).1
   suffices result : ∃ N l seq, TouchedAt image course fits fix.sent (fun k => Bare k ∧ Steady HPCC k) x y

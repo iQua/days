@@ -25,9 +25,15 @@ private theorem volume_map (ids : List event.PayloadId) :
         Nat.zero_add]
     rfl
 
-private theorem read_totals {k : Kept} {line : List Seen}
+theorem seen_volume (x : Rust) (ids : List event.PayloadId) :
+    volume (seenOf x ids) = AdaptiveArm.bytes x ids := by
+  have h := volume_map (x := x) ids
+  rw [List.map_map] at h
+  exact h
+
+theorem read_totals {k : Kept} {line : List Seen}
     (qs : k.queues = [erase q])
-    (bs : k.bytes = Kept.byteAt x.switch_queue_bytes.val[slot]? j)
+    (bs : k.bytes.bind (·.val[0]?) = x.switch_queue_bytes.val[slot]?.bind (·.val[j]?))
     (copies : line = ((waitingPackets q).map (·.val)).map (copyAt x)) :
     Totals k line ↔ AdaptiveArm.Balanced x slot j q := by
   have top : AdaptiveArm.high (erase q) = AdaptiveArm.high q := by
@@ -35,7 +41,7 @@ private theorem read_totals {k : Kept} {line : List Seen}
     cases trimOf q.pfc <;> rfl
   have held : ((high q.pfc).map (·.val) |>.map (copyAt x)).length = (high q.pfc).length := by simp
   rw [copies, waitingPackets, List.map_append, List.map_append]
-  simp only [Totals, qs, List.singleton_inj, exists_eq_left', SwitchReady.high_erase, top, bs, byte_read]
+  simp only [Totals, qs, List.singleton_inj, exists_eq_left', SwitchReady.high_erase, top, bs]
   rw [← held, List.take_left, List.drop_left, volume_map, volume_map]
   simp only [List.length_append, Nat.le_add_right, true_and, AdaptiveArm.Balanced, Option.bind_eq_some_iff]
   constructor
@@ -54,9 +60,9 @@ private theorem row_balance {bits : SentBits}
   have each (j : Nat) (q : image.SwitchQueueState) (read : s.queues.val[j]? = some q) :
       Totals (w.rest.focus j) (waitingAt w.ports j (portRow bits slot q) (w.queue.map f)) ↔
         AdaptiveArm.Balanced x slot j q := by
-    apply read_totals
+    apply read_totals (x := x) (slot := slot) (j := j)
     · simp only [row, SwitchArm.row, Kept.focus, List.getElem?_map, read, Option.map_some, Option.toList_some]
-    · rw [row]; rfl
+    · rw [row]; exact byte_read _ _
     · exact port_waiting (by rw [ports, List.getElem?_map, read]; rfl) f
   constructor
   · intro counts many j q read

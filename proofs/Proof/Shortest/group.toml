@@ -1,4 +1,4 @@
-crate = "days"
+crate = "days-sh"
 imports = [
   "Proof.Shortest.Witness",
   "Proof.Shortest.Existence",

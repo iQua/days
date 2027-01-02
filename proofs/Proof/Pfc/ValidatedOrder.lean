@@ -1,4 +1,5 @@
 import Proof.Pfc.ValidatedCollect
+import Proof.Pfc.ValidatedCheckpoint
 import Proof.Pfc.ValidatedRegister
 
 namespace PfcControl.Validated
@@ -11,6 +12,40 @@ def cutLane (first time delay : U64) (owner : NodeId) (controlled : LinkDescript
     (asserted : Bool) (rows : List Pending) : InFlight.Lane :=
   ⟨TimeProof.link controlled, delay.val, time.val, first.val,
     free first.val (if asserted then owner.val else controlled.source.val) rows⟩
+
+/-- The outer map traversal in `validate_order`. Its closure takes the
+    minimum delay from the same channel table as the subsequent check.
+    The empty map passes without reading an event or a channel. -/
+def overtakes (first : U64) (delay : U32 → U64) (entry : LaneClass × PendingControls) : Bool :=
+  decide (first < core.num.U64.saturating_sub entry.2.last_ns (delay entry.1.1))
+
+theorem adaptive_order_iff (first : U64) (delay : U32 → U64)
+    (entries : List (LaneClass × PendingControls)) :
+    entries.any (overtakes first delay) = false ↔
+      ∀ e ∈ entries, InFlight.Short first.val e.2.last_ns.val (delay e.1.1).val := by
+  simp only [List.any_eq_false, overtakes, decide_eq_true_eq, UScalar.lt_equiv,
+    PfcControl.InFlight.difference, not_lt, InFlight.short_iff]
+
+/-- Every pending command, including repetitions before the last one,
+    precedes any new edge on its lane. This does not require one monitor
+    per controller or one completion time per node. -/
+theorem Journal.adaptive_order {I S : Type} {ops : Actions S} {log : Log ops}
+    {index : Index I} {ctx : I} {initial final : S} {table : Address → Option PfcIngressState}
+    {xs : List Command} (j : Journal log index ctx table initial final xs)
+    {first : U64} {delay : U32 → U64} {entries : List (LaneClass × PendingControls)}
+    (sorted : xs.Pairwise fun a b => a.1.key.time_ns.val ≤ b.1.key.time_ns.val)
+    (rows : ∀ k v, log.atKey final k = some v → (k, v) ∈ entries)
+    (pass : entries.any (overtakes first delay) = false)
+    {a : Command} {k : LaneClass} (member : a ∈ xs) (onLane : belongs table k a) :
+    InFlight.Short first.val a.1.key.time_ns.val (delay k.1).val := by
+  obtain ⟨t, saved, earlier⟩ := through log a k sorted j.lookup j.run member onLane
+  cases row : log.atKey final k with
+  | none => simp [deadline, row] at saved
+  | some v =>
+    simp only [deadline, row, Option.map_some, Option.some.injEq] at saved
+    subst t
+    have safe := (adaptive_order_iff _ _ _).mp pass _ (rows _ _ row)
+    exact fun now lower => earlier.trans (safe now lower)
 
 /-- The entry point's successful result supplies the M9 order guarantee
 for *each* active pending class of *each* declared ingress. No prefiltered
@@ -41,10 +76,9 @@ theorem check_order {T M L A : Type} {ops : Timeline T} (db : Tables ops)
       monitor (wire owner.val m.controlled_link.val p.val rows) := by
   intro monitor rows
   by_cases short : time.val ≤ top.key.time_ns.val + channel.min_delay_ns.val
-  · intro t possible
-    have lower := (of_decide_eq_true (Bool.and_eq_true_iff.mp possible).1)
-    change top.key.time_ns.val ≤ t at lower
-    change time.val ≤ t + channel.min_delay_ns.val
+  · apply InFlight.Short.ordered
+    rw [InFlight.short_iff]
+    change time.val - channel.min_delay_ns.val ≤ top.key.time_ns.val
     omega
   have long : top.key.time_ns.val < time.val - channel.min_delay_ns.val := by omega
   obtain ⟨w, openWindow⟩ :

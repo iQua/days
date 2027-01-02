@@ -556,7 +556,7 @@ fn hpcc_incast_with_host_pfc_loses_nothing() {
 }
 
 /// Run both HPCC checks for 64 queue pairs at 100 Gbps with
-/// `cargo test --release -p days --test roce_fixtures -- --ignored`.
+/// `cargo test --release -p days-sh --test roce_fixtures -- --ignored`.
 #[test]
 #[ignore = "release-only: 64 queue pairs on a 390-host Dragonfly embedding"]
 fn hpcc_fixture_matches_its_frozen_anchor() {

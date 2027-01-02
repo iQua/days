@@ -151,6 +151,7 @@ theorem host_posts {C : Bool} (T : Straight x.image) : Holds (scalar.host.Transi
 theorem children_carry {slot : Usize} {plan : Option scalar.PfcFramePlan} {s : scalar.pfc.egress.Suffix} {v}
     (run : scalar.switch.TransitionState.publish_switch_children x slot a plan s children = ok v) (done : v.1 = .Ok ()) : Announces s v.2.2 := by
   unfold scalar.switch.TransitionState.publish_switch_children at run
+  obtain ⟨selected, _, run⟩ := bound run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨_, _, run⟩ := bound run
   obtain ⟨_, _, run⟩ := bound run

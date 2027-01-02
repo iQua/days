@@ -44,6 +44,7 @@ def Compared (plan : spray.SprayImage) (x w : Rust) (n : image.NodeDescriptor)
   ∃ e f rt st leaf i j port next, packets x id.val = some e ∧ e.descriptor.id = id ∧
     Start.entryOf plan e.descriptor.flow = some f ∧
     plan.fabric.host_switch.val[(toSlot f (HostArm.forward e.descriptor.kind)).val]? = some leaf ∧
+    e.descriptor.kind.is_control_frame = ok false ∧
     Write (arrival x n plan rt st e.descriptor f leaf) w i j port next old value
 
 /-- The first part of the call. The only handler that can change
@@ -54,7 +55,7 @@ inductive BeforeMoves (plan : spray.SprayImage) (x : Rust) (n : image.NodeDescri
   | switch {w : Rust} (remote : h = .SwitchRemoteArrival) (active : plan.config.mode = .Adaptive)
       (ran : scalar.adaptive.TransitionState.adaptive_choice x n a.payload = ok (.Ok (), w))
       (decision : ∃ e, packets x a.payload.val = some e ∧ e.descriptor.id = a.payload ∧
-        Inspection x w n plan e.descriptor) : BeforeMoves plan x n h a w
+        CheckedChoice x w n plan e.descriptor) : BeforeMoves plan x n h a w
 
 theorem BeforeMoves.same (first : BeforeMoves plan x n h a w)
     (away : h = .SwitchRemoteArrival → plan.config.mode ≠ .Adaptive) : w = x := by
@@ -68,13 +69,16 @@ theorem BeforeMoves.change (first : BeforeMoves plan x n h a w) :
   cases first with
   | idle => exact .inl rfl
   | switch remote active _ dec =>
-    obtain ⟨e, live, id, f, rt, st, leaf, entry, dest, _, _, ⟨rfl, _⟩ | ⟨i, j, port, next, r, r', chosen⟩⟩ := dec
+    obtain ⟨e, live, id, inspected⟩ := dec
+    rcases inspected with ⟨_, same⟩ | ⟨routed, f, rt, st, leaf, entry, dest, _, _, hop⟩
+    · exact .inl same
+    rcases hop with ⟨rfl, _⟩ | ⟨i, j, port, next, r, r', chosen⟩
     · exact .inl rfl
-    exact .inr ⟨remote, active, r, r', e, f, rt, st, leaf, i, j, port, next, live, id, entry, dest, chosen⟩
+    exact .inr ⟨remote, active, r, r', e, f, rt, st, leaf, i, j, port, next, live, id, entry, dest, routed, chosen⟩
 
 theorem BeforeMoves.table (first : BeforeMoves plan x n h a w) (table : SprayTable im plan T x)
     (has : im.spray = some plan) (fits : RowsFit plan x) : SprayTable im plan T w ∧ RowsFit plan w := by
-  rcases first.change with rfl | ⟨_, active, r, r', e, f, rt, st, leaf, i, j, port, next, _, _, _, _, step⟩
+  rcases first.change with rfl | ⟨_, active, r, r', e, f, rt, st, leaf, i, j, port, next, _, _, _, _, _, step⟩
   · exact ⟨table, fits⟩
   have off : plan.config.mode ≠ .Feedback := by rw [active]; nofun
   obtain ⟨_, ps, put, valid, _, _⟩ := step.installed (table.other off) (table.net ▸ has)
@@ -89,7 +93,7 @@ theorem Compared.frame {id r r'} (change : Compared plan x w n id r r') :
     choiceNow x id = some r ∧ choiceNow w id = some r' ∧
     (∀ q, q ≠ id → choiceNow w q = choiceNow x q) ∧
     w.spray.map (·.departed) = x.spray.map (·.departed) := by
-  obtain ⟨e, f, rt, st, leaf, i, j, port, next, _, rfl, _, _, step⟩ := change
+  obtain ⟨e, f, rt, st, leaf, i, j, port, next, _, rfl, _, _, _, step⟩ := change
   have old : storeMap choiceOf rt.packets e.descriptor.id.val = some ⟨e.descriptor.id, r⟩ := step.ranks.2
   have loaded : x.spray = some rt := step.runtime
   obtain ⟨ps, _, effect, put⟩ := step.changed

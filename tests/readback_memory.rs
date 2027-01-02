@@ -8,7 +8,7 @@
 //! isolate the cost of the clone. The borrowed path must grow by at least one extra copy of
 //! the states, measured here by cloning them separately.
 //!
-//! Run `cargo test --release -p days --features test,metal --test readback_memory` on
+//! Run `cargo test --release -p days-sh --features test,metal --test readback_memory` on
 //! macOS or use `--features test,cuda` on a CUDA host.
 #![cfg(all(
     feature = "test",

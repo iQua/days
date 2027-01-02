@@ -136,6 +136,7 @@ structure Leaves {k : NodeKind} (image : SimulationImage (family R)) (port : Por
   sent : ∃ before last out, Batch a seq noChildren c.toList s.seq before ∧ Sent s before d arr next last out
   routed : Routed image s
   handed : port.hands k p.rest p.waiting i s := by trivial
+  confirmed : port.confirmed k p.rest (port.start k p.rest p.waiting i a) p.waiting i a c := by trivial
   noted : port.notes k p.rest p.waiting i = true → ObservationAt image (wire a false) (recordOf image s.payload.val s.marked) := by
     exact nofun
 

@@ -232,7 +232,7 @@ theorem joining (one : p.rest.queues = [q])
   · rename_i header kind
     obtain ⟨⟨time, packet⟩, came, kind⟩ := Option.map_eq_some_iff.mp kind
     have kind : packet.kind = _ := kind
-    simp only [pauses, came, one, kind, frame _ _ came _ kind] at does
+    simp only [pauses, pauseOn, came, one, kind, frame _ _ came _ kind] at does
     cases does
   · rename_i header kind
     obtain ⟨⟨time, packet⟩, came, kind⟩ := Option.map_eq_some_iff.mp kind

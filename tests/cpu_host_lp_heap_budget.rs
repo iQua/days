@@ -16,7 +16,7 @@
 //! host would raise the count to 1,010. The Scalar tests also bound bytes, frees
 //! and spare capacity in the returned table.
 //!
-//! Run: `cargo test -p days --test cpu_host_lp_heap_budget` (default matrix, any profile).
+//! Run: `cargo test -p days-sh --test cpu_host_lp_heap_budget` (default matrix, any profile).
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

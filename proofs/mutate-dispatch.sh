@@ -290,10 +290,10 @@ mutate dispatch-spray executor/src/scalar.rs Routed.pacing \
   '                self.dispatch_host_pacing_timer::<false>(node, parent, children)' 'Type mismatch'
 # Each call of the dispatcher starts from an empty buffer.
 mutate children-kept executor/src/scalar.rs Routed.enters \
-  '        children.clear();' '' ''
+  '        children.clear();' '' 'unsolved goals'
 # Clear the timer buffer at the start of each call.
 mutate timers-kept executor/src/scalar.rs Routed.takes \
-  '        timers.clear();' '' ''
+  '        timers.clear();' '' 'Type mismatch'
 # A drain timer goes to the receiver and not to a sender.
 mutate swift-drain-route executor/src/scalar.rs SwiftRoutes.swift_drain \
   'return self.host_swift_drain_timer(node, parent, packet, children);' \
@@ -520,11 +520,15 @@ mutate first-monitor executor/src/validate/monitors.rs MonitorLanes.paused_queue
   '    let mut next = 0;
     while next < state.ingresses.len() {
         let ingress = &state.ingresses[next];
-        let lane = pfc::lane(' \
+        let shared = if multi {' \
   '    let mut next = 1;
     while next < state.ingresses.len() {
         let ingress = &state.ingresses[next];
-        let lane = pfc::lane(' ''
+        let shared = if multi {' 'Type mismatch'
+# A second port must agree with the first port's checked lane.
+mutate shared-monitor-lane executor/src/validate/monitors.rs MonitorLanes.shared_claim \
+  'last == port || lane != ingress.control_channel_index' \
+  'last == port || lane == ingress.control_channel_index' 'Application type mismatch'
 # A released timer starts at the time of the event.
 mutate stage-start-time executor/src/scalar/host.rs StageRelease.prepare_took \
   '            flow,

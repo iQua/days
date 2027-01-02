@@ -1,14 +1,27 @@
 [package]
-name = "days"
-version = "1.0.0"
+name = "days-sh"
+version = "2.0.0"
 description = "Days: A Fast and Exact Discrete-Event Network Simulator on CPUs and GPUs"
 authors = ["Baochun Li <bli@ece.toronto.edu>"]
 repository = "https://github.com/iqua/days"
 readme = "README.md"
-keywords = ["network", "simulation", "framework", "time", "discrete", "events"]
+keywords = ["network", "simulation", "time", "discrete", "events"]
 categories = ["simulation", "science"]
 license = "AGPL-3.0-only"
 edition = "2021"
+include = [
+    "/src",
+    "!/src/bin/device-sizing-report.rs",
+    "!/src/bin/leanguard-*",
+    "!/src/bin/sustained*",
+    "/build.rs",
+    "/README.md",
+    "/LICENSE",
+    "/viz/recorder",
+]
+
+[lib]
+name = "days"
 
 [workspace]
 members = ["executor", "legacy", "validation", "xtask"]
@@ -31,7 +44,7 @@ cuda-test-hooks = ["cuda", "days-executor/cuda-test-hooks"]
 
 [dependencies]
 csv = "1.4"
-days-executor = { path = "executor" }
+days-executor = { path = "executor", version = "2.0.0" }
 clap = { version = "4.5", features = ["derive"] }
 indicatif = "=0.18.6"
 log = "0.4"

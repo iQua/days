@@ -1,6 +1,8 @@
 [package]
 name = "days-executor"
-version = "1.0.0"
+version = "2.0.0"
+description = "Serial, multicore, Metal and CUDA engines for the Days network simulator"
+repository = "https://github.com/iqua/days"
 edition = "2021"
 license = "AGPL-3.0-only"
 

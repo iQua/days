@@ -18,14 +18,31 @@ open ControlFrame (frameOf)
 
 /-! ## The protocol -/
 
-/-- The sequence number after the control frame. -/
-def beyond {T : Type} (frame : Option T) (seq : U64) : Option U64 := match frame with
-  | none => some seq
-  | some _ => U64.checked_add seq 1#u64
+/-- The sequence number after publication. A selected plan that
+    failed to make a frame cannot stand for a silent crossing. -/
+def beyond {T : Type} (plan : Option scalar.PfcFramePlan) (frame : Option T) (seq : U64) : Option U64 :=
+  if frame.isSome = plan.isSome then
+    match frame with
+    | none => some seq
+    | some _ => U64.checked_add seq 1#u64
+  else none
+
+open AdaptiveProof.Publication (publishPlan)
+
+/-- The frame decision reads the request bits of the entire switch after
+    this monitor has changed. A focused one-port call has no siblings. -/
+def meteredPlan (ports : List image.SwitchQueueState) (i : Nat) (q : image.SwitchQueueState)
+    (p : image.PfcQueueState) (plan : Option scalar.PfcFramePlan) : Option scalar.PfcFramePlan :=
+  publishPlan (ports.set i {q with pfc := withPfc q.pfc p}) plan
+
+theorem meteredPlan_one {qs : List image.SwitchQueueState} (one : qs.length ≤ 1)
+    (i q p plan) : meteredPlan qs i q p plan = plan :=
+  AdaptiveProof.Publication.single_queue (by simpa using one) plan
 
 /-- **What an arrival does at a PFC port.** An idle port wakes only if the class of the packet
     is not paused. A packet that is dropped changes no threshold. -/
-def meteredArrival (via : HostArm.Paths) (kept : Kept) (wake idle : Bool) (waiting : List Seen) (content : Option Content) (a : Raw)
+def meteredArrivalAt (i : Nat) (ports : List image.SwitchQueueState)
+    (via : HostArm.Paths) (kept : Kept) (wake idle : Bool) (waiting : List Seen) (content : Option Content) (a : Raw)
     (seq : U64) : Option (Landing Kept) :=
   match kept.queues, kept.bytes, content with
   | [q], some v, some (time, packet) =>
@@ -35,14 +52,15 @@ def meteredArrival (via : HostArm.Paths) (kept : Kept) (wake idle : Bool) (waiti
       | none => none
       | some lane =>
       match gauge p a packet lane (enteredOver kept.net (via packet.id) a.target q.egress_link f packet.kind)
-          (decides kept q bytes waiting.length packet a) with
+          (decidesAt i kept q bytes waiting.length packet a) ⟨BitVec.ofNat _ i⟩ with
       | none => none
       | some (choice, signals, p') =>
         if stays choice = true then
-          let frame := frameOf kept.net signals.1 a seq
+          let plan := meteredPlan ports i q p' signals.1
+          let frame := frameOf kept.net plan a seq
           let wakes := q.egress_link.isSome && idle && !wake && openAt p.paused_by_controller lane.val
           match joined kept.net q waiting packet a.key.time_ns a.target, U64.checked_add bytes packet.size_bytes,
-              beyond frame seq with
+              beyond plan frame seq with
           | some (place, q'), some charged, some next =>
             some { rest := { kept with queues := [{ q' with pfc := withPfc q.pfc p' }], arrived := arrived
                                        bytes := some (v.set 0#usize charged), order := queued kept.order lane }
@@ -56,6 +74,9 @@ def meteredArrival (via : HostArm.Paths) (kept : Kept) (wake idle : Bool) (waiti
             wake := wake, place := none, seen := none, mark := false, rows := [] }
     | _, _, _, _ => none
   | _, _, _ => none
+
+/-- The original one-port projection. -/
+abbrev meteredArrival := meteredArrivalAt 0 []
 
 /-! ## Facts about the port -/
 

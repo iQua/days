@@ -81,7 +81,7 @@ inductive Granted {L P Q D C : Type} (links : LinkRead L) (sites : SiteRead P)
 inductive Control (image : SimulationImage S) (links : Slice RustTime.image.LinkDescriptor)
     (channels : Slice RustTime.image.RemoteChannel) : List (Nat × Nat) → Type 1
   | pause {L P Q D C : Type} {reads : LinkRead L} {sites : SiteRead P} {ports : PortRead Q}
-      {l : L} {s : P} {u : Q} {controllers : PfcControl.Validated.Insert D (event.LinkId × event.NodeId)}
+      {l : L} {s : P} {u : event.LinkId → Q} {controllers : PfcControl.Validated.Insert D (event.LinkId × event.NodeId)}
       {lanes : PfcControl.Validated.Insert C Usize} {before after : D} {unused used : C}
       {monitors : List Ingress}
       (hw : PfcControl.Validated.Hardware reads sites ports l s u)

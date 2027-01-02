@@ -147,8 +147,8 @@ theorem lacks_credited (E : Shipped r t SWIFT) (sync : Synced r.image r.shape g 
     by_contra on
     obtain ⟨j, named⟩ := List.getElem?_of_mem inside
     obtain ⟨s₀, u₀, there, first, _, linked⟩ := R.port here named
-    have free := (SwitchArm.unmonitored E.shared.switchReady.uncontrolled (Bool.eq_true_of_not_eq_false on)
-      (still_of sync) (List.mem_of_getElem? there) (List.mem_of_getElem? first)).2
+    have free := SwitchArm.unmonitored E.shared.switchReady.uncontrolled (Bool.eq_true_of_not_eq_false on)
+      (still_of sync) (List.mem_of_getElem? there) (List.mem_of_getElem? first)
     rcases linked with eq | ⟨p, t, _, eq⟩
     · rw [eq, SwitchArrive.credit_none H free] at credit
       cases Completion.same credit

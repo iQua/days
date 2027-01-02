@@ -18,22 +18,31 @@ theorem Incoming.output (h : Incoming r x s n a mark e) (net : Network r plan)
     (point : Point r.net plan n) (eligible : Eligible e.descriptor)
     (lookup : Into.emptied (beforeEvent r.x₀ r.log a) = Into.emptied x)
     (state : input = s.localState ⟨n.id.val, .switch, n.state_slot.val⟩)
-    (many : input.privateState.rest.queues.length ≠ 1) (charges : BalancedPorts input)
+    (charges : BalancedPorts input)
     (choose : scalar.adaptive.TransitionState.adaptive_choice x n a.payload = ok (.Ok (), w))
     (run : scalar.switch.TransitionState.switch_remote_arrival false true r.TRIM w n a blank = ok (.Ok (), y, out)) :
-    AtOutput r.net x w n plan e.descriptor input (r.values.slot a) := by
+    DecisionAt x w e.descriptor (input.privateState.rest.queues.length ≠ 1 →
+      AtOutput r.net x w n plan e.descriptor input (r.values.slot a)) := by
   have still : HostArm.Still r.net x := h.during.still
   have inspection := AdaptiveArm.inspect (entry := e) point still.image h.real.whole still.choosing still.sprays h.real.store
     (by rw [h.named]; exact h.stored) (by rw [h.named]; exact choose)
+  have free := SwitchReady.Uncontrolled.of_image (x := x) net.switching.uncontrolled net.on still
+  rcases inspection with ⟨control, rfl⟩ | ⟨routed, inspection⟩
+  · rcases free.arrival h.real.whole h.real.store h.stored run with ⟨header, kind, _⟩ | ⟨pfc, credit, _⟩
+    · exact .inl ⟨header, kind, rfl⟩
+    cases k : e.descriptor.kind <;> simp [image.PacketKind.is_control_frame, k] at control
+    · exact (pfc _ k).elim
+    · exact (credit _ k).elim
+  refine .inr ⟨routed, fun many => ?_⟩
   obtain ⟨sprayer, eq⟩ := Inspection.frame inspection
   have current : w.image = r.net := by rw [eq]; exact still.image
   have whole : w.local_node = none := by rw [eq]; exact h.real.whole
   have store : StoreProof.StoreInv StoreProof.payloadOf w.packets := by rw [eq]; exact h.real.store
   have stored : packets w a.payload.val = some e := by rw [eq]; exact h.stored
   have off : SwitchReady.Uncontrolled w := by
-    rw [eq]; exact SwitchReady.Uncontrolled.of_image (x := x) net.switching.uncontrolled net.on still
+    rw [eq]; exact free
   obtain ⟨notice, token⟩ := h.lane net point
-  obtain ⟨travels, slot, j, picked⟩ := selected whole off store stored notice token run
+  obtain ⟨travels, slot, j, picked⟩ := selected whole off store stored routed notice token run
   have member : descriptor n ∈ r.image.nodes := by
     rw [← net.switching.nodes]; exact List.mem_map_of_mem point.member
   have mem : (⟨n.id.val, .switch, n.state_slot.val⟩ : NodeDescriptor) ∈ r.image.nodes := by

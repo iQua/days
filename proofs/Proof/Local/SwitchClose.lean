@@ -1,3 +1,4 @@
+import Proof.Local.PauseRequests
 import Proof.Local.SwitchHandover
 import Proof.Local.SwitchStored
 import Proof.Local.Records
@@ -288,13 +289,33 @@ theorem publish_over {slot : Usize} {plan suffix} (R : Rowed x₂ x₃) (run : s
   have net : x₂.image = x₃.image := by rw [R.rest]
   have table : x₂.packets = x₃.packets := by rw [R.rest]
   dsimp only at run ⊢
+  obtain ⟨chosen, pick, run⟩ := bound run
   obtain ⟨r, count, run⟩ := bound run
-  rw [← net] at count
-  rw [count, bind_ok]
   obtain ⟨i, unwrap, run⟩ := bound run
-  rw [unwrap, bind_ok]
   obtain ⟨⟨s', bs'⟩, lent', run⟩ := bound run
-  obtain ⟨s, here, same', many, all⟩ := R.ports _ _ (SwitchArm.taken lent').1
+  have here' := (SwitchArm.taken lent').1
+  obtain ⟨s, here, same', many, all⟩ := R.ports _ _ here'
+  have rows : s'.queues.val.map PfcControl.queuePfc = s.queues.val.map PfcControl.queuePfc := by
+    apply List.ext_getElem?
+    intro i
+    rw [List.getElem?_map, List.getElem?_map]
+    cases at' : s'.queues.val[i]? with
+    | none =>
+      have past := List.getElem?_eq_none_iff.mp at'
+      rw [many] at past
+      rw [List.getElem?_eq_none past]
+    | some q =>
+      obtain ⟨u, c, mem, rfl, change⟩ := all _ _ at'
+      rw [mem]
+      rcases change with rfl | ⟨p, t, is, rfl⟩
+      · rfl
+      · simp only [Option.map_some, PfcControl.queuePfc, is]
+  have len : s'.queues.len = s.queues.len := UScalar.eq_of_val_eq many
+  simp only [AdaptiveProof.readVec (i := slot) (v := x₃.switch_states) here', bind_ok, len,
+    pause_requests_eq rows] at pick
+  simp only [AdaptiveProof.readVec (i := slot) (v := x₂.switch_states) here, bind_ok]
+  rw [← net] at count
+  rw [pick, bind_ok, count, bind_ok, unwrap, bind_ok]
   obtain ⟨bs, lent⟩ := mut_of here
   rw [show alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice image.SwitchState) x₂.switch_states slot = _ from lent, bind_ok]
   opens at run
@@ -349,6 +370,7 @@ theorem publish_adds {slot : Usize} {plan} {d a : U64} {target} (there : Stored 
     unfold scalar.switch.TransitionState.publish_switch_children at run
     obtain ⟨_, _, run⟩ := bound run
     obtain ⟨_, _, run⟩ := bound run
+    obtain ⟨_, _, run⟩ := bound run
     obtain ⟨⟨s, _⟩, lent, _⟩ := bound run
     exact ⟨s, (SwitchArm.taken lent).1⟩
   obtain ⟨mid, cursor, last, states, ps, batch, emit, free, whole, inv, table, -, -⟩ := SwitchReady.published read there.1 run
@@ -356,7 +378,8 @@ theorem publish_adds {slot : Usize} {plan} {d a : U64} {target} (there : Stored 
   replace here : packets x packet.id.val = some e := here
   have grown := (EventProof.batch_result batch).2.2
   have sorted : StoreProof.StoreInv StoreProof.payloadOf y.packets := by rw [whole]; exact inv
-  cases plan with
+  generalize AdaptiveProof.Publication.publishPlan s.queues.val plan = selected at batch table grown free
+  cases selected with
   | none =>
     refine ⟨⟨sorted, e, by change packets y _ = _; rw [table]; exact here, kind⟩, mid, cursor, last, ⟨[], by simpa [ControlFrame.frameOf] using grown, nofun⟩, emit⟩
   | some plan =>

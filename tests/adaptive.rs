@@ -15,6 +15,8 @@ mod devices;
 mod examples;
 #[path = "adaptive/network.rs"]
 mod network;
+#[path = "adaptive/pfc.rs"]
+mod pfc;
 #[path = "adaptive/records.rs"]
 mod records;
 #[path = "adaptive/refuse.rs"]

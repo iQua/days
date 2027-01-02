@@ -83,7 +83,7 @@ def main():
             raise ValueError(f"unset {key} to build with the ordinary release configuration")
 
     consumer = ["--bin", args.bin] if args.bin else ["--example", args.example]
-    profile = ["--release", "--locked", "-p", "days", *consumer]
+    profile = ["--release", "--locked", "-p", "days-sh", *consumer]
     destination = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
     with tempfile.TemporaryDirectory(prefix="days-viz-") as tmp:
         root = Path(tmp).resolve()
@@ -104,6 +104,10 @@ def main():
             bridge_hash = digest(bridge)
         frozen = root / "frozen"
         frozen.mkdir()
+        if bridge and args.evidence:
+            # Save the shader assembled by build.rs before the second build adds its own.
+            shader, = target_dir.rglob("metal_kernels.metal")
+            shutil.copy2(shader, frozen)
         flags = ["--cfg", "days_viz_split", "--check-cfg=cfg(days_viz_split)",
                  "-L", f"dependency={frozen}"]
         copies = {}

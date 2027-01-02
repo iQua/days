@@ -159,9 +159,11 @@ structure Edges (s : Trigger) (prior : Option Monitor) (u : Update) : Prop where
   signal : ∀ r, u.record.bind Record.request = some r →
     r.header.priority = s.priority ∧ prior.map Monitor.asserted = some (!r.header.pause) ∧
     u.state.map Monitor.asserted = some r.header.pause
+  address : ∀ r, u.record.bind Record.request = some r →
+    r.header.controlledLink = s.link ∧ prior.map Monitor.channel = some r.channel
 
 private theorem quiet (s : Trigger) (m : Option Monitor) : Edges s m ⟨m, none⟩ :=
-  ⟨fun _ => rfl, fun _ h => by cases h⟩
+  ⟨fun _ => rfl, (fun _ h => nomatch h), (fun _ h => nomatch h)⟩
 
 private theorem changed (s : Trigger) (m : Monitor) (a : Movement) (n : Nat) :
     Edges s (some m) (change s m a n) := by

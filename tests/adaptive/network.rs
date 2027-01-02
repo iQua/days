@@ -21,7 +21,7 @@ fn dropped(run: &RunResult) -> usize {
 
 /// Everything has arrived, and no packet is on its way.
 #[track_caller]
-fn finished(run: &RunResult) {
+pub(super) fn finished(run: &RunResult) {
     for sender in run.host_states.iter().flat_map(|host| &host.generators) {
         let (left, status) = match &sender.kind {
             FlowGeneratorKind::Tcp(tcp) => (tcp.total_bytes - tcp.highest_ack, None),

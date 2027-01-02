@@ -48,11 +48,12 @@ theorem Inspection.frame {plan : spray.SprayImage} {d : image.PacketDescriptor} 
 
 theorem selected (whole : w.local_node = none) (off : Uncontrolled w)
     (store : StoreProof.StoreInv StoreProof.payloadOf w.packets) (present : packets w a.payload.val = some e)
+    (routed : e.descriptor.kind.is_control_frame = ok false)
     (notice : kindOf e.descriptor.kind ≠ .stageNotify) (token : kindOf e.descriptor.kind ≠ .rocePacingTimer)
     (run : scalar.switch.TransitionState.switch_remote_arrival false true trim w n a blank = ok (.Ok (), y, out)) :
     (factsOf e.descriptor).travels ∧
       ∃ slot index, scalar.TransitionState.switch_port w n a.payload = ok (.Ok (slot, index)) := by
-  obtain ⟨pfc, credit, step⟩ := SwitchArrive.unmonitored_queue off whole store present run
+  obtain ⟨pfc, credit, step⟩ := SwitchArrive.unmonitored_queue off whole store present routed run
   obtain ⟨_, _, _, _, _, port, _⟩ := SwitchArrive.arrival_steps_at whole step
   exact ⟨SwitchArrive.queueing_travels pfc credit notice token, _, _, port⟩
 

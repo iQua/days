@@ -2810,11 +2810,13 @@ __device__ __forceinline__ ulong cubic_window_scaled(
 // The ports of the switches have rows after those of the processes. A service event of a switch
 // names its row in E_TARGET, so `port` is known in every handler. A reply starts at rank 0.
 #define QUEUE_ROW(owner) port
+#define PFC_PORT_ROW(owner) adaptive_pfc_row(owner, port, params, scheduler_state)
 #define HIGH_ROWS tcp_state[params[P_SPRAY_OFFSET] + SP_QUEUE_ROWS]
 #define SPRAY_ECHO PK_SPRAY_VALID
 #define PROCESS_BASE (node * NODE_WORDS)
 #else
 #define QUEUE_ROW(owner) owner
+#define PFC_PORT_ROW(owner) pfc_queue_row(owner, params, scheduler_state)
 #define HIGH_ROWS params[P_NODE_COUNT]
 #if DAYS_SPRAY
 #define SPRAY_ECHO (PK_SPRAY_VALID | PK_SPRAY_MASK)
@@ -5116,6 +5118,9 @@ __device__ __noinline__ ulong pfc_enabled_ingress(
     return NONE;
 }
 
+#if DAYS_ADAPTIVE
+#include "kernels/adaptive_pfc.inc"
+#endif
 #if DAYS_CREDIT
 // Send a 64-byte PAUSE, RESUME or credit return on the ingress link's reverse control
 // lane. Use its configured delay and the issuing LP's next origin sequence.
@@ -5146,6 +5151,11 @@ __device__ __forceinline__ bool emit_pfc_frame(
     ulong *stream_records,
     ulong *tcp_state
 ) {
+#if DAYS_ADAPTIVE
+    if (other_port_asks(node, ingress, priority, params, scheduler_state)) {
+        return true;
+    }
+#endif
     ulong sequence = node_state[node * NODE_WORDS + N_NEXT_ORIGIN];
     ulong time;
     if (sequence == NONE || sequence > (NONE - node) / params[P_NODE_COUNT] ||
@@ -5168,10 +5178,25 @@ __device__ __forceinline__ bool emit_pfc_frame(
     frame[PK_META_1] = priority;
     frame[PK_META_2] = pause;
 #endif
+#if DAYS_ADAPTIVE
+    // Control and data can share an LP pair. Only a stream lookup needs the tag:
+    // the channel implies the true target, and its record omits that field.
+    ulong child[EVENT_WORDS];
+    ulong target = scheduler_state[ingress + PI_TARGET];
+    if (!build_child(node, parent, target, REMOTE_ARRIVAL, time, frame, error, node_state, child)) {
+        return false;
+    }
+    if (params[P_STREAMS_ENABLED] != 0) {
+        child[E_TARGET] |= 1ul << 63;
+    }
+    return append_remote(node, child, error, params, remote_meta, remote_staging,
+                         stream_state, stream_records);
+#else
     return emit_child(
         node, parent, scheduler_state[ingress + PI_TARGET], REMOTE_ARRIVAL, time, frame, error,
         params, node_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state,
         stream_records, tcp_state);
+#endif
 }
 
 // RoCE queue pairs follow the sender and Go-back-N receiver rules in `executor/src/roce.rs`.
@@ -8493,7 +8518,10 @@ __device__ __forceinline__ bool pfc_frame_arrival(
     ulong *tcp_state,
     CardStep &step
 ) {
-    ulong node_base = node * NODE_WORDS;
+#if DAYS_ADAPTIVE
+    ulong port = role == HOST ? node : adaptive_port(event[PK_META_0], params, tcp_state);
+#endif
+    ulong node_base = QUEUE_ROW(node) * NODE_WORDS;
 #if DAYS_CREDIT
     // A return wakes the next eligible packet of a switch. At a host the card chooses.
     ulong row = MECHANISMS ? credit_queue_row(node, params, scheduler_state) : NONE;
@@ -8525,7 +8553,7 @@ __device__ __forceinline__ bool pfc_frame_arrival(
         }
     }
 #else
-    ulong row = MECHANISMS ? pfc_queue_row(node, params, scheduler_state) : NONE;
+    ulong row = MECHANISMS ? PFC_PORT_ROW(node) : NONE;
     ulong priority = event[PK_META_1];
     if (row == NONE || node_state[node_base + N_EGRESS] != event[PK_META_0] || priority >= 8) {
         set_semantic_error(error, 77, node);
@@ -8562,16 +8590,16 @@ __device__ __forceinline__ bool pfc_frame_arrival(
         return true;
     }
     ulong position = pfc_first_eligible(
-        node, pfc_paused_mask(row, scheduler_state), queue_meta, queue_records, params,
+        QUEUE_ROW(node), pfc_paused_mask(row, scheduler_state), queue_meta, queue_records, params,
         scheduler_state);
 #endif
     if (position != NONE && node_state[node_base + N_SERVICE_VALID] == 0 &&
         node_state[node_base + N_READY_PENDING] == 0) {
         node_state[node_base + N_READY_PENDING] = 1;
         ulong next[EVENT_WORDS];
-        pfc_copy_queue_record(node, position, queue_meta, queue_records, next);
+        pfc_copy_queue_record(QUEUE_ROW(node), position, queue_meta, queue_records, next);
         return emit_child(
-            node, event, node, TX_READY, event[E_TIME], next, error, params, node_state, fel_meta,
+            node, event, QUEUE_ROW(node), TX_READY, event[E_TIME], next, error, params, node_state, fel_meta,
             fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
     }
     return true;
@@ -9295,7 +9323,7 @@ __device__ __forceinline__ bool event_transition(
         ulong credit_row = MECHANISMS ? credit_queue_row(node, params, scheduler_state) : NONE;
 #endif
         ulong pfc_row = MECHANISMS && role == SWITCH
-            ? pfc_queue_row(node, params, scheduler_state) : NONE;
+            ? PFC_PORT_ROW(node) : NONE;
         if (MECHANISMS && card != NONE) {
             ulong choice = card_sends(
                 node, card, queue_meta, queue_records,
@@ -9365,7 +9393,7 @@ __device__ __forceinline__ bool event_transition(
                 ? pfc_paused_mask(pfc_row, scheduler_state) : 0;
             if (MECHANISMS && paused_mask != 0) {
                 selected_position = pfc_first_eligible(
-                    node, paused_mask, queue_meta, queue_records, params, scheduler_state);
+                    QUEUE_ROW(node), paused_mask, queue_meta, queue_records, params, scheduler_state);
                 if (selected_position == NONE) {
                     return true;
                 }
@@ -9773,18 +9801,18 @@ __device__ __forceinline__ bool event_transition(
                         return false;
                     }
 #else
-                ulong pfc_row = MECHANISMS ? pfc_queue_row(node, params, scheduler_state) : NONE;
+                ulong pfc_row = MECHANISMS ? PFC_PORT_ROW(node) : NONE;
                 if (MECHANISMS && pfc_row != NONE) {
                     // PFC: the next decision point serves the first packet whose priority is unpaused;
                     // with none eligible, service waits for a resume.
                     ulong position = pfc_first_eligible(
-                        node, pfc_paused_mask(pfc_row, scheduler_state), queue_meta, queue_records,
+                        QUEUE_ROW(node), pfc_paused_mask(pfc_row, scheduler_state), queue_meta, queue_records,
                         params, scheduler_state);
 #endif
                     if (position == NONE) {
                         return true;
                     }
-                    pfc_copy_queue_record(node, position, queue_meta, queue_records, next);
+                    pfc_copy_queue_record(QUEUE_ROW(node), position, queue_meta, queue_records, next);
                 } else if (!queue_front(SERVICE_RING(QUEUE_ROW(node)), queue_meta, queue_records, next)) {
                     set_semantic_error(error, 17, node);
                     return false;
@@ -9884,7 +9912,7 @@ __device__ __forceinline__ bool event_transition(
         // PFC: the monitor of the packet's incoming link, when it controls the packet's priority.
         // Admission past its buffer capacity drops before any AQM decision.
         ulong pfc_row =
-            MECHANISMS ? pfc_queue_row(node, params, scheduler_state) : NONE;
+            MECHANISMS ? PFC_PORT_ROW(node) : NONE;
         ulong pfc_priority = 0;
         ulong pfc_ingress = NONE;
         if (MECHANISMS && pfc_row != NONE) {

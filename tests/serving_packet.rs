@@ -587,3 +587,41 @@ fn dense_prefill_decode_scalar_window_on_128_gpus() {
         elapsed.as_nanos()
     );
 }
+
+#[test]
+fn shared_prompt_sends_only_missing_packets_and_skips_a_warm_handoff() {
+    let cfg = dense();
+    let trace = [
+        request(0, 0, 20, 2),
+        request(1, 20_000, 20, 2),
+        request(2, 36_000, 16, 2),
+    ];
+    let ids: std::collections::BTreeMap<_, _> = trace.iter().map(|r| (r.id, vec![7u64])).collect();
+    let execute = |cpu| {
+        let mut fabric = PacketFabric::new(MINI, &cfg, |image, stop| {
+            if cpu {
+                let config = CpuConfig {
+                    workers: 2,
+                    ..CpuConfig::default()
+                };
+                Ok(run_cpu_with_observations(image, Some(stop), config, Full)
+                    .unwrap()
+                    .result)
+            } else {
+                Ok(scalar(image, stop))
+            }
+        })
+        .unwrap();
+        let log = run_with_prefixes(&cfg, &trace, &ids, &mut fabric).unwrap();
+        (log, fabric.summary(), fabric.image().clone())
+    };
+    let expected = execute(false);
+    assert_eq!(execute(true), expected);
+    let (log, summary, _) = expected;
+    assert_eq!(summary.dropped_packets, 0);
+    assert_eq!(log.outcomes[0].token_times_ns, [5100, 16291]);
+    assert_eq!(log.outcomes[1].token_times_ns, [25100, 33411]);
+    assert_eq!(log.outcomes[2].token_times_ns, [41100, 46150]);
+    assert_eq!(log.fragments[2].kv_markers, [(1, 2)]);
+    assert!(log.fragments[4].kv_markers.is_empty());
+}

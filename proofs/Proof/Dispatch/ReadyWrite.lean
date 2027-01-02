@@ -65,22 +65,24 @@ theorem StartedAt.install (F : StartedAt j true x y slot s q q' egress i payload
     (found : s.queues.val[j]? = some q) (update : u.queues.val = s.queues.val.set j q')
     (shape : u = { s with queues := u.queues })
     (unique : (priorRow bits x slot s).queue.Nodup)
+    (other : OtherOrders x y slot j)
     (start : policy.start (localPort bits x slot j s) (seenIn x (lineOf q)) i parent =
       { leaving (localPort bits x slot j s) (seenIn x (lineOf q)) i with
-        bytes := counter s j y.switch_queue_bytes.val[slot]?, queues := [erase q'] })
+        bytes := counter s j y.switch_queue_bytes.val[slot]?, queues := [erase q']
+        order := orderAt y.switch_pfc_orders slot j })
     (moved : Moved bits x z slot (priorRow bits x slot s)
-      (row bits y.switch_queue_bytes x.switch_pfc_orders x.image slot u)) :
+      (row bits y.switch_queue_bytes y.switch_pfc_orders x.image slot u)) :
     let R := priorRow bits x slot s
-    let N := row bits y.switch_queue_bytes x.switch_pfc_orders x.image slot u
+    let N := row bits y.switch_queue_bytes y.switch_pfc_orders x.image slot u
     let p := portRow bits slot q
     let K := Row.one (p.queue.eraseIdx i) (some payload.val) (bits .switch slot payload.val) false
       R.departed s.next_origin_seq.val (policy.start (atPort R j) (seenIn x p.queue) i parent)
     Installed bits x z slot j R N p (localRow R j p) K ∧ payload.val ∉ N.queue := by
   let r := priorRow bits x slot s
-  let n := row bits y.switch_queue_bytes x.switch_pfc_orders x.image slot u
+  let n := row bits y.switch_queue_bytes y.switch_pfc_orders x.image slot u
   let p := portRow bits slot q
   have hit : r.ports[j]? = some p := port_read found
-  obtain ⟨rest, output⟩ := F.rest found update shape (queue_unique unique hit) start
+  obtain ⟨rest, output⟩ := F.rest found update shape (queue_unique unique hit) other start
   have left : lineOf q' = (lineOf q).eraseIdx i := by rw [lineOf, F.left, ← List.eraseIdx_map]
   have ps : n.ports = r.ports.set j (p.start i payload.val (bits .switch slot payload.val)) := by
     simp only [n, r, row, update, List.map_set]

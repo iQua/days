@@ -43,7 +43,7 @@ theorem brings_record (port : OnSpec.Port a.key.time_ns.val input)
           (·.bring a.payload.val (r.values.carried a.payload.val a.target.val))) = some l at does
   split at does
   · -- A pause frame joins no queue.
-    unfold pauses at does
+    unfold pauses pauseOn at does
     dsimp only at does
     split at does <;> try cases does
     split at does <;> try cases does

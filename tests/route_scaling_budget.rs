@@ -73,11 +73,11 @@
 //! How to run each case:
 //! * examinations, lowering allocated bytes, and the route table's scratch writes and allocated
 //!   bytes (deterministic; default matrix, any profile):
-//!   `cargo test -p days --features test --test route_scaling_budget`
+//!   `cargo test -p days-sh --features test --test route_scaling_budget`
 //! * time (explicit; release, one test thread so the deterministic cases cannot share the CPU):
-//!   `cargo test --release -p days --features test --test route_scaling_budget -- --ignored --test-threads=1`
+//!   `cargo test --release -p days-sh --features test --test route_scaling_budget -- --ignored --test-threads=1`
 //! * all, as a scaling job runs them:
-//!   `cargo test --release -p days --features test --test route_scaling_budget -- --include-ignored --test-threads=1`
+//!   `cargo test --release -p days-sh --features test --test route_scaling_budget -- --include-ignored --test-threads=1`
 #![cfg(feature = "test")]
 #![allow(unsafe_code)]
 

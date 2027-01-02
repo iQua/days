@@ -40,7 +40,7 @@ structure LocalPorts (r : Setting H M A Y) (t : Nat) (st : RoleState Rows .switc
   adaptive : Routing.adaptive r.net = true
   localPort : ∀ j p, ps[j]? = some p →
     let view := localView st ps j p
-    Port t view ∧ Plain r.HPCC view.privateState.rest ∧
+    Port t view ∧ (onCredit view.privateState.rest = false ∧ r.HPCC = false) ∧
     ∀ q, view.privateState.rest.queues = [q] → QueueRole.Admitted q.drop_mark
 
 theorem local_clock {t : Nat} (layout : st.privateState.layout = some ps)
@@ -112,7 +112,7 @@ theorem local_ports (config : PortConfig r) (sync : Synced r.image r.shape x s)
   have one : ((s.localState ⟨id, .switch, slot⟩).privateState.rest.focus j).queues = [SwitchArm.erase q] := by
     rw [← eq]
     simp only [decode, SwitchArm.row, Kept.focus, List.getElem?_map, atQ, Option.map_some, Option.toList_some]
-  obtain ⟨pfc, credit⟩ := unmonitored config.uncontrolled on during.still
+  have credit := unmonitored config.uncontrolled on during.still
     (List.mem_of_getElem? here) (List.mem_of_getElem? atQ)
   refine ⟨local_clock layout indexed
       (ticking.clocks _ mem) (ticking.past _ mem _ pending) (lining.1 _ mem) ⟨_, one⟩ ?_,
@@ -120,9 +120,7 @@ theorem local_ports (config : PortConfig r) (sync : Synced r.image r.shape x s)
   · intro n inside
     obtain ⟨v, _, equal⟩ := List.mem_map.mp inside
     exact ⟨v, equal⟩
-  · simp only [Plain, localView, onCredit, SwitchReady.paused, one, SwitchArm.erase,
-      pfcOf_unrecorded, creditOf_unrecorded, pfc, credit, quiet]
-    exact ⟨rfl, rfl, trivial⟩
+  · simp [localView, onCredit, one, SwitchArm.erase, creditOf_unrecorded, credit, quiet]
   · change ((s.localState ⟨id, .switch, slot⟩).privateState.rest.focus j).queues = [z] at single
     rw [← eq] at single
     exact (ready.2.1 _ single).1

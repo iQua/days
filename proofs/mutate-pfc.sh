@@ -38,6 +38,11 @@ if [[ $group_to_test == all || $group_to_test == port ]]; then
 fi
 
 if [[ $group_to_test == all || $group_to_test == switch ]]; then
+  # Count each port which asks on this link and priority.
+  mutate request-priority executor/src/adaptive.rs Requests.port_asks_refines \
+    'state.ingresses[j].pause_asserted[priority]' 'state.ingresses[j].pause_asserted[0]' 'unsolved goals'
+  mutate request-extra executor/src/adaptive.rs Requests.pause_requests_refines \
+    'let mut requests = 0;' 'let mut requests = 1;' 'Type mismatch'
   mutate open-class executor/src/scalar/pfc/order.rs SwitchGate.open_refines \
     'Some(sets) => sets[p].len() == 0,' 'Some(sets) => sets[p].len() != 0,' 'unsolved goals'
   egress=executor/src/scalar/pfc/egress.rs
@@ -50,6 +55,12 @@ if [[ $group_to_test == all || $group_to_test == switch ]]; then
 fi
 
 if [[ $group_to_test == all || $group_to_test == checkpoint ]]; then
+  # A held pause must have at least one requester on this switch.
+  mutate held-without-request executor/src/validate/control.rs ValidatedReconcile.consistent \
+    'crate::adaptive::pause_requests(queues, ingress.controlled_link, priority)
+                        == 0)' \
+    'crate::adaptive::pause_requests(queues, ingress.controlled_link, priority)
+                        == 1)' 'Application type mismatch'
   mutate idle-port executor/src/validate/pfc/ready.rs ReadyRefinement.missing_refines \
     'eligible && in_service.is_none() && !pending' 'eligible && in_service.is_none() && pending' \
     "Tactic \`rfl\` failed"

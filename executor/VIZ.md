@@ -3,7 +3,7 @@
 Use the split release build for a Days binary or example that implements
 both modes and the verification contract below. The stock `days` CLI
 does not implement this contract. From the workspace root, run one of these
-commands with the name of the adapted consumer in the days package.
+commands with the name of the adapted consumer in the `days-sh` package.
 
 ```sh
 python3 -B executor/build-viz.py --bin NAME
@@ -118,7 +118,7 @@ a run that nobody observes.
 | Build | What a run without an observer executes | Evidence |
 |---|---|---|
 | Default (no `viz` feature) | The tap is compiled out. | Two experiments, each at its own revision. (1) The recorder change, whose only executor change was an empty `viz` feature, was built against its parent `2e17c5a5`. The parent built twice and the candidate with visualization compiled out gave byte-identical release CPU and Metal `days` executables (equal SHA-256), with matching symbols, load commands and disassembly. (2) The tap at `607865e0`: its compiled-out release CPU executable was byte-identical to the same parent's, with matching symbols, disassembly and sections. The merged branch also carries unrelated changes, such as WAN lowering, so its default executable differs from the parent's and is not evidence about the tap. |
-| Split build with `build-viz.py` | The original, separately compiled ordinary libraries, linked into the same executable as the observed copy. The application chooses one of the two before lowering. | The helper compares the linked hot routines with the ordinary object code after linking and refuses to install a binary that differs. It compares the handlers of events, the loops of the workers and the coordinator, the entry of a run and the gathering of the final state, with every instance of a generic routine (`HOT` in `viz_guard.py`). At revision `607865e0`, all nine routines of an earlier list matched on the Mac. |
+| Split build with `build-viz.py` | The original, separately compiled ordinary libraries, linked into the same executable as the observed copy. The application chooses one of the two before lowering. | The helper compares the linked hot routines with the ordinary object code and refuses to install a binary that differs. If the compiler inlines a routine, the helper checks the caller that contains it. It compares the handlers of events, the loops of the workers and the coordinator, the entry of a run and the gathering of the final state, with every instance of a generic routine (`HOT` in `viz_guard.py`). At revision `607865e0`, all nine routines of an earlier list matched on the Mac. |
 | `viz` feature enabled in a single library, called with `None` | The ordinary algorithm, selected once per run. | No machine-code identity guarantee. Adding the observed instantiation adds callers to shared functions, and the optimizer can lay out the ordinary drain and coordinator differently. An earlier measurement found +0.92% instructions on CPU-1 from this effect alone. |
 
 Only the split build supports the claim that a run without an observer

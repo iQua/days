@@ -12,7 +12,7 @@ cuda = ["days/cuda", "days-executor/cuda"]
 
 [dev-dependencies]
 assert_cmd = "2"
-days = { path = ".." }
+days = { package = "days-sh", path = ".." }
 days-executor = { path = "../executor" }
 days-legacy = { path = "../legacy" }
 nexosim = { version = "1.0.0" }

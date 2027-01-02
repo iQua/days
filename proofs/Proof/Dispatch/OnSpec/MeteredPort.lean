@@ -308,6 +308,35 @@ theorem high_moves {via : Paths} {kept : Kept} {waiting : List Seen} {q : image.
   have := List.length_pos_iff.mpr full
   omega
 
+/-- A stamp changes no request bit read by the shared publisher. -/
+private theorem unstamped {via : Paths} {policy : Policy} {enabled : Bool} {k : Kept}
+    {line : List Seen} {i : Nat} {frame : Option Recorded}
+    (confirmed : Confirmed via k ((counting enabled policy).start k line i a) line i a frame) :
+    Confirmed via k (policy.start k line i a) line i a frame := by
+  intro on
+  have chosen := confirmed on
+  simp only [counting] at chosen
+  split at chosen
+  · rename_i int _ _
+    let stamp := fun q : image.SwitchQueueState => {q with pfc := withInt q.pfc int}
+    have same (link : event.LinkId) (p : Nat) :
+        PfcControl.asks link p ∘ stamp = PfcControl.asks link p := by
+      funext q
+      have kept : PfcControl.queuePfc (stamp q) = PfcControl.queuePfc q := pfcOf_int _ _
+      simp only [Function.comp_apply, PfcControl.asks, PfcControl.atLink, kept]
+    have unaltered (qs : List image.SwitchQueueState) (plan : Option scalar.PfcFramePlan) :
+        AdaptiveProof.Publication.publishPlan (qs.map stamp) plan =
+          AdaptiveProof.Publication.publishPlan qs plan := by
+      cases plan with
+      | none => rfl
+      | some f =>
+        simp only [AdaptiveProof.Publication.publishPlan, Option.bind_some, List.length_map,
+          AdaptiveProof.Publication.requests, List.countP_map]
+        rw [same]
+        exact if_congr Iff.rfl rfl rfl
+    exact chosen.trans (congrArg Option.isSome (unaltered (policy.start k line i a).queues _))
+  · exact chosen
+
 /-- **A port with telemetry sends what the same port without it sends**, with the stamp. -/
 theorem without_telemetry (port : OnSpec.Port a.key.time_ns.val input)
     (call : Serves r.image r.port h (⟨id, .switch, slot⟩ : NodeDescriptor) a mark input seq rows req res) (on : r.HPCC = true) :
@@ -334,7 +363,10 @@ theorem without_telemetry (port : OnSpec.Port a.key.time_ns.val input)
       ((quiet r).port.ahead .switch p.rest p.waiting i a seq) (recordedAt r.image r.port p i s)).result,
     (Serves.one port.layout).mpr ⟨p, q, marks, member, owner, ready, branch, phase, plain, rfl, unique, valid, none', ?_⟩, .inr ⟨fun rests => ?_, ?_⟩⟩
   · simp only [picks]
-    exact ⟨s, d, arr, next, { leaves with handed := ⟨fun no => (by cases no), leaves.handed.2⟩ }, ahead, sent, rfl⟩
+    exact ⟨s, d, arr, next, { leaves with
+      handed := ⟨fun no => (by cases no), leaves.handed.2⟩
+      confirmed := unstamped (policy := disciplined (HostArm.pathsOf r.values.chosen))
+        (enabled := r.HPCC) leaves.confirmed }, ahead, sent, rfl⟩
   · obtain ⟨rests, same⟩ := rests
     by_cases low : SwitchArm.headers p.rest = 0
     case neg =>

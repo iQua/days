@@ -294,7 +294,7 @@ impl LaneError {
                 "switch node {node:?} queue {queue} PFC ingress controls link {link:?}, which terminates at a different physical switch"
             ),
             Self::Duplicate => format!(
-                "duplicate PFC controller {node:?} for controlled link {link:?}; one controller LP may own only one ingress monitor per controlled link"
+                "duplicate PFC controller {node:?} for controlled link {link:?}. Each port may monitor a link once and all ports of this controller must use the same lane"
             ),
             Self::Queue(owner) => format!(
                 "PFC controlled upstream queue at switch {owner:?} for link {link:?} must own controller-scoped PFC state"

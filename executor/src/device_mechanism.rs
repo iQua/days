@@ -2377,12 +2377,13 @@ mod tests {
         assert_eq!(mechanism_flags(&image) & MECHANISM_PFC, MECHANISM_PFC);
 
         let mut words = Vec::new();
-        let region = crate::device_pfc::append_pfc_region(&image, &mut words)
+        let ports = crate::device_ports::PortRows::new(&image);
+        let region = crate::device_pfc::append_pfc_region(&image, &ports, &mut words)
             .expect("host rows are planned")
             .expect("the region exists");
         assert_eq!(
             words.len() - region,
-            crate::device_pfc::pfc_region_words(&image)
+            crate::device_pfc::pfc_region_words(&image, &ports)
         );
         assert_ne!(words[region + 1], u64::MAX, "the host has a row");
         let row = words[region + 1] as usize;
@@ -2419,7 +2420,7 @@ mod tests {
         let mut foreign = image.clone();
         foreign.host_states[0].pfc.as_deref_mut().unwrap().waiting[3].insert(0);
         assert!(
-            crate::device_pfc::append_pfc_region(&foreign, &mut Vec::new()).is_err(),
+            crate::device_pfc::append_pfc_region(&foreign, &ports, &mut Vec::new()).is_err(),
             "only a RoCE sender waits at the card"
         );
     }

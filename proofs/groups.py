@@ -80,7 +80,7 @@ def check(group, step):
         subprocess.run(["lake", "env", "lean", step["lean"]], check=True)
         return
 
-    command = ["cargo", "test", "--locked", "-p", "days"]
+    command = ["cargo", "test", "--locked", "-p", "days-sh"]
     if step.keys() == {"test", "expect"}:
         command += ["--test", step["test"], "--", "--ignored"]
     elif step.keys() == {"lib", "expect"}:

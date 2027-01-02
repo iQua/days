@@ -122,3 +122,81 @@ fn reading_markers_only_allocates_the_returned_observations() {
     assert!(fabric.advance(45_000).unwrap().is_empty());
     assert_eq!(COUNTERS.with(Cell::get), (0, 0));
 }
+
+fn private_config() -> days::serving::Config {
+    use days::serving::*;
+
+    let pool = |rank| Pool {
+        ranks: vec![vec![rank]],
+        max_num_seqs: 8,
+        max_num_batched_tokens: 65_536,
+        kv_blocks: 4096,
+        times: IterationTable::constant(3).unwrap(),
+    };
+    Config {
+        decision_ns: 10,
+        stop_ns: 200,
+        prefill: pool(0),
+        decode: pool(1),
+        routing: PrefillRouting::RoundRobin,
+        placement: Placement::RoundRobin,
+        kv_bytes_per_token: 1024,
+        kv_transport: serving_helpers::transport(),
+        moe: None,
+    }
+}
+
+#[test]
+fn private_pages_cost_the_same_for_short_and_long_prompts() {
+    use days::serving::*;
+
+    let cfg = private_config();
+    let measure = |prompt_tokens| {
+        let trace: Vec<_> = (0..64)
+            .map(|id| Request {
+                id,
+                arrival_ns: 0,
+                prompt_tokens,
+                output_tokens: 1,
+            })
+            .collect();
+        COUNTERS.with(|c| c.set((0, 0)));
+        let log = run(&cfg, &trace, &mut StubFabric::default()).unwrap();
+        let counts = COUNTERS.with(Cell::get);
+        assert_eq!(log.fragments.len(), 8);
+        counts
+    };
+    assert_eq!(size_of::<Request>(), 32);
+    let short = measure(16);
+    let long = measure(8192);
+    println!("private pages short={short:?} long={long:?}");
+    assert_eq!(short, long);
+    // Includes the instance array. Even an otherwise empty cache must not
+    // allocate a tree or grow every instance when no request names a prefix.
+    assert!(short.0 <= 221 && short.1 <= 48 * 1024);
+}
+
+#[test]
+fn a_newcomer_can_join_a_resident_without_an_extra_allocation() {
+    use days::serving::*;
+
+    let cfg = private_config();
+    let measure = |outputs| {
+        let request = |id, output_tokens| Request {
+            id,
+            arrival_ns: id * 13,
+            prompt_tokens: 16,
+            output_tokens,
+        };
+        let trace = [request(0, outputs), request(1, 2)];
+        COUNTERS.with(|c| c.set((0, 0)));
+        let log = run(&cfg, &trace, &mut StubFabric::default()).unwrap();
+        let counts = COUNTERS.with(Cell::get);
+        assert_eq!(log.fragments.len(), 4);
+        assert_eq!(log.fragments[3].batch.len(), outputs as usize - 1);
+        counts
+    };
+    // KV for the newcomer arrives at 27, just as the first decode ends.
+    // One final step suffices whether the first job has finished or joins it.
+    assert_eq!(measure(3), measure(2));
+}

@@ -19,7 +19,7 @@
 //! The first limit distinguishes the heap from the ordered map. The tighter limit
 //! also requires the improvement from the slab.
 //!
-//! Run `cargo test -p days --test host_event_storage_budgets` in any profile.
+//! Run `cargo test -p days-sh --test host_event_storage_budgets` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

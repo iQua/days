@@ -131,6 +131,7 @@ structure Receiving (r : Setting HeapT M A Y) : Prop where
     be on or off. -/
 theorem switch_ready (m : Machine r) (s : MachineState Rows) (given : Accepted r)
     (listed : HostArm.Listed r.image r.values.identity) {t : Tables r.d r.image} (mapped : Mapped r t) (o : Switching r)
+    (rooted : SwitchArrive.Rooted r.image r.net)
     (wired : ∀ {d : Driver A Rust Y}, InRun d r.image r.facts r.course r.values .SwitchTxReady (Serves r.image r.port) r.During →
       HostArm.Wired r.image r.net (pathsOf r.values.chosen) r.course (Known r.During)) :
     Shares r r.port.choice .SwitchTxReady (Serves r.image r.port) := by
@@ -149,7 +150,7 @@ theorem switch_ready (m : Machine r) (s : MachineState Rows) (given : Accepted r
   subst ported
   exact ported_arm (HostArm.portOf net HPCC TRIM _ closed) m.owned m.ids m.oracle m.distinct
     o.sprayed o.alone o.uncontrolled calls wired listed
-    controls run tuned filled moded w.buffer w.held w.rest
+    controls rooted run tuned filled moded w.buffer w.held w.rest
 
 /-- **`switch_remote_arrival` is an arm of every run**: the five disciplines,
     each without link control, with PFC and with credits. HPCC and per-packet spraying may

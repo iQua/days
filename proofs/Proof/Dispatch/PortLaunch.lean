@@ -65,7 +65,7 @@ theorem forwarded_at {t : event.NodeId}
     · exact .inr ⟨eq, .inl ⟨kind.trans (by simp only [descriptor, switch]; rfl), slot⟩⟩
   · exact .inr ⟨eq, .inr ⟨n, mem, aim, loc⟩⟩
 
-theorem port_launch {s : image.SwitchState} {q : image.SwitchQueueState}
+theorem port_launch {plan : Option scalar.PfcFramePlan} {s : image.SwitchState} {q : image.SwitchQueueState}
     (whole : x.local_node = none) (single : Routing.Inventory x.image x.switch_states.val)
     (store : StoreProof.StoreInv StoreProof.payloadOf x.packets)
     (read : x.switch_states.val[port.state_slot.val]? = some s) (found : s.queues.val[port.queue_slot.val]? = some q)
@@ -75,7 +75,7 @@ theorem port_launch {s : image.SwitchState} {q : image.SwitchQueueState}
       ∀ n ∈ x.image.nodes.val, n.id = t → HostArm.Absent bits x (descriptor n) packet.id.val)
     (pass : Forwards trim x w node target packet)
     (run : scalar.switch.TransitionState.launch false w node parent port packet target none = ok (.Ok suffix, v, bag))
-    (send : scalar.switch.TransitionState.publish_switch_children v port.state_slot parent none suffix before =
+    (send : scalar.switch.TransitionState.publish_switch_children v port.state_slot parent plan suffix before =
       ok (.Ok (), y, out)) :
     ∃ t link arrival departure, target = .Ok t ∧ linkOf x.image port.egress_link = some link ∧ link.source = node.id ∧
       link.arrival_time_ns parent.key.time_ns packet.size_bytes = ok (.Ok arrival) ∧

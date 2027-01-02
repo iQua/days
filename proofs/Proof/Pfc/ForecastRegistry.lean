@@ -16,7 +16,7 @@ The optional empty-index fast path does not require an oracle for the
 absence of future commands. -/
 inductive Registry {L S P D C F K : Type} (links : LinkRead L) (sites : SiteRead S)
     (ports : PortRead P) (controllers : Insert D (LinkId × NodeId)) (lanes : Insert C Usize)
-    (get : Resident F) (put : Declare K) (l : L) (s : S) (u : P)
+    (get : Resident F) (put : Declare K) (l : L) (s : S) (u : LinkId → P)
     (channels : Slice RemoteChannel) (populated : Bool) :
     D → C → K → Directory → List Ingress → D → C → K → Directory → Prop
   | done (d : D) (c : C) (k : K) (table : Directory) :
@@ -26,7 +26,7 @@ inductive Registry {L S P D C F K : Type} (links : LinkRead L) (sites : SiteRead
       {n : NodeId} {m : PfcIngressState} {link : LinkDescriptor} {delay : U64}
       {reachable : Admission.Counters} {left right : Slice PayloadId} {ctx : F}
       {w : Waiters} {xs : List Ingress}
-      (accepted : lane links sites ports controllers lanes (n, m) channels l s u d a =
+      (accepted : lane links sites ports controllers lanes (n, m) channels l s (u m.controlled_link) d a =
         ok (.Ok (link, delay), e, b))
       (insert : ∀ k, written k =
         if populated ∧ k = (n, link.source, link.id) then some m else initial k)
@@ -48,7 +48,7 @@ def Locates (xs : List Ingress) (links : Slice LinkDescriptor) (channels : Slice
 
 variable {L S P D C F K : Type} {links : LinkRead L} {sites : SiteRead S}
   {ports : PortRead P} {controllers : Insert D (LinkId × NodeId)} {lanes : Insert C Usize}
-  {get : Resident F} {put : Declare K} {l : L} {s : S} {u : P}
+  {get : Resident F} {put : Declare K} {l : L} {s : S} {u : LinkId → P}
   {channels : Slice RemoteChannel} {populated : Bool}
   {d f : D} {a c : C} {x z : K} {initial final : Directory} {xs : List Ingress}
 

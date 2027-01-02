@@ -5,8 +5,8 @@ set -euo pipefail
 
 suite=${1:-all}
 case "$suite" in
-  all|endpoints|ecmp|collectives|seeded|trees) ;;
-  *) echo "usage: $0 [all|endpoints|ecmp|collectives|seeded|trees]" >&2; exit 2 ;;
+  all|endpoints|ecmp|collectives|seeded|trees|pfc) ;;
+  *) echo "usage: $0 [all|endpoints|ecmp|collectives|seeded|trees|pfc]" >&2; exit 2 ;;
 esac
 
 if [[ -z ${LOOK:-} ]]; then
@@ -61,6 +61,14 @@ PY
   cmp "$file" "$root/$file"
   echo "PASS $label failed in $module.$lemma and original $(git hash-object "$root/$file") is unchanged"
 }
+
+if [[ "$suite" == "all" || "$suite" == "pfc" ]]; then
+  mutate_guard pfc-extra-frame \
+    lean/LeanGuard/Days/MechanismEventLog.lean \
+    Proof.Pfc.Certificate threshold_step \
+    'if others == 0 then state.pending.insert' \
+    'if others <= 1 then state.pending.insert' 'Application type mismatch'
+fi
 
 if [[ "$suite" == "all" || "$suite" == "endpoints" ]]; then
   mutate_guard endpoints-distinct-bound \

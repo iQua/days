@@ -43,8 +43,6 @@ theorem replay (P : Part n g l) (W : Service g l) (point : Point g.image plan n)
   obtain ⟨e, found, key, inspected⟩ := AdaptiveArm.inspect_stored checked (fun _ _ _ => point.state)
     rfl P.whole choosing on P.store run
   subst id
-  obtain ⟨f, rt, st, leaf, flow, last, has, row, step⟩ := inspected
-  obtain ⟨lr, lrHas, localRow, readRow⟩ := memory P point.switch has row
   have T := P.twin (arrival e.descriptor.id) (fun _ h => h ▸ fresh)
   have slot : l.local_state_slot n = ok (.Ok 0#usize) := by
     rw [scalar.TransitionState.local_state_slot, P.mine, local_slot_self]
@@ -59,9 +57,14 @@ theorem replay (P : Part n g l) (W : Service g l) (point : Point g.image plan n)
   obtain ⟨x, here, copy⟩ := (P.held _).copy y stored
   cases Option.some.inj (found.symm.trans here)
   have named := (copy.exact (fresh _ stored)).1
+  rcases inspected with ⟨frame, rfl⟩ | ⟨routed, f, rt, st, leaf, flow, last, has, row, step⟩
+  · simp only [← named, frame, bind_ok, ↓reduceIte, ok.injEq, Prod.mk.injEq, true_and] at local'
+    subst v
+    exact ⟨T, rfl, rfl, plain⟩
+  obtain ⟨lr, lrHas, localRow, readRow⟩ := memory P point.switch has row
   let a := AdaptiveArm.arrival g n plan rt st e.descriptor f leaf
   have seat := readVec (i := UScalar.cast .Usize e.descriptor.flow) flow
-  simp only [← named, bind_ok, lift, seat, HostArm.travels_forward, slots_for, uncurry_apply_pair,
+  simp only [← named, routed, Bool.false_eq_true, ↓reduceIte, bind_ok, lift, seat, HostArm.travels_forward, slots_for, uncurry_apply_pair,
     readVec last, readRow] at local'
   rcases step with ⟨rfl, direct⟩ | ⟨i, j, port, next, r, rank, write⟩
   · rcases direct with ⟨_, probe⟩ | ⟨_, probe⟩

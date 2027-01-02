@@ -1,3 +1,4 @@
+import Proof.Dispatch.OnSpec.PortControl
 import Proof.Dispatch.OnSpec.FalconCopies
 
 /-! # Installing the reply row at an arriving switch port -/
@@ -75,9 +76,9 @@ theorem options_credit
     · cases call
   · cases call
 
-theorem options_pfc
-    (call : meteredArrival via kept wake idle waiting where_ a seq = some l) : l.rest.options = kept.options := by
-  unfold meteredArrival at call
+theorem options_pfc {j : Nat} {qs : List image.SwitchQueueState}
+    (call : meteredArrivalAt j qs via kept wake idle waiting where_ a seq = some l) : l.rest.options = kept.options := by
+  unfold meteredArrivalAt at call
   split at call
   · split at call
     · split at call
@@ -94,21 +95,25 @@ theorem options_pfc
     · cases call
   · cases call
 
+theorem options_gate {j : Nat} {qs : List image.SwitchQueueState} {row : PortRow}
+    (call : gateAt j qs via content kept row waiting a seq = some l) : l.rest.options = kept.options := by
+  simp only [gateAt] at call
+  split at call
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := pause_effect call
+    rfl
+  · unfold queueingAt at call
+    split at call
+    · exact options_pfc call
+    · exact options_plain call
+
 theorem installs (call : landings via content carried .switch port a seq = some l) :
     l.rest.options = match l.place with
       | none => port.privateState.rest.options
       | some _ => brought port.privateState.rest.options a.payload.val (carried a.payload.val a.target.val).sack := by
   simp only [landings] at call
   split at call
-  · simp only [pauses] at call
-    split at call
-    · split at call
-      · split at call
-        · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp call
-          rfl
-        · cases call
-      · cases call
-    · cases call
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := pause_effect call
+    rfl
   · simp only [repays] at call
     split at call
     · split at call

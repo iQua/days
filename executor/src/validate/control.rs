@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     Event, EventKind, FlowDescriptor, LinkDescriptor, LinkId, NodeId, PacketDescriptor, PacketKind,
-    PfcHeader, PfcIngressState, RemoteChannel, SimulationImage,
+    PfcHeader, PfcIngressState, RemoteChannel, SimulationImage, SwitchQueueState,
 };
 
 /// A new edge strictly before this deadline could overtake the last
@@ -207,6 +207,20 @@ pub(super) fn validate_order(
     if actions.is_empty() {
         return Ok(());
     }
+    // A switch with several transmitters cannot use one completion time as
+    // the bound for every port. At a real cut every frame was sent before
+    // the first pending event, so the short case of check_order suffices.
+    if image.has_adaptive() {
+        let first = image.initial_events[0].key.time_ns;
+        if actions.iter().any(|(&(lane, _), action)| {
+            let delay = image.channels[lane as usize].min_delay_ns;
+            action.last_ns.saturating_sub(delay) > first
+        }) {
+            return Err(ValidationError::new(
+                "an imported adaptive PFC control can be overtaken",
+            ));
+        }
+    }
     let mut monitors = ingresses.iter();
     let failure = check(
         &image.initial_events,
@@ -320,6 +334,7 @@ pub(super) fn record<'a>(
 
 pub(super) fn mismatch<'a>(
     controller: NodeId,
+    queues: &[SwitchQueueState],
     ingress: &PfcIngressState,
     held: impl Fn(usize, NodeId) -> bool,
     history: impl Fn(u32, u8) -> &'a [bool],
@@ -333,7 +348,12 @@ pub(super) fn mismatch<'a>(
             } else {
                 pending[pending.len() - 1]
             };
-            if paused != ingress.pause_asserted[priority] {
+            if paused != ingress.pause_asserted[priority]
+                && (!paused
+                    || queues.len() == 1
+                    || crate::adaptive::pause_requests(queues, ingress.controlled_link, priority)
+                        == 0)
+            {
                 return Some(priority);
             }
         }

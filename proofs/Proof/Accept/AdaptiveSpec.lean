@@ -7,7 +7,8 @@ namespace AdaptiveProof.Initial
 open Aeneas Aeneas.Std Result RustTime
 
 /-- The two translated checks used by validate_spray_image. Its outer
-driver also checks wiring, flow rows, live choices and placement. -/
+driver also checks wiring, flow rows, live choices and placement. The
+adaptive check excludes link credits. PFC uses the normal lane checks. -/
 structure Passed (im : image.SimulationImage) (plan : spray.SprayImage) : Prop where
   present : im.spray = some plan
   policy : plan.config.mode = .Adaptive

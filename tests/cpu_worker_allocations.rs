@@ -8,7 +8,7 @@
 //! workers handle bidirectional traffic on a k = 4 fat tree. Four workers with
 //! modulo placement handle the one-way chain from host 0 through a switch to host 2.
 //!
-//! Run `cargo test -p days --features test --test cpu_worker_allocations`.
+//! Run `cargo test -p days-sh --features test --test cpu_worker_allocations`.
 #![cfg(feature = "test")]
 
 use std::alloc::{GlobalAlloc, Layout, System};

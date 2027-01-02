@@ -29,7 +29,6 @@ pub(super) fn parse(routing: &SourceRouting) -> Result<(), CompileError> {
 /// the engines refuse partitions and the viewer.
 #[derive(Default)]
 pub(super) struct Uses {
-    pub(super) pfc: bool,
     pub(super) credits: bool,
     pub(super) bbr: bool,
     pub(super) serving_graft: bool,
@@ -38,7 +37,6 @@ pub(super) struct Uses {
 
 pub(super) fn check_uses(uses: Uses) -> Result<(), CompileError> {
     for (enabled, name) in [
-        (uses.pfc, "PFC"),
         (uses.credits, "link credits"),
         (uses.bbr, "BBR"),
         (uses.serving_graft, "serving grafts"),
@@ -198,7 +196,6 @@ mod tests {
         check_uses(Uses::default()).unwrap();
         #[rustfmt::skip]
         let uses = [
-            (Uses { pfc: true, ..Uses::default() }, "PFC"),
             (Uses { credits: true, ..Uses::default() }, "link credits"),
             (Uses { bbr: true, ..Uses::default() }, "BBR"),
             (Uses { serving_graft: true, ..Uses::default() }, "serving graft"),

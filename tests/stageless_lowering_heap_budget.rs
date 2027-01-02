@@ -12,7 +12,7 @@
 //! The 829 B budget allows 344 B for `FlowGeneratorState`, 421 B for other image storage
 //! and 64 B of headroom. An inline 144 B stage record would exceed that allowance.
 //!
-//! Run `cargo test -p days --test stageless_lowering_heap_budget` in any profile.
+//! Run `cargo test -p days-sh --test stageless_lowering_heap_budget` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

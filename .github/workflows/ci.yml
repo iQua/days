@@ -163,11 +163,12 @@ jobs:
         run: .github/test-shards.sh run "$SHARD"
 
       # The shards build without `serving`, where these files hold no test. A short shard runs
-      # them: it has already built the executor with the same features.
+      # them: it has already built the executor with the same features. `--lib` adds the test of
+      # the page pool.
       - name: Run serving tests
         if: matrix.shard == 'width-via-load'
         run: >
-          cargo test --locked -p days --features test,serving --test serving
+          cargo test --locked -p days-sh --features test,serving --lib --test serving
           --test serving_budget --test serving_declarations --test serving_graft
           --test serving_metrics --test serving_packet --test serving_replay --test serving_trace
           -- --show-output
@@ -247,7 +248,7 @@ jobs:
           for target in "--test planner_bit_equal" "--test stage_sizing" \
             "--test device_mechanism_planes" "--bin device-sizing-report"; do
             # Unquoted on purpose: the option and the name of the target are two words.
-            cargo test --locked -p days --features cuda-planner-test \
+            cargo test --locked -p days-sh --features cuda-planner-test \
               $target -- --show-output | tee planner.log
             count=$(awk '/^test result: ok\./ { p += $4 } END { print p + 0 }' planner.log)
             if [ "$count" -le 0 ]; then
@@ -287,7 +288,7 @@ jobs:
       # have run and passed.
       #
       # To gate another test file, add one line, for example:
-      #   scaling -p days --features test --test <file> -- <case> [<case>...]
+      #   scaling -p days-sh --features test --test <file> -- <case> [<case>...]
       # Only wall-clock ratio cases belong here. Deterministic budgets (scalar_stage_scaling,
       # collective_lowering_budget's heap case, route_scaling_budget,
       # stageless_lowering_heap_budget) run in the default test matrix;
@@ -311,7 +312,7 @@ jobs:
               exit 1
             fi
           }
-          scaling -p days --features test --test host_scaling_budget -- \
+          scaling -p days-sh --features test --test host_scaling_budget -- \
             ci_scaling_frontier_host_phases ci_scaling_topology_host_phases \
             ci_scaling_collective_stage_validation ci_scaling_aicb_pfc_validation
 

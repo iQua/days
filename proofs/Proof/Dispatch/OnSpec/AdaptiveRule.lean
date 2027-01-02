@@ -58,6 +58,7 @@ theorem Trail.rule (tr : Trail r plan swift frames) (cut : included → AtCut r 
     (stored : packets x v.parent.payload.val = some e) (id : e.descriptor.id = v.parent.payload)
     (flow : Start.entryOf plan e.descriptor.flow = some f)
     (found : plan.fabric.host_switch.val[(toSlot f (HostArm.forward e.descriptor.kind)).val]? = some leaf)
+    (routed : e.descriptor.kind.is_control_frame = ok false)
     (steer : Steering (arrival x n plan rt st e.descriptor f leaf) w old value out) :
     Rule r.net included (arrival x n plan rt st e.descriptor f leaf) w old value (hop r v) out := by
   cases steer with
@@ -67,8 +68,8 @@ theorem Trail.rule (tr : Trail r plan swift frames) (cut : included → AtCut r 
     refine .compared rfl comp (fun _ => comp.least) (step_at comp.route) write.changed ?_
     intro eligible
     have change : Compared plan x w n v.parent.payload old value :=
-      ⟨e, f, rt, st, leaf, left, right, p, next, stored, id, flow, found, write⟩
-    have fork := tr.logged.written tr.network row start hit stored id flow found write
+      ⟨e, f, rt, st, leaf, left, right, p, next, stored, id, flow, found, routed, write⟩
+    have fork := tr.logged.written tr.network row start hit stored id flow found routed write
     have origin := tr.origin i v x row start _ _ change.frame.1
     have ready := tr.pending origin (cut eligible) v row hit.kind.2 rfl _ _ fork.endpoints fork.position
     have refined := fork.refines ready

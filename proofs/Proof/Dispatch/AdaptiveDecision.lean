@@ -48,15 +48,21 @@ def Inspection (x w : State) (n : image.NodeDescriptor) (plan : spray.SprayImage
     ((w = x ∧ Direct (arrival x n plan runtime st d f leaf)) ∨
       Writes (arrival x n plan runtime st d f leaf) w)
 
-/-- Success identifies the packet and a switch row even when the caller
-    supplies only the size of the table and no descriptor enumeration. -/
+/-- Frames return immediately after the packet read. Only routed packets
+    need an entry in the flow table and a row of switch memory. -/
+def CheckedChoice (x w : State) (n : image.NodeDescriptor) (plan : spray.SprayImage)
+    (d : image.PacketDescriptor) : Prop :=
+  (d.kind.is_control_frame = ok true ∧ w = x) ∨
+  (d.kind.is_control_frame = ok false ∧ Inspection x w n plan d)
+
+/-- Success identifies the packet and the branch taken by the guard. -/
 theorem inspect_stored {id : event.PayloadId} (checked : Initial.Passed im plan)
     (state : ∀ rt, x.spray = some rt → n.state_slot.val < rt.switches.val.length →
       ∃ ss, im.switch_states.val[n.state_slot.val]? = some ss)
     (net : x.image = im) (whole : x.local_node = none) (choosing : Choosing x)
     (on : x.spray.isSome = im.spray.isSome) (store : StoreInv payloadOf x.packets)
     (run : scalar.adaptive.TransitionState.adaptive_choice x n id = ok (.Ok (), w)) :
-    ∃ e, SwitchArm.packets x id.val = some e ∧ e.descriptor.id = id ∧ Inspection x w n plan e.descriptor := by
+    ∃ e, SwitchArm.packets x id.val = some e ∧ e.descriptor.id = id ∧ CheckedChoice x w n plan e.descriptor := by
   have passed : Initial.Passed x.image plan := net.symm ▸ checked
   rw [checked.present] at on
   obtain ⟨rt, has⟩ := Option.isSome_iff_exists.mp on
@@ -74,7 +80,13 @@ theorem inspect_stored {id : event.PayloadId} (checked : Initial.Passed im plan)
   have named : e.descriptor.id = id := UScalar.eq_of_val_eq (SwitchArm.stored_id store found)
   refine ⟨e, found, named, ?_⟩
   rw [← named] at run
-  simp only [bind_ok, lift] at run
+  have kind : e.descriptor.kind.is_control_frame = ok true ∨ e.descriptor.kind.is_control_frame = ok false := by
+    cases e.descriptor.kind <;> first | exact .inl rfl | exact .inr rfl
+  rcases kind with frame | routed
+  · simp only [frame, bind_ok, ↓reduceIte] at run
+    exact .inl ⟨frame, (congrArg Prod.snd (same run)).symm⟩
+  refine .inr ⟨routed, ?_⟩
+  simp only [routed, Bool.false_eq_true, ↓reduceIte, bind_ok, lift] at run
   obtain ⟨f, flow, run⟩ := bound run
   simp only [HostArm.travels_forward, slots_for, uncurry_apply_pair, bind_ok] at run
   obtain ⟨leaf, destination, run⟩ := bound run
@@ -128,7 +140,7 @@ theorem inspect (h : Point im plan n) (net : x.image = im) (whole : x.local_node
     (choosing : Choosing x) (on : x.spray.isSome = im.spray.isSome)
     (store : StoreInv payloadOf x.packets) (stored : SwitchArm.packets x entry.descriptor.id.val = some entry)
     (run : scalar.adaptive.TransitionState.adaptive_choice x n entry.descriptor.id = ok (.Ok (), w)) :
-    Inspection x w n plan entry.descriptor := by
+    CheckedChoice x w n plan entry.descriptor := by
   obtain ⟨e, found, _, step⟩ := inspect_stored h.checked (fun _ _ _ => h.state) net whole choosing on store run
   cases found.symm.trans stored
   exact step
@@ -138,8 +150,9 @@ theorem decision (h : Point im plan n) (net : x.image = im) (whole : x.local_nod
     (store : StoreInv payloadOf x.packets) (stored : SwitchArm.packets x entry.descriptor.id.val = some entry)
     (run : scalar.adaptive.TransitionState.adaptive_choice x n entry.descriptor.id = ok (.Ok (), w)) :
     w = x ∨ Decided x w n plan entry.descriptor := by
-  obtain ⟨f, rt, st, leaf, flow, last, _, _, hop⟩ :=
-    inspect h net whole choosing on store stored run
+  rcases inspect h net whole choosing on store stored run with
+    ⟨_, same⟩ | ⟨_, f, rt, st, leaf, flow, last, _, _, hop⟩
+  · exact .inl same
   rcases hop with ⟨rfl, _⟩ | writes
   · exact .inl rfl
   · exact .inr ⟨f, rt, st, leaf, flow, last, writes⟩

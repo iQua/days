@@ -194,10 +194,10 @@ include k
 
 /-- No monitor claimed a lane, so the validator read no table for one. -/
 noncomputable def control : Control (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image im.links.deref im.channels.deref [] :=
-  .pause (reads := unread) (sites := unread) (ports := unread) (l := ()) (s := ()) (u := ())
+  .pause (reads := unread) (sites := unread) (ports := unread) (l := ()) (s := ()) (u := fun _ => ())
     (controllers := claiming _) (lanes := claiming _) (before := []) (after := []) (unused := []) (used := []) (monitors := [])
     ⟨im.links.deref, fun id => (((launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image.nodes.find? fun n => n.id = id).map (placeOf (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image)).getD 0,
-      fun _ => .Switch none false, by simp [unread], by simp [unread], by simp [unread]⟩ rfl (fun n mem => by
+      fun _ _ => .Switch none false, by simp [unread], by simp [unread], by simp [unread]⟩ rfl (fun n mem => by
       have := found (l := (launch (HPCC := HPCC) (SPRAY := SPRAY) (TRIM := TRIM) SWIFT im horizon x log).setting.image.nodes) k.nodes mem
       dsimp only
       rw [this]

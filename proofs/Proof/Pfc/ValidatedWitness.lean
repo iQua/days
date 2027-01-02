@@ -47,15 +47,15 @@ private theorem recorded :
     apply bad
     exact Bool.or_eq_true_iff.mpr (.inl (decide_eq_true (by change 1 ≤ U32.max; scalar_tac)))
 
-private theorem skipped (i j : Usize) (lt : i.val < 8) (eq : i.val + 1 = j.val)
+private theorem skipped {qs : Slice SwitchQueueState} (i j : Usize) (lt : i.val < 8) (eq : i.val + 1 = j.val)
     (off : ingress.xoff_threshold_bytes.index_usize i = ok 0#u64) :
-    mismatch_loop held history node.id ingress () saved i =
-      mismatch_loop held history node.id ingress () saved j := by
+    mismatch_loop held history node.id qs ingress () saved i =
+      mismatch_loop held history node.id qs ingress () saved j := by
   rw [mismatch_loop]
   simp only [UScalar.lt_equiv, show (8#usize).val = 8 from rfl, lt, ↓reduceIte, off, bind_ok,
     bne_self_eq_false, Bool.false_eq_true, inc i j (by omega) eq]
 
-private theorem compared : mismatch held history node.id ingress () saved = ok none := by
+private theorem compared (qs : Slice SwitchQueueState) : mismatch held history node.id qs ingress () saved = ok none := by
   rw [mismatch, skipped 0#usize 1#usize (by decide) rfl rfl,
     skipped 1#usize 2#usize (by decide) rfl rfl,
     skipped 2#usize 3#usize (by decide) rfl rfl, mismatch_loop]
@@ -70,7 +70,7 @@ private theorem compared : mismatch held history node.id ingress () saved = ok n
   rw [zero] at diff
   simp only [inc 3#usize 4#usize (by decide) rfl, bind_ok, lift, cast, historyRead, one, diff]
   repeat erw [bind_ok]
-  change mismatch_loop held history node.id ingress () saved 4#usize = ok none
+  change mismatch_loop held history node.id qs ingress () saved 4#usize = ok none
   rw [skipped 4#usize 5#usize (by decide) rfl rfl,
     skipped 5#usize 6#usize (by decide) rfl rfl,
     skipped 6#usize 7#usize (by decide) rfl rfl,
@@ -130,7 +130,7 @@ def PendingRun : Prop :=
   notes (deliveries events controlPacket.id) .Absent = ok (.Single node.id) ∧
   reserve.owner owners controlPacket flowA 18#u64 () = ok (.Ok (14#u64, 12#u64)) ∧
   Journal journal find () table empty saved commands ∧
-  mismatch held history node.id ingress () saved = ok none ∧
+  (∀ qs, mismatch held history node.id qs ingress () saved = ok none) ∧
   reconciled false (Admission.monitors ingress 3).asserted
     (assignments table commands (ingress.control_channel_index, header.priority))
 
@@ -152,9 +152,9 @@ theorem pending_run : PendingRun := by
       (UScalar.eq_equiv _ _).mpr (narrow _ (by decide))
     have result := trace.replayed 3#usize (by decide) (paused := false)
       (row := (alloc.vec.Vec.from [true] (by scalar_tac)).slice) rfl
-      (by rw [cast]; rfl) (by rw [cast]; rfl) (by decide) compared
+      (by rw [cast]; rfl) (by rw [cast]; rfl) (by decide) (compared (Slice.new _))
     rw [cast] at result
-    exact result
+    exact result.elim id fun h => by cases h.2.2
 
 private def finite (g : FlowGeneratorState) (remaining : Nat) : Prop :=
   match g.kind with

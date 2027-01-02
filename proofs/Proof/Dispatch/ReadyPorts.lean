@@ -26,7 +26,7 @@ theorem ported_arm {A Y : Type} {d : Driver A Rust Y}
     (uncontrolled : Routing.Uncontrolled net)
     (routes : Routes d .SwitchTxReady (step HPCC SPRAY TRIM))
     (wired : Wired image net (pathsOf fix.chosen) course (Known reached)) (listed : Listed image fix.identity)
-    (controls : Controls image net course fits)
+    (controls : Controls image net course fits) (rooted : SwitchArrive.Rooted image net)
     (run : InRun d image (reads SPRAY net fits payloads) course fix .SwitchTxReady
       (Serves image (portOf HPCC TRIM fix (disciplined (pathsOf fix.chosen)) other)) reached)
     (tuned : Tuned image net TRIM)
@@ -41,7 +41,7 @@ theorem ported_arm {A Y : Type} {d : Driver A Rust Y}
       .SwitchTxReady :=
   ⟨Serves.protocol ids oracle,
     ready_handles owned ids distinct routes
-      (fun {x y node a blank out} real still good here owner switch selected input ahead run => by
+      (fun {x y node a blank out} real still good here owner switch member selected lanes input ahead run => by
         cases on : Routing.adaptive x.image with
         | false =>
           have localOne := fun r h => (input r h).one (switch_layout real on h) on
@@ -56,13 +56,19 @@ theorem ported_arm {A Y : Type} {d : Driver A Rust Y}
           rw [selected.one real on run]
           have step := T.names (policy' := disciplined (pathsOf fix.chosen))
             (disciplined_pick _ lines.order lines.controls named) rfl rfl rfl
-          exact ⟨R, N, fieldsOf R, R, N, step.one (switch_layout real on T.moved.old)⟩
+          refine ⟨R, N, fieldsOf R, R, N, ?_⟩
+          rw [Policy.atRow_one (switch_layout real on T.moved.old)]
+          refine ⟨step.one (switch_layout real on T.moved.old), ?_⟩
+          intro i first pick was active
+          have net : R.rest.net = x.image := (step.one (switch_layout real on T.moved.old)).moved.network
+          rw [net, on] at active
+          cases active
         | true =>
           rw [still.image] at on
           obtain ⟨plan, is, _⟩ := Routing.adaptive_iff.mp on
           obtain rfl : true = SPRAY := by simpa only [is, Option.isSome_some] using sprayed
           obtain rfl : false = HPCC := by cases HPCC <;> first | rfl | cases alone rfl
-          exact adaptive_ready (Uncontrolled.of_image uncontrolled on still) real switch selected input ahead run)
+          exact adaptive_ready (Uncontrolled.of_image uncontrolled on still) real switch selected still rooted member lanes input ahead run)
       ((disciplined_starts _).counting Ported.metering) (fun _ _ _ h => h)
       (fun mem owner good onNet out source sent => switched_frames controls mem owner good.1 onNet out source sent) tuned filled wired listed run buf held rest'⟩
 

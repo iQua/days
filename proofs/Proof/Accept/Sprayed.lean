@@ -105,7 +105,7 @@ theorem plan_accepted : Planned compiled := by
   intro p is
   rw [planned] at is
   cases is
-  refine ⟨?_, by unfold plan; compute⟩
+  refine ⟨?_, by unfold plan; compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]⟩
   refine plan_accepted_of (labels := false) ?_ (fun _ => ⟨?_, ?_⟩) nofun flag ?_ ((plan_fits_iff _ _).mpr ⟨?_, ?_⟩) ?_ ?_ ?_
   · compute
   · compute [core.ops.deref.DerefBoxInst, alloc.boxed.Box.deref]

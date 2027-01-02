@@ -6,7 +6,7 @@
 //! A borrowed image needs both the Scalar check during lowering and validation at device entry.
 //! Count `validation_pipeline` hook calls on the thread running each test.
 //!
-//! Run `cargo test --release -p days --features test,metal --test device_validation_count`
+//! Run `cargo test --release -p days-sh --features test,metal --test device_validation_count`
 //! on macOS or use `--features test,cuda` on a CUDA host.
 #![cfg(all(
     feature = "test",

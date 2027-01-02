@@ -205,3 +205,34 @@ pub const fn choose(
         },
     ))
 }
+
+fn port_asks(queue: &crate::SwitchQueueState, link: LinkId, priority: usize) -> bool {
+    match queue.pfc_state() {
+        None => false,
+        Some(state) => {
+            let mut j = 0;
+            while j < state.ingresses.len() && state.ingresses[j].controlled_link != link {
+                j += 1;
+            }
+            j < state.ingresses.len() && state.ingresses[j].pause_asserted[priority]
+        }
+    }
+}
+
+/// Number of ports asking for a pause of this link and priority. Only consulted on a
+/// crossing or when validating a held pause. Each port has at most one such monitor.
+pub(crate) fn pause_requests(
+    queues: &[crate::SwitchQueueState],
+    link: LinkId,
+    priority: usize,
+) -> usize {
+    let mut requests = 0;
+    let mut i = 0;
+    while i < queues.len() {
+        if port_asks(&queues[i], link, priority) {
+            requests += 1;
+        }
+        i += 1;
+    }
+    requests
+}

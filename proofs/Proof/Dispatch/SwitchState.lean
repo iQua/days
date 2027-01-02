@@ -151,13 +151,13 @@ structure Tuning where
   cut : Option U64
   /-- It can mark a packet as it joins this queue. -/
   arrives : Bool
-  /-- The presence of a pause monitor or a credit counter is immutable. -/
-  controlled : Bool
+  /-- Presence of PFC and of credits, separately. Neither changes during a run. -/
+  controlled : Bool × Bool
 
 def tuningOf (q : image.SwitchQueueState) : Tuning :=
   ⟨(atDeparture q.drop_mark).isSome, (trimOf q.pfc).isSome, match q.pfc with | some (.Sack _) => true | _ => false,
     (trimOf q.pfc).map (·.config.size_bytes), (match q.drop_mark with | .EcnRamp _ => true | _ => false),
-    (pfcOf q.pfc).isSome || (creditOf q.pfc).isSome⟩
+    ((pfcOf q.pfc).isSome, (creditOf q.pfc).isSome)⟩
 
 @[simp] theorem tuningOf_erase (q : image.SwitchQueueState) : tuningOf (erase q) = tuningOf q := by
   unfold tuningOf erase

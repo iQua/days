@@ -1,3 +1,4 @@
+import Proof.Local.PauseRequests
 import Proof.Local.RowsReady
 
 /-! # Routing, scheduling and transmission completion at a switch -/
@@ -82,6 +83,22 @@ variable {HPCC S : Bool} {R : Owed} {g k : State}
     Follow (Tries Eq) (scalar.switch.TransitionState.pfc_first_eligible g node state_slot queue_slot queue pfc) (scalar.switch.TransitionState.pfc_first_eligible k node state_slot queue_slot { queue with pfc := ctrl } pfc) := by
   unfold scalar.switch.TransitionState.pfc_first_eligible
   walk
+
+@[agree] theorem requests_follow {a b : alloc.vec.Vec image.SwitchQueueState}
+    {F l p} (rows : FilterQueues F a b) :
+    Follow (Calls Eq) (adaptive.pause_requests_loop a.deref l p 0#usize 0#usize)
+      (adaptive.pause_requests_loop b.deref l p 0#usize 0#usize) := by
+  have eq : a.val.map PfcControl.queuePfc = b.val.map PfcControl.queuePfc := by
+    rw [rows.rows]
+    apply List.ext_getElem?
+    intro i
+    rw [List.getElem?_map, List.getElem?_map, List.getElem?_mapIdx]
+    cases h : a.val[i]? with
+    | none => rfl
+    | some q =>
+      simp only [Option.map_some, PfcControl.queuePfc, filterLink, lessControl]
+      cases i <;> rcases q.pfc with _ | (_ | _ | _ | _ | _ | _ | _) <;> rfl
+  exact fun v run _ => ⟨v, (pause_requests_eq eq l p).symm.trans run, rfl⟩
 
 @[agree] theorem switch_publish_switch_children {state_slot : Std.Usize} {parent : event.Event} {plan : Option scalar.PfcFramePlan} {suffix : scalar.pfc.egress.Suffix} {children : alloc.vec.Vec event.Event} (O : Owing R g k) :
     Follow (Steps fun a b x y => a = b ∧ Side R x y) (scalar.switch.TransitionState.publish_switch_children g state_slot parent plan suffix children) (scalar.switch.TransitionState.publish_switch_children k state_slot parent plan suffix children) := by
