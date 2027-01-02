@@ -35,6 +35,7 @@ const ROCE_FIXTURES: &[&str] = &[
 
 /// Devices must reproduce the Scalar summary lengths and FNV-1a64 hashes of the pretty-printed
 /// `Debug` output in `tests/roce_collectives.rs`.
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 const ANCHORS: [(&str, u64, u64); 6] = [
     (
         "roce_ring_allreduce_lossless.toml",
@@ -466,6 +467,7 @@ pub fn scalar(image: &SimulationImage, horizon: Option<u64>, mode: ObservationMo
 }
 
 /// FNV-1a64 over the pretty `Debug` rendering, the `result_fnv1a64` the `days` CLI prints.
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 fn fingerprint(value: &impl std::fmt::Debug) -> (u64, u64) {
     let text = format!("{value:#?}");
     let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
