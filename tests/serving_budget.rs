@@ -147,6 +147,41 @@ fn private_config() -> days::serving::Config {
 }
 
 #[test]
+fn kv_storage_scales_with_the_number_of_flows() {
+    use days::serving::*;
+
+    let measure = |width| {
+        let mut cfg = private_config();
+        cfg.prefill.ranks = vec![(0..width).collect()];
+        cfg.decode.ranks = vec![(width..2 * width).collect()];
+        let trace: Vec<_> = (0..8)
+            .map(|id| Request {
+                id,
+                arrival_ns: 0,
+                prompt_tokens: 16,
+                output_tokens: 2,
+            })
+            .collect();
+        COUNTERS.with(|c| c.set((0, 0)));
+        let log = run(&cfg, &trace, &mut StubFabric::default()).unwrap();
+        let counts = COUNTERS.with(Cell::get);
+        println!("width={width} allocations={counts:?}");
+        assert_eq!(
+            log.fragments[0].workload.operations.len(),
+            1 + 8 * (width as usize + 1)
+        );
+        counts
+    };
+    let single = measure(1);
+    let small = measure(8);
+    let large = measure(64);
+    // The original one-rank transfer needs 132 allocations and 36,687 bytes.
+    assert!(single.0 <= 132 && single.1 <= 37 * 1024);
+    assert!(small.0 <= 16 * single.0 && small.1 <= 16 * single.1);
+    assert!(large.0 <= 16 * small.0 && large.1 <= 16 * small.1);
+}
+
+#[test]
 fn private_pages_cost_the_same_for_short_and_long_prompts() {
     use days::serving::*;
 

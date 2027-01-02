@@ -34,7 +34,8 @@ pub struct Fragment {
     pub workload: Workload,
     /// Report one Step observation at the last rank's completion.
     pub step_marker: usize,
-    /// (request ID, operation index) for each one-ns receiver marker.
+    /// (request ID, operation index) for each one-ns receiver group.
+    /// Report one KV observation at the last receiver's completion.
     pub kv_markers: Vec<(u64, usize)>,
 }
 

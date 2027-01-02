@@ -101,8 +101,8 @@ pub enum Placement {
 }
 
 impl Placement {
-    /// Count fabric links between the first ranks used for KV. Same-server
-    /// transfers use NVLink, so they cross no fabric links.
+    /// Count fabric links between the first GPUs of the two groups, even
+    /// when KV spans several ranks. Same-server transfers cross no fabric links.
     pub fn fewest_hops(rail: &RailTopology, prefill: &Pool, decode: &Pool) -> Result<Self, String> {
         let rail = rail.profile();
         let leader = |group: &[u64]| {

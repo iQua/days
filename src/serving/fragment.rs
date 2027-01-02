@@ -136,27 +136,50 @@ impl Emitter {
         target: usize,
         bytes: u64,
     ) -> Result<(), String> {
-        self.stream = self.stream.checked_add(1).ok_or("KV stream ID overflow")?;
         let w = &mut f.workload;
         if w.transports.is_empty() {
             w.transports.push(cfg.kv_transport.clone());
         }
-        let sender = w.groups[0][0];
-        let receiver = cfg.instance(target).1[0];
-        let group = w.groups.len();
-        w.groups.push(vec![sender, receiver]);
-        w.groups.push(vec![receiver]);
-        let send = w.operations.len();
+        // EP assigns the whole request to one rank. The same split then
+        // covers both EP and dense groups of unequal tensor widths.
+        let mut decode = cfg.instance(target).1;
+        if cfg.moe.is_some() {
+            let rank = (request % decode.len() as u64) as usize;
+            decode = &decode[rank..=rank];
+        }
+        let (p, d) = (w.groups[0].len(), decode.len());
+        let n = p.max(d);
+        let (base, extra) = (bytes / n as u64, (bytes % n as u64) as usize);
+        let count = bytes.min(n as u64) as usize;
+        let first = w.operations.len();
+        let mut receivers = Vec::with_capacity(count.min(d));
+        for i in 0..count {
+            self.stream = self.stream.checked_add(1).ok_or("KV stream ID overflow")?;
+            let sender = w.groups[0][i * p / n];
+            let receiver = decode[i * d / n];
+            let share = base + u64::from(i < extra);
+            if receivers.last() != Some(&receiver) {
+                receivers.push(receiver);
+            }
+            let group = w.groups.len();
+            w.groups.push(vec![sender, receiver]);
+            // Only the prefill step and one marker per earlier request are computes.
+            let ordinal = w.operations.len() - 1 - f.kv_markers.len();
+            w.operations.push(Operation {
+                group,
+                after: vec![f.step_marker],
+                stream: self.stream,
+                kind: collective(Algorithm::SendRecv, share, ordinal as u64, None),
+            });
+        }
+        // Each receiver waits for its own sends. The fabric reports the
+        // group's last completion, so the driver sees one marker per request.
+        let marker = w.operations.len();
+        f.kv_markers.push((request, marker));
+        w.groups.push(receivers);
         w.operations.push(Operation {
-            group,
-            after: vec![f.step_marker],
-            stream: self.stream,
-            kind: collective(Algorithm::SendRecv, bytes, f.kv_markers.len() as u64, None),
-        });
-        f.kv_markers.push((request, send + 1));
-        w.operations.push(Operation {
-            group: group + 1,
-            after: vec![send],
+            group: w.groups.len() - 1,
+            after: (first..marker).collect(),
             stream: self.stream,
             kind: OperationKind::Compute { duration_ns: 1 },
         });

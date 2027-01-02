@@ -179,15 +179,15 @@ fn dense_handoff_uses_exact_receiver_time_across_stops_and_backends() {
     assert!(!trace.segments[1].pending_events.is_empty());
     assert!(trace.summary.received_bytes >= 180_000);
     assert_eq!(trace.summary.dropped_packets, 0);
-    // Prefill ends at 5,117. Twenty 180 ns packets traverse four links
+    // Prefill ends at 5,117. Each rail's ten 180 ns packets traverse four links
     // (500 ns propagation each) and the receiver marker takes another ns.
-    let received = 5_117 + 20 * 180 + 3 * 180 + 4 * 500 + 1;
-    assert_eq!(trace.log.fragments[0].kv_markers, [(7, 2)]);
+    let received = 5_117 + 10 * 180 + 3 * 180 + 4 * 500 + 1;
+    assert_eq!(trace.log.fragments[0].kv_markers, [(7, 3)]);
     assert_eq!(trace.log.fragments[1].start_ns, received + 5_000);
     assert_eq!(trace.log.outcomes[0].token_times_ns, [5_117]);
     assert_eq!(
         trace.log.outcomes[1].token_times_ns,
-        [5_117, 16_308, 21_358]
+        [5_117, 14_508, 19_558]
     );
     assert!(trace.log.outcomes[2].token_times_ns.is_empty());
     assert_eq!(trace.log.fragments.last().unwrap().start_ns, 53_999);
@@ -276,12 +276,135 @@ fn rail32() -> Config {
 }
 
 #[test]
+fn kv_shards_use_eight_rails_and_wait_for_the_last_receipt() {
+    let mut cfg = rail32();
+    // The extra byte costs one more ns per link on rail 0. Moving only
+    // rank 7 to the next leaf makes a different rail the slowest.
+    cfg.kv_bytes_per_token = 8 * 8_950 + 1;
+    for last in [15, 31] {
+        cfg.decode.ranks = vec![(8..15).chain([last]).collect()];
+        let trace = grid(RAIL, &cfg, &[request(5, 17, 1, 2)], scalar);
+        let image = &trace.image;
+        let mut paths = Vec::new();
+        for flow in image.flows.iter().filter(|f| f.source != f.target) {
+            let asw = image.links[flow.route[0].0 as usize].target;
+            let slot = image.nodes[asw.0 as usize].state_slot as usize;
+            paths.push((
+                flow.source.0,
+                flow.target.0,
+                image.switch_states[slot].physical_switch,
+            ));
+        }
+        paths.sort_unstable();
+        let expected: Vec<_> = (0..8)
+            .map(|i| (i, if i == 7 { last } else { i + 8 }, i))
+            .collect();
+        assert_eq!(paths, expected);
+        let mut receipts: Vec<_> = trace
+            .segments
+            .iter()
+            .flat_map(|s| &s.arrivals)
+            .filter(|a| a.disposition == days_executor::ArrivalDisposition::Delivered)
+            .map(|a| a.time_ns)
+            .collect();
+        receipts.sort_unstable();
+        assert_eq!(receipts.len(), 8);
+        assert!(receipts[0] < receipts[7]);
+        assert_eq!(
+            trace.log.fragments[1].start_ns,
+            receipts[7] + 1 + cfg.decision_ns
+        );
+    }
+}
+
+fn kv_flows(f: &Fragment, request: u64) -> Vec<(u64, u64, u64)> {
+    use days::scenario::workload::{Algorithm, OperationKind};
+    let &(_, marker) = f.kv_markers.iter().find(|&&(id, _)| id == request).unwrap();
+    let w = &f.workload;
+    w.operations[marker]
+        .after
+        .iter()
+        .map(|&index| {
+            let send = &w.operations[index];
+            assert_eq!(send.after, [f.step_marker]);
+            let OperationKind::Collective(c) = &send.kind else {
+                panic!()
+            };
+            assert_eq!(c.algorithm, Algorithm::SendRecv);
+            let pair = &w.groups[send.group];
+            (pair[0], pair[1], c.bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn kv_shards_split_and_gather_at_unequal_tensor_widths() {
+    let mut cfg = dense();
+    cfg.decode.ranks = vec![vec![4, 5, 6, 7]];
+    let trace = grid(MINI, &cfg, &[request(9, 0, 1, 2)], scalar);
+    assert_eq!(
+        kv_flows(&trace.log.fragments[0], 9),
+        [(0, 4, 2250), (0, 5, 2250), (1, 6, 2250), (1, 7, 2250)]
+    );
+    std::mem::swap(&mut cfg.prefill.ranks, &mut cfg.decode.ranks);
+    let trace = grid(MINI, &cfg, &[request(9, 0, 1, 2)], scalar);
+    assert_eq!(
+        kv_flows(&trace.log.fragments[0], 9),
+        [(4, 0, 2250), (5, 0, 2250), (6, 1, 2250), (7, 1, 2250)]
+    );
+}
+
+#[test]
+fn kv_shards_give_extra_bytes_to_early_flows_and_omit_empty_ones() {
+    let mut cfg = dense();
+    cfg.prefill.ranks = vec![vec![0, 1, 2, 3]];
+    let emit = |bytes| {
+        let cfg = Config {
+            kv_bytes_per_token: bytes,
+            ..cfg.clone()
+        };
+        let log = run(&cfg, &[request(1, 0, 1, 2)], &mut StubFabric::default()).unwrap();
+        kv_flows(&log.fragments[0], 1)
+    };
+    assert_eq!(emit(14), [(0, 4, 4), (1, 4, 4), (2, 5, 3), (3, 5, 3)]);
+    assert_eq!(emit(3), [(0, 4, 1), (1, 4, 1), (2, 5, 1)]);
+}
+
+#[test]
+fn kv_shards_follow_the_request_to_its_expert_parallel_rank() {
+    let mut cfg = ep16(days_executor::RoutingSkew::Uniform);
+    cfg.decode.ranks[0].rotate_left(3);
+    let requests = [1, 18, 31].map(|id| request(id, 17, 1, 2));
+    let trace = grid(RAIL, &cfg, &requests, scalar);
+    for (id, dst) in [(1, 4), (18, 5), (31, 2)] {
+        let expected: Vec<_> = (16..24).map(|src| (src, dst, 1125)).collect();
+        assert_eq!(kv_flows(&trace.log.fragments[0], id), expected);
+    }
+}
+
+#[test]
+fn kv_single_gpu_preserves_the_original_workload_and_times() {
+    let mut cfg = dense();
+    cfg.prefill.ranks = vec![vec![0]];
+    cfg.decode.ranks = vec![vec![4]];
+    let trace = grid(MINI, &cfg, &[request(7, 17, 20, 3)], scalar);
+    let first = &trace.log.fragments[0];
+    assert_eq!(first.workload, kv(0, 4, 180_000, 1));
+    assert_eq!(first.kv_markers, [(7, 2)]);
+    assert_eq!(
+        trace.log.outcomes[0].token_times_ns,
+        [5_117, 16_308, 21_358]
+    );
+}
+
+#[test]
 fn placement_observes_inbound_bytes_until_the_exact_receiver_marker() {
     let mut cfg = rail32();
     cfg.placement = Placement::LeastInboundBytes;
     // Both replicas have one page assigned. The short KV arrives first.
-    // P0 -> D0 finishes at 5117 + 12*180 + 2540 + 1, inside the second cell.
-    for (arrival, target) in [(9_817, 3), (9_818, 2)] {
+    // Each P0 -> D0 rail sends 9,000 + 4,500 B. The last delivery plus
+    // marker is at 5117 + 4*(500+180) + 90 + 1.
+    for (arrival, target) in [(7_927, 3), (7_928, 2)] {
         let requests = [
             request(1, 17, 12, 2),
             request(2, 17, 3, 4),
@@ -293,15 +416,15 @@ fn placement_observes_inbound_bytes_until_the_exact_receiver_marker() {
 }
 
 #[test]
-fn colocated_kv_uses_a_declared_lane_between_replica_leaders() {
+fn colocated_kv_uses_a_declared_lane_for_each_rank_pair() {
     let mut cfg = rail32();
     cfg.prefill.ranks = vec![vec![0, 1]];
     cfg.decode.ranks = vec![vec![2, 3]];
     cfg.placement = rail_placement(&cfg);
     assert!(matches!(&cfg.placement, Placement::FewestHops(m) if m == &[[0]]));
     let trace = grid(RAIL, &cfg, &[request(1, 17, 1, 2)], scalar);
-    // On the same server a 9,000 B message takes 2*(25+25) ns.
-    assert_eq!(trace.log.outcomes[0].token_times_ns, [5_117, 10_268]);
+    // On the same server each 4,500 B message takes 2*(25+13) ns.
+    assert_eq!(trace.log.outcomes[0].token_times_ns, [5_117, 10_244]);
 }
 
 fn rail_placement(cfg: &Config) -> Placement {
@@ -338,7 +461,8 @@ fn rail_routes_and_placements_choose_the_actual_kv_packet_paths() {
             (Placement::RoundRobin, [2, 3, 2, 3, 2]),
             (Placement::LeastTokens, [2, 3, 2, 2, 3]),
             (Placement::LeastBlocks, [2, 3, 2, 3, 3]),
-            (Placement::LeastInboundBytes, [2, 3, 3, 3, 3]),
+            // Both eight-rail transfers have finished by 8,400 ns.
+            (Placement::LeastInboundBytes, [2, 3, 2, 3, 3]),
             (hops, sources.map(|p| 3 - p)),
         ] {
             cfg.placement = placement;
@@ -350,9 +474,11 @@ fn rail_routes_and_placements_choose_the_actual_kv_packet_paths() {
                     outcome.token_times_ns.len() as u64,
                     requests[i].output_tokens
                 );
-                let src = cfg.prefill.ranks[sources[i]][0];
-                let dst = cfg.decode.ranks[targets[i] - 2][0];
-                expected.push((src, dst, if src / 16 == dst / 16 { 2 } else { 4 }));
+                for rail in 0..8 {
+                    let src = cfg.prefill.ranks[sources[i]][rail];
+                    let dst = cfg.decode.ranks[targets[i] - 2][rail];
+                    expected.push((src, dst, if src / 16 == dst / 16 { 2 } else { 4 }));
+                }
             }
             let mut actual: Vec<_> = trace
                 .image
@@ -416,7 +542,7 @@ fn check_exchanges(image: &SimulationImage) {
 #[test]
 fn ep16_dispatch_and_combine_follow_live_batches_and_the_last_rank() {
     use days_executor::{RoutingSkew, StageRole};
-    // The first delivery starts a step while the other sixteen queue at one NIC.
+    // The first delivery starts a step while the other sixteen are in flight.
     let requests: Vec<_> = (0..17).map(|i| request(i, 17, 1, 3)).collect();
     for skew in [RoutingSkew::Uniform, RoutingSkew::Zipf1] {
         let cfg = ep16(skew);
@@ -514,7 +640,7 @@ fn ep16_and_kv_can_use_separate_lossless_priorities_and_frame_sizes() {
     let mut kv = 0;
     for flow in &image.flows {
         if flow.route.len() > 1 {
-            if flow.source.0 == 16 {
+            if (16..24).contains(&flow.source.0) {
                 assert_eq!(flow.priority, 4);
                 kv += 1;
             } else {
@@ -523,7 +649,7 @@ fn ep16_and_kv_can_use_separate_lossless_priorities_and_frame_sizes() {
             }
         }
     }
-    assert_eq!(kv, 1);
+    assert_eq!(kv, 8);
     assert!(remote_ep > 0);
 }
 
@@ -619,9 +745,9 @@ fn shared_prompt_sends_only_missing_packets_and_skips_a_warm_handoff() {
     assert_eq!(execute(true), expected);
     let (log, summary, _) = expected;
     assert_eq!(summary.dropped_packets, 0);
-    assert_eq!(log.outcomes[0].token_times_ns, [5100, 16291]);
-    assert_eq!(log.outcomes[1].token_times_ns, [25100, 33411]);
+    assert_eq!(log.outcomes[0].token_times_ns, [5100, 14491]);
+    assert_eq!(log.outcomes[1].token_times_ns, [25100, 33051]);
     assert_eq!(log.outcomes[2].token_times_ns, [41100, 46150]);
-    assert_eq!(log.fragments[2].kv_markers, [(1, 2)]);
+    assert_eq!(log.fragments[2].kv_markers, [(1, 3)]);
     assert!(log.fragments[4].kv_markers.is_empty());
 }

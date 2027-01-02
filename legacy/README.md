@@ -218,7 +218,7 @@ Reproducibility check to re-run whenever [§4](#4-dependency-pinning-and-the-loc
 from a **clean clone**, not the working tree:
 
 ```bash
-git clone --no-hardlinks --branch feat/days-executor <repo> /tmp/legacy-repro
+git clone --no-hardlinks <repo> /tmp/legacy-repro
 cd /tmp/legacy-repro
 cargo build --locked --release -p days-legacy --bin days-legacy
 cargo test  --locked -p days-legacy --features test -- --show-output
