@@ -47,31 +47,33 @@ impl<R: FnMut(&SimulationImage, u64) -> Result<RunResult, String>> PacketFabric<
             workload_transport_mtu(&t.flow_type, t.priority, &t.traffic).map_err(|e| e.to_string())
         };
         let mut max_frame = mtu(&cfg.kv_transport)?;
-        let mut decode_min = 1;
+        let prefill = cfg.prefill.ranks.iter().flatten().copied();
+        let decode = cfg.decode.ranks.iter().flatten().copied();
+        let mut instances = Vec::new();
         if let Some(moe) = &cfg.moe {
             let ep_mtu = mtu(&moe.transport)?;
             max_frame = max_frame.max(ep_mtu);
             // A nonzero pair carries at least one copy. Cap the declaration at
             // one EP frame so a larger KV MTU cannot overstate its lane delay.
-            decode_min = moe.bytes_per_copy.min(ep_mtu);
-        }
-        let mut instances = Vec::new();
-        for (pool, min_ep_message_bytes) in [(&cfg.prefill, 1), (&cfg.decode, decode_min)] {
-            instances.extend(pool.ranks.iter().map(|ranks| Instance {
+            instances.extend(cfg.decode.ranks.iter().map(|ranks| Instance {
                 ranks: ranks.clone(),
-                min_ep_message_bytes,
+                min_ep_message_bytes: moe.bytes_per_copy.min(ep_mtu),
             }));
+            // Any decode rank can serve a request. Declare KV pairs separately
+            // so the one-byte floor never overrides a decode group's EP floor.
+            for src in prefill {
+                instances.extend(decode.clone().map(|dst| Instance {
+                    ranks: vec![src, dst],
+                    min_ep_message_bytes: 1,
+                }));
+            }
+        } else {
+            // All colocated KV endpoints need notify lanes before link IDs are assigned.
+            instances.push(Instance {
+                ranks: prefill.chain(decode).collect(),
+                min_ep_message_bytes: 1,
+            });
         }
-        // Only replica leaders can exchange KV. A colocated pair needs its
-        // notify lane declared before the base link IDs are assigned.
-        let leaders = instances
-            .iter()
-            .filter_map(|i| i.ranks.first().copied())
-            .collect();
-        instances.push(Instance {
-            ranks: leaders,
-            min_ep_message_bytes: 1,
-        });
         let checkpoint = Graft::new(path, None, &instances, max_frame, cfg.decision_ns)
             .map_err(|e| e.to_string())?;
         if checkpoint.image().stop_time_ns != cfg.stop_ns {
