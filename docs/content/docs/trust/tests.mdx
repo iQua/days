@@ -36,14 +36,14 @@ The figure also has the second program, which the next section describes. Solid 
 <Figure
   src="/figures/compare-engines.svg"
   height={372}
-  alt="The serial engine in the middle. A solid line connects it with the specification of a protocol, and another with the multicore engine, which is also tested. Dashed lines lead to Metal with 1,610 comparisons, to CUDA with 1,617 comparisons, and to ns.py with 64 scenarios."
+  alt="The serial engine in the middle. A solid line connects it with the specification of a protocol, and another with the multicore engine, which is also tested. Dashed lines lead to Metal with 1,610 comparisons, to CUDA with 1,617 comparisons, and to ns.py with 67 scenarios."
 />
 
 ## A second program
 
 If the serial engine has a fault, all others are compared with a wrong result. The proofs are the main protection against this. Another one is [ns.py](https://github.com/TL-System/ns.py), a simulator in Python that was written to be read. Its code is short, and a person can compare it with a standard line by line.
 
-For the same scenario, ns.py writes the files `departures.csv`, `arrivals.csv` and `packets.csv` with the same bytes as Days. This holds for all 41 protocols, from version 0.7.0 of ns.py on. On every change, its tests compare its files with those of Days for 64 scenarios.
+For the same scenario, ns.py writes the files `departures.csv`, `arrivals.csv` and `packets.csv` with the same bytes as Days. This holds for all 41 protocols, from version 0.7.0 of ns.py on. On every change, its tests compare its files with those of Days for 67 scenarios.
 
 ns.py is about half as fast as ns-3 with one thread. Use it to understand a protocol, or to look for a difference in a small network.
 
