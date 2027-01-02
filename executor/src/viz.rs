@@ -845,6 +845,39 @@ impl Fold<'_> {
     }
 }
 
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+pub(crate) use storage::available;
+
+/// Observe direct Metal Summary at the existing wave boundaries. Give the
+/// receiver to a separate writer. Confirm the returned result once on success.
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+pub fn run_metal(
+    image: &SimulationImage,
+    cut: Option<u64>,
+    config: crate::MetalConfig,
+    observer: Option<&mut VizObserver>,
+) -> Result<crate::MetalRun, crate::MetalError> {
+    match observer {
+        Some(_) if image.has_bbr() => Err(crate::MetalError::Validation(
+            "the viewer does not support BBR".into(),
+        )),
+        Some(_) if image.has_sack() => Err(crate::MetalError::Validation(
+            "the viewer does not support TCP SACK".into(),
+        )),
+        Some(_) if image.has_falcon() => Err(crate::MetalError::Validation(
+            "the viewer does not support Falcon".into(),
+        )),
+        Some(_) if image.has_plb() => Err(crate::MetalError::Validation(
+            "the viewer does not support PLB".into(),
+        )),
+        Some(_) if image.trim_config().is_some() => Err(crate::MetalError::Validation(
+            "the viewer does not support switch.trim".into(),
+        )),
+        Some(tap) => crate::metal::viz::run(image, cut, config, tap),
+        None => crate::run_metal(image, cut, config),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -883,38 +916,5 @@ mod tests {
         d.touch(21).marks = 1;
         assert_eq!(d.active, [21]);
         assert_eq!(d.active.capacity(), capacity);
-    }
-}
-
-#[cfg(all(feature = "metal", target_vendor = "apple"))]
-pub(crate) use storage::available;
-
-/// Observe direct Metal Summary at the existing wave boundaries. Give the
-/// receiver to a separate writer. Confirm the returned result once on success.
-#[cfg(all(feature = "metal", target_vendor = "apple"))]
-pub fn run_metal(
-    image: &SimulationImage,
-    cut: Option<u64>,
-    config: crate::MetalConfig,
-    observer: Option<&mut VizObserver>,
-) -> Result<crate::MetalRun, crate::MetalError> {
-    match observer {
-        Some(_) if image.has_bbr() => Err(crate::MetalError::Validation(
-            "the viewer does not support BBR".into(),
-        )),
-        Some(_) if image.has_sack() => Err(crate::MetalError::Validation(
-            "the viewer does not support TCP SACK".into(),
-        )),
-        Some(_) if image.has_falcon() => Err(crate::MetalError::Validation(
-            "the viewer does not support Falcon".into(),
-        )),
-        Some(_) if image.has_plb() => Err(crate::MetalError::Validation(
-            "the viewer does not support PLB".into(),
-        )),
-        Some(_) if image.trim_config().is_some() => Err(crate::MetalError::Validation(
-            "the viewer does not support switch.trim".into(),
-        )),
-        Some(tap) => crate::metal::viz::run(image, cut, config, tap),
-        None => crate::run_metal(image, cut, config),
     }
 }

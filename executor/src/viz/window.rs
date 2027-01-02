@@ -329,7 +329,7 @@ fn cadence_and_reserved_finish_cover_full_ring_without_a_sleep() {
                         LinkId(i),
                         WindowSample {
                             completed_bytes: u128::from(round + 1),
-                            waiting: u64::from(i + 1),
+                            waiting: i + 1,
                             wait: u128::from(20 - i),
                             in_service: i as u8,
                             paused: 1 << i,

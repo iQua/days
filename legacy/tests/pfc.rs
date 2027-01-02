@@ -184,7 +184,6 @@ fn test_pfc_pause_frames_emitted() {
     let sink_mbox = Mailbox::new();
     let mut ingress = ingress;
     let mut source = source;
-    let sink = sink;
 
     source
         .output
@@ -243,8 +242,6 @@ fn test_pfc_resume_frames_emitted_after_drain() {
     let mut ingress = ingress;
     let mut source = source;
     let mut late_source = late_source;
-    let sink = sink;
-    let toggle = toggle;
 
     source
         .output

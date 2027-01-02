@@ -4974,6 +4974,101 @@ fn flow_position<T: OfFlow>(items: &[T], flow: FlowId) -> Option<usize> {
     }
 }
 
+#[cfg(feature = "viz")]
+impl TransitionState<'_> {
+    // Every source insertion, including feedback, calls record::sourced.
+    pub(crate) fn viz_sourced(&self) -> u128 {
+        self.summary.sourced_bytes
+    }
+    pub(crate) fn viz_departed(&self) -> u128 {
+        self.summary.departed_bytes
+    }
+    pub(crate) fn viz_wait(&self) -> u64 {
+        self.switch_queue_bytes[0][0]
+    }
+
+    // A mark is observed at admission or at switch service. Other kinds share
+    // the ordinary dispatch to preserve handler inlining.
+    #[inline(always)]
+    pub(crate) fn dispatch_observed<const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
+        tap: &mut impl crate::viz::Drain,
+    ) -> Result<(), ExecutionError> {
+        if event.kind == EventKind::RemoteArrival {
+            self.stage_probe.note_dispatch();
+            match node.kind {
+                NodeKind::Host if SWIFT => {
+                    self.host_swift_remote_arrival_observed(node, event, children, tap)
+                }
+                NodeKind::Host => {
+                    self.host_remote_arrival::<HPCC, SPRAY, true>(node, event, children, tap)
+                }
+                NodeKind::Switch => {
+                    self.switch_remote_arrival::<HPCC, SPRAY, false>(node, event, children, tap)
+                }
+            }
+        } else if event.kind == EventKind::TxReady && node.kind == NodeKind::Switch {
+            self.stage_probe.note_dispatch();
+            if self.switch_tx_ready_with::<HPCC, SPRAY, true>(
+                node,
+                event,
+                children,
+                hpcc_outbound,
+            )? {
+                tap.mark();
+            }
+            Ok(())
+        } else {
+            self.dispatch_inner::<HPCC, SPRAY, SWIFT>(event, children, hpcc_outbound)
+        }
+    }
+
+    #[inline(never)]
+    fn host_swift_remote_arrival_observed(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+        tap: &mut impl crate::viz::Drain,
+    ) -> Result<(), ExecutionError> {
+        let packet = self.packet(event.payload)?;
+        match packet.kind {
+            PacketKind::SwiftData(header) => {
+                self.host_swift_data_arrival::<false>(node, event, packet, header, children)
+            }
+            PacketKind::SwiftAck(header) => self.host_swift_feedback_arrival::<false>(
+                node,
+                event,
+                packet,
+                crate::SwiftFeedbackKind::Ack,
+                header,
+                children,
+            ),
+            PacketKind::SwiftNack(header) => self.host_swift_feedback_arrival::<false>(
+                node,
+                event,
+                packet,
+                crate::SwiftFeedbackKind::Nack,
+                header,
+                children,
+            ),
+            PacketKind::SwiftResourceNack(header) => self.host_swift_feedback_arrival::<false>(
+                node,
+                event,
+                packet,
+                crate::SwiftFeedbackKind::ResourceNack,
+                header,
+                children,
+            ),
+            _ => self.host_remote_arrival::<false, false, true>(node, event, children, tap),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::TransitionState;
@@ -5210,100 +5305,5 @@ mod tests {
             "TransitionState grew to {size} B, above {bound} B: keep per-host executor state in \
              the host's own entry"
         );
-    }
-}
-
-#[cfg(feature = "viz")]
-impl TransitionState<'_> {
-    // Every source insertion, including feedback, calls record::sourced.
-    pub(crate) fn viz_sourced(&self) -> u128 {
-        self.summary.sourced_bytes
-    }
-    pub(crate) fn viz_departed(&self) -> u128 {
-        self.summary.departed_bytes
-    }
-    pub(crate) fn viz_wait(&self) -> u64 {
-        self.switch_queue_bytes[0][0]
-    }
-
-    // A mark is observed at admission or at switch service. Other kinds share
-    // the ordinary dispatch to preserve handler inlining.
-    #[inline(always)]
-    pub(crate) fn dispatch_observed<const HPCC: bool, const SPRAY: bool, const SWIFT: bool>(
-        &mut self,
-        node: NodeDescriptor,
-        event: Event,
-        children: &mut Vec<Event>,
-        hpcc_outbound: Option<&mut Vec<hpcc::OutboundHpccInt>>,
-        tap: &mut impl crate::viz::Drain,
-    ) -> Result<(), ExecutionError> {
-        if event.kind == EventKind::RemoteArrival {
-            self.stage_probe.note_dispatch();
-            match node.kind {
-                NodeKind::Host if SWIFT => {
-                    self.host_swift_remote_arrival_observed(node, event, children, tap)
-                }
-                NodeKind::Host => {
-                    self.host_remote_arrival::<HPCC, SPRAY, true>(node, event, children, tap)
-                }
-                NodeKind::Switch => {
-                    self.switch_remote_arrival::<HPCC, SPRAY, false>(node, event, children, tap)
-                }
-            }
-        } else if event.kind == EventKind::TxReady && node.kind == NodeKind::Switch {
-            self.stage_probe.note_dispatch();
-            if self.switch_tx_ready_with::<HPCC, SPRAY, true>(
-                node,
-                event,
-                children,
-                hpcc_outbound,
-            )? {
-                tap.mark();
-            }
-            Ok(())
-        } else {
-            self.dispatch_inner::<HPCC, SPRAY, SWIFT>(event, children, hpcc_outbound)
-        }
-    }
-
-    #[inline(never)]
-    fn host_swift_remote_arrival_observed(
-        &mut self,
-        node: NodeDescriptor,
-        event: Event,
-        children: &mut Vec<Event>,
-        tap: &mut impl crate::viz::Drain,
-    ) -> Result<(), ExecutionError> {
-        let packet = self.packet(event.payload)?;
-        match packet.kind {
-            PacketKind::SwiftData(header) => {
-                self.host_swift_data_arrival::<false>(node, event, packet, header, children)
-            }
-            PacketKind::SwiftAck(header) => self.host_swift_feedback_arrival::<false>(
-                node,
-                event,
-                packet,
-                crate::SwiftFeedbackKind::Ack,
-                header,
-                children,
-            ),
-            PacketKind::SwiftNack(header) => self.host_swift_feedback_arrival::<false>(
-                node,
-                event,
-                packet,
-                crate::SwiftFeedbackKind::Nack,
-                header,
-                children,
-            ),
-            PacketKind::SwiftResourceNack(header) => self.host_swift_feedback_arrival::<false>(
-                node,
-                event,
-                packet,
-                crate::SwiftFeedbackKind::ResourceNack,
-                header,
-                children,
-            ),
-            _ => self.host_remote_arrival::<false, false, true>(node, event, children, tap),
-        }
     }
 }

@@ -90,6 +90,41 @@ jobs:
       - name: Audit crate and feature boundaries
         run: cargo xtask audit
 
+  # Clippy sees only code whose feature is on. This job and the Metal job lint the features that
+  # `lint` leaves out, so that together they cover every feature of the workspace.
+  lint-features:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      # Clippy needs the files that nvcc writes, but not their content.
+      - name: Stand in for nvcc
+        run: |
+          printf '%s\n' '#!/bin/sh' 'while [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done' \
+            > "$RUNNER_TEMP/nvcc"
+          chmod +x "$RUNNER_TEMP/nvcc"
+          echo "NVCC=$RUNNER_TEMP/nvcc" >> "$GITHUB_ENV"
+
+      - name: Lint CUDA as shipped
+        run: cargo clippy --workspace --all-targets --features cuda -- -D warnings
+
+      - name: Lint the host-only CUDA planner tests
+        run: cargo clippy --workspace --all-targets --features cuda-planner-test -- -D warnings
+
+      - name: Lint every feature except Metal
+        run: >-
+          cargo clippy --workspace --all-targets --features
+          test,cuda,cuda-test-hooks,cuda-planner-test,serving,viz,l2,l2_pfc,dcqcn,lean
+          -- -D warnings
+
   # The debug test matrix runs as parallel `test-shard` jobs; .github/test-shards.sh holds the
   # layout and checks it against `cargo metadata`, so every target that the old four
   # `cargo test -p <package>` lines built or ran belongs to exactly one shard. This job prints the
@@ -325,13 +360,17 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
 
       - name: Check Metal backend
         run: cargo check -p days-executor --features metal
 
-      - name: Check Metal-gated targets across the workspace
-        run: cargo check --workspace --all-targets --features metal
+      - name: Lint Metal-gated targets across the workspace
+        run: cargo clippy --workspace --all-targets --features metal -- -D warnings
 
-      - name: Check test-gated Metal targets across the workspace
-        run: cargo check --workspace --all-targets --features test,metal
+      - name: Lint test-gated Metal targets, serving and the viewer across the workspace
+        run: >-
+          cargo clippy --workspace --all-targets --features
+          test,metal,metal-test-hooks,serving,viz -- -D warnings
